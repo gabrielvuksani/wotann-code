@@ -515,6 +515,24 @@ program
     await runDoctor(process.cwd());
   });
 
+// ── wotann stuck ─────────────────────────────────────────────
+//
+// Round 9 port of the /stuck pattern. Distinct from `doctor`: doctor
+// validates fresh-install correctness (writes probe files), stuck
+// inspects an already-running session for liveness (read-only ps /
+// pgrep / IPC socket connect-and-close). Use when the agent appears
+// wedged ("3 minutes since the last token, is it alive?") to get
+// actionable evidence before deciding whether to kill or wait.
+
+program
+  .command("stuck")
+  .description("Diagnose a frozen WOTANN session — sibling processes, IPC socket, last heartbeat")
+  .action(async () => {
+    const { runStuck, formatStuckReport } = await import("./cli/commands/stuck.js");
+    const report = await runStuck();
+    console.log(formatStuckReport(report));
+  });
+
 // ── wotann trust (workspace trust ledger — SB-N1) ────────────
 // Without this CLI surface, users silently lose CLAUDE.md / AGENTS.md /
 // .cursorrules loading on every untrusted-workspace prompt.

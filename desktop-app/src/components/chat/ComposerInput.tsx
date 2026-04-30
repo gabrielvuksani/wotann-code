@@ -79,6 +79,7 @@ const CHIP_LABELS: Readonly<Record<AtPrefix, string>> = {
   memory: "Memory",
   skill: "Skill",
   web: "Web",
+  snippet: "Snippet",
 };
 
 // Match any `[Label: body]` chip where Label is one of the known prefixes.

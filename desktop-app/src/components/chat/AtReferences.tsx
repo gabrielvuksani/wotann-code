@@ -19,7 +19,7 @@ import { color } from "../../design/tokens.generated";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
-export type AtPrefix = "file" | "symbol" | "git" | "memory" | "skill" | "web";
+export type AtPrefix = "file" | "symbol" | "git" | "memory" | "skill" | "web" | "snippet";
 
 /** A single selectable suggestion rendered inside the popover. */
 export interface AtItem {
@@ -70,6 +70,7 @@ const PREFIX_LABELS: Readonly<Record<AtPrefix, string>> = {
   memory: "Memory",
   skill: "Skill",
   web: "Web",
+  snippet: "Snippet",
 };
 
 // ── Icons (inline SVG — zero runtime deps) ───────────────────────────────
@@ -122,6 +123,14 @@ function PrefixIcon({ kind }: { readonly kind: AtPrefix }) {
         <svg {...common}>
           <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="1.3" />
           <path d="M1.5 8h13M8 1.5c2 2 2 11 0 13M8 1.5c-2 2-2 11 0 13" stroke="currentColor" strokeWidth="1.3" />
+        </svg>
+      );
+    case "snippet":
+      // Round 9 — snippet pickup icon: bookmark / dog-ear, evokes "saved
+      // prompt".
+      return (
+        <svg {...common}>
+          <path d="M3 1.5h10v13L8 11.5 3 14.5z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
         </svg>
       );
   }
@@ -289,6 +298,47 @@ async function fetchSkills(query: string): Promise<readonly AtItem[]> {
   return clipItems(items);
 }
 
+/**
+ * Round 9 — `@snippet:` autocompletes from the cross-surface snippet
+ * library via `snippet.list` (daemon RPC backed by SnippetStore SQLite).
+ * Lets users with 100+ snippets fuzzy-pick by title from the chat
+ * composer instead of opening the dedicated SnippetPanel.
+ *
+ * Each item carries the snippet's body in `value` so the consumer
+ * (ComposerInput) can splice the rendered prompt directly into the
+ * input. Title goes in `chipLabel` for the chip-form rendering.
+ */
+async function fetchSnippets(query: string): Promise<readonly AtItem[]> {
+  // The daemon's snippet.list accepts a `query` filter that does FTS
+  // against title/body — we pass it raw so an empty query lists the
+  // most recent snippets.
+  const result = await rpc<{
+    snippets?: ReadonlyArray<{ id?: unknown; title?: unknown; body?: unknown; category?: unknown }>;
+  }>("snippet.list", { query });
+  const rows = Array.isArray(result?.snippets) ? result.snippets : [];
+  const items: AtItem[] = [];
+  for (const row of rows) {
+    const id = asString(row?.id);
+    if (!id) continue;
+    const title = asString(row?.title) || id;
+    const body = asString(row?.body) || "";
+    const category = asString(row?.category);
+    items.push({
+      kind: "snippet",
+      // Carry the body as the value — consumer renders this into the
+      // composer. The snippet ID would let us call snippet.use to
+      // bump useCount, but the in-flow flush would race against the
+      // user's send; we leave that to the explicit "Use in chat"
+      // button on the SnippetPanel.
+      value: body,
+      title,
+      subtitle: category || (body.length > 0 ? body.slice(0, 80) : undefined),
+      chipLabel: title.length > 28 ? `${title.slice(0, 25)}...` : title,
+    });
+  }
+  return clipItems(items);
+}
+
 /** @web: is a pure-text trigger — no RPC. We expose one synthetic option. */
 function webItems(query: string): readonly AtItem[] {
   const trimmed = query.trim();
@@ -328,6 +378,8 @@ async function fetchItems(prefix: AtPrefix, query: string): Promise<readonly AtI
       return fetchSkills(query);
     case "web":
       return webItems(query);
+    case "snippet":
+      return fetchSnippets(query);
   }
 }
 
@@ -643,7 +695,7 @@ export interface AtTokenMatch {
   readonly endIndex: number;
 }
 
-const PREFIX_PATTERN = /@(file|symbol|git|memory|skill|web):([^\s@]*)$/i;
+const PREFIX_PATTERN = /@(file|symbol|git|memory|skill|web|snippet):([^\s@]*)$/i;
 
 export function findActiveAtToken(input: string, cursor: number): AtTokenMatch | null {
   const before = input.slice(0, cursor);
