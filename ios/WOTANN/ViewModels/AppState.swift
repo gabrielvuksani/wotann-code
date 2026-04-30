@@ -19,6 +19,17 @@ struct ProviderInfo: Identifiable, Hashable {
     let defaultModel: String?
 }
 
+// MARK: - PendingDispatch (Round 9)
+
+/// A prompt destined for the chat tab from another surface (Snippet
+/// Library, Siri intent, share-sheet deep link, etc.). The receiving
+/// `ChatView` reads this once on appear/change, hands the text to its
+/// `inputText`, triggers a `sendMessage()`, and clears the slot.
+struct PendingDispatch: Equatable {
+    let conversationId: UUID
+    let text: String
+}
+
 // MARK: - AppState
 
 /// Global app state for the WOTANN iOS companion.
@@ -44,6 +55,30 @@ final class AppState: ObservableObject {
     /// from the @Parameter the iOS Writing Tools host passes through. Cleared
     /// by the receiving view once it consumes the payload.
     @Published var deepLinkPayload: String?
+
+    // MARK: - Pending Dispatch (Round 9)
+    //
+    // Cross-tab "send this prompt as the next assistant turn" channel.
+    // PromptLibraryView (and other surfaces — Siri intent results, deep
+    // links from the share sheet) populate `pendingDispatch` with the
+    // conversation id + rendered prompt text, then switch `activeTab`
+    // to the chat view. ChatView's `onAppear` / `onChange` observer
+    // matches `conversationId` against the pending entry, hands the
+    // text to `viewModel.inputText`, and triggers `sendMessage()`.
+    //
+    // Why this isn't just a delegate callback: PromptLibraryView and
+    // ChatView are siblings in the TabView, not a navigation stack —
+    // there is no parent ViewModel to thread a closure through, and
+    // the iOS rendering lifecycle reuses a single ChatView per
+    // conversation across tab switches. A published `AppState` field
+    // is the canonical SwiftUI cross-tab handoff.
+    //
+    // Lifecycle: set by sender, consumed exactly once by receiver, then
+    // cleared. If the receiver never reads it (e.g. user backs out of
+    // the chat tab before it loads), the next reader on a different
+    // conversation id sees an unrelated payload — guarded by the
+    // `conversationId == pendingDispatch?.conversationId` match.
+    @Published var pendingDispatch: PendingDispatch?
 
     /// Observer for reconnect-triggered re-syncs.
     private var reconnectSubscription: AnyCancellable?

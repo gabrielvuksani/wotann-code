@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { platform } from "node:os";
 import { discoverOllamaModels } from "../providers/ollama-adapter.js";
+import { resolveOllamaHost } from "../providers/ollama-host.js";
 
 export interface LocalStatusReport {
   readonly ollamaInstalled: boolean;
@@ -13,7 +14,7 @@ export interface LocalStatusReport {
 }
 
 export async function getLocalStatusReport(): Promise<LocalStatusReport> {
-  const ollamaUrl = process.env["OLLAMA_URL"] ?? process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+  const ollamaUrl = resolveOllamaHost();
   const ollamaInstalled = isCommandAvailable("ollama");
   const installedModels = (await discoverOllamaModels(ollamaUrl)).map((model) => model.name);
   const runningModels = ollamaInstalled ? getRunningOllamaModels() : [];
@@ -36,10 +37,16 @@ function getRunningOllamaModels(): readonly string[] {
       timeout: 5000,
       stdio: "pipe",
     });
-    const lines = output.split("\n").map((line) => line.trim()).filter(Boolean);
+    const lines = output
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
     if (lines.length <= 1) return [];
 
-    return lines.slice(1).map((line) => line.split(/\s{2,}/)[0] ?? line).filter(Boolean);
+    return lines
+      .slice(1)
+      .map((line) => line.split(/\s{2,}/)[0] ?? line)
+      .filter(Boolean);
   } catch {
     return [];
   }

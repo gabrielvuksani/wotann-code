@@ -31,6 +31,7 @@ import {
   specPath,
   type LivingSpecDoc,
 } from "../../intent/living-spec.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "../../providers/header-injection.js";
 import {
   detectByoa,
   validateByoaKey,
@@ -282,7 +283,7 @@ async function defaultValidator(apiKey: string): Promise<{
     method: "GET",
     headers: {
       "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
+      "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
     },
   });
   let body: unknown = null;

@@ -7,6 +7,32 @@
 
 import { isExtendedContextEnabled } from "../context/limits.js";
 
+// ─── Single source of truth: Anthropic API version ──────────────
+//
+// Round 9 audit found 7 sites hardcoding `anthropic-version: "2023-06-01"`
+// across discovery / model-listing / cost-prediction code, and one site
+// (this file's `getAnthropicHeaders`) using the newer `"2024-10-22"` for
+// the Messages API. They drifted independently — when 2026's API version
+// ships, every one of those 7 sites would need editing.
+//
+// **Two constants, two purposes**:
+//
+// `ANTHROPIC_API_VERSION_LISTING` — the "stable / forever" version used
+// for read-only catalogue endpoints (`/v1/models`, etc.) where backward
+// compatibility is Anthropic's explicit promise. `2023-06-01` works for
+// these endpoints today and is unlikely to be deprecated.
+//
+// `ANTHROPIC_API_VERSION_MESSAGES` — the active version for the Messages
+// API (`/v1/messages`) where prompt caching, extended thinking, and
+// other betas are pinned. Bumping this requires a coordinated review
+// because beta headers depend on the version.
+//
+// Migrating a site: replace the literal string with the appropriate
+// import. New API integrations should default to `LISTING` for
+// discovery and `MESSAGES` for inference.
+export const ANTHROPIC_API_VERSION_LISTING = "2023-06-01";
+export const ANTHROPIC_API_VERSION_MESSAGES = "2024-10-22";
+
 export interface ProviderHeaders {
   readonly headers: Record<string, string>;
   readonly queryParams?: Record<string, string>;
@@ -38,7 +64,7 @@ export function getProviderHeaders(
 
 function getAnthropicHeaders(model: string, extendedContext: boolean): ProviderHeaders {
   const headers: Record<string, string> = {
-    "anthropic-version": "2024-10-22",
+    "anthropic-version": ANTHROPIC_API_VERSION_MESSAGES,
   };
 
   // Extended context beta header for Opus 4.6 and Sonnet 4.6

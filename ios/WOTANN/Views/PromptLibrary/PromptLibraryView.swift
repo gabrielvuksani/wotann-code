@@ -166,23 +166,71 @@ struct PromptLibraryView: View {
 
     // MARK: - Actions
 
+    /// Round 9 fix for cross-surface CRIT #1+#2: previously this only
+    /// added the user's message to a fresh conversation and switched
+    /// tabs — the agent never replied because there was no chat.send,
+    /// and the daemon's snippet useCount/lastUsedAt never incremented
+    /// because there was no snippet.use call. Mirror's the Desktop
+    /// SnippetPanel.useInChat (SnippetPanel.tsx:255-301) shape:
+    ///
+    ///   1. Render variables + bump daemon useCount via `snippet.use`
+    ///      (when the daemon is reachable — falls through to the local
+    ///      template text when offline so the feature still works).
+    ///   2. Create a new conversation with sensible provider/model.
+    ///   3. Hand the rendered text to ChatView via `appState.pendingDispatch`,
+    ///      which the receiving ChatView consumes on appear and dispatches
+    ///      through the existing `viewModel.sendMessage()` path — same
+    ///      streaming/RPC plumbing as a manually-typed prompt.
+    ///   4. Donate to Siri/Spotlight, switch tabs, dismiss.
     private func useTemplate(_ template: PromptTemplate) {
         HapticService.shared.trigger(.buttonTap)
-        let conversation = Conversation(
-            title: template.title,
-            provider: appState.currentProvider,
-            model: appState.currentModel
-        )
-        appState.addConversation(conversation)
-        appState.updateConversation(conversation.id) { conv in
-            conv.messages.append(Message(role: .user, content: template.prompt))
+        let rpc = connectionManager.rpcClient
+        let snippetId = sync.daemonId(for: template)
+        Task {
+            // Step 1 — render via daemon when possible. Best-effort:
+            // a network failure or offline-only template falls through
+            // with `template.prompt` so the user still gets the snippet.
+            var renderedText = template.prompt
+            if let rpc, let snippetId {
+                do {
+                    let result = try await rpc.snippetUse(id: snippetId, vars: [:])
+                    if result.missingVars.isEmpty {
+                        renderedText = result.rendered
+                    }
+                    // If missingVars is non-empty the snippet has
+                    // {{variables}} that need user input. v1 falls
+                    // through to the raw template text so the user
+                    // sees the placeholders and can fill them inline
+                    // in the chat composer. A future enhancement is
+                    // an inline variable picker before send.
+                } catch {
+                    // Daemon offline / RPC error — fall through.
+                }
+            }
+            let trimmed = renderedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                await MainActor.run { dismiss() }
+                return
+            }
+
+            // Step 2-4 — create conversation + cross-tab handoff on
+            // the main actor so SwiftUI publishes are coherent.
+            await MainActor.run {
+                let conversation = Conversation(
+                    title: template.title,
+                    provider: appState.currentProvider,
+                    model: appState.currentModel
+                )
+                appState.addConversation(conversation)
+                appState.pendingDispatch = PendingDispatch(
+                    conversationId: conversation.id,
+                    text: trimmed
+                )
+                IntentDonationService.shared.donateSnippet(title: template.title)
+                appState.activeTab = 1
+                dismiss()
+            }
         }
-        // Round 8: donate to Siri / Spotlight so this snippet surfaces
-        // as a Top Hit and Lock-Screen suggestion. Donation is
-        // fire-and-forget — it never blocks the dismiss/tab-switch.
-        IntentDonationService.shared.donateSnippet(title: template.title)
-        appState.activeTab = 1
-        dismiss()
     }
 
     private func toggleFavorite(_ template: PromptTemplate) {

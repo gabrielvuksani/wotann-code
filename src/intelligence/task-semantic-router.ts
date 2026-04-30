@@ -332,10 +332,14 @@ export class TaskSemanticRouter {
       if (model && available.includes(model)) return model;
     }
 
-    // Last resort: return the first available model. Falls to the
-    // Ollama-local neutral default when the caller's availability set is
-    // empty (no vendor bias at the tail of the chain).
-    return available[0] ?? "gemma4:e4b";
+    // Last resort: return the first available model. Round 9 — when
+    // the availability set is empty there is no honest model name to
+    // return; callers expect a string so we surface an explicit
+    // sentinel "unknown" rather than a phantom Ollama tag that would
+    // tag a downstream cost/latency record with a model the user
+    // never installed. Cost tracker treats "unknown" as "do not bill"
+    // and the model-router escalates to provider-default lookup.
+    return available[0] ?? "unknown";
   }
 
   /**

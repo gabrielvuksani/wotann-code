@@ -8,6 +8,7 @@ import { join, parse } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { WotannConfig, HookProfile, ProviderName } from "./types.js";
+import { resolveOllamaHost } from "../providers/ollama-host.js";
 
 // ── Zod Schemas ─────────────────────────────────────────────
 
@@ -132,7 +133,12 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
   if (process.env["OLLAMA_URL"] || process.env["OLLAMA_HOST"]) {
     providers["ollama"] = {
       enabled: true,
-      baseUrl: process.env["OLLAMA_URL"] ?? process.env["OLLAMA_HOST"] ?? "http://localhost:11434",
+      // Round 9: route through the single resolveOllamaHost() helper
+      // so OLLAMA_URL / OLLAMA_HOST precedence + scheme normalization
+      // (bare `host:port` → `http://host:port`) match every other
+      // call site. Previously this branch had a flipped precedence
+      // (URL > HOST) vs the rest of the codebase.
+      baseUrl: resolveOllamaHost(),
     };
   }
   if (

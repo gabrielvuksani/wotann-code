@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createWorkspace } from "../core/workspace.js";
 import { discoverProviders, formatFullStatus } from "../providers/discovery.js";
+import { resolveOllamaHost } from "../providers/ollama-host.js";
 import type { ProviderStatus } from "../core/types.js";
 import {
   buildPRDescription,
@@ -275,9 +276,8 @@ export async function runDoctor(targetDir: string): Promise<void> {
     });
   }
 
-  // 6. Ollama reachability (if configured)
-  const ollamaUrl =
-    process.env["OLLAMA_URL"] ?? process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+  // 6. Ollama reachability (if configured) — Round 9 single-source-of-truth.
+  const ollamaUrl = resolveOllamaHost();
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);

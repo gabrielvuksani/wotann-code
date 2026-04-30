@@ -45,6 +45,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ProviderName } from "../core/types.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -183,9 +184,10 @@ async function fetchAnthropicModels(token: string): Promise<readonly string[]> {
       headers: {
         "x-api-key": token,
         // anthropic-version header is required by the Messages API and
-        // tolerated by /v1/models. Using a stable date so we don't
-        // get pushed onto an unstable beta API surface.
-        "anthropic-version": "2023-06-01",
+        // tolerated by /v1/models. Routed through the centralized
+        // ANTHROPIC_API_VERSION_LISTING constant so a future bump only
+        // touches one place (header-injection.ts).
+        "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
         Accept: "application/json",
       },
       signal: controller.signal,

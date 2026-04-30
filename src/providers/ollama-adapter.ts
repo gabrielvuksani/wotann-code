@@ -23,6 +23,7 @@ import type {
   ProviderCapabilities,
 } from "./types.js";
 import { toOllamaTools } from "./tool-serializer.js";
+import { resolveOllamaHost } from "./ollama-host.js";
 
 interface OllamaModel {
   readonly name: string;
@@ -87,9 +88,13 @@ function mapOllamaDoneReason(reason: string | undefined): "stop" | "max_tokens" 
 
 /**
  * Discover models installed locally via Ollama.
+ *
+ * Round 9: when `baseUrl` is omitted, defers to `resolveOllamaHost()`
+ * so OLLAMA_HOST=http://nas.local:11434 is honored consistently across
+ * the codebase.
  */
 export async function discoverOllamaModels(
-  baseUrl: string = "http://localhost:11434",
+  baseUrl: string = resolveOllamaHost(),
 ): Promise<readonly OllamaModel[]> {
   try {
     const controller = new AbortController();
@@ -116,7 +121,7 @@ export async function discoverOllamaModels(
  */
 export async function getOllamaModelContextWindow(
   model: string,
-  baseUrl: string = "http://localhost:11434",
+  baseUrl: string = resolveOllamaHost(),
 ): Promise<number> {
   try {
     const controller = new AbortController();
@@ -191,7 +196,7 @@ export function mapOllamaModels(models: readonly OllamaModel[]): {
 }
 
 export function createOllamaAdapter(
-  baseUrl: string = "http://localhost:11434",
+  baseUrl: string = resolveOllamaHost(),
   installedModels: readonly string[] = [],
 ): ProviderAdapter {
   const capabilities: ProviderCapabilities = {

@@ -38,6 +38,7 @@ import {
   type TruncatableMessage,
   type TruncateResult,
 } from "./tool-arg-truncator.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "../providers/header-injection.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -76,7 +77,7 @@ const PROVIDER_PROBES: readonly ProviderProbeConfig[] = [
     probeEndpoint: "https://api.anthropic.com/v1/messages",
     headerOverrides: {
       "anthropic-beta": "interleaved-thinking-2025-05-14,extended-context-2025-03-01",
-      "anthropic-version": "2023-06-01",
+      "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
     },
     envFlag: "ANTHROPIC_ENABLE_1M_CONTEXT",
     maxTokensField: "max_tokens",
