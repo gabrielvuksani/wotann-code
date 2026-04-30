@@ -6,15 +6,25 @@ const NO_CLI = { checkClaudeCli: () => false } as const;
 
 describe("Provider Discovery", () => {
   beforeEach(() => {
-    // Clear all provider env vars
+    // Clear all provider env vars.
+    //
+    // Round 9 fix (Quality Bar #13): point OLLAMA_HOST at an
+    // unreachable URL so `discoverProviders` doesn't pick up the
+    // dev's actual local Ollama install. Previously this test
+    // blanked OLLAMA_URL/OLLAMA_HOST to "" which falls through to
+    // the default "127.0.0.1:11434" probe — and on a developer
+    // machine running Ollama, that probe succeeds and silently
+    // injects an unexpected provider, breaking the
+    // "no providers configured" + "ollama inactive" assertions.
+    // Using port 99999 forces a connection-refused on every host.
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("GH_TOKEN", "");
     vi.stubEnv("GITHUB_TOKEN", "");
-    vi.stubEnv("OLLAMA_URL", "");
-    vi.stubEnv("OLLAMA_HOST", "");
+    vi.stubEnv("OLLAMA_URL", "http://127.0.0.1:99999");
+    vi.stubEnv("OLLAMA_HOST", "http://127.0.0.1:99999");
     vi.stubEnv("AZURE_OPENAI_API_KEY", "");
     vi.stubEnv("AZURE_OPENAI_ENDPOINT", "");
     vi.stubEnv("AWS_REGION", "");

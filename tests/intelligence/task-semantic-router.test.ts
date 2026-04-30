@@ -160,9 +160,13 @@ describe("TaskSemanticRouter", () => {
 
     it("handles empty available models gracefully", () => {
       const model = router.selectModel("debugging", "moderate", []);
-      // Neutral Ollama-local fallback — no vendor bias when nothing is
-      // available on the caller's side.
-      expect(model).toBe("gemma4:e4b");
+      // Round 9 un-bias: returning a phantom Ollama-namespaced model
+      // when nothing is installed lies about what the caller can run.
+      // The honest sentinel is "unknown" — the caller's model-router
+      // escalates to provider-defaults lookup or surfaces a clear
+      // "no models available" error instead of pretending gemma4:e4b
+      // exists when it doesn't.
+      expect(model).toBe("unknown");
     });
   });
 
