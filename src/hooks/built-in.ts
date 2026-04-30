@@ -10,6 +10,7 @@ import { writeFileAtomic } from "../utils/atomic-io.js";
 import type { HookHandler, HookPayload, HookResult } from "./engine.js";
 import { DoomLoopDetector } from "./doom-loop-detector.js";
 import { detectFrustration } from "../middleware/layers.js";
+import { writeSnapshot, readAndConsumeSnapshot, type SnapshotInputs } from "./compact-snapshot.js";
 
 // ── Secret Scanner (minimal) ────────────────────────────────
 
@@ -272,7 +273,39 @@ export const preCompactFlush: HookHandler = {
       writeFileAtomic(walMarkerPath(payload.sessionId), JSON.stringify(state, null, 2), {
         encoding: "utf-8",
       });
-      return { action: "allow", message: `WAL flushed for session ${state.sessionId}` };
+
+      // Round 9: also write a prioritized resume snapshot (XML, ≤2KB)
+      // alongside the raw WAL tail. The snapshot captures structured
+      // session state — role, last 5 decisions, last 10 active files,
+      // current task — that the WAL tail can't provide because it's
+      // just a raw content slice. Producers populate the inputs via
+      // payload metadata; missing fields default to undefined and
+      // the snapshot gracefully includes only what's present.
+      const payloadAny = payload as unknown as Record<string, unknown>;
+      const snapshotInputs: SnapshotInputs = {
+        sessionId: payload.sessionId ?? "unknown",
+        ...(typeof payloadAny["role"] === "string" ? { role: payloadAny["role"] as string } : {}),
+        ...(Array.isArray(payloadAny["decisions"])
+          ? { decisions: payloadAny["decisions"] as readonly string[] }
+          : {}),
+        ...(Array.isArray(payloadAny["recentSkills"])
+          ? { recentSkills: payloadAny["recentSkills"] as readonly string[] }
+          : {}),
+        ...(Array.isArray(payloadAny["activeFiles"])
+          ? { activeFiles: payloadAny["activeFiles"] as readonly string[] }
+          : {}),
+        ...(typeof payloadAny["currentTask"] === "string"
+          ? { currentTask: payloadAny["currentTask"] as string }
+          : {}),
+      };
+      const snapshotResult = writeSnapshot(snapshotInputs);
+      const snapshotMsg = snapshotResult
+        ? ` + snapshot ${snapshotResult.chars}B${snapshotResult.truncated ? " (truncated)" : ""}`
+        : "";
+      return {
+        action: "allow",
+        message: `WAL flushed for session ${state.sessionId}${snapshotMsg}`,
+      };
     } catch (err) {
       // Non-fatal — allow the compaction to proceed even if disk write fails.
       return {
@@ -339,16 +372,28 @@ export const memoryRecovery: HookHandler = {
       const marker = JSON.parse(raw) as { timestamp?: string; tailContent?: string };
       const tail = marker.tailContent ?? "";
       const when = marker.timestamp ?? "unknown time";
+
+      // Round 9: also pull the prioritized resume snapshot if one
+      // exists. The two complement each other — `tail` is raw last-8KB
+      // content, `snapshot.xml` is structured priority blocks with
+      // role/decisions/files. The structured XML is injected first so
+      // the model can read intent before parsing the raw tail.
+      const snapshot = readAndConsumeSnapshot(payload.sessionId ?? "unknown");
+      const snapshotPrefix = snapshot
+        ? `<resume-snapshot from="prior session at ${when}">\n${snapshot.xml}\n</resume-snapshot>\n\n`
+        : "";
+      const tailPrefix = tail
+        ? `[Memory recovered from prior session at ${when}]\n${tail}\n\n---\n\n`
+        : "";
       // Thread the recovered content back into the agent's next prompt
       // via HookResult.contextPrefix. Runtime captures this on
-      // SessionStart and prepends to the first user prompt — closes the
-      // "MemoryRecovery is cosmetic" gap from the Opus audit.
-      const contextPrefix = tail
-        ? `[Memory recovered from prior session at ${when}]\n${tail}\n\n---\n\n`
-        : undefined;
+      // SessionStart and prepends to the first user prompt.
+      const contextPrefix =
+        snapshotPrefix.length + tailPrefix.length > 0 ? snapshotPrefix + tailPrefix : undefined;
+      const snapMsg = snapshot ? ` + snapshot ${snapshot.xml.length}B` : "";
       return {
         action: "allow",
-        message: `Memory recovery: loaded WAL marker from ${when} (${tail.length} chars)${contextPrefix ? " — injecting into next turn" : ""}`,
+        message: `Memory recovery: loaded WAL marker from ${when} (${tail.length} chars)${snapMsg}${contextPrefix ? " — injecting into next turn" : ""}`,
         contextPrefix,
       };
     } catch (err) {
