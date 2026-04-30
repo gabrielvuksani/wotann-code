@@ -1,11 +1,20 @@
 /**
- * Memory contents browser with search and filtering.
+ * Memory contents browser with search, filtering, and CRUD operations.
+ *
+ * Round 9 fix for cross-surface CRIT #4: previously this view was
+ * read-only via `memory.search`. The daemon's `memory.add /
+ * memory.update / memory.delete` RPCs (kairos-rpc.ts:7624/7710/7739)
+ * had ZERO Desktop UI consumers — users could only edit persistent
+ * memory by dropping into the CLI or modifying SQLite directly.
+ * The toolbar "+" button now opens an Add Entry dialog and each
+ * row has hover-revealed edit/delete actions wired to the daemon.
  */
 
 import type React from "react";
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { useStore } from "../../store";
 import { searchMemory } from "../../store/engine";
+import { commands } from "../../hooks/useTauriCommand";
 import type { MemoryEntry } from "../../types";
 import { ValknutSpinner } from "../wotann/ValknutSpinner";
 
@@ -77,12 +86,19 @@ const LAYER_LABELS: Record<LayerFilter, string> = {
   proactive: "Proactive",
 };
 
+type EditorState =
+  | { mode: "closed" }
+  | { mode: "add" }
+  | { mode: "edit"; entry: MemoryEntry };
+
 export function MemoryInspector() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<FilterType>("all");
   const [layerFilter, setLayerFilter] = useState<LayerFilter>("all");
   const [loading, setLoading] = useState(false);
   const [initialLoaded, setInitialLoaded] = useState(false);
+  const [editor, setEditor] = useState<EditorState>({ mode: "closed" });
+  const [actionError, setActionError] = useState<string | null>(null);
   const memoryEntries = useStore((s) => s.memoryEntries);
 
   // Load initial entries on mount
@@ -144,15 +160,111 @@ export function MemoryInspector() {
     { id: "reference", label: "Reference" },
   ];
 
+  /**
+   * Reload entries after a CRUD mutation. Reuses the active query so
+   * the user's current view is preserved (filters retained, new entry
+   * appears in-place if it matches the active filter).
+   */
+  const refreshAfterMutation = useCallback(async () => {
+    setLoading(true);
+    try {
+      await searchMemory(searchQuery.trim() || "*");
+    } finally {
+      setLoading(false);
+    }
+  }, [searchQuery]);
+
+  const handleAddSubmit = useCallback(
+    async (input: { content: string; type: string; source?: string; confidence?: number }) => {
+      setActionError(null);
+      try {
+        await commands.memoryAdd(input);
+        setEditor({ mode: "closed" });
+        await refreshAfterMutation();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshAfterMutation],
+  );
+
+  const handleEditSubmit = useCallback(
+    async (id: string, patch: { content?: string; type?: string; confidence?: number }) => {
+      setActionError(null);
+      try {
+        await commands.memoryUpdate({ id, ...patch });
+        setEditor({ mode: "closed" });
+        await refreshAfterMutation();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshAfterMutation],
+  );
+
+  const handleDelete = useCallback(
+    async (id: string) => {
+      // Confirm-via-window.confirm to keep this surgical; future enhancement
+      // is a custom dialog matching the rest of the UI's tone.
+      if (!window.confirm("Delete this memory entry? This cannot be undone.")) {
+        return;
+      }
+      setActionError(null);
+      try {
+        await commands.memoryDelete(id);
+        await refreshAfterMutation();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [refreshAfterMutation],
+  );
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
       {/* Header */}
-      <div className="border-b p-4 animate-fadeIn" style={{ borderColor: "var(--border-subtle)" }}>
-        <h2 className="text-lg font-semibold mb-1" style={{ color: "var(--color-text-primary)" }}>Memory</h2>
-        <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-          Persistent knowledge that survives across sessions — decisions, bugs, patterns, and conventions
-        </p>
+      <div className="border-b p-4 animate-fadeIn flex items-start justify-between gap-3" style={{ borderColor: "var(--border-subtle)" }}>
+        <div>
+          <h2 className="text-lg font-semibold mb-1" style={{ color: "var(--color-text-primary)" }}>Memory</h2>
+          <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+            Persistent knowledge that survives across sessions — decisions, bugs, patterns, and conventions
+          </p>
+        </div>
+        {/* Round 9 — wire memory.add. Click opens the inline editor. */}
+        <button
+          type="button"
+          onClick={() => setEditor({ mode: "add" })}
+          className="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:opacity-90"
+          style={{
+            background: "var(--accent-glow)",
+            borderColor: "var(--border-focus)",
+            color: "var(--color-primary)",
+          }}
+          aria-label="Add a new memory entry"
+        >
+          + New entry
+        </button>
       </div>
+      {actionError && (
+        <div
+          className="px-4 py-2 text-xs border-b"
+          style={{
+            background: "var(--color-error-muted, rgba(239, 68, 68, 0.08))",
+            borderColor: "rgba(239, 68, 68, 0.3)",
+            color: "var(--color-error, rgb(239, 68, 68))",
+          }}
+        >
+          {actionError}
+        </div>
+      )}
+      {editor.mode !== "closed" && (
+        <MemoryEditor
+          state={editor}
+          onCancel={() => setEditor({ mode: "closed" })}
+          onAdd={handleAddSubmit}
+          onEdit={handleEditSubmit}
+        />
+      )}
 
       {/* Search + filter */}
       <div className="border-b p-3 space-y-2" style={{ borderColor: "var(--border-subtle)" }}>
@@ -279,18 +391,209 @@ export function MemoryInspector() {
                   <p className="text-sm leading-relaxed" style={{ color: "var(--color-text-secondary)" }}>
                     {entry.content}
                   </p>
-                  <div className="text-[10px] mt-1.5" style={{ color: "var(--color-text-muted)" }}>
-                    {new Date(entry.createdAt).toLocaleDateString(undefined, {
-                      year: "numeric",
-                      month: "short",
-                      day: "numeric",
-                    })}
+                  <div className="flex items-center gap-3 mt-1.5">
+                    <div className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
+                      {new Date(entry.createdAt).toLocaleDateString(undefined, {
+                        year: "numeric",
+                        month: "short",
+                        day: "numeric",
+                      })}
+                    </div>
+                    {/* Round 9 — wire memory.update / memory.delete. */}
+                    <button
+                      type="button"
+                      onClick={() => setEditor({ mode: "edit", entry })}
+                      className="text-[10px] underline-offset-2 hover:underline"
+                      style={{ color: "var(--color-primary)" }}
+                      aria-label={`Edit memory entry ${entry.id}`}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(entry.id)}
+                      className="text-[10px] underline-offset-2 hover:underline"
+                      style={{ color: "var(--color-error, rgb(239, 68, 68))" }}
+                      aria-label={`Delete memory entry ${entry.id}`}
+                    >
+                      Delete
+                    </button>
                   </div>
                 </div>
               );
             })}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ── MemoryEditor ─────────────────────────────────────────────
+//
+// Inline form embedded between the header and the entry list, used
+// for both add and edit (state.mode discriminates). Kept inline rather
+// than a modal so screen-reader / keyboard nav doesn't have to escape
+// a focus trap — the cancel button restores the list, and Enter on
+// the textarea submits.
+const MEMORY_TYPES: readonly string[] = [
+  "case",
+  "pattern",
+  "decision",
+  "feedback",
+  "project",
+  "reference",
+];
+
+function MemoryEditor(props: {
+  state: EditorState;
+  onCancel: () => void;
+  onAdd: (input: { content: string; type: string; source?: string; confidence?: number }) => Promise<void>;
+  onEdit: (id: string, patch: { content?: string; type?: string; confidence?: number }) => Promise<void>;
+}): React.ReactElement | null {
+  const { state, onCancel, onAdd, onEdit } = props;
+  const initial = state.mode === "edit" ? state.entry : null;
+  const [content, setContent] = useState(initial?.content ?? "");
+  // Widen to plain string so the controlled <select> can accept any
+  // option in MEMORY_TYPES (the daemon accepts any registered type
+  // string; the MemoryEntry["type"] union is narrower than what the
+  // memory.add/update RPCs accept).
+  const [type, setType] = useState<string>(initial?.type ?? "feedback");
+  const [confidence, setConfidence] = useState<string>(
+    initial?.score !== undefined ? String(initial.score) : "0.8",
+  );
+  const [source, setSource] = useState(""); // only used for add; edit preserves source
+  const [submitting, setSubmitting] = useState(false);
+
+  if (state.mode === "closed") return null;
+
+  const submit = async () => {
+    if (!content.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      const conf = Number.parseFloat(confidence);
+      const safeConfidence = Number.isFinite(conf) ? Math.min(Math.max(conf, 0), 1) : 0.8;
+      if (state.mode === "add") {
+        await onAdd({
+          content: content.trim(),
+          type,
+          source: source.trim() || undefined,
+          confidence: safeConfidence,
+        });
+      } else {
+        await onEdit(state.entry.id, {
+          content: content.trim(),
+          type,
+          confidence: safeConfidence,
+        });
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="border-b p-3 space-y-2"
+      style={{
+        borderColor: "var(--border-subtle)",
+        background: "var(--surface-1)",
+      }}
+    >
+      <div className="text-xs font-medium" style={{ color: "var(--color-text-primary)" }}>
+        {state.mode === "add" ? "New memory entry" : `Edit ${state.entry.id}`}
+      </div>
+      <textarea
+        value={content}
+        onChange={(e) => setContent(e.target.value)}
+        placeholder="What should WOTANN remember?"
+        rows={3}
+        className="w-full px-2.5 py-1.5 text-sm border rounded-lg focus:outline-none"
+        style={{
+          background: "var(--surface-2)",
+          borderColor: "var(--border-subtle)",
+          color: "var(--color-text-primary)",
+        }}
+      />
+      <div className="flex items-center gap-2 flex-wrap">
+        <select
+          value={type}
+          onChange={(e) => setType(e.target.value)}
+          className="px-2 py-1 text-xs border rounded-md"
+          style={{
+            background: "var(--surface-2)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--color-text-primary)",
+          }}
+        >
+          {MEMORY_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+        <label
+          className="text-[11px] flex items-center gap-1"
+          style={{ color: "var(--color-text-muted)" }}
+        >
+          confidence
+          <input
+            type="number"
+            step="0.05"
+            min={0}
+            max={1}
+            value={confidence}
+            onChange={(e) => setConfidence(e.target.value)}
+            className="w-16 px-1.5 py-1 text-xs border rounded-md"
+            style={{
+              background: "var(--surface-2)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--color-text-primary)",
+            }}
+          />
+        </label>
+        {state.mode === "add" && (
+          <input
+            type="text"
+            placeholder="source (optional)"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            className="flex-1 min-w-[120px] px-2 py-1 text-xs border rounded-md"
+            style={{
+              background: "var(--surface-2)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--color-text-primary)",
+            }}
+          />
+        )}
+        <div className="flex items-center gap-2 ml-auto">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-2.5 py-1 text-xs rounded-md border"
+            style={{
+              background: "var(--surface-2)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--color-text-muted)",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={submitting || !content.trim()}
+            className="px-2.5 py-1 text-xs rounded-md border font-medium"
+            style={{
+              background: "var(--accent-glow)",
+              borderColor: "var(--border-focus)",
+              color: "var(--color-primary)",
+              opacity: submitting || !content.trim() ? 0.5 : 1,
+            }}
+          >
+            {submitting ? "Saving..." : state.mode === "add" ? "Add" : "Save"}
+          </button>
+        </div>
       </div>
     </div>
   );

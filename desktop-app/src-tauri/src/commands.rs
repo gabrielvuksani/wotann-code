@@ -4196,6 +4196,82 @@ pub async fn snippet_get(id: String) -> Result<serde_json::Value, String> {
     project_daemon_error(result)
 }
 
+// ── Memory mutations + hooks profile (Round 9 cross-surface fix) ──────
+//
+// The daemon exposes memory.add / memory.update / memory.delete and
+// hooks.list / hooks.setProfile RPCs (kairos-rpc.ts). Round 9 audit
+// found ZERO Desktop UI consumers — meaning users could only edit
+// persistent memory or change hook profiles via direct CLI / SQLite.
+// These pass-throughs unblock MemoryInspector + SettingsView UI work.
+
+#[tauri::command]
+pub async fn memory_add(
+    content: String,
+    memory_type: String,
+    source: Option<String>,
+    confidence: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut params = serde_json::json!({"content": content, "type": memory_type});
+    if let Some(s) = source {
+        params["source"] = serde_json::Value::String(s);
+    }
+    if let Some(c) = confidence {
+        params["confidence"] = serde_json::json!(c);
+    }
+    let result = client.call("memory.add", params).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn memory_update(
+    id: String,
+    content: Option<String>,
+    memory_type: Option<String>,
+    confidence: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut params = serde_json::json!({"id": id});
+    if let Some(c) = content {
+        params["content"] = serde_json::Value::String(c);
+    }
+    if let Some(t) = memory_type {
+        params["type"] = serde_json::Value::String(t);
+    }
+    if let Some(conf) = confidence {
+        params["confidence"] = serde_json::json!(conf);
+    }
+    let result = client.call("memory.update", params).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn memory_delete(id: String) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let result = client
+        .call("memory.delete", serde_json::json!({"id": id}))
+        .map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn hooks_list() -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let result = client
+        .call("hooks.list", serde_json::json!({}))
+        .map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn hooks_set_profile(profile: String) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let result = client
+        .call("hooks.setProfile", serde_json::json!({"profile": profile}))
+        .map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
 // Operations: Inspect / Attest / Policy / Canary / Teams.
 // Thin wrappers around the daemon RPC. We pass `serde_json::Value`
 // through verbatim because the Desktop UI only needs to render shapes
