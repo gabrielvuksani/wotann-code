@@ -92,6 +92,12 @@ pub fn run() {
             commands::snippet_delete,
             commands::snippet_use,
             commands::snippet_get,
+            // Round 9: memory mutations + hooks profile (cross-surface fix)
+            commands::memory_add,
+            commands::memory_update,
+            commands::memory_delete,
+            commands::hooks_list,
+            commands::hooks_set_profile,
             commands::inspect_path,
             commands::attest_genkey,
             commands::attest_sign,

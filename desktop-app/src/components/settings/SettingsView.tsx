@@ -2,7 +2,7 @@
  * Full settings panels: Providers, Theme, Shortcuts, Security.
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useStore } from "../../store";
 import { getChannelsStatus, stopEngine, startEngine, initializeFromEngine, runDoctor, triggerDream } from "../../store/engine";
 import { commands, type CompanionDeviceInfo, type CompanionPairingInfo } from "../../hooks/useTauriCommand";
@@ -35,6 +35,7 @@ const SECTIONS: readonly SettingsSection[] = [
   { id: "shortcuts", label: "Keyboard Shortcuts" },
   { id: "notifications", label: "Notifications" },
   { id: "security", label: "Security & Guards" },
+  { id: "hooks", label: "Hooks" },
   { id: "devices", label: "Linked Devices" },
   { id: "voice", label: "Voice" },
   { id: "memory", label: "Memory" },
@@ -384,6 +385,10 @@ export function SettingsView() {
           <AutomationsSection />
         )}
 
+        {/* Round 9 — Hooks profile management. Daemon RPCs hooks.list +
+            hooks.setProfile previously had ZERO Desktop UI consumers. */}
+        {activeSection === "hooks" && <HooksSection />}
+
         {activeSection === "advanced" && (
           <>
             <AdvancedSection />
@@ -399,6 +404,274 @@ export function SettingsView() {
 }
 
 // ── Shared Components ────────────────────────────────────
+
+// ── HooksSection (Round 9) ────────────────────────────────────
+//
+// Daemon RPCs `hooks.list` + `hooks.setProfile` previously had ZERO
+// Desktop UI consumers — users could only switch hook profiles by
+// editing daemon config files or restarting with env vars. This
+// section surfaces:
+//   1. The active profile (minimal / standard / strict) with quick-
+//      switch buttons.
+//   2. The currently registered hooks (event + builtin/external
+//      origin + enabled state) so users know what guards are live.
+//
+// Profile semantics live in the daemon (src/hooks/profiles.ts):
+//   - minimal:  only ContextEnricher + DangerousAction
+//   - standard: above + autoCommitGuard + projectChecks
+//   - strict:   above + writeProtect + agentlessApprovalGate
+type HookEntry = {
+  readonly id: string;
+  readonly event: string;
+  readonly enabled: boolean;
+  readonly builtin: boolean;
+  readonly description?: string;
+};
+
+function HooksSection() {
+  const [hooks, setHooks] = useState<readonly HookEntry[]>([]);
+  const [profile, setProfile] = useState<string>("standard");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await commands.hooksList();
+      setHooks(res.hooks);
+      setProfile(res.profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const switchProfile = useCallback(
+    async (next: "minimal" | "standard" | "strict") => {
+      if (busy || next === profile) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await commands.hooksSetProfile(next);
+        setProfile(res.profile);
+        // Reload so the hook list reflects the new active set.
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, profile, load],
+  );
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-md)" }}>
+      <div>
+        <h3
+          style={{
+            fontSize: "var(--font-size-md)",
+            fontWeight: 600,
+            color: "var(--color-text-primary)",
+          }}
+        >
+          Hook Profile
+        </h3>
+        <p
+          style={{
+            fontSize: "var(--font-size-sm)",
+            color: "var(--color-text-muted)",
+            marginTop: 4,
+            lineHeight: 1.5,
+          }}
+        >
+          Hooks are guards that run on tool calls, prompt submission, and tool
+          results. Pick how aggressively WOTANN intercepts: minimal trusts you
+          most, strict adds write-protection and approval gates for risky
+          tools.
+        </p>
+      </div>
+      {error && (
+        <div
+          style={{
+            padding: "var(--space-sm)",
+            borderRadius: "var(--radius-md)",
+            background: "rgba(239, 68, 68, 0.1)",
+            color: "var(--color-error, rgb(239, 68, 68))",
+            fontSize: "var(--font-size-sm)",
+          }}
+        >
+          {error}
+        </div>
+      )}
+      <div className="flex gap-2 flex-wrap">
+        {(["minimal", "standard", "strict"] as const).map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => void switchProfile(p)}
+            disabled={busy || loading}
+            className="btn-press"
+            style={{
+              padding: "8px 16px",
+              borderRadius: "var(--radius-md)",
+              fontSize: "var(--font-size-sm)",
+              fontWeight: profile === p ? 600 : 500,
+              background:
+                profile === p ? "var(--accent-glow)" : "var(--surface-2)",
+              border:
+                profile === p
+                  ? "1px solid var(--border-focus)"
+                  : "1px solid var(--border-subtle)",
+              color:
+                profile === p
+                  ? "var(--color-primary)"
+                  : "var(--color-text-secondary)",
+              cursor: busy || loading ? "wait" : "pointer",
+              opacity: busy || loading ? 0.7 : 1,
+            }}
+          >
+            {p.charAt(0).toUpperCase() + p.slice(1)}
+            {profile === p && (
+              <span
+                style={{
+                  marginLeft: 6,
+                  fontSize: "var(--font-size-xs)",
+                  color: "var(--color-primary)",
+                }}
+              >
+                ✓
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      <div style={{ marginTop: "var(--space-md)" }}>
+        <h4
+          style={{
+            fontSize: "var(--font-size-sm)",
+            fontWeight: 600,
+            color: "var(--color-text-primary)",
+            marginBottom: 8,
+          }}
+        >
+          Active hooks ({hooks.length})
+        </h4>
+        {loading ? (
+          <p style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-muted)" }}>
+            Loading…
+          </p>
+        ) : hooks.length === 0 ? (
+          <p style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-muted)" }}>
+            No hooks registered. The daemon may be disconnected.
+          </p>
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              maxHeight: 320,
+              overflowY: "auto",
+              padding: "var(--space-xs)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: "var(--radius-md)",
+              background: "var(--surface-1)",
+            }}
+          >
+            {hooks.map((hook) => (
+              <div
+                key={`${hook.event}:${hook.id}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "6px 10px",
+                  borderRadius: "var(--radius-sm)",
+                  background: hook.enabled
+                    ? "transparent"
+                    : "rgba(120, 120, 120, 0.06)",
+                  opacity: hook.enabled ? 1 : 0.6,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: "10px",
+                    fontFamily: "var(--font-mono)",
+                    color: hook.enabled
+                      ? "var(--color-success, rgb(16, 185, 129))"
+                      : "var(--color-text-muted)",
+                    width: 8,
+                    flexShrink: 0,
+                  }}
+                  aria-label={hook.enabled ? "Active" : "Disabled"}
+                >
+                  ●
+                </span>
+                <span
+                  style={{
+                    fontSize: "var(--font-size-xs)",
+                    fontFamily: "var(--font-mono)",
+                    color: "var(--color-text-primary)",
+                    flexShrink: 0,
+                    minWidth: 140,
+                  }}
+                >
+                  {hook.id}
+                </span>
+                <span
+                  style={{
+                    fontSize: "10px",
+                    color: "var(--color-text-muted)",
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  {hook.event}
+                </span>
+                {hook.builtin && (
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      padding: "1px 6px",
+                      borderRadius: "var(--radius-xs)",
+                      background: "rgba(96, 165, 250, 0.1)",
+                      color: "var(--info, rgb(96, 165, 250))",
+                    }}
+                  >
+                    builtin
+                  </span>
+                )}
+                {hook.description && (
+                  <span
+                    style={{
+                      fontSize: "10px",
+                      color: "var(--color-text-dim)",
+                      marginLeft: "auto",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      maxWidth: 280,
+                    }}
+                    title={hook.description}
+                  >
+                    {hook.description}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function SettingRow({
   label,

@@ -3,12 +3,22 @@ import SwiftUI
 // MARK: - MemoryBrowserView
 
 /// Browse, search, and manage WOTANN's persistent memory entries.
+///
+/// Round 9 fix for cross-surface CRIT #4: previously this view was
+/// read-only via `memory.search`. The daemon's memory.add /
+/// memory.update / memory.delete RPCs had ZERO iOS callers — phone-
+/// based memory editing was impossible. The toolbar "+" button now
+/// opens an Add sheet, and each row has Edit / Delete swipe actions
+/// wired to RPCClient.memoryAdd/Update/Delete.
 struct MemoryBrowserView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @State private var searchQuery = ""
     @State private var memories: [MemoryResult] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var showAddSheet = false
+    @State private var editingMemory: MemoryResult?
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -65,15 +75,129 @@ struct MemoryBrowserView: View {
                     }
                     Spacer()
                 } else {
-                    List(memories) { memory in
-                        MemoryRow(memory: memory)
+                    List {
+                        ForEach(memories) { memory in
+                            MemoryRow(memory: memory)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button(role: .destructive) {
+                                        deleteMemory(memory)
+                                    } label: {
+                                        Label("Delete", systemImage: "trash")
+                                    }
+                                    Button {
+                                        editingMemory = memory
+                                    } label: {
+                                        Label("Edit", systemImage: "pencil")
+                                    }
+                                    .tint(WTheme.Colors.primary)
+                                }
+                        }
                     }
                     .listStyle(.plain)
                 }
             }
             .navigationTitle("Memory")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showAddSheet = true
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundColor(WTheme.Colors.primary)
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddSheet) {
+                MemoryEditSheet(
+                    initial: nil,
+                    onSubmit: { content, type, source, confidence in
+                        await addMemory(
+                            content: content,
+                            type: type,
+                            source: source,
+                            confidence: confidence
+                        )
+                    }
+                )
+            }
+            .sheet(item: $editingMemory) { memory in
+                MemoryEditSheet(
+                    initial: memory,
+                    onSubmit: { content, type, _, confidence in
+                        await updateMemory(
+                            memory,
+                            content: content,
+                            type: type,
+                            confidence: confidence
+                        )
+                    }
+                )
+            }
+            .alert("Memory action failed", isPresented: .init(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { actionError = nil }
+            } message: {
+                Text(actionError ?? "")
+            }
             .onAppear { searchMemories() }
+        }
+    }
+
+    // MARK: - Mutations (Round 9 wires)
+
+    private func addMemory(content: String, type: String, source: String?, confidence: Double) async {
+        guard connectionManager.isPaired else {
+            actionError = "Pair with the desktop to edit memory."
+            return
+        }
+        do {
+            _ = try await connectionManager.rpcClient.memoryAdd(
+                content: content,
+                type: type,
+                source: source,
+                confidence: confidence
+            )
+            showAddSheet = false
+            searchMemories()
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func updateMemory(_ memory: MemoryResult, content: String, type: String, confidence: Double) async {
+        guard connectionManager.isPaired else {
+            actionError = "Pair with the desktop to edit memory."
+            return
+        }
+        do {
+            try await connectionManager.rpcClient.memoryUpdate(
+                id: memory.id.uuidString,
+                content: content,
+                type: type,
+                confidence: confidence
+            )
+            editingMemory = nil
+            searchMemories()
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func deleteMemory(_ memory: MemoryResult) {
+        guard connectionManager.isPaired else {
+            actionError = "Pair with the desktop to edit memory."
+            return
+        }
+        Task {
+            do {
+                try await connectionManager.rpcClient.memoryDelete(id: memory.id.uuidString)
+                searchMemories()
+            } catch {
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -129,6 +253,87 @@ struct MemoryRow: View {
             }
         }
         .padding(.vertical, WTheme.Spacing.xs)
+    }
+}
+
+// MARK: - MemoryEditSheet (Round 9)
+//
+// Used for both add (initial=nil) and edit (initial!=nil). Submits via
+// the parent's async closure; the parent owns RPC invocation + reload.
+// Kept simple: a textarea + type picker + confidence stepper. Future
+// enhancement is per-type schema (e.g. case requires `caseTitle`).
+private struct MemoryEditSheet: View {
+    let initial: MemoryResult?
+    let onSubmit: (_ content: String, _ type: String, _ source: String?, _ confidence: Double) async -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var content: String = ""
+    @State private var type: String = "feedback"
+    @State private var source: String = ""
+    @State private var confidence: Double = 0.8
+    @State private var submitting = false
+
+    private let memoryTypes = ["case", "pattern", "decision", "feedback", "project", "reference"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Content") {
+                    TextField("What should WOTANN remember?", text: $content, axis: .vertical)
+                        .lineLimit(3...8)
+                }
+                Section("Type") {
+                    Picker("Type", selection: $type) {
+                        ForEach(memoryTypes, id: \.self) { t in
+                            Text(t.capitalized).tag(t)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                Section("Confidence") {
+                    HStack {
+                        Slider(value: $confidence, in: 0...1, step: 0.05)
+                        Text(String(format: "%.2f", confidence))
+                            .monospacedDigit()
+                            .foregroundColor(WTheme.Colors.textSecondary)
+                    }
+                }
+                if initial == nil {
+                    Section("Source (optional)") {
+                        TextField("e.g. ios/manual", text: $source)
+                    }
+                }
+            }
+            .navigationTitle(initial == nil ? "New memory" : "Edit memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            submitting = true
+                            await onSubmit(
+                                content.trimmingCharacters(in: .whitespacesAndNewlines),
+                                type,
+                                source.isEmpty ? nil : source,
+                                confidence
+                            )
+                            submitting = false
+                        }
+                    }
+                    .disabled(submitting || content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let initial {
+                    content = initial.content
+                    type = initial.type
+                    confidence = initial.relevance
+                }
+            }
+        }
     }
 }
 

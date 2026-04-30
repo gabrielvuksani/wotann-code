@@ -69,6 +69,7 @@ import { ContextPressureMonitor } from "./context-pressure.js";
 import { TerminalMonitor } from "./terminal-monitor.js";
 import { FileDependencyGraph } from "./file-dep-graph.js";
 import { CronStore, type CronJobRecord } from "./cron-store.js";
+import { resolveCompanionPort } from "./port-resolver.js";
 import { CronScheduler } from "../scheduler/cron-scheduler.js";
 import { ScheduleStore } from "../scheduler/schedule-store.js";
 import { discoverModels } from "../providers/dynamic-discovery.js";
@@ -543,8 +544,15 @@ export class KairosDaemon {
       // windows without flooding memory under abusive clients.
       this.replayRegistry = createReplayRegistry();
 
-      // Phase A5: Start CompanionServer for iOS connections
-      this.companionServer = new CompanionServer({ port: 3849 });
+      // Phase A5: Start CompanionServer for iOS connections.
+      //
+      // Round 9: route through resolveCompanionPort() so multiple
+      // worktrees / parallel checkouts each get their own deterministic
+      // port (3849-3949 range) instead of colliding on a hardcoded
+      // 3849. Same cwd → same port across launches; WOTANN_COMPANION_PORT
+      // env var is a hard override.
+      const companionPort = resolveCompanionPort(this.workingDir);
+      this.companionServer = new CompanionServer({ port: companionPort });
       this.companionServer.setRuntime(this.runtime);
       this.companionServer.setBridgeRPCHandler(this.rpcHandler);
       this.companionServer.start();
@@ -1008,7 +1016,12 @@ export class KairosDaemon {
           "KAIROS daemon started with full runtime hosting + self-improvement subsystems + Track C",
         data: {
           ipcSocket: join(wotannDir, "kairos.sock"),
-          companionPort: 3849,
+          // Round 9: surface the resolved companion port so the daily
+          // log + status panels reflect what the daemon actually bound.
+          // CompanionServer.start() may auto-bump on EADDRINUSE — that
+          // bump is into the same hash range and visible via the same
+          // detail field if a status reader needs it.
+          companionPort,
         },
       });
     } catch (err) {

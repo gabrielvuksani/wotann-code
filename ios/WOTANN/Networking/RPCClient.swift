@@ -466,6 +466,37 @@ final class RPCClient: ObservableObject {
         }
     }
 
+    // MARK: - Memory mutations (Round 9 cross-surface fix)
+    //
+    // The daemon exposes `memory.add`, `memory.update`, and
+    // `memory.delete` (kairos-rpc.ts:7624/7710/7739). Round 9 audit
+    // found ZERO iOS callers — phone-based memory editing was
+    // impossible. These wrappers unblock the MemoryBrowserView edit/
+    // delete + a future "+ New entry" sheet.
+
+    func memoryAdd(content: String, type: String, source: String? = nil, confidence: Double? = nil) async throws -> String {
+        var params: [String: RPCValue] = [
+            "content": .string(content),
+            "type": .string(type),
+        ]
+        if let source { params["source"] = .string(source) }
+        if let confidence { params["confidence"] = .double(confidence) }
+        let response = try await send("memory.add", params: params)
+        return rpcString(response.result?.objectValue ?? [:], ["id"]) ?? ""
+    }
+
+    func memoryUpdate(id: String, content: String? = nil, type: String? = nil, confidence: Double? = nil) async throws {
+        var params: [String: RPCValue] = ["id": .string(id)]
+        if let content { params["content"] = .string(content) }
+        if let type { params["type"] = .string(type) }
+        if let confidence { params["confidence"] = .double(confidence) }
+        _ = try await send("memory.update", params: params)
+    }
+
+    func memoryDelete(id: String) async throws {
+        _ = try await send("memory.delete", params: ["id": .string(id)])
+    }
+
     func dispatchTask(_ request: DispatchRequest) async throws -> AgentTask {
         // Provider neutrality fix: only include provider/model in params when
         // the caller explicitly set them. Daemon resolves from session default

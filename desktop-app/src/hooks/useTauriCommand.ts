@@ -573,6 +573,55 @@ export const commands = {
   snippetGet: (id: string) =>
     invoke<{ snippet: Snippet }>("snippet_get", { id }),
 
+  // ── Memory mutations (Round 9 cross-surface fix) ────────────
+  // The daemon's memory.add / memory.update / memory.delete RPCs had
+  // ZERO Desktop UI consumers before Round 9. Wired so MemoryInspector
+  // and similar surfaces can edit/delete persistent memory entries.
+  memoryAdd: (input: {
+    content: string;
+    type: string;
+    source?: string;
+    confidence?: number;
+  }) =>
+    invoke<{ ok: boolean; id: string }>("memory_add", {
+      content: input.content,
+      memoryType: input.type,
+      source: input.source,
+      confidence: input.confidence,
+    }),
+  memoryUpdate: (input: {
+    id: string;
+    content?: string;
+    type?: string;
+    confidence?: number;
+  }) =>
+    invoke<{ ok: boolean; id: string }>("memory_update", {
+      id: input.id,
+      content: input.content,
+      memoryType: input.type,
+      confidence: input.confidence,
+    }),
+  memoryDelete: (id: string) =>
+    invoke<{ ok: boolean; id: string }>("memory_delete", { id }),
+
+  // ── Hooks profile (Round 9 cross-surface fix) ───────────────
+  // hooks.list / hooks.setProfile let users see the active hook
+  // configuration and switch profiles (minimal/standard/strict)
+  // without dropping to the CLI.
+  hooksList: () =>
+    invoke<{
+      hooks: ReadonlyArray<{
+        id: string;
+        event: string;
+        enabled: boolean;
+        builtin: boolean;
+        description?: string;
+      }>;
+      profile: string;
+    }>("hooks_list", {}),
+  hooksSetProfile: (profile: "minimal" | "standard" | "strict") =>
+    invoke<{ ok: boolean; profile: string }>("hooks_set_profile", { profile }),
+
   // ── Inspect (magika port) ─────────────────────────────────
   inspectPath: (path: string, declared?: string) =>
     invoke<unknown>("inspect_path", { path, declared }),
