@@ -184,6 +184,14 @@ struct PromptLibraryView: View {
     ///   4. Donate to Siri/Spotlight, switch tabs, dismiss.
     private func useTemplate(_ template: PromptTemplate) {
         HapticService.shared.trigger(.buttonTap)
+        // Round 9 fix: connectionManager.rpcClient is a non-Optional
+        // RPCClient instance, so the original `if let rpc, let
+        // snippetId` was a compile error (RPCClient isn't Optional).
+        // We capture it as a plain `let`, then guard only on
+        // `snippetId` (which IS optional — offline-only snippets
+        // never got a daemon-side id assigned). The rpc.snippetUse
+        // call still no-ops when the websocket isn't connected; the
+        // catch below handles that path.
         let rpc = connectionManager.rpcClient
         let snippetId = sync.daemonId(for: template)
         Task {
@@ -191,7 +199,7 @@ struct PromptLibraryView: View {
             // a network failure or offline-only template falls through
             // with `template.prompt` so the user still gets the snippet.
             var renderedText = template.prompt
-            if let rpc, let snippetId {
+            if let snippetId {
                 do {
                     let result = try await rpc.snippetUse(id: snippetId, vars: [:])
                     if result.missingVars.isEmpty {
