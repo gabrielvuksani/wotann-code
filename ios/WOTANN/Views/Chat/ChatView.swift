@@ -18,6 +18,7 @@ struct ChatView: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var connectionManager: ConnectionManager
     @StateObject private var viewModel: ChatViewModel
+    private let conversationId: UUID
 
     init(
         conversationId: UUID,
@@ -25,6 +26,7 @@ struct ChatView: View {
         connectionManager: ConnectionManager,
         onDeviceModelService: OnDeviceModelService
     ) {
+        self.conversationId = conversationId
         _viewModel = StateObject(wrappedValue: ChatViewModel(
             conversationId: conversationId,
             appState: appState,
@@ -35,6 +37,43 @@ struct ChatView: View {
 
     var body: some View {
         ChatViewContent(viewModel: viewModel)
+            // Round 9 — consume `appState.pendingDispatch` populated by
+            // PromptLibraryView (Snippet Library), Siri intent results,
+            // share-sheet deep links, etc. The receiver checks the
+            // conversationId match (the same chat instance can be
+            // re-shown for many conversations across navigation), pipes
+            // the rendered text into `viewModel.inputText`, triggers
+            // sendMessage via the existing dispatch path so streaming /
+            // donation / RPC plumbing all match a hand-typed prompt,
+            // and clears the slot exactly once.
+            //
+            // Two observers needed: `onAppear` covers the case where
+            // the dispatch was set BEFORE the chat tab gained focus
+            // (the sender path). `onChange` covers the case where the
+            // chat tab is already visible and the user fires a
+            // dispatch from a sheet that overlays it (e.g. Siri voice
+            // result while ChatView is mid-render).
+            .onAppear { consumePendingDispatchIfMatching() }
+            .onChange(of: appState.pendingDispatch) { _, _ in
+                consumePendingDispatchIfMatching()
+            }
+    }
+
+    private func consumePendingDispatchIfMatching() {
+        guard let pending = appState.pendingDispatch,
+              pending.conversationId == conversationId else { return }
+        // Clear FIRST so a second observer firing on the same payload
+        // doesn't double-dispatch. The local `text` capture preserves
+        // the value for the closure below.
+        let text = pending.text
+        appState.pendingDispatch = nil
+        viewModel.inputText = text
+        // SwiftUI commits the inputText publish on the current run loop
+        // turn; defer the send to the next tick so the composer is
+        // populated when sendMessage reads it.
+        DispatchQueue.main.async {
+            viewModel.sendMessage()
+        }
     }
 }
 

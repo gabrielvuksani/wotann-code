@@ -26,6 +26,8 @@ import { writeFileAtomic } from "../utils/atomic-io.js";
 import { withRetries, defaultRetryPolicy, type RetryPolicy } from "./retry-strategies.js";
 import { CircuitBreaker, withBreaker } from "./circuit-breaker.js";
 import { secureStoreSet, secureStoreGet, secureStoreDelete } from "../auth/secure-store.js";
+import { resolveOllamaHost } from "./ollama-host.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -553,7 +555,10 @@ const anthropicSpec: ProviderSpec = {
   async listModels(credential) {
     if (credential?.method === "apiKey" && credential.token) {
       const res = await fetchWithTimeout("https://api.anthropic.com/v1/models", {
-        headers: { "x-api-key": credential.token, "anthropic-version": "2023-06-01" },
+        headers: {
+          "x-api-key": credential.token,
+          "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
+        },
       });
       if (res?.ok) {
         const data = (await res.json()) as { data?: Array<{ id: string; display_name?: string }> };
@@ -830,14 +835,17 @@ const ollamaSpec: ProviderSpec = {
   supportedMethods: ["local"],
   fallbackModels: [],
   async detectCredential(ctx) {
-    const host = ctx.env["OLLAMA_HOST"] ?? ctx.env["OLLAMA_URL"] ?? "http://localhost:11434";
+    // Round 9: route through resolveOllamaHost() so detection respects
+    // the same OLLAMA_HOST > OLLAMA_URL precedence + scheme normalization
+    // as every other site. ctx.env may shadow process.env in tests, so
+    // pass it through.
+    const host = resolveOllamaHost(ctx.env);
     const res = await fetchWithTimeout(`${host}/api/tags`, {}, 2000);
     if (res?.ok) return { method: "local", label: "Local daemon", source: "env" };
     return null;
   },
   async listModels(_credential) {
-    const host =
-      process.env["OLLAMA_HOST"] ?? process.env["OLLAMA_URL"] ?? "http://localhost:11434";
+    const host = resolveOllamaHost();
     const res = await fetchWithTimeout(`${host}/api/tags`, {}, 3000);
     if (!res?.ok) return [];
     try {

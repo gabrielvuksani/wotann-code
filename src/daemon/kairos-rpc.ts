@@ -21,6 +21,9 @@ import { homedir } from "node:os";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { resolveOllamaHost, ollamaUrl } from "../providers/ollama-host.js";
+import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "../providers/header-injection.js";
 import type { WotannRuntime } from "../core/runtime.js";
 import type { KairosDaemon } from "./kairos.js";
 import type { QueryExecutor } from "../desktop/prompt-enhancer.js";
@@ -1681,7 +1684,7 @@ export class KairosRPCHandler {
     if (isCloudModel) {
       try {
         const { spawn: spawnProcess } = await import("node:child_process");
-        const codexModel = targetModel || "gpt-5.4";
+        const codexModel = targetModel || getProviderDefaults("codex").defaultModel;
 
         const response = await new Promise<string>((resolve, reject) => {
           const codex = spawnProcess("codex", ["exec", "--json", "-c", `model="${codexModel}"`], {
@@ -1764,7 +1767,7 @@ export class KairosRPCHandler {
 
     // Try Ollama (for local models, or as fallback for failed cloud models)
     try {
-      const ollamaHost = process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+      const ollamaHost = resolveOllamaHost();
       // Use Ollama streaming API for real-time token delivery
       // Use reduced context window to prevent OOM on limited RAM systems
       // TurboQuant principle: 16GB RAM - 9.6GB model = ~4GB for KV cache ≈ 8K context
@@ -1857,7 +1860,7 @@ export class KairosRPCHandler {
       const { promisify } = await import("node:util");
       const execFileAsync = promisify(execFile);
       const tmpFile = `/tmp/wotann-codex-${Date.now()}.txt`;
-      const codexModel = targetModel || "gpt-5.4";
+      const codexModel = targetModel || getProviderDefaults("codex").defaultModel;
       await execFileAsync("codex", ["exec", "-c", `model="${codexModel}"`, "-o", tmpFile, prompt], {
         timeout: 60000,
         encoding: "utf-8",
@@ -1879,7 +1882,7 @@ export class KairosRPCHandler {
             content: responseText,
             sessionId,
             provider: "codex",
-            model: targetModel || "gpt-5.4",
+            model: targetModel || getProviderDefaults("codex").defaultModel,
           },
         };
         yield {
@@ -1890,7 +1893,7 @@ export class KairosRPCHandler {
             content: "",
             sessionId,
             provider: "codex",
-            model: targetModel || "gpt-5.4",
+            model: targetModel || getProviderDefaults("codex").defaultModel,
           },
         };
         return;
@@ -2372,7 +2375,7 @@ export class KairosRPCHandler {
 
       // 1. Ollama — always probe (free, local, no auth)
       try {
-        const ollamaHost = process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+        const ollamaHost = resolveOllamaHost();
         const res = await fetch(`${ollamaHost}/api/tags`, { signal: AbortSignal.timeout(3000) });
         if (res.ok) {
           const data = (await res.json()) as {
@@ -2427,7 +2430,10 @@ export class KairosRPCHandler {
         if (anthropicKey) {
           try {
             const res = await fetch("https://api.anthropic.com/v1/models", {
-              headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+              headers: {
+                "x-api-key": anthropicKey,
+                "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
+              },
               signal: AbortSignal.timeout(5000),
             });
             if (res.ok) {
@@ -2742,8 +2748,13 @@ export class KairosRPCHandler {
 
             const models = [...(modelsByPlan[planType] ?? modelsByPlan["free"] ?? [])];
 
-            // If user has a preferred model in config, move it to the top
-            const defaultModel = configModel || models[0]?.id || "gpt-4.1-mini";
+            // Round 9 un-bias: drop the OpenAI-specific final fallback.
+            // models[0]?.id is honest (we just picked it from the
+            // plan's actual catalogue); when both configModel and
+            // models[0] are missing we surface an empty default and
+            // let the codex registration fail loudly upstream rather
+            // than silently routing to "gpt-4.1-mini".
+            const defaultModel = configModel || models[0]?.id || "";
 
             const planLabel =
               planType === "plus" ? "ChatGPT Plus" : planType === "pro" ? "ChatGPT Pro" : "ChatGPT";
@@ -3071,13 +3082,28 @@ export class KairosRPCHandler {
     // ── Background Agent Management (via daemon's BackgroundAgentManager) ──
 
     // agents.submit — submit a new background task for autonomous execution
+    //
+    // Round 9: removed `?? "gemma4:e4b" / ?? "ollama"` vendor bias. We
+    // now resolve the user's actual configured provider via
+    // `detectProviderFromEnv()` and pull the canonical model from
+    // `getProviderDefaults(provider).defaultModel`. A user with only
+    // ANTHROPIC_API_KEY configured submitting an agent without a
+    // model now gets `claude-opus-4-7` (or whatever Anthropic's
+    // current default is) instead of being silently routed to a
+    // non-installed Ollama gemma4. The "ollama" fallback only fires
+    // when literally no provider is configured — and even then the
+    // agent will fail honestly at adapter dispatch with a clear
+    // "no provider configured" error rather than fake-succeeding.
     this.handlers.set("agents.submit", async (params) => {
       if (!this.daemon) throw new Error("Daemon not initialized");
+      const detected = detectProviderFromEnv();
+      const fallbackProvider = detected?.provider ?? "ollama";
+      const fallbackModel = getProviderDefaults(fallbackProvider).defaultModel;
       const config: BackgroundTaskConfig = {
         description: (params.description as string) ?? (params.task as string) ?? "",
         fileScope: params.fileScope as readonly string[] | undefined,
-        model: (params.model as string) ?? "gemma4:e4b",
-        provider: (params.provider as string) ?? "ollama",
+        model: (params.model as string) ?? fallbackModel,
+        provider: (params.provider as string) ?? fallbackProvider,
         maxCost: (params.maxCost as number) ?? 1.0,
         maxTurns: (params.maxTurns as number) ?? 50,
         workingDir: (params.workingDir as string) ?? process.cwd(),
@@ -4789,7 +4815,7 @@ export class KairosRPCHandler {
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 2000);
-        const response = await fetch("http://127.0.0.1:11434/api/tags", {
+        const response = await fetch(ollamaUrl("/api/tags"), {
           signal: controller.signal,
         });
         clearTimeout(timeout);
@@ -4805,7 +4831,10 @@ export class KairosRPCHandler {
         available: ollamaRunning,
         registeredProvider: hasOllama,
         models,
-        endpoint: "http://127.0.0.1:11434",
+        // Round 9: report the resolved host so a user with
+        // OLLAMA_HOST=http://nas.local:11434 sees that string in the
+        // status panel instead of a stale 127.0.0.1 default.
+        endpoint: resolveOllamaHost(),
       };
     });
 
@@ -5676,11 +5705,21 @@ export class KairosRPCHandler {
       }
     });
 
-    // Cost prediction — wired to CostOracle
+    // Cost prediction — wired to CostOracle.
+    //
+    // Round 9: same un-bias as agents.submit. A user predicting cost
+    // for an Anthropic prompt without specifying provider/model used
+    // to get a synthetic Ollama estimate (free), which led them to
+    // believe their actual paid run would also be free. Now we pick
+    // up the real configured provider so the estimate matches what
+    // the dispatch will actually charge.
     this.handlers.set("cost.predict", async (params) => {
       const prompt = (params.prompt as string) ?? "";
-      const provider = (params.provider as string) ?? "ollama";
-      const model = (params.model as string) ?? "gemma4:e4b";
+      const detected = detectProviderFromEnv();
+      const fallbackProvider = detected?.provider ?? "ollama";
+      const fallbackModel = getProviderDefaults(fallbackProvider).defaultModel;
+      const provider = (params.provider as string) ?? fallbackProvider;
+      const model = (params.model as string) ?? fallbackModel;
       if (!this.daemon) return { predictions: [] };
       const oracle = this.daemon.getCostOracle();
       try {

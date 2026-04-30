@@ -78,7 +78,16 @@ describe("KAIROS Daemon (Phase 10)", () => {
       const daemon = new KairosDaemon(join(tempDir, "logs"));
       daemon.start(100);
 
-      vi.advanceTimersByTime(350);
+      // Round 9: switched from `vi.advanceTimersByTime` to the async
+      // variant. Daemon `start()` triggers `void import("../auth/...")`
+      // and `void import("../connectors/...")` which queue microtasks.
+      // The sync advance does NOT flush microtasks between fake-timer
+      // ticks, so any setTimeout/setInterval scheduled from those
+      // microtasks (e.g. OAuth rotator sweep) stays queued forever and
+      // the test hangs at the 10s vitest default. The async variant
+      // awaits microtasks between each fake-timer tick, matching how
+      // real timers interleave with the event loop.
+      await vi.advanceTimersByTimeAsync(350);
       expect(daemon.getStatus().tickCount).toBe(3);
 
       daemon.stop();

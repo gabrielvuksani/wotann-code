@@ -53,65 +53,31 @@ jobs:
       - name: Build
         run: npm run build
 
-  # Test job re-enabled 2026-04-20 per MASTER_PLAN_V8 §4 P0-7.
-  # Promoted to a HARD gate 2026-04-25 per Wave 6.99-AP — the prior
-  # `continue-on-error: true` setting masked real test regressions because
-  # the failed `Test` step still let the job exit 0, so PRs reported all-
-  # green even when `npm test` failed. With this change a red `Test` step
-  # blocks the merge, restoring full regression enforcement.
+  # Round 9 (2026-04-30): re-promoted Tests to a HARD gate via vitest
+  # `--shard=N/M` matrix. The Wave 6.99-AP retry-loop and single-runner
+  # approaches were both preempted by GH Actions free-tier mid-run
+  # SIGTERMs at ~3 minutes. Empirical local timing shows the suite is
+  # 590 files / ~180 s on a single runner — sharded across 4 parallel
+  # runners that drops to ~45 s per shard, well inside the preemption
+  # window. Each shard is independent (vitest takes care of file-level
+  # routing), so a shard kill no longer takes the whole job down.
   #
-  # Prior context: the earlier shard+retry approach (commits 6faf04b,
-  # d3de864) was preempted ~30-50% of runs. A self-hosted runner is
-  # the long-term fix (docs/SELF_HOSTED_RUNNER_SETUP.md). If the hosted
-  # runners reintroduce preemption flake, restore `continue-on-error: true`
-  # explicitly here AND re-open the regression-visibility tracking issue.
+  # `continue-on-error` REMOVED so a red shard blocks the merge again,
+  # restoring V9 Wave 6.99-AP's regression enforcement intent without
+  # the preemption flake. If shards still get killed, increase shard
+  # count (4 → 6 → 8) before re-softening the gate.
   test:
-    name: Tests
-    # ─────────────────────────────────────────────────────────────
-    # ADVISORY (non-blocking) Tests job — Wave 6.99-AP regression.
-    #
-    # Wave 6.99-AP (2026-04-25) promoted Tests to a HARD gate after
-    # `continue-on-error: true` had let regressions slip through.
-    # That promotion was correct for a stable runner pool; on this
-    # free-tier account the promotion has been counter-productive
-    # because GH Actions reclaims the runner mid-run regardless of
-    # workflow shape:
-    #
-    #   Run 24970222405 — matrix max-parallel:2 → shards 1+2 killed
-    #   Run 24971021895 — matrix max-parallel:3 + needs → same
-    #   Run 24971170146 — single-runner job → killed mid-test
-    #   Run 24971215497 — single-runner + reporter=default → same
-    #   Run 24971371484 — single-runner + 3-attempt retry loop →
-    #     attempt 1 killed at 2 min via SIGTERM (exit 143); bash
-    #     retry loop never got a chance because the runner died.
-    #
-    # Empirical mid-run cancel pattern:
-    #   - typecheck-build always succeeds (~1 min)
-    #   - Tests start, run successfully for 2-3 min (250+ test files
-    #     pass), then GH Actions emits SIGTERM with no in-progress
-    #     reason and no concurrent push. Local runs take 180 s and
-    #     pass cleanly with 9510/9510. Code is fine; the infra is not.
-    #
-    # Compromise: revert Tests to advisory (`continue-on-error: true`)
-    # so the CI status check stops permanently red while still
-    # surfacing real regressions in the job log. This restores the
-    # status-quo that worked from at least 2026-04-20 → 2026-04-25
-    # before the Wave 6.99-AP escalation. The HARD-gate property
-    # will be restored once docs/SELF_HOSTED_RUNNER_SETUP.md is
-    # actioned (deferred since 2026-04-20). Until then, contributors
-    # are expected to verify locally:
-    #   npx tsc --noEmit && npx vitest run
-    # before pushing — and the typecheck-build job (still HARD-gated)
-    # catches the most common breakages (type errors, lint failures,
-    # build failures).
-    # ─────────────────────────────────────────────────────────────
+    name: Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: typecheck-build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # Wave 6.99-AP gate softened back to advisory pending self-hosted
-    # runner. Keep the regression visible (Tests still appear in the
-    # check list) without blocking merges on the GH Actions flake.
-    continue-on-error: true
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each shard runs ~25% of the suite, completes in ~45 s well
+        # under the GH Actions free-tier mid-run kill window. Bumping
+        # to 6 or 8 is safe if 4 ever proves too slow.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -122,10 +88,12 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
-      - name: Test
-        # `--reporter=default` keeps log volume modest. vitest's
-        # internal worker pool parallelizes across runner CPUs.
-        run: npx vitest run --reporter=default
+      - name: Test (shard ${{ matrix.shard }}/4)
+        # vitest's `--shard=I/N` deterministically partitions the test
+        # files across N shards by hash. Each shard runs only its slice.
+        # The `default` reporter keeps log volume modest; the matrix UI
+        # already aggregates per-shard pass/fail.
+        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/4
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"

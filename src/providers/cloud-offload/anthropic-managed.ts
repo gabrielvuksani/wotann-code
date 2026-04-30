@@ -76,6 +76,7 @@ import type {
   OffloadFrame,
   StartOffloadOptions,
 } from "./adapter.js";
+import { ANTHROPIC_API_VERSION_LISTING } from "../header-injection.js";
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -380,7 +381,7 @@ export function createAnthropicManagedCloudOffloadAdapter(
     // release notes — we pin it so drift on Anthropic's side doesn't
     // silently route us to a different API surface.
     "anthropic-beta": "managed-agents-2026-04-08",
-    "anthropic-version": "2023-06-01",
+    "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
   });
 
   async function anthropicPost(

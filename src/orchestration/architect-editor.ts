@@ -39,8 +39,15 @@ export interface ArchitectEditorResult {
   readonly editorOutput: string;
   readonly totalTokens: number;
   readonly totalDurationMs: number;
-  readonly architectProvider: ProviderName;
-  readonly editorProvider: ProviderName;
+  // Round 9 — `architectProvider`/`editorProvider` are now optional.
+  // Previously the type was non-optional `ProviderName` which forced
+  // callers to fabricate "ollama" when the executor didn't echo a
+  // provider; that lied to downstream consumers (cost ledger, audit
+  // trail) about what model actually ran. Optional surfaces the
+  // unknown state honestly so result-tagging code can omit the
+  // attribution rather than tag with a phantom provider.
+  readonly architectProvider?: ProviderName;
+  readonly editorProvider?: ProviderName;
 }
 
 export interface ArchitectEditorExecutorResult {
@@ -124,7 +131,14 @@ export async function runArchitectEditor(
   });
   const architectOutput = architectResult.output;
   const architectTokens = architectResult.tokensUsed;
-  const architectProvider = architectResult.provider ?? config?.architectProvider ?? "ollama";
+  // Round 9 un-bias: trust the executor's echoed provider, then the
+  // user-supplied config. If neither is set the field stays undefined
+  // — never silently tag results as "ollama" when the call might
+  // have hit Anthropic / Gemini / OpenAI. The result-tagger downstream
+  // knows to omit attribution for an undefined provider rather than
+  // fabricate one.
+  const architectProvider: ProviderName | undefined =
+    architectResult.provider ?? config?.architectProvider;
 
   // ── Phase 2: Editor ──
   const editorPrompt = [
@@ -148,7 +162,9 @@ export async function runArchitectEditor(
   });
   const editorOutput = editorResult.output;
   const editorTokens = editorResult.tokensUsed;
-  const editorProvider = editorResult.provider ?? config?.editorProvider ?? "ollama";
+  // Same un-bias as architectProvider above (Round 9). Optional so
+  // unknown-provider state is surfaced honestly.
+  const editorProvider: ProviderName | undefined = editorResult.provider ?? config?.editorProvider;
 
   return {
     architectOutput,

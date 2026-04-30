@@ -185,6 +185,21 @@ final class SnippetSyncManager: ObservableObject {
         }
     }
 
+    /// Look up the daemon's snippet id (string like `snip-1234567-abc`)
+    /// for a given local PromptTemplate UUID. Returns nil for offline-
+    /// authored entries that haven't synced to the daemon yet — callers
+    /// that need to bump useCount/lastUsedAt should treat that case as
+    /// "skip the RPC, the local copy is authoritative for now."
+    ///
+    /// Round 9: added so PromptLibraryView.useTemplate can call
+    /// `snippet.use(id, vars)` to render variables AND bump daemon-side
+    /// usage stats. Before this, the iOS path bypassed the daemon
+    /// entirely and the cross-surface useCount was permanently zero
+    /// from the phone.
+    func daemonId(for template: PromptTemplate) -> String? {
+        return idMap[template.id]
+    }
+
     /// Synthesize a stable UUID for a daemon snippet id. We use a
     /// deterministic UUIDv5-like derivation from the string id so
     /// every refresh maps the same snippet to the same UUID across

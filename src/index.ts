@@ -4919,8 +4919,13 @@ program
           },
           prompt,
           {
-            architectProvider: options.architectProvider as "anthropic" | undefined,
-            editorProvider: options.editorProvider as "anthropic" | undefined,
+            // Round 9 un-bias: previously these were `as "anthropic" |
+            // undefined` casts that literally hardcoded Anthropic as
+            // the only allowed provider. Now they accept any
+            // ProviderName so the architect/editor pipeline runs on
+            // whichever provider the user actually configured.
+            architectProvider: options.architectProvider as ProviderName | undefined,
+            editorProvider: options.editorProvider as ProviderName | undefined,
           },
         );
 
@@ -4937,9 +4942,11 @@ program
             `\n  Total: ${result.totalTokens} tokens, ${(result.totalDurationMs / 1000).toFixed(1)}s`,
           ),
         );
+        // Round 9 — display "(unknown)" rather than a phantom "ollama"
+        // when the executor didn't echo a provider. Honest > misleading.
         console.log(
           chalk.dim(
-            `  Architect: ${result.architectProvider} | Editor: ${result.editorProvider}\n`,
+            `  Architect: ${result.architectProvider ?? "(unknown)"} | Editor: ${result.editorProvider ?? "(unknown)"}\n`,
           ),
         );
       } finally {

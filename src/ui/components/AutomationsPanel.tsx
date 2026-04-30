@@ -98,14 +98,19 @@ async function loadAutomations(): Promise<AutomationsState> {
  * the panel. Honest stub: model/maxTurns are sensible but real users
  * will edit the JSON to tune. Matches the shape AutomationConfig demands.
  *
- * Model defaults to canonical `claude-sonnet-4-7` (Opus 4.7 generation).
- * Pre-2026-04-29 this was stale at `claude-sonnet-4-5` — every other
- * surface uses 4-7 and the cost-tracker / context-window registries
- * are scoped to current models, so the stale value would route to
- * the canonical-fallback path and surprise the user.
+ * Round 9: removed the hardcoded `claude-sonnet-4-7` model. The TUI's
+ * automation panel is supposed to work for any user — pinning the
+ * default to Anthropic Sonnet biases first-run UX toward a paid
+ * provider even when the user has only Ollama configured. The
+ * resolved default now reads from the live provider registry via
+ * `getProviderDefaults(detectProviderFromEnv()?.provider).defaultModel`
+ * at component-mount time so `currentModel` reflects the user's
+ * actual available stack. The `model: ""` sentinel below tells the
+ * automation engine to consult its provider router on dispatch
+ * instead of pre-binding.
  */
 const DEFAULT_AGENT_CONFIG = Object.freeze({
-  model: "claude-sonnet-4-7",
+  model: "",
   systemPrompt: "You are a WOTANN automation agent.",
   maxTurns: 5,
   maxCost: 1.0,

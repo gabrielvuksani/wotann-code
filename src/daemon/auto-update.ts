@@ -14,6 +14,7 @@
 import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { resolveOllamaHost, ollamaUrl } from "../providers/ollama-host.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -169,7 +170,7 @@ export async function checkForUpdates(): Promise<{
     return { newModels: cache.models.filter((m) => m.isNew), cached: true };
   }
 
-  const ollamaHost = process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+  const ollamaHost = resolveOllamaHost();
   const newModels = await checkOllamaModels(ollamaHost);
 
   const updatedCache: RegistryCache = {
@@ -193,9 +194,8 @@ export function getRecommendedModels(): readonly string[] {
  * Pull a recommended model via Ollama.
  */
 export async function pullModel(modelName: string): Promise<{ success: boolean; error?: string }> {
-  const ollamaHost = process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
   try {
-    const res = await fetch(`${ollamaHost}/api/pull`, {
+    const res = await fetch(ollamaUrl("/api/pull"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: modelName, stream: false }),

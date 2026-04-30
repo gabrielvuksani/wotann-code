@@ -33,6 +33,7 @@ import { homedir, totalmem } from "node:os";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { discoverCodexModelsSync } from "./codex-models.js";
 import { discoverModelsForProviderSync } from "./model-discovery.js";
+import { resolveOllamaHost } from "./ollama-host.js";
 import type { ProviderAuth, ProviderName, ProviderStatus } from "../core/types.js";
 
 /**
@@ -213,9 +214,12 @@ export function autoSelectLocalModel(): { model: string; variant: string; reason
   };
 }
 
-export async function discoverOllamaModels(
-  baseUrl: string = "http://localhost:11434",
-): Promise<readonly string[]> {
+export async function discoverOllamaModels(baseUrl?: string): Promise<readonly string[]> {
+  const resolvedBase = baseUrl ?? resolveOllamaHost();
+  return discoverOllamaModelsFromUrl(resolvedBase);
+}
+
+async function discoverOllamaModelsFromUrl(baseUrl: string): Promise<readonly string[]> {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3000);
@@ -237,10 +241,17 @@ export async function discoverOllamaModels(
 /**
  * Check whether Ollama is reachable at the given base URL.
  * Returns true when the /api/version endpoint responds.
+ *
+ * Round 9: callers omitting `baseUrl` get the env-resolved host so
+ * setting OLLAMA_HOST=http://nas.local:11434 actually changes which
+ * box the reachability check pings.
  */
-export async function isOllamaReachable(
-  baseUrl: string = "http://localhost:11434",
-): Promise<boolean> {
+export async function isOllamaReachable(baseUrl?: string): Promise<boolean> {
+  const target = baseUrl ?? resolveOllamaHost();
+  return isOllamaReachableInner(target);
+}
+
+async function isOllamaReachableInner(baseUrl: string): Promise<boolean> {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1500);
@@ -261,7 +272,7 @@ export async function isOllamaReachable(
  * Side effect: kicks off a streaming POST to /api/pull.
  */
 export async function autoPullDefaultLocalModel(
-  baseUrl: string = "http://localhost:11434",
+  baseUrl: string = resolveOllamaHost(),
 ): Promise<{ initiated: boolean; model: string; reason: string }> {
   const { model, reason } = autoSelectLocalModel();
   try {
@@ -505,9 +516,8 @@ export async function discoverProviders(
     });
   }
 
-  // OLLAMA: Local (free)
-  const ollamaUrl =
-    process.env["OLLAMA_URL"] ?? process.env["OLLAMA_HOST"] ?? "http://localhost:11434";
+  // OLLAMA: Local (free) — Round 9: route through the single resolveOllamaHost().
+  const ollamaUrl = resolveOllamaHost();
   const ollamaModels = await discoverOllamaModels(ollamaUrl);
   if (ollamaModels.length > 0) {
     providers.push({

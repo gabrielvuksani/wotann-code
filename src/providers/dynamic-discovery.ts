@@ -10,6 +10,8 @@
  * - GitHub Copilot: GET /catalog/models
  */
 
+import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
+
 export interface DiscoveredModel {
   readonly id: string;
   readonly name: string;
@@ -118,7 +120,7 @@ async function discoverAnthropicModels(apiKey: string): Promise<readonly Discove
     const resp = await fetch("https://api.anthropic.com/v1/models?limit=100", {
       headers: {
         "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
       },
       signal: AbortSignal.timeout(10000),
     });
