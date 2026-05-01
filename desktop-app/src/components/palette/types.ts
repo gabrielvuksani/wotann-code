@@ -9,6 +9,7 @@ export type PaletteCategory =
   | "Skills"
   | "Memory"
   | "Snippets"
+  | "Build"
   | "Agents"
   | "Session"
   | "Intelligence"

@@ -376,6 +376,16 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
           void rpcCall("Memory fence", () => tauriCommands.sendMessage(toRpc("memory.fence"))),
       },
 
+      // ── Build (Round 9 — Desktop reach for `wotann build` CLI) ──
+      {
+        id: "build-panel",
+        title: "Open Build Panel",
+        subtitle: "Variant planning + execution — wotann build desktop surface",
+        category: "Build",
+        icon: "🔨",
+        action: () => setView("build"),
+      },
+
       // ── Snippets (Round 8 cross-surface prompt library) ──
       {
         id: "snippet-panel",

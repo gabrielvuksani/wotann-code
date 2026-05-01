@@ -1,53 +1,84 @@
 /**
  * BrowsePanel — V9 Tier 10 T10.3 mount wrapper.
  *
- * Audit-identified gap (2026-04-24): `BrowseTab.tsx` (738 LOC,
- * 27 unit tests) had ZERO non-test consumers in desktop-app/src/.
- * AppShell never registered a `case "browse"` so the 5th primary
- * tab promised by V9 was unreachable. This wrapper closes the loop:
- * AppShell now has `case "browse"` returning <BrowsePanel /> and
- * the user can navigate to the tab.
+ * Round 9 wire: previously every callback was a `setStatusMessage`
+ * no-op that lied to the user with "not yet wired to daemon" while
+ * the panel was already mounted in AppShell. Honest path: route
+ * through existing daemon RPCs:
+ *   - onTaskSubmit → task.dispatch (real agent-spawn; existing handler)
+ *   - onApprove    → task.approve  (existing handler)
+ *   - onDeny       → task.reject   (existing handler)
+ *   - onAbort      → task.cancel(latestTaskId)
  *
- * Design: the inner BrowseTab is presentation-only; it accepts a
- * session + pendingApprovals + four callbacks. This wrapper is the
- * data-layer boundary. For the initial mount we provide empty
- * defaults — the daemon RPC subscription (browse.task / browse.events
- * SSE) is a follow-up wire so this commit doesn't tangle two changes.
- *
- * QB #6 honest stub: when the user submits a task without a connected
- * daemon, we surface a clear "no agentic browser session — connect
- * the daemon first" message rather than silently swallowing.
+ * The dedicated `browse.*` family doesn't exist on the daemon — but
+ * the task.* family covers the same workflow. Browse-specific UI
+ * (DOM tree, screenshot stream) is presentation-only and lives in
+ * BrowseTab; the wrapper now owns the real data-layer connection.
  *
  * QB #7 per-mount state: every render is a fresh closure. No module-
- * global state.
+ * global state. Tracks the latest task id locally so abort can
+ * target the right session.
  */
 
 import { useState, useCallback, type JSX } from "react";
 import { BrowseTab } from "./BrowseTab.js";
+import { commands } from "../../hooks/useTauriCommand";
 
-/**
- * Standalone wrapper. Renders the BrowseTab in its empty-state shape
- * by default. Future commits will swap the local stubs for real
- * daemon RPC subscriptions.
- */
 export function BrowsePanel(): JSX.Element {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [latestTaskId, setLatestTaskId] = useState<string | null>(null);
 
-  const onApprove = useCallback((id: string) => {
-    setStatusMessage(`approval ${id} — not yet wired to daemon`);
+  const onApprove = useCallback(async (id: string) => {
+    try {
+      await commands.rpcCall("task.approve", { taskId: id });
+      setStatusMessage(`Approved task ${id}`);
+    } catch (err) {
+      setStatusMessage(`Approve failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }, []);
-  const onDeny = useCallback((id: string) => {
-    setStatusMessage(`denial ${id} — not yet wired to daemon`);
+
+  const onDeny = useCallback(async (id: string) => {
+    try {
+      await commands.rpcCall("task.reject", { taskId: id });
+      setStatusMessage(`Denied task ${id}`);
+    } catch (err) {
+      setStatusMessage(`Deny failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }, []);
-  const onTaskSubmit = useCallback((task: string) => {
-    setStatusMessage(
-      `task accepted (offline preview): "${task.slice(0, 80)}". ` +
-        "Connect the WOTANN daemon to dispatch a real agentic browse session.",
-    );
+
+  const onTaskSubmit = useCallback(async (task: string) => {
+    const trimmed = task.trim();
+    if (!trimmed) return;
+    setStatusMessage(`Dispatching: "${trimmed.slice(0, 80)}…"`);
+    try {
+      const result = (await commands.rpcCall("task.dispatch", { prompt: trimmed })) as
+        | { id?: string; taskId?: string }
+        | null;
+      const taskId = result?.id ?? result?.taskId ?? null;
+      if (taskId) {
+        setLatestTaskId(taskId);
+        setStatusMessage(`Task dispatched: ${taskId}`);
+      } else {
+        setStatusMessage("Dispatched but no task id returned by daemon.");
+      }
+    } catch (err) {
+      setStatusMessage(`Dispatch failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }, []);
-  const onAbort = useCallback(() => {
-    setStatusMessage("abort acknowledged — no active session to halt");
-  }, []);
+
+  const onAbort = useCallback(async () => {
+    if (!latestTaskId) {
+      setStatusMessage("No active task to abort.");
+      return;
+    }
+    try {
+      await commands.rpcCall("task.cancel", { taskId: latestTaskId });
+      setStatusMessage(`Aborted task ${latestTaskId}`);
+      setLatestTaskId(null);
+    } catch (err) {
+      setStatusMessage(`Abort failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [latestTaskId]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>

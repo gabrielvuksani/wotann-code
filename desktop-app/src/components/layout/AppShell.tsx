@@ -121,6 +121,10 @@ const TrustView = lazy(() => import("../trust/TrustView").then((m) => ({ default
 const IntegrationsView = lazy(() => import("../integrations/IntegrationsView").then((m) => ({ default: m.IntegrationsView })));
 // V9 T10.3 — agentic Browse tab (was ZERO callers per audit).
 const BrowsePanel = lazy(() => import("../browse/BrowsePanel").then((m) => ({ default: m.BrowsePanel })));
+// Round 9 — Build panel was an orphan (defined at components/build/
+// BuildPanel.tsx but never mounted, so `wotann build` had no Desktop
+// surface). Lazy-loaded to keep the entry chunk under budget.
+const BuildPanel = lazy(() => import("../build/BuildPanel").then((m) => ({ default: m.BuildPanel })));
 // V9 T5.12 — cross-device Fleet Dashboard (separate from local AgentFleetDashboard).
 const FleetDashboard = lazy(() => import("../fleet/FleetDashboard").then((m) => ({ default: m.FleetDashboard })));
 // V9 T5.4 — Creations browser (per-session agent-output file list).
@@ -304,6 +308,10 @@ function WorkspaceContent({
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><IntegrationsView /></Suspense></ErrorBoundary>;
     case "browse":
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><BrowsePanel /></Suspense></ErrorBoundary>;
+    case "build":
+      // Round 9 — `wotann build` desktop surface. Was an orphan
+      // before this commit (defined but never reachable).
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><BuildPanel /></Suspense></ErrorBoundary>;
     case "fleet":
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><FleetDashboard /></Suspense></ErrorBoundary>;
     case "creations":
