@@ -7901,6 +7901,137 @@ docCmd
     },
   );
 
+// ── wotann xfer (cross-device file sharing — Round 16) ────────
+//
+// Pairs with file.send / file.list / file.receive daemon RPCs. Files
+// land in ~/.wotann/file-transfers/<id>.{bin,json} with 0o600 perms;
+// cap at 50 MiB so this stays a rendezvous, not a sync engine. Named
+// `xfer` (not `send`) so it doesn't shadow the existing `wotann send`
+// alias families that other tools may grep for.
+
+const xferCmd = program
+  .command("xfer")
+  .description("Cross-device file sharing (push/pull files via the daemon)");
+
+xferCmd
+  .command("send <path>")
+  .description("Share a file across devices via the daemon")
+  .option("--source <name>", "Identify which device shared", "cli")
+  .option("--name <override>", "Override the displayed file name")
+  .option("--type <mime>", "Content-type label", "application/octet-stream")
+  .action(async (filePath: string, options: { source: string; name?: string; type: string }) => {
+    const path = await import("node:path");
+    const absolute = path.resolve(filePath);
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const params: Record<string, unknown> = {
+        path: absolute,
+        source: options.source,
+        contentType: options.type,
+      };
+      if (options.name) params["name"] = options.name;
+      const r = (await client.call("file.send", params)) as {
+        ok: boolean;
+        id?: string;
+        name?: string;
+        size?: number;
+        error?: string;
+      };
+      if (r.error) throw new Error(r.error);
+      console.log(chalk.green(`✓ shared: ${r.id} (${r.name}, ${r.size} bytes)`));
+      console.log(chalk.dim(`  pull with: wotann xfer recv ${r.id}`));
+    } catch (err) {
+      console.error(chalk.red(`Send failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
+xferCmd
+  .command("recv [id]")
+  .description("Receive a shared file. Defaults to latest.")
+  .option("--out <path>", "Save to this path (default: ./<original-name>)")
+  .option("--keep", "Don't delete after pulling")
+  .action(async (id: string | undefined, options: { out?: string; keep?: boolean }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      let xferId = id;
+      const listR = (await client.call("file.list", { limit: 200 })) as {
+        entries: ReadonlyArray<{ id: string; name: string }>;
+        error?: string;
+      };
+      if (listR.error) throw new Error(listR.error);
+      if (!xferId) {
+        if (listR.entries.length === 0) {
+          console.error(chalk.dim("(no shared files)"));
+          process.exitCode = 1;
+          return;
+        }
+        xferId = listR.entries[0]?.id;
+      }
+      const path = await import("node:path");
+      const manifest = listR.entries.find((e) => e.id === xferId);
+      const outPath = options.out ?? path.resolve(process.cwd(), manifest?.name ?? `${xferId}.bin`);
+      const result = (await client.call("file.receive", {
+        id: xferId,
+        destination: outPath,
+        andDelete: !options.keep,
+      })) as {
+        ok: boolean;
+        savedTo?: string;
+        manifest?: { name: string; size: number };
+        error?: string;
+      };
+      if (result.error) throw new Error(result.error);
+      console.log(chalk.green(`✓ saved: ${result.savedTo}`));
+      if (result.manifest) {
+        console.log(chalk.dim(`  ${result.manifest.name} · ${result.manifest.size} bytes`));
+      }
+    } catch (err) {
+      console.error(chalk.red(`Recv failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
+xferCmd
+  .command("list")
+  .description("List pending shared files")
+  .option("--limit <n>", "Max entries", "20")
+  .action(async (options: { limit: string }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("file.list", { limit: Number(options.limit) || 20 })) as {
+        entries: ReadonlyArray<{
+          id: string;
+          name: string;
+          size: number;
+          source: string;
+          contentType: string;
+          createdAt: string;
+        }>;
+        error?: string;
+      };
+      if (r.error) throw new Error(r.error);
+      if (r.entries.length === 0) {
+        console.log(chalk.dim("(empty)"));
+        return;
+      }
+      for (const e of r.entries) {
+        console.log(
+          `  ${chalk.cyan(e.id.slice(0, 12))}  ${chalk.dim(e.source.padEnd(8))}  ${e.name.padEnd(28)}  ${e.size} bytes`,
+        );
+      }
+    } catch (err) {
+      console.error(chalk.red(`List failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
 // ── wotann clip (cross-device clipboard sync — Round 16) ──────
 //
 // Pairs with the new `clipboard.share` / `history` / `consume` daemon
