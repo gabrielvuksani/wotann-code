@@ -8,7 +8,7 @@
 //! - Moves to the agent's target position before each action
 //! - Renders a small cursor indicator (defined in cursor-overlay.html)
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The window label used for the agent cursor overlay.
 const OVERLAY_LABEL: &str = "agent-cursor";
@@ -124,4 +124,32 @@ pub fn hide_agent_cursor(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn destroy_agent_cursor(app: AppHandle) -> Result<(), String> {
     destroy_overlay(&app)
+}
+
+/// Round 20 — set the cursor's visual action state (move / click /
+/// scroll). Emits `cursor-action` to the overlay window which colors
+/// the ring + dot accordingly and (for click) fires a brief flash
+/// animation. The emit is best-effort: if the overlay window doesn't
+/// exist (yet), the call is a silent no-op so callers can spam this
+/// without coordinating lifecycle.
+pub fn set_action(app: &AppHandle, action: &str) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        // Restrict to known values so a typo doesn't silently grab
+        // the default. The overlay HTML's CSS only matches
+        // `data-action="click|scroll"`; everything else falls back
+        // to the move/purple default.
+        let normalized = match action {
+            "click" | "scroll" | "move" => action,
+            _ => "move",
+        };
+        window
+            .emit("cursor-action", normalized)
+            .map_err(|e| format!("Failed to emit cursor-action: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_agent_cursor_action(app: AppHandle, action: String) -> Result<(), String> {
+    set_action(&app, &action)
 }

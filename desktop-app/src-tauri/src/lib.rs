@@ -242,6 +242,7 @@ pub fn run() {
             cursor_overlay::move_agent_cursor,
             cursor_overlay::hide_agent_cursor,
             cursor_overlay::destroy_agent_cursor,
+            cursor_overlay::set_agent_cursor_action,
             // C6 Stubs — frontend-parity placeholders for pending features
             commands::process_pdf,
             commands::get_lifetime_token_stats,
