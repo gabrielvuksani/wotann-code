@@ -225,6 +225,16 @@ struct SettingsView: View {
                 Label("Operations", systemImage: "gearshape.fill")
             }
 
+            // V9 cross-surface parity (MEDIUM): Desktop has BuildPanel
+            // driving build.run/status/cancel; iOS now exposes the same
+            // flow via BuildView so phone users can dispatch a `wotann
+            // build` run from the field.
+            NavigationLink {
+                BuildView()
+            } label: {
+                Label("Build", systemImage: "hammer.fill")
+            }
+
             NavigationLink {
                 TeamsView()
             } label: {
@@ -531,6 +541,32 @@ struct SettingsView: View {
             .tint(WTheme.Colors.primary)
             .accessibilityLabel("Haptic Feedback")
             .accessibilityHint("Enable or disable vibration feedback for interactions")
+
+            // Cross-surface parity (HIGH — privacy): dedicated GDPR
+            // export + delete entry. The inline "Data" section still
+            // wires the same RPCs for backward compat; this entry is
+            // the privacy-shaped doorway with share-sheet support.
+            NavigationLink {
+                PrivacySettingsView()
+                    .environmentObject(connectionManager)
+            } label: {
+                Label("Privacy & Data", systemImage: "lock.shield")
+                    .foregroundColor(WTheme.Colors.textPrimary)
+                    .frame(minHeight: 44)
+            }
+
+            // Cross-surface parity (MEDIUM): TUI/CLI/macOS expose hook
+            // profile management; iOS now lists registered hooks and
+            // lets the user switch the active profile (minimal /
+            // standard / strict) via hooks.setProfile.
+            NavigationLink {
+                HooksSettingsView()
+                    .environmentObject(connectionManager)
+            } label: {
+                Label("Hooks & Guardrails", systemImage: "shield.lefthalf.filled")
+                    .foregroundColor(WTheme.Colors.textPrimary)
+                    .frame(minHeight: 44)
+            }
         } header: {
             Text("Privacy & Security")
                 .font(.wotannScaled(size: 12, weight: .semibold))
@@ -653,9 +689,12 @@ struct SettingsView: View {
             }
 
             // v9 cross-surface parity: TUI/CLI/macOS all have MCP server
-            // management; iOS was the only surface missing it.
+            // management; iOS now uses MCPSettingsView, which extends the
+            // existing list+toggle MCPListView with a dedicated add UI
+            // (mcp.add) so phone users no longer need to SSH in to edit
+            // wotann.yaml by hand.
             NavigationLink {
-                MCPListView()
+                MCPSettingsView()
                     .environmentObject(connectionManager)
             } label: {
                 Label("MCP Servers", systemImage: "server.rack")
