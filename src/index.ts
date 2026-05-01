@@ -4805,21 +4805,16 @@ program
       await server.start();
 
       console.log(chalk.bold("\nWOTANN API Server\n"));
-      console.log(
-        chalk.dim(
-          `  Endpoint:   http://${options.host ?? "127.0.0.1"}:${options.port ?? "4100"}/v1/chat/completions`,
-        ),
-      );
-      console.log(
-        chalk.dim(
-          `  Models:     http://${options.host ?? "127.0.0.1"}:${options.port ?? "4100"}/v1/models`,
-        ),
-      );
-      console.log(
-        chalk.dim(
-          `  Health:     http://${options.host ?? "127.0.0.1"}:${options.port ?? "4100"}/health`,
-        ),
-      );
+      const baseUrl = `http://${options.host ?? "127.0.0.1"}:${options.port ?? "4100"}`;
+      console.log(chalk.dim(`  OpenAI:     ${baseUrl}/v1/chat/completions`));
+      // Round 12 — Anthropic Messages gateway. Same daemon, same
+      // middleware (memory/hooks/sandbox/cost) — just a different
+      // wire format. Lets Claude Code/Cursor point ANTHROPIC_BASE_URL
+      // at WOTANN and route through our provider router (free tier
+      // first) instead of api.anthropic.com.
+      console.log(chalk.dim(`  Anthropic:  ${baseUrl}/v1/messages`));
+      console.log(chalk.dim(`  Models:     ${baseUrl}/v1/models`));
+      console.log(chalk.dim(`  Health:     ${baseUrl}/health`));
       console.log(chalk.dim(`  MCP:        ${options.mcp !== false ? "enabled" : "disabled"}`));
       console.log(chalk.dim(`  Auth:       ${options.authToken ? "required" : "none"}`));
       console.log(chalk.dim(`  Providers:  ${runtime.getStatus().providers.join(", ")}`));

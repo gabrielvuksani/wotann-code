@@ -32,6 +32,11 @@ import type { ComputerSessionStore } from "../session/computer-session-store.js"
 // the canonical provider table instead of a hardcoded Anthropic+OpenAI
 // pair. Adding a provider in model-defaults.ts surfaces it here.
 import { PROVIDER_DEFAULTS, detectProviderFromEnv } from "../providers/model-defaults.js";
+// Round 12 — Anthropic Messages API gateway. Lets Claude Code/Cursor
+// hit our daemon instead of api.anthropic.com so they get free-tier
+// orchestration + harness middleware (memory, hooks, sandbox) on
+// every call.
+import { handleMessagesRequest } from "./anthropic-gateway.js";
 
 export interface APIServerConfig {
   readonly port: number;
@@ -225,6 +230,16 @@ export class WotannAPIServer {
       // Route
       if (path === "/v1/chat/completions" && req.method === "POST") {
         await this.handleChatCompletion(req, res);
+      } else if (path === "/v1/messages" && req.method === "POST") {
+        // Round 12 — Anthropic Messages API gateway. Same handlers
+        // as /v1/chat/completions; the gateway translates the
+        // Anthropic protocol into our OpenAI-compatible internal
+        // shape before dispatching, then translates the response
+        // back to Anthropic envelope on the way out.
+        await handleMessagesRequest(req, res, {
+          request: this.requestHandler,
+          stream: this.streamHandler,
+        });
       } else if (path === "/v1/models" && req.method === "GET") {
         this.handleListModels(res);
       } else if (path === "/health" && req.method === "GET") {
