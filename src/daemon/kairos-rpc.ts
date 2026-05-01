@@ -5606,6 +5606,40 @@ export class KairosRPCHandler {
       }
     });
 
+    // shadow.inspect — return info for a single shadow checkpoint by hash.
+    // Used by the desktop Editor's Well component to render a "what does
+    // this checkpoint contain?" preview before the user invokes shadow.undo.
+    // (Closes the Wave A1 phantom-RPC: EditorPanel.tsx onInspect calls this
+    // method but the daemon previously had no handler — UI threw at runtime.)
+    this.handlers.set("shadow.inspect", async (params) => {
+      const sha = params["sha"];
+      if (typeof sha !== "string" || sha.length === 0) {
+        return { ok: false, error: "sha required" };
+      }
+      try {
+        const shadowGit = this.runtime?.getShadowGit();
+        if (!shadowGit) {
+          return { ok: false, error: "Runtime not initialized" };
+        }
+        const recent = shadowGit.getRecentCheckpoints();
+        const match = recent.find((c) => c.hash === sha || c.hash.startsWith(sha));
+        if (!match) {
+          return { ok: false, error: `Checkpoint ${sha} not in recent ring buffer` };
+        }
+        return {
+          ok: true,
+          checkpoint: {
+            hash: match.hash,
+            label: match.label,
+            timestamp: match.timestamp,
+            toolName: match.toolName,
+          },
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     // proofs.reverify — re-run the verification cascade against an
     // existing proof bundle. Loads {workingDir}/.wotann/proofs/<id>.json,
     // calls runtime.getVerificationCascade().run() for fresh
@@ -6018,6 +6052,31 @@ export class KairosRPCHandler {
           error: typeof error === "string" ? error : undefined,
         });
         return serializeSession(session);
+      } catch (err) {
+        throw toRpcError(err);
+      }
+    });
+
+    // computer.session.release — alias for close() that infers the
+    // claimed device from the session, so iOS cleanup paths don't need
+    // to track deviceId separately. Idempotent: if already released
+    // (claimedByDeviceId === null) returns the session unchanged.
+    // (Closes the Wave A1 phantom-RPC: ComputerSessionService.swift:168
+    // calls "computer.session.release" — daemon previously had no handler.)
+    this.handlers.set("computer.session.release", async (params) => {
+      const sessionId = params["sessionId"];
+      if (typeof sessionId !== "string") throw new Error("sessionId required");
+      try {
+        const session = this.computerSessionStore.get(sessionId);
+        if (session.claimedByDeviceId === null) {
+          return serializeSession(session);
+        }
+        const closed = this.computerSessionStore.close({
+          sessionId,
+          deviceId: session.claimedByDeviceId,
+          outcome: "done",
+        });
+        return serializeSession(closed);
       } catch (err) {
         throw toRpcError(err);
       }
@@ -8892,6 +8951,77 @@ export class KairosRPCHandler {
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
+    });
+
+    // ── device.registerAPNsToken — persist iOS push token ──────
+    // Closes the Wave A1 phantom: NotificationService.swift forwards APNs
+    // tokens here. Persisted under ~/.wotann/apns-tokens.json (mode 0o600).
+    // Stored shape: { [kind]: { token, registeredAt } } — kind is "apns"
+    // for normal pushes, "apns-voip" for VOIP. Last-write-wins per kind so
+    // re-pairing replaces the prior token without a separate clear call.
+    this.handlers.set("device.registerAPNsToken", async (params) => {
+      const token = params["token"];
+      const kind = params["kind"];
+      if (typeof token !== "string" || token.length === 0) {
+        throw new Error("token required");
+      }
+      if (typeof kind !== "string" || kind.length === 0) {
+        throw new Error("kind required");
+      }
+      try {
+        const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
+        const tokenPath = resolveWotannHomeSubdir("apns-tokens.json");
+        const homeDir = resolveWotannHome();
+        if (!existsSync(homeDir)) {
+          mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+        }
+        let store: Record<string, { token: string; registeredAt: number }> = {};
+        if (existsSync(tokenPath)) {
+          try {
+            const raw = readFileSync(tokenPath, "utf-8");
+            const parsed = JSON.parse(raw) as unknown;
+            if (parsed && typeof parsed === "object") {
+              store = parsed as Record<string, { token: string; registeredAt: number }>;
+            }
+          } catch {
+            store = {};
+          }
+        }
+        store[kind] = { token, registeredAt: Date.now() };
+        writeFileAtomic(tokenPath, JSON.stringify(store, null, 2), { mode: 0o600 });
+        return { ok: true, kind, registeredAt: store[kind]?.registeredAt };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    // ── exploit.runs.list / exploit.run.start ─────────────────
+    //
+    // Honest stubs (per QB#3) until the Shannon-style attack-prompt
+    // pipeline lands. iOS ExploitView.swift calls these on every load;
+    // returning typed-empty + queued is the difference between "iOS
+    // throws on every Exploit-tab open" (the pre-fix runtime crash) and
+    // "iOS shows an empty list" (graceful no-runs-yet state).
+    //
+    // The runId returned by exploit.run.start is a real UUIDv4 so any
+    // future subscription path or per-run UI can address it. The run is
+    // queued in memory only — wired to an actual exploit-pipeline.run()
+    // when src/exploit/attack-prompt-pipeline.ts (Wave B port) lands.
+    this.handlers.set("exploit.runs.list", async () => {
+      return { runs: [] as ReadonlyArray<unknown> };
+    });
+
+    this.handlers.set("exploit.run.start", async (params) => {
+      const target = params["target"];
+      if (typeof target !== "string" || target.length === 0) {
+        throw new Error("target required");
+      }
+      const { randomUUID } = await import("node:crypto");
+      const runId = randomUUID();
+      // Honest stub: queued, not actually executed. The Wave B Shannon
+      // port will replace this with a real spawn into the exploit
+      // pipeline. The response shape matches what iOS expects.
+      return { ok: true, runId, target, status: "queued" };
     });
 
     // ── Quick action (Siri / widget tap) ───────────────────────

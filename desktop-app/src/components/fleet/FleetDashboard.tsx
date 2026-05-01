@@ -2,7 +2,7 @@
  * FleetDashboard — V9 T5.12 (F15).
  *
  * Real-time view of all parallel agent sessions currently running on
- * the paired WOTANN daemon. Calls `fleet.view` for an initial
+ * the paired WOTANN daemon. Calls `fleet.list` for an initial
  * snapshot, then subscribes to `fleet.watch` (SSE) for live updates
  * so cost + progress stream in without polling.
  *
@@ -31,7 +31,7 @@ import {
 
 /**
  * A single agent session in the fleet. Matches the
- * `fleet.view` response shape from `kairos-rpc.ts`.
+ * `fleet.list` response shape from `kairos-rpc.ts`.
  */
 export interface FleetAgent {
   readonly id: string;
@@ -71,7 +71,7 @@ export interface FleetDashboardProps {
 // ── Constants ───────────────────────────────────────────────
 
 const DEFAULT_BASE_URL = "http://localhost:7531";
-const FLEET_VIEW_PATH = "/rpc/fleet.view";
+const FLEET_VIEW_PATH = "/rpc/fleet.list";
 const FLEET_WATCH_PATH = "/events/fleet";
 
 // ── Component ───────────────────────────────────────────────
@@ -95,7 +95,7 @@ export function FleetDashboard(props: FleetDashboardProps): ReactElement {
         headers: { accept: "application/json" },
       });
       if (!res.ok) {
-        throw new Error(`fleet.view returned ${res.status}`);
+        throw new Error(`fleet.list returned ${res.status}`);
       }
       const body = (await res.json()) as
         | { agents?: readonly FleetAgent[] }
