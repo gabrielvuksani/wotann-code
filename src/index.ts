@@ -7901,6 +7901,141 @@ docCmd
     },
   );
 
+// ── wotann agents (background task fleet — V9 T14 BackgroundAgentManager) ──
+//
+// Round 15 — closes a second orphan cluster identified by Agent 2's
+// audit: `agents.submit`, `agents.cancel`, `agents.status`,
+// `agents.hierarchy` had ZERO callers on any surface even though
+// `BackgroundAgentManager` is fully implemented in the daemon. CLI
+// gives the cluster a human-driven entry point.
+
+const agentsCmd = program
+  .command("agents")
+  .description("Submit, cancel, and inspect background agent tasks");
+
+agentsCmd
+  .command("submit <description>")
+  .description("Submit a new background agent task and print its id")
+  .option("--model <id>", "Model id (defaults to detected provider's default)")
+  .option("--provider <name>", "Provider id (defaults to detected from env)")
+  .option("--max-cost <usd>", "Hard cost cap in USD", "1.0")
+  .option("--max-turns <n>", "Max conversation turns", "50")
+  .option("--cwd <path>", "Working directory for the task")
+  .action(
+    async (
+      description: string,
+      options: {
+        model?: string;
+        provider?: string;
+        maxCost: string;
+        maxTurns: string;
+        cwd?: string;
+      },
+    ) => {
+      const { ThinRPCClient } = await import("./cli/thin-client.js");
+      const client = new ThinRPCClient();
+      await client.connect();
+      try {
+        const params: Record<string, unknown> = {
+          description,
+          maxCost: Number(options.maxCost) || 1.0,
+          maxTurns: Number(options.maxTurns) || 50,
+        };
+        if (options.model) params["model"] = options.model;
+        if (options.provider) params["provider"] = options.provider;
+        if (options.cwd) params["workingDir"] = options.cwd;
+        const r = (await client.call("agents.submit", params)) as { id: string; status: string };
+        console.log(chalk.green(`✓ submitted: ${r.id} (${r.status})`));
+        console.log(chalk.dim(`  follow: wotann agents status ${r.id}`));
+      } catch (err) {
+        console.error(
+          chalk.red(`Submit failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        process.exitCode = 1;
+      }
+    },
+  );
+
+agentsCmd
+  .command("cancel <id>")
+  .description("Cancel a running or queued background task")
+  .action(async (id: string) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("agents.cancel", { id })) as { success: boolean; id: string };
+      console.log(
+        r.success ? chalk.green(`✓ cancelled: ${r.id}`) : chalk.yellow(`not running: ${r.id}`),
+      );
+    } catch (err) {
+      console.error(
+        chalk.red(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
+agentsCmd
+  .command("status <id>")
+  .description("Get detailed status of a single background task")
+  .option("--json", "Output raw JSON instead of summary")
+  .action(async (id: string, options: { json?: boolean }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const task = (await client.call("agents.status", { id })) as Record<string, unknown>;
+      if (options.json) {
+        console.log(JSON.stringify(task, null, 2));
+        return;
+      }
+      console.log(chalk.bold(`\n${task["id"]}\n`));
+      console.log(`  status      : ${chalk.cyan(String(task["status"] ?? ""))}`);
+      console.log(`  description : ${chalk.dim(String(task["description"] ?? ""))}`);
+      if (task["model"]) console.log(`  model       : ${task["model"]}`);
+      if (task["costUsd"] !== undefined)
+        console.log(`  cost        : $${Number(task["costUsd"]).toFixed(4)}`);
+      if (task["turns"] !== undefined) console.log(`  turns       : ${task["turns"]}`);
+      if (task["startedAt"]) console.log(`  started     : ${task["startedAt"]}`);
+    } catch (err) {
+      console.error(
+        chalk.red(`Status failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
+agentsCmd
+  .command("hierarchy")
+  .description("Print the parent→child relationship tree of all background agents")
+  .action(async () => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("agents.hierarchy", {})) as ReadonlyArray<{
+        id: string;
+        parent?: string;
+        depth: number;
+      }>;
+      if (!Array.isArray(r) || r.length === 0) {
+        console.log(chalk.dim("(no active agents)"));
+        return;
+      }
+      for (const node of r) {
+        console.log(
+          `${"  ".repeat(node.depth)}${chalk.cyan(node.id.slice(0, 12))}${node.parent ? chalk.dim(` ← ${node.parent.slice(0, 12)}`) : ""}`,
+        );
+      }
+    } catch (err) {
+      console.error(
+        chalk.red(`Hierarchy failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
 // ── wotann compute (computer-use session lifecycle) ──────────
 //
 // Round 14 — closes the computer.session.* orphan cluster identified
