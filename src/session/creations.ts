@@ -321,7 +321,7 @@ function validateFilename(filename: string): void {
   // Printable ASCII + space. Same rationale as sessionId: avoid
   // unicode homograph confusion; the UI renders the filename as plain
   // text and cross-platform encoding is not our problem to solve here.
-  // eslint-disable-next-line no-control-regex
+   
   if (!/^[\x20-\x7E]+$/.test(filename)) {
     throw new ErrorInvalidFilename(filename, "must be printable ASCII");
   }

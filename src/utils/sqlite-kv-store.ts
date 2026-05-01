@@ -270,7 +270,7 @@ function makeUnusable(dbPath: string, reason: string): SQLiteKvStore {
   // One-time warn so production daemons don't pollute logs every restart.
   // We deliberately do NOT throw - silent in-memory operation matches the
   // pre-Wave-6-KK behavior, which the caller already supports.
-  // eslint-disable-next-line no-console
+   
   console.warn(
     `[sqlite-kv-store] persistence disabled for ${dbPath}: ${reason} - falling back to in-memory only`,
   );

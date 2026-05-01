@@ -206,7 +206,7 @@ export function createCompanionBridge(
     ((msg: string, details: Readonly<Record<string, unknown>>): void => {
       // Use console.warn so unknown event types remain visible without
       // tripping CI failure-mode log scanners that fire on console.error.
-      // eslint-disable-next-line no-console
+       
       console.warn(`[companion-bridge] ${msg}`, details);
     });
 

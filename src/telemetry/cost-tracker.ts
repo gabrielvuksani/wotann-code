@@ -873,7 +873,7 @@ export class CostTracker {
           // continue broadcasting so other subscribers still receive
           // the event. Avoid throwing — record() must remain
           // best-effort with respect to telemetry side-effects.
-          // eslint-disable-next-line no-console
+           
           console.error(`[CostTracker] cost.warning handler threw at threshold=${threshold}:`, err);
         }
       }
