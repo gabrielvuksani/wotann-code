@@ -8963,8 +8963,14 @@ export class KairosRPCHandler {
         name: t.name,
         description: t.description,
         source: t.source,
-        leader: { name: t.leader.name, type: t.leader.type },
-        agents: t.agents.map((a) => ({ name: a.name, type: a.type })),
+        // Round 10 — emit `model` so the iOS team-picker / Desktop
+        // TeamsPanel can show per-agent model badges ("planner: opus,
+        // verifier: sonnet") without a follow-up showTemplate
+        // round-trip. We deliberately drop `task` from the listing
+        // (multi-paragraph; would balloon the response). Pull task
+        // via showTemplate when previewing.
+        leader: { name: t.leader.name, type: t.leader.type, model: t.leader.model },
+        agents: t.agents.map((a) => ({ name: a.name, type: a.type, model: a.model })),
       }));
     });
 

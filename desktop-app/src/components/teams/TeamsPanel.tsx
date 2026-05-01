@@ -45,6 +45,60 @@ const buttonStyle: React.CSSProperties = {
   cursor: "pointer",
 };
 
+// Color-coded type pill so the team-picker conveys role at a glance
+// (synthesizer ≠ reviewer ≠ verifier). Falls back to neutral for
+// unknown types so user-defined templates with novel role names
+// degrade gracefully instead of breaking the UI.
+const TYPE_COLOR: Readonly<Record<string, string>> = Object.freeze({
+  synthesizer: "var(--color-primary)",
+  reviewer: "var(--color-success)",
+  verifier: "var(--color-warning)",
+  planner: "var(--color-info)",
+  builder: "var(--color-success)",
+  agent: "var(--text-secondary)",
+});
+
+function TypeBadge({ type }: { readonly type: string }): React.JSX.Element {
+  const color = TYPE_COLOR[type] ?? "var(--text-secondary)";
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: 10,
+        padding: "1px 6px",
+        borderRadius: 4,
+        marginLeft: 4,
+        background: "var(--surface-2)",
+        color,
+        fontWeight: 600,
+        textTransform: "uppercase",
+        letterSpacing: 0.5,
+      }}
+    >
+      {type}
+    </span>
+  );
+}
+
+function ModelBadge({ model }: { readonly model: string }): React.JSX.Element {
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: 10,
+        padding: "1px 6px",
+        borderRadius: 4,
+        marginLeft: 4,
+        background: "var(--surface-2)",
+        color: "var(--text-secondary)",
+        fontFamily: "var(--font-mono, ui-monospace), monospace",
+      }}
+    >
+      {model}
+    </span>
+  );
+}
+
 function TemplateCard({
   tpl,
   onPreview,
@@ -66,11 +120,19 @@ function TemplateCard({
       </div>
       <p style={{ margin: 0, fontSize: 13, color: "var(--text-secondary)" }}>{tpl.description}</p>
       <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-        leader: <code>{tpl.leader.name}</code> ({tpl.leader.type})
+        leader: <code>{tpl.leader.name}</code>
+        {" "}<TypeBadge type={tpl.leader.type} />
+        {tpl.leader.model && <ModelBadge model={tpl.leader.model} />}
         {tpl.agents.length > 0 && (
           <>
             <br />
-            agents: {tpl.agents.map((a) => <code key={a.name} style={{ marginRight: 6 }}>{a.name}</code>)}
+            agents:{" "}
+            {tpl.agents.map((a) => (
+              <span key={a.name} style={{ marginRight: 8, display: "inline-block" }}>
+                <code>{a.name}</code> <TypeBadge type={a.type} />
+                {a.model && <ModelBadge model={a.model} />}
+              </span>
+            ))}
           </>
         )}
       </div>
@@ -119,13 +181,43 @@ function PreviewModal({
       >
         <h3 style={{ marginTop: 0, fontSize: 18 }}>Template: {preview.name}</h3>
         <p style={{ color: "var(--text-secondary)", fontSize: 13 }}>{preview.description}</p>
-        <h4 style={{ fontSize: 14, marginBottom: 4 }}>Leader: {preview.leader.name} ({preview.leader.type})</h4>
+
+        {/* Round 10 — surface the orchestration metadata previously
+            silently dropped by the [String: any] return type. The
+            user needs to see "this team will run as: tmux + wotann"
+            BEFORE spawning, otherwise the spawn is opaque. Origin
+            (`source`) tells them which file to edit if they want
+            to tweak the prompt. */}
+        <div style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 12,
+          padding: 8,
+          marginBottom: 12,
+          fontSize: 12,
+          background: "var(--surface-0)",
+          borderRadius: 6,
+          border: "1px solid var(--border-default)",
+        }}>
+          <span><strong>backend:</strong> <code>{preview.backend}</code></span>
+          <span><strong>invoke:</strong> <code>{preview.invokeArgs.join(" ")}</code></span>
+          <span><strong>origin:</strong> {preview.source}</span>
+          {preview.path && <span><strong>file:</strong> <code style={{ fontSize: 11 }}>{preview.path}</code></span>}
+        </div>
+
+        <h4 style={{ fontSize: 14, marginBottom: 4 }}>
+          Leader: {preview.leader.name} <TypeBadge type={preview.leader.type} />
+          {preview.leader.model && <ModelBadge model={preview.leader.model} />}
+        </h4>
         <pre style={{ background: "var(--surface-0)", padding: 12, borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap" }}>
           {preview.leader.task}
         </pre>
         {preview.agents.map((a) => (
           <div key={a.name}>
-            <h4 style={{ fontSize: 14, marginBottom: 4 }}>Agent: {a.name} ({a.type})</h4>
+            <h4 style={{ fontSize: 14, marginBottom: 4 }}>
+              Agent: {a.name} <TypeBadge type={a.type} />
+              {a.model && <ModelBadge model={a.model} />}
+            </h4>
             <pre style={{ background: "var(--surface-0)", padding: 12, borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap" }}>
               {a.task}
             </pre>

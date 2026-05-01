@@ -35,7 +35,7 @@ struct TeamsView: View {
                     Text("Loading…").font(.callout).foregroundColor(WTheme.Colors.textSecondary)
                 } else {
                     ForEach(templates) { tpl in
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(tpl.name).font(.headline)
                                 Spacer()
@@ -45,9 +45,28 @@ struct TeamsView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                             }
                             Text(tpl.description).font(.callout).foregroundColor(WTheme.Colors.textSecondary)
-                            Text("leader: \(tpl.leaderName) | agents: \(tpl.agentNames.joined(separator: ", "))")
-                                .font(.caption)
-                                .foregroundColor(WTheme.Colors.textSecondary)
+
+                            // Round 10 — render typed agent badges instead
+                            // of comma-joined name list. The
+                            // ZOMBIE-TYPED-RECEIVE was: TeamAgent.type was
+                            // already typed but the iOS list collapsed
+                            // back to `agentNames` (drops type). Now the
+                            // user can see "1 synthesizer + 2 reviewers"
+                            // at a glance from the picker.
+                            HStack(alignment: .center, spacing: 4) {
+                                Text("leader:").font(.caption).foregroundColor(WTheme.Colors.textSecondary)
+                                AgentChip(agent: tpl.leader, color: agentTypeColor(tpl.leader.type))
+                            }
+                            if !tpl.agents.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 4) {
+                                        Text("agents:").font(.caption).foregroundColor(WTheme.Colors.textSecondary)
+                                        ForEach(tpl.agents) { a in
+                                            AgentChip(agent: a, color: agentTypeColor(a.type))
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .padding(WTheme.Spacing.md)
                         .background(WTheme.Colors.surface)
@@ -127,6 +146,50 @@ struct TeamsView: View {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func agentTypeColor(_ type: String) -> Color {
+        // Match the desktop palette's TYPE_COLOR table so the same
+        // role gets the same hue across surfaces. Falls back to
+        // textSecondary for user-defined role names.
+        switch type {
+        case "synthesizer": return WTheme.Colors.primary
+        case "reviewer", "builder": return WTheme.Colors.success
+        case "verifier": return WTheme.Colors.warning
+        case "planner": return WTheme.Colors.primary
+        default: return WTheme.Colors.textSecondary
+        }
+    }
+}
+
+// MARK: - AgentChip
+//
+// One typed agent rendered as `<name> [TYPE] <model?>`. The model
+// badge shows up in monospace because it's a model identifier (e.g.
+// `claude-sonnet-4-6`); the type badge shows up in uppercase
+// because it's a role tag.
+private struct AgentChip: View {
+    let agent: TeamAgent
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(agent.name).font(.caption.monospaced())
+            Text(agent.type.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(color)
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .background(color.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+            if let model = agent.model, !model.isEmpty {
+                Text(model)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(WTheme.Colors.textSecondary)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(WTheme.Colors.surfaceAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
         }
     }
 }
