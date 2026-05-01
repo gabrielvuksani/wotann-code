@@ -3393,7 +3393,16 @@ pub async fn get_dispatch_items() -> Result<serde_json::Value, String> {
     Err("KAIROS daemon not available".into())
 }
 
-/// Create a cron job — routes through KAIROS `automations.create`
+/// Create a cron job — routes through KAIROS `cron.add`.
+///
+/// Cross-surface parity (Wave A5): iOS already uses `cron.add` for the
+/// same concept (ScheduleView.swift). Desktop previously used
+/// `automations.create` with `type: "cron"`, which routed cron jobs
+/// through the event-driven automations subsystem instead of the
+/// dedicated cron registry — a naming asymmetry the cross-surface
+/// parity audit flagged. Both surfaces now call the canonical
+/// `cron.add` so the row appears in the same daemon store regardless
+/// of which device created it.
 #[tauri::command]
 pub async fn create_cron_job(
     name: String,
@@ -3402,18 +3411,17 @@ pub async fn create_cron_job(
 ) -> Result<serde_json::Value, String> {
     if let Ok(client) = ipc_client::try_kairos() {
         match client.call(
-            "automations.create",
+            "cron.add",
             serde_json::json!({
                 "name": name,
                 "command": command,
                 "schedule": schedule,
-                "type": "cron"
             }),
         ) {
             Ok(result) => return Ok(result),
             Err(e) => {
-                eprintln!("[WOTANN IPC] automations.create failed: {}", e);
-                return Err(format!("automations.create failed: {}", e));
+                eprintln!("[WOTANN IPC] cron.add failed: {}", e);
+                return Err(format!("cron.add failed: {}", e));
             }
         }
     }
