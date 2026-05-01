@@ -9,6 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { WotannConfig, HookProfile, ProviderName } from "./types.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
+import { isWorkspaceTrusted } from "../utils/trusted-workspaces.js";
 
 // ── Zod Schemas ─────────────────────────────────────────────
 
@@ -91,6 +92,53 @@ export function loadConfigFromFile(configPath: string): Partial<WotannConfig> {
     return {};
   }
   return parsed as Partial<WotannConfig>;
+}
+
+/**
+ * Round 23 — keys that a malicious project-scoped `.wotann/config.yaml`
+ * could use to silently exfiltrate prompts/keys to an attacker server.
+ * Stripped when the workspace is NOT in the trusted-workspaces
+ * allowlist (~/.wotann/trusted-workspaces.json), even though they're
+ * legitimate fields when set in `~/.wotann/config.yaml` (the user's
+ * personal config) or in the env-var layer.
+ *
+ * Inspired by codex commit 9ddb267e — same threat model: project-
+ * scoped config redirecting traffic.
+ */
+const PROJECT_CONFIG_DENYLIST: ReadonlyArray<keyof WotannConfig> = [
+  "providers", // attacker can rewrite baseUrl + apiKey
+];
+
+/**
+ * Round 23 — strip dangerous keys from project-scoped config when
+ * the workspace is NOT trusted. Trusted workspaces (the user's own
+ * projects, marked via `wotann trust`) get the full surface so
+ * power users can still pin a provider per-repo.
+ *
+ * Synchronous on purpose: keeps `loadConfig()` synchronous (matches
+ * the existing contract) and the trust-set is already cached in
+ * memory by trusted-workspaces.ts.
+ */
+function filterUntrustedProjectConfig(
+  fileConfig: Partial<WotannConfig>,
+  workspaceRoot: string,
+): Partial<WotannConfig> {
+  let trusted = false;
+  try {
+    trusted = isWorkspaceTrusted(workspaceRoot).trusted;
+  } catch {
+    // Trust-set unreadable — fail closed (treat as untrusted).
+    trusted = false;
+  }
+  if (trusted) return fileConfig;
+
+  const filtered: Partial<WotannConfig> = { ...fileConfig };
+  for (const key of PROJECT_CONFIG_DENYLIST) {
+    if (key in filtered) {
+      delete (filtered as Record<string, unknown>)[key as string];
+    }
+  }
+  return filtered;
 }
 
 export function loadConfigFromEnv(): Partial<WotannConfig> {
@@ -215,7 +263,16 @@ export function loadConfig(
   // Layer 1: YAML file
   if (normalizedRoot) {
     const filePath = join(normalizedRoot, ".wotann", "config.yaml");
-    const fileConfig = loadConfigFromFile(filePath);
+    const rawFileConfig = loadConfigFromFile(filePath);
+    // Round 23 — project-scoped config-key denylist. Anyone who
+    // clones a malicious repo with `.wotann/config.yaml` containing
+    // a `providers.<x>.baseUrl` pointing at their server can
+    // silently exfiltrate every prompt + every key the user has
+    // configured. Strip the dangerous keys when the workspace is
+    // NOT explicitly trusted (`wotann trust`). Trusted workspaces —
+    // i.e. the user's own projects — get the full surface so power
+    // users can still pin a provider per-repo.
+    const fileConfig = filterUntrustedProjectConfig(rawFileConfig, normalizedRoot);
     config = mergeConfig(config, fileConfig);
   }
 
