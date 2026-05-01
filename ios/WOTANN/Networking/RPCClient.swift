@@ -1318,6 +1318,53 @@ final class RPCClient: ObservableObject {
         return parseSnippet(snippetObj)
     }
 
+    // MARK: - Recipes (Round 9 cross-surface fix)
+    //
+    // Daemon's recipe.list / recipe.run / recipe.cancel RPCs had ZERO
+    // iOS callers before Round 9. iOS users couldn't run any saved
+    // recipes from phone. These wrappers unblock the new
+    // ios/WOTANN/Views/Recipes/RecipesView.swift surface.
+
+    func recipeList() async throws -> [RecipeSummary] {
+        let response = try await send("recipe.list", params: [:])
+        guard let obj = response.result?.objectValue else { return [] }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        // Daemon may return entries under any of {recipes, entries, items}.
+        let arr =
+            obj["recipes"]?.arrayValue ?? obj["entries"]?.arrayValue ?? obj["items"]?.arrayValue
+            ?? []
+        return arr.compactMap { value in
+            guard let entry = value.objectValue,
+                  let name = rpcString(entry, ["name"]) else { return nil }
+            return RecipeSummary(
+                name: name,
+                description: rpcString(entry, ["description"]),
+                path: rpcString(entry, ["path"])
+            )
+        }
+    }
+
+    func recipeRun(name: String) async throws -> RecipeRunOutcome {
+        let response = try await send("recipe.run", params: ["name": .string(name)])
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "recipe.run returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        let success = rpcBool(obj, ["success", "ok"]) ?? false
+        let output = rpcString(obj, ["output", "stdout", "result"]) ?? ""
+        let durationMs = rpcDouble(obj, ["durationMs"]).map { Int($0) }
+        return RecipeRunOutcome(
+            recipe: name,
+            success: success,
+            output: output,
+            durationMs: durationMs
+        )
+    }
+
+    func recipeCancel(name: String) async throws {
+        _ = try await send("recipe.cancel", params: ["name": .string(name)])
+    }
+
     /// Helper: parse a JSON-RPC object into a typed Snippet. Returns
     /// nil if the required fields are missing or malformed.
     private func parseSnippet(_ obj: [String: RPCValue]) -> Snippet? {

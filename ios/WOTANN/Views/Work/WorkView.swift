@@ -103,6 +103,14 @@ struct WorkView: View {
                         ) {
                             Label("Creations", systemImage: "sparkles.rectangle.stack.fill")
                         }
+                        // Round 9 — Recipes view, parity with desktop's
+                        // RecipePanel. Wired through recipe.list / recipe.run /
+                        // recipe.cancel daemon RPCs (see RPCClient.swift).
+                        NavigationLink(destination: RecipesView()
+                            .environmentObject(connectionManager)
+                        ) {
+                            Label("Recipes", systemImage: "book.closed.fill")
+                        }
                     } label: {
                         Image(systemName: "square.grid.2x2.fill")
                             .accessibilityLabel("Workshop menu")
