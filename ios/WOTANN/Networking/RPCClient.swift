@@ -1663,6 +1663,142 @@ final class RPCClient: ObservableObject {
         )
     }
 
+    // MARK: - Clipboard cross-device sync (Round 17 — cross-surface parity)
+    //
+    // Mirrors `wotann clip send/recv/list` on iOS. The daemon stores
+    // clips in ~/.wotann/clipboard-history.jsonl; iOS posts via
+    // clipboardShare and receives via clipboardConsume. Lets the
+    // user "copy on phone, paste on Mac" with a single tap on iOS.
+
+    func clipboardShare(text: String, source: String = "ios", contentType: String = "text/plain") async throws -> ClipShareResult {
+        let response = try await send("clipboard.share", params: [
+            "text": .string(text),
+            "source": .string(source),
+            "contentType": .string(contentType),
+        ])
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        return ClipShareResult(
+            id: rpcString(obj, ["id"]) ?? "",
+            length: obj["length"]?.intValue ?? text.count
+        )
+    }
+
+    func clipboardHistory(limit: Int = 20) async throws -> [ClipEntry] {
+        let response = try await send("clipboard.history", params: ["limit": .int(limit)])
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let entries = obj["entries"]?.arrayValue ?? []
+        return entries.compactMap { v -> ClipEntry? in
+            guard let o = v.objectValue else { return nil }
+            return ClipEntry(
+                id: rpcString(o, ["id"]) ?? "",
+                text: rpcString(o, ["text"]) ?? "",
+                source: rpcString(o, ["source"]) ?? "",
+                contentType: rpcString(o, ["contentType"]) ?? "text/plain",
+                createdAt: rpcString(o, ["createdAt"]) ?? ""
+            )
+        }
+    }
+
+    func clipboardConsume(id: String, andDelete: Bool = true) async throws -> ClipEntry {
+        let response = try await send("clipboard.consume", params: [
+            "id": .string(id),
+            "andDelete": .bool(andDelete),
+        ])
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let entry = obj["entry"]?.objectValue ?? [:]
+        return ClipEntry(
+            id: rpcString(entry, ["id"]) ?? id,
+            text: rpcString(entry, ["text"]) ?? "",
+            source: rpcString(entry, ["source"]) ?? "",
+            contentType: rpcString(entry, ["contentType"]) ?? "text/plain",
+            createdAt: rpcString(entry, ["createdAt"]) ?? ""
+        )
+    }
+
+    // MARK: - File transfer cross-device (Round 17)
+    //
+    // Pairs with `wotann xfer send/recv/list`. iOS share-extension
+    // writes file via UIDocumentPicker into a tmp path, then calls
+    // fileSend(path:). Receivers (Desktop, CLI, other iOS device)
+    // poll fileList and pull via fileReceive.
+
+    func fileSend(path: String, name: String? = nil, source: String = "ios", contentType: String = "application/octet-stream") async throws -> FileSendResult {
+        var params: [String: RPCValue] = [
+            "path": .string(path),
+            "source": .string(source),
+            "contentType": .string(contentType),
+        ]
+        if let name { params["name"] = .string(name) }
+        let response = try await send("file.send", params: params)
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        return FileSendResult(
+            id: rpcString(obj, ["id"]) ?? "",
+            name: rpcString(obj, ["name"]) ?? "",
+            size: obj["size"]?.intValue ?? 0
+        )
+    }
+
+    func fileList(limit: Int = 20) async throws -> [FileTransferEntry] {
+        let response = try await send("file.list", params: ["limit": .int(limit)])
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let entries = obj["entries"]?.arrayValue ?? []
+        return entries.compactMap { v -> FileTransferEntry? in
+            guard let o = v.objectValue else { return nil }
+            return FileTransferEntry(
+                id: rpcString(o, ["id"]) ?? "",
+                name: rpcString(o, ["name"]) ?? "",
+                size: o["size"]?.intValue ?? 0,
+                source: rpcString(o, ["source"]) ?? "",
+                contentType: rpcString(o, ["contentType"]) ?? "application/octet-stream",
+                createdAt: rpcString(o, ["createdAt"]) ?? ""
+            )
+        }
+    }
+
+    /// Receive a file. When `destination` is supplied the daemon
+    /// writes there directly; otherwise the daemon returns base64
+    /// inline so iOS can write into the app's documents container.
+    func fileReceive(id: String, destination: String? = nil, andDelete: Bool = true) async throws -> FileReceiveResult {
+        var params: [String: RPCValue] = [
+            "id": .string(id),
+            "andDelete": .bool(andDelete),
+        ]
+        if let destination { params["destination"] = .string(destination) }
+        let response = try await send("file.receive", params: params)
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let manifestObj = obj["manifest"]?.objectValue ?? [:]
+        return FileReceiveResult(
+            manifest: FileTransferEntry(
+                id: rpcString(manifestObj, ["id"]) ?? id,
+                name: rpcString(manifestObj, ["name"]) ?? "",
+                size: manifestObj["size"]?.intValue ?? 0,
+                source: rpcString(manifestObj, ["source"]) ?? "",
+                contentType: rpcString(manifestObj, ["contentType"]) ?? "application/octet-stream",
+                createdAt: rpcString(manifestObj, ["createdAt"]) ?? ""
+            ),
+            savedTo: rpcString(obj, ["savedTo"]),
+            base64: rpcString(obj, ["base64"])
+        )
+    }
+
     // MARK: Incoming Handler
 
     private func handleIncoming(_ data: Data) {
