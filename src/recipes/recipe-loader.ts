@@ -31,6 +31,8 @@ import type {
   RecipeStep,
   RecipeSubRecipe,
 } from "./recipe-types.js";
+import type { ToolRule } from "../orchestration/tool-rules.js";
+import { parseToolRulesFrontmatter } from "../skills/tool-rules-parser.js";
 
 // ── Public Entry Points ──────────────────────────────
 
@@ -161,6 +163,18 @@ export function validateRecipe(raw: unknown): RecipeLoadResult {
   const cronResult = validateCron(obj["cron"]);
   if (!cronResult.ok) return { ok: false, error: cronResult.error };
 
+  // tool_rules (optional). Use the shared frontmatter parser so the
+  // schema stays identical between skills and recipes. Surface its
+  // throw as an `{ok:false}` so the recipe-loader's contract holds.
+  const toolRulesRaw = obj["tool_rules"] ?? obj["toolRules"];
+  let toolRules: readonly ToolRule[] | undefined;
+  try {
+    toolRules = parseToolRulesFrontmatter(toolRulesRaw);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `recipe-loader: ${reason}` };
+  }
+
   const recipe: Recipe = {
     version: 1,
     id,
@@ -174,6 +188,7 @@ export function validateRecipe(raw: unknown): RecipeLoadResult {
     steps: stepsResult.value,
     ...(subResult.value ? { subRecipes: subResult.value } : {}),
     ...(cronResult.value ? { cron: cronResult.value } : {}),
+    ...(toolRules ? { toolRules } : {}),
   };
   return { ok: true, recipe };
 }
