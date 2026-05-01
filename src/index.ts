@@ -8297,6 +8297,16 @@ agentsCmd
         cwd?: string;
       },
     ) => {
+      // Round 32 — read-only gate. `agents submit` enqueues a real
+      // billable task; refuse cleanly when --read-only.
+      try {
+        const { requireWritable } = await import("./cli/safety/read-only-gate.js");
+        requireWritable("wotann agents submit");
+      } catch (err) {
+        console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+        process.exitCode = 1;
+        return;
+      }
       const { ThinRPCClient } = await import("./cli/thin-client.js");
       const client = new ThinRPCClient();
       await client.connect();
@@ -8431,6 +8441,17 @@ computeCmd
       task: string,
       options: { device: string; mode?: string; maxSteps: string; model?: string },
     ) => {
+      // Round 32 — read-only gate. `compute start` allocates a new
+      // session row → mutation. Refuses with a clean exit-1 when
+      // --read-only / WOTANN_READONLY=1.
+      try {
+        const { requireWritable } = await import("./cli/safety/read-only-gate.js");
+        requireWritable("wotann compute start");
+      } catch (err) {
+        console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+        process.exitCode = 1;
+        return;
+      }
       const { ThinRPCClient } = await import("./cli/thin-client.js");
       const _client = new ThinRPCClient();
       await _client.connect();
