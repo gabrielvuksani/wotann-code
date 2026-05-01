@@ -32,7 +32,9 @@
  *    here, not re-declare its own near-duplicate.
  *
  * ── V9 REFERENCE ────────────────────────────────────────────────────
- * docs/MASTER_PLAN_V9.md line 1449-1456.
+ * V9 T10.3 Browse-tab type contract — originating master-plan doc
+ * was removed in Round 19; this module + BrowseTab.tsx are the
+ * canonical source.
  */
 
 /**

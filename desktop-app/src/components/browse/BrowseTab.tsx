@@ -50,7 +50,9 @@
  *  - QB #11 sibling-site scan: this is the ONLY browse tab view.
  *  - QB #13 env guard: no `process.env` reads anywhere.
  *
- * V9 reference: docs/MASTER_PLAN_V9.md line 1449-1456.
+ * V9 reference: T10.3 Browse-tab spec lived in an internal master-
+ * plan that was removed in Round 19; the trust-boundary contract
+ * documented above is the canonical source going forward.
  */
 
 import type { CSSProperties, JSX } from "react";
