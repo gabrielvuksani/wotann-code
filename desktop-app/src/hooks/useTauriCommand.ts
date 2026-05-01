@@ -685,6 +685,18 @@ export const commands = {
   inspectPath: (path: string, declared?: string) =>
     invoke<unknown>("inspect_path", { path, declared }),
 
+  // ── Agent cursor overlay (Round 16 — wire Tauri zombie cluster) ─
+  //
+  // The Tauri side at desktop-app/src-tauri/src/cursor_overlay.rs has
+  // implemented show/move/hide/destroy since R6 but ZERO frontend
+  // callers existed (auditor flagged HIGH). useAgentCursor() now
+  // subscribes to cursor SSE events and routes them through these
+  // pass-throughs so the user can SEE where the agent is clicking.
+  showAgentCursor: () => invoke<void>("show_agent_cursor"),
+  moveAgentCursor: (x: number, y: number) => invoke<void>("move_agent_cursor", { x, y }),
+  hideAgentCursor: () => invoke<void>("hide_agent_cursor"),
+  destroyAgentCursor: () => invoke<void>("destroy_agent_cursor"),
+
   // ── Doc parsing (DOCX/XLSX) ───────────────────────────────
   docParseDocx: (path: string, maxChars?: number) =>
     invoke<DocxContent>("doc_parse_docx", { path, maxChars }),

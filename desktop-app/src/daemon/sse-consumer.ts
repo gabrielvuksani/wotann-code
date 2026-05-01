@@ -91,6 +91,23 @@ export type ComputerSessionEvent =
   | {
       readonly kind: "heartbeat";
       readonly timestamp: number;
+    }
+  // Round 16 — agent cursor visualization. When the daemon's
+  // computer-use code clicks/moves/scrolls during a session, it
+  // emits a `cursor.emit` event. The consumer translates each one
+  // into this typed variant so the desktop-app overlay knows where
+  // to render the agent's virtual cursor (so the user can SEE
+  // where the agent is about to click). Was previously dropped
+  // by the `default: return null` in mapServerFrame.
+  | {
+      readonly kind: "cursor-move";
+      readonly sessionId: string;
+      readonly x: number;
+      readonly y: number;
+      readonly action: "move" | "click" | "scroll";
+      readonly screenId: string | null;
+      readonly button: string | null;
+      readonly timestamp: number;
     };
 
 /**
@@ -300,9 +317,33 @@ export function mapServerFrame(
       };
     }
 
+    // Round 16 — surface cursor events so the agent-cursor overlay
+    // can render the agent's intended click/move position. The
+    // payload shape matches what `cursor.emit` writes (validated
+    // against `src/daemon/kairos-rpc.ts:6260-6315`).
+    case "cursor": {
+      const x = payload["x"];
+      const y = payload["y"];
+      const action = payload["action"];
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      if (action !== "move" && action !== "click" && action !== "scroll") return null;
+      const screenId = typeof payload["screenId"] === "string" ? (payload["screenId"] as string) : null;
+      const button = typeof payload["button"] === "string" ? (payload["button"] as string) : null;
+      return {
+        kind: "cursor-move",
+        sessionId,
+        x,
+        y,
+        action,
+        screenId,
+        button,
+        timestamp,
+      };
+    }
+
     default:
       // Unknown type — silently drop. Forward-compat with any new
-      // server event kinds (cursor/frame/file_write/handoff_*) that
+      // server event kinds (frame/file_write/handoff_*) that
       // the desktop-app doesn't yet render.
       return null;
   }
