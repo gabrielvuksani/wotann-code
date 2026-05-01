@@ -72,6 +72,7 @@
 		369783EB878E8A5C8637BB23 /* CarPlayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F56A2BBEBBD733E0895A87 /* CarPlayService.swift */; };
 		3C8FA423759B122F9C234ECD /* SnippetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016757F115DA85328948D5D4 /* SnippetIntents.swift */; };
 		3DEC1C5EB1265F934EC04273 /* ProviderBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F025A4946358EB8D1FEA23 /* ProviderBadge.swift */; };
+		3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
 		406704D6B31A083DC6E4526F /* EditorMinimap.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED26AC1220458FBD3F572ECF /* EditorMinimap.swift */; };
 		418A37A17B04D896EF876A21 /* ChannelStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */; };
 		4265C8FA93D8E2FB730D8D8D /* WOTANNIntents.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -201,6 +202,7 @@
 		B533B879C329A2F4E77C73B6 /* WorkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AE979FB78EEF7B4849BC02A /* WorkView.swift */; };
 		B7DEE1B41664EF83A02442A2 /* ShimmerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 627097A2A23EDE498587CEB1 /* ShimmerView.swift */; };
 		B926DCC5041B06F6BC2F7C5E /* ApprovalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55E72B99A5BFA538F432E6B /* ApprovalSheetView.swift */; };
+		BDC83197F8C35F6BA3CB39DA /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
 		C116DB672495368BFF19D8EF /* DynamicType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343ECC15B823B45B47D8E5A1 /* DynamicType.swift */; };
 		C150949361BD4DF3D0AE95E8 /* ViewModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B8A2E47A7D1FD56830C0BC1 /* ViewModifiers.swift */; };
 		C476112B7F6A9A0697855FAB /* NodeCapabilityService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2901E175D942A163F3E0637 /* NodeCapabilityService.swift */; };
@@ -485,6 +487,7 @@
 		D9F3F3E66CE5DE1EBA948B98 /* EditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViewModel.swift; sourceTree = "<group>"; };
 		DB696B240B6E51844DACAD3C /* WHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WHaptics.swift; sourceTree = "<group>"; };
 		DC0AC9767EE7AB489B6DA7CD /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
+		DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DocReader.swift; sourceTree = "<group>"; };
 		E13D11F800D2E1302A53FC22 /* WOTANNIntentService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WOTANNIntentService.swift; sourceTree = "<group>"; };
 		E14E808A47C047999B0F6344 /* UndoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoView.swift; sourceTree = "<group>"; };
 		E35578B937A1B6B65955180A /* Haptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Haptics.swift; sourceTree = "<group>"; };
@@ -1005,6 +1008,7 @@
 				016757F115DA85328948D5D4 /* SnippetIntents.swift */,
 				96D331B25F3B1746FBC97D56 /* Recipes.swift */,
 				A80C65D992AB451367C7FBCC /* OperationsRunners.swift */,
+				DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -1466,6 +1470,7 @@
 				7318EDF1ECA83ED388E256FA /* SnippetIntents.swift in Sources */,
 				E00F7A5471B44F448951EDCE /* Recipes.swift in Sources */,
 				1305845C92D78647A90CA82D /* OperationsRunners.swift in Sources */,
+				BDC83197F8C35F6BA3CB39DA /* DocReader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1679,6 +1684,7 @@
 				680E37F385C084D6DB31452E /* RecipesView.swift in Sources */,
 				18ADFD2AD8320272693387CF /* OperationsRunners.swift in Sources */,
 				CD899DB9F286B42BADCA56D0 /* PipelinesView.swift in Sources */,
+				3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

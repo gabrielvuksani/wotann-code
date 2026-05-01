@@ -1030,6 +1030,97 @@ final class RPCClient: ObservableObject {
         return response.result?.objectValue ?? [:]
     }
 
+    /// Parse a DOCX file via the daemon's `doc.parseDocx` RPC. Path
+    /// must be visible to the daemon process — for iOS this means
+    /// the user has shared a file via the document-picker bridge
+    /// (which writes to the shared app-group container the daemon
+    /// has read access to). Returns typed `DocxResult` so the
+    /// SwiftUI view doesn't grovel through an untyped dictionary.
+    func docParseDocx(_ path: String, maxChars: Int? = nil) async throws -> DocxResult {
+        var params: [String: RPCValue] = ["path": .string(path)]
+        if let maxChars { params["maxChars"] = .int(maxChars) }
+        let response = try await send("doc.parseDocx", params: params)
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let metaObj = obj["metadata"]?.objectValue ?? [:]
+        let headingsArr = obj["headings"]?.arrayValue ?? []
+        return DocxResult(
+            text: rpcString(obj, ["text"]) ?? "",
+            paragraphCount: obj["paragraphCount"]?.intValue ?? 0,
+            headings: headingsArr.compactMap { v -> DocxHeading? in
+                guard let o = v.objectValue else { return nil }
+                let level = o["level"]?.intValue ?? 1
+                let text = o["text"]?.stringValue ?? ""
+                return DocxHeading(level: level, text: text)
+            },
+            metadata: DocMetadata(
+                title: rpcString(metaObj, ["title"]) ?? "",
+                author: rpcString(metaObj, ["author"]) ?? "",
+                subject: rpcString(metaObj, ["subject"]) ?? "",
+                description: rpcString(metaObj, ["description"]) ?? "",
+                creator: rpcString(metaObj, ["creator"]) ?? "",
+                lastModifiedBy: rpcString(metaObj, ["lastModifiedBy"]) ?? "",
+                created: rpcString(metaObj, ["created"]) ?? "",
+                modified: rpcString(metaObj, ["modified"]) ?? "",
+                fileSizeBytes: metaObj["fileSizeBytes"]?.intValue ?? 0,
+                truncated: metaObj["truncated"]?.boolValue ?? false
+            )
+        )
+    }
+
+    /// Parse an XLSX file via `doc.parseXlsx`. Returns typed
+    /// `XlsxResult` with per-sheet preview matrix capped at the
+    /// requested row/col limits.
+    func docParseXlsx(
+        _ path: String,
+        maxRowsPerSheet: Int? = nil,
+        maxColsPerSheet: Int? = nil,
+        maxSheets: Int? = nil
+    ) async throws -> XlsxResult {
+        var params: [String: RPCValue] = ["path": .string(path)]
+        if let n = maxRowsPerSheet { params["maxRowsPerSheet"] = .int(n) }
+        if let n = maxColsPerSheet { params["maxColsPerSheet"] = .int(n) }
+        if let n = maxSheets { params["maxSheets"] = .int(n) }
+        let response = try await send("doc.parseXlsx", params: params)
+        let obj = response.result?.objectValue ?? [:]
+        if let err = rpcString(obj, ["error"]) {
+            throw RPCError(code: -32000, message: err)
+        }
+        let metaObj = obj["metadata"]?.objectValue ?? [:]
+        let sheetsArr = obj["sheets"]?.arrayValue ?? []
+        return XlsxResult(
+            sheets: sheetsArr.compactMap { v -> XlsxSheet? in
+                guard let o = v.objectValue else { return nil }
+                let rowsArr = o["rows"]?.arrayValue ?? []
+                let rows = rowsArr.compactMap { row -> [String]? in
+                    guard let arr = row.arrayValue else { return nil }
+                    return arr.map { $0.stringValue ?? "" }
+                }
+                return XlsxSheet(
+                    name: rpcString(o, ["name"]) ?? "",
+                    rowCount: o["rowCount"]?.intValue ?? 0,
+                    colCount: o["colCount"]?.intValue ?? 0,
+                    rows: rows,
+                    truncated: o["truncated"]?.boolValue ?? false
+                )
+            },
+            metadata: DocMetadata(
+                title: rpcString(metaObj, ["title"]) ?? "",
+                author: rpcString(metaObj, ["author"]) ?? "",
+                subject: rpcString(metaObj, ["subject"]) ?? "",
+                description: rpcString(metaObj, ["description"]) ?? "",
+                creator: rpcString(metaObj, ["creator"]) ?? "",
+                lastModifiedBy: rpcString(metaObj, ["lastModifiedBy"]) ?? "",
+                created: rpcString(metaObj, ["created"]) ?? "",
+                modified: rpcString(metaObj, ["modified"]) ?? "",
+                fileSizeBytes: metaObj["fileSizeBytes"]?.intValue ?? 0,
+                truncated: false
+            )
+        )
+    }
+
     /// Generate (or load existing) audit-attestation key. Returns a typed
     /// `AttestKeyResult` so the iOS UI can distinguish a freshly-minted
     /// key from one that already existed — previously the

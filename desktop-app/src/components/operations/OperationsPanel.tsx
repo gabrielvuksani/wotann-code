@@ -21,10 +21,13 @@ import { useCallback, useEffect, useState } from "react";
 
 import { commands } from "../../hooks/useTauriCommand";
 
-type TabKey = "inspect" | "attest" | "policy" | "canary" | "evolve";
+import { DocReaderTab } from "./DocReaderTab";
+
+type TabKey = "inspect" | "doc" | "attest" | "policy" | "canary" | "evolve";
 
 const TABS: ReadonlyArray<{ readonly key: TabKey; readonly label: string; readonly hint: string }> = [
   { key: "inspect", label: "Inspect", hint: "Detect file type via magic bytes + optional ML" },
+  { key: "doc", label: "Doc Reader", hint: "Parse DOCX / XLSX into structured text + headings + cells" },
   { key: "attest", label: "Attest", hint: "Ed25519-signed audit envelopes" },
   { key: "policy", label: "Policy", hint: "Cedar-style permit/forbid evaluator" },
   { key: "canary", label: "Canary", hint: "Post-deploy metric baseline + monitor" },
@@ -414,6 +417,7 @@ export function OperationsPanel(): React.JSX.Element {
       </nav>
       <div style={{ flex: 1, overflow: "auto" }}>
         {active === "inspect" && <InspectTab />}
+        {active === "doc" && <DocReaderTab />}
         {active === "attest" && <AttestTab />}
         {active === "policy" && <PolicyTab />}
         {active === "canary" && <CanaryTab />}

@@ -79,6 +79,52 @@ export interface Snippet {
   readonly variables: readonly string[];
 }
 
+// ── Doc parsing (DOCX / XLSX) ─────────────────────────────
+export interface DocxContent {
+  readonly text: string;
+  readonly headings: readonly DocxHeading[];
+  readonly paragraphCount: number;
+  readonly metadata: DocxMetadata;
+}
+export interface DocxHeading {
+  readonly level: number;
+  readonly text: string;
+}
+export interface DocxMetadata {
+  readonly title: string;
+  readonly author: string;
+  readonly subject: string;
+  readonly description: string;
+  readonly creator: string;
+  readonly lastModifiedBy: string;
+  readonly created: string;
+  readonly modified: string;
+  readonly fileSizeBytes: number;
+  readonly truncated: boolean;
+}
+export interface XlsxContent {
+  readonly sheets: readonly XlsxSheet[];
+  readonly metadata: XlsxMetadata;
+}
+export interface XlsxSheet {
+  readonly name: string;
+  readonly rowCount: number;
+  readonly colCount: number;
+  readonly rows: ReadonlyArray<ReadonlyArray<string>>;
+  readonly truncated: boolean;
+}
+export interface XlsxMetadata {
+  readonly title: string;
+  readonly author: string;
+  readonly subject: string;
+  readonly description: string;
+  readonly creator: string;
+  readonly lastModifiedBy: string;
+  readonly created: string;
+  readonly modified: string;
+  readonly fileSizeBytes: number;
+}
+
 // ── Teams (ClawTeam port) ─────────────────────────────────
 export interface TeamTemplateSummary {
   readonly name: string;
@@ -638,6 +684,20 @@ export const commands = {
   // ── Inspect (magika port) ─────────────────────────────────
   inspectPath: (path: string, declared?: string) =>
     invoke<unknown>("inspect_path", { path, declared }),
+
+  // ── Doc parsing (DOCX/XLSX) ───────────────────────────────
+  docParseDocx: (path: string, maxChars?: number) =>
+    invoke<DocxContent>("doc_parse_docx", { path, maxChars }),
+  docParseXlsx: (
+    path: string,
+    opts?: { maxRowsPerSheet?: number; maxColsPerSheet?: number; maxSheets?: number },
+  ) =>
+    invoke<XlsxContent>("doc_parse_xlsx", {
+      path,
+      maxRowsPerSheet: opts?.maxRowsPerSheet,
+      maxColsPerSheet: opts?.maxColsPerSheet,
+      maxSheets: opts?.maxSheets,
+    }),
 
   // ── Attest (protect-mcp port) ─────────────────────────────
   attestGenkey: (id?: string) =>

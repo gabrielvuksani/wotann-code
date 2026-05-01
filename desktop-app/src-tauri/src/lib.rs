@@ -99,6 +99,8 @@ pub fn run() {
             commands::hooks_list,
             commands::hooks_set_profile,
             commands::inspect_path,
+            commands::doc_parse_docx,
+            commands::doc_parse_xlsx,
             commands::attest_genkey,
             commands::attest_sign,
             commands::attest_verify,
