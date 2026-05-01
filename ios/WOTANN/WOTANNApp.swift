@@ -304,6 +304,19 @@ struct WOTANNApp: App {
             appState.deepLinkDestination = "expand"
             appState.deepLinkPayload = text
         }
+        // Round 9: also drain the snippet-intent payload so
+        // RunSnippetIntent (Siri/Spotlight) actually drives the
+        // PromptLibraryView. The receiving view watches
+        // deepLinkDestination and, when it equals "snippet", filters
+        // its template list by the payload title and triggers
+        // useTemplate(_:) automatically — same path as a manual tap.
+        if let text = consume("snippet") {
+            appState.deepLinkDestination = "snippet"
+            appState.deepLinkPayload = text
+            // Land the user in the Conversations tab so the chat view
+            // is the natural landing surface after the snippet sends.
+            appState.activeTab = 0
+        }
     }
 
     private var resolvedColorScheme: ColorScheme? {

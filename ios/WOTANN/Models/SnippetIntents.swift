@@ -40,11 +40,13 @@ struct RunSnippetIntent: AppIntent {
         categoryName: "Snippets"
     )
 
-    /// `openAppWhenRun = false` so Siri/Shortcuts can render and return
-    /// the snippet text in-place without yanking the user out of their
-    /// current context. Apps that consume the result (Notes, Messages,
-    /// Mail) chain it as their input.
-    nonisolated(unsafe) static var openAppWhenRun: Bool = false
+    /// Round 9: openAppWhenRun MUST be true for the runtime to actually
+    /// execute the snippet. AppIntents without app launch can only
+    /// return text or call other intents — they cannot drive the
+    /// daemon RPC stack (which lives in the main process). Keep
+    /// declaration order matching the other Writing Tools intents
+    /// in ControlWidgetIntents.swift so behaviour is uniform.
+    nonisolated(unsafe) static var openAppWhenRun: Bool = true
 
     @Parameter(title: "Snippet name", description: "The title of the snippet to render")
     var snippetTitle: String
@@ -57,16 +59,35 @@ struct RunSnippetIntent: AppIntent {
         self.snippetTitle = snippetTitle
     }
 
+    /// Round 9 fix: this used to return a placeholder string and was a
+    /// real stub at the App Review boundary (a Siri capability declared
+    /// in Info.plist with no behavior is a rejection risk per QB#20).
+    /// Now wires through the same app-group UserDefaults bridge the
+    /// other Writing Tools intents use (see ControlWidgetIntents.swift
+    /// AskWOTANNFromShortcutIntent for the pattern).
+    ///
+    /// Flow:
+    ///   1. Siri/Shortcuts invokes RunSnippetIntent with `snippetTitle`.
+    ///   2. We write `control.snippet.payload = title` and a fresh
+    ///      `requestedAt` timestamp to the shared app group's defaults.
+    ///   3. The main app's onContinueUserActivity / scenePhase observer
+    ///      (WOTANNApp.swift) reads these on next foreground, opens
+    ///      PromptLibraryView, finds the matching snippet by title, and
+    ///      triggers `useTemplate(_:)` — which renders via daemon RPC,
+    ///      donates the intent, populates `appState.pendingDispatch`,
+    ///      and the chat view sends. Same path as a manual tap.
+    ///   4. Returns the title back as the intent's value so Shortcuts
+    ///      can chain it into Notes / Messages / Mail downstream.
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        // First-class fallback: if the user invokes the intent without
-        // a paired daemon, surface a clean spoken error rather than
-        // silently failing. Real implementation will use the runtime's
-        // RPC client once the AppIntent is wired into the dependency
-        // graph (deferred — needs `IntentDependencyResolver`).
-        return .result(
-            value: "(snippet runner not yet wired into AppIntent — open WOTANN to use)",
-            dialog: "Open WOTANN to run the snippet."
-        )
+        let defaults = UserDefaults(suiteName: "group.com.wotann.shared") ?? .standard
+        let trimmed = snippetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        defaults.set(Date().timeIntervalSince1970, forKey: "control.snippet.requestedAt")
+        defaults.set(trimmed, forKey: "control.snippet.payload")
+        // The dialog is what Siri speaks back. Keep it short.
+        let dialog: String = trimmed.isEmpty
+            ? "Opening WOTANN. Pick a snippet to run."
+            : "Running the \(trimmed) snippet in WOTANN."
+        return .result(value: trimmed, dialog: IntentDialog(stringLiteral: dialog))
     }
 }
 

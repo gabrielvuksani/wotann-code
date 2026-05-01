@@ -106,7 +106,39 @@ struct PromptLibraryView: View {
                 Task {
                     await sync.refresh(rpc: connectionManager.rpcClient)
                 }
+                consumeDeepLinkSnippetIfPresent()
             }
+            .onChange(of: appState.deepLinkDestination) { _, _ in
+                consumeDeepLinkSnippetIfPresent()
+            }
+        }
+    }
+
+    /// Round 9 — RunSnippetIntent (Siri/Spotlight) writes the user's
+    /// chosen snippet title into appState.deepLinkPayload with
+    /// destination = "snippet". This view is the receiver: when
+    /// destination matches we look up the snippet by title (case-
+    /// insensitive prefix match so "Code Review" matches a typed
+    /// "code review prompt") and run useTemplate(_:) via the existing
+    /// path — render via daemon, dispatch chat, donate intent. Both
+    /// destination + payload are cleared after consumption so a
+    /// subsequent foreground without a fresh intent doesn't re-run
+    /// the same snippet.
+    private func consumeDeepLinkSnippetIfPresent() {
+        guard appState.deepLinkDestination == "snippet" else { return }
+        let target = (appState.deepLinkPayload ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        // Clear the slot first so a re-render doesn't re-fire.
+        appState.deepLinkDestination = nil
+        appState.deepLinkPayload = nil
+        guard !target.isEmpty else { return }
+        let candidates = templates
+        let exact = candidates.first { $0.title.lowercased() == target }
+        let prefix = candidates.first { $0.title.lowercased().hasPrefix(target) }
+        let contains = candidates.first { $0.title.lowercased().contains(target) }
+        if let template = exact ?? prefix ?? contains {
+            useTemplate(template)
         }
     }
 
