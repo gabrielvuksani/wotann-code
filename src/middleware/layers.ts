@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { Middleware, MiddlewareContext, AgentResult } from "./types.js";
 import type { RiskLevel } from "../core/types.js";
 import { runSandboxedCommandSync } from "../sandbox/executor.js";
+import { getMaxDocumentedContext } from "../context/limits.js";
 import {
   createTrifectaGuard,
   type ApprovalHandler,
@@ -106,23 +107,70 @@ export const toolErrorMiddleware: Middleware = {
 };
 
 // ── Layer 7: Summarization — manage token limits ─────────────
+//
+// Round 33 — context limit is now derived from the detected
+// provider set, not a hardcoded 200K. Previously a Gemma-4-only
+// session (8K context) saw "0% utilization" for a 16K-token
+// history because the comparison used 200K. Now uses
+// getMaxDocumentedContext() over detected providers, which falls
+// back to 128K when no providers are detected (matches the
+// existing helper's contract). This means: power-user with all
+// providers configured sees 1M-context-aware utilization; CI
+// runner with only an OpenAI key sees 128K-aware utilization.
 
 export const summarizationMiddleware: Middleware = {
   name: "Summarization",
   order: 7,
   before(ctx: MiddlewareContext): MiddlewareContext {
-    // Estimate tokens in recent history and flag if nearing limit
     const historyTokens = ctx.recentHistory.reduce(
       (sum, msg) => sum + Math.ceil(msg.content.length / 4),
       0,
     );
-    const contextLimit = 200_000; // Default context limit estimate
-    const utilizationPercent = Math.round((historyTokens / contextLimit) * 100);
-    const needsSummarization = utilizationPercent > 75;
+    // Cache the limit detection per-process — provider env doesn't
+    // change mid-session, and the 4-env-var probe is wasted work
+    // every middleware call. Lazy compute on first use.
+    const contextLimit = getCachedContextLimit();
+    // Round 31 + 33: clamp display percentage to [0, 100] for the
+    // same prompt-injection-misfire reason; threshold logic still
+    // reads the raw count.
+    const rawPct = Math.round((historyTokens / contextLimit) * 100);
+    const utilizationPercent = Math.max(0, Math.min(100, rawPct));
+    const needsSummarization = rawPct > 75;
 
     return { ...ctx, contextUtilization: utilizationPercent, needsSummarization };
   },
 };
+
+/**
+ * Round 33 — provider-aware context limit detection. Caches the
+ * result per-process (lazy on first call) since the detected
+ * provider set doesn't change mid-session. Falls back to 128K
+ * when no providers are detected (matches getMaxDocumentedContext's
+ * contract).
+ */
+let cachedContextLimit: number | null = null;
+function getCachedContextLimit(): number {
+  if (cachedContextLimit !== null) return cachedContextLimit;
+  // Synchronous probe of the providers we know how to detect.
+  const providers = new Set<string>();
+  if (process.env["ANTHROPIC_API_KEY"] || process.env["CLAUDE_CODE_OAUTH_TOKEN"])
+    providers.add("anthropic");
+  if (process.env["OPENAI_API_KEY"]) providers.add("openai");
+  if (process.env["GEMINI_API_KEY"] || process.env["GOOGLE_AI_API_KEY"]) providers.add("gemini");
+  if (process.env["OPENROUTER_API_KEY"]) providers.add("openrouter");
+  if (process.env["OLLAMA_HOST"] || process.env["OLLAMA_URL"]) providers.add("ollama");
+  if (process.env["GH_TOKEN"] || process.env["GITHUB_TOKEN"]) providers.add("copilot");
+  if (process.env["CODEX_API_KEY"]) providers.add("codex");
+  cachedContextLimit = getMaxDocumentedContext(providers);
+  return cachedContextLimit;
+}
+
+/** Test/diagnostic accessor — clears the cache so tests can rerun
+ *  the detection with different env values. Not exported as part of
+ *  the public API; only consumed by the layer's own test file. */
+export function _resetContextLimitCacheForTests(): void {
+  cachedContextLimit = null;
+}
 
 // ── Layer 8: Memory — queue memory extraction ────────────────
 
