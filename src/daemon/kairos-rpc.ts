@@ -8539,6 +8539,146 @@ export class KairosRPCHandler {
       return { ok: true };
     });
 
+    // ── File transfer cross-device (Round 16) ─────────────────
+    //
+    // Mirrors clipboard.share but for binary files: drop a file into
+    // ~/.wotann/file-transfers/<id> with a sidecar manifest, then
+    // any device polls history and pulls. No encryption (perms +
+    // ~/.wotann/ trust boundary). Files >50MB are rejected because
+    // this is a rendezvous, not a sync engine.
+
+    const FILE_XFER_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
+
+    this.handlers.set("file.send", async (params) => {
+      const {
+        path: filePath,
+        name,
+        source,
+        contentType,
+      } = params as {
+        path?: string;
+        name?: string;
+        source?: string;
+        contentType?: string;
+      };
+      if (typeof filePath !== "string" || filePath.length === 0) {
+        return { error: "path required" };
+      }
+      try {
+        const { mkdirSync, statSync, copyFileSync, writeFileSync } = await import("node:fs");
+        const { join, basename } = await import("node:path");
+        const { randomUUID } = await import("node:crypto");
+        if (!statSync(filePath).isFile()) {
+          return { error: `not a file: ${filePath}` };
+        }
+        const size = statSync(filePath).size;
+        if (size > FILE_XFER_MAX_BYTES) {
+          return { error: `file too large (${size} > ${FILE_XFER_MAX_BYTES} bytes)` };
+        }
+        const home = resolveWotannHome();
+        const xferDir = join(home, "file-transfers");
+        mkdirSync(xferDir, { recursive: true, mode: 0o700 });
+        const id = randomUUID().replace(/-/g, "").slice(0, 16);
+        const fileName = typeof name === "string" && name.length > 0 ? name : basename(filePath);
+        const targetPath = join(xferDir, `${id}.bin`);
+        copyFileSync(filePath, targetPath);
+        const manifest = {
+          id,
+          name: fileName,
+          size,
+          source: typeof source === "string" ? source : "unknown",
+          contentType: typeof contentType === "string" ? contentType : "application/octet-stream",
+          createdAt: new Date().toISOString(),
+        };
+        writeFileSync(join(xferDir, `${id}.json`), JSON.stringify(manifest), { mode: 0o600 });
+        return { ok: true, id, name: fileName, size };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("file.list", async (params) => {
+      const { limit } = (params ?? {}) as { limit?: number };
+      const max = typeof limit === "number" && limit > 0 ? Math.min(limit, 200) : 50;
+      try {
+        const { readdirSync, readFileSync, existsSync, statSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const xferDir = join(resolveWotannHome(), "file-transfers");
+        if (!existsSync(xferDir)) return { entries: [] };
+        const files = readdirSync(xferDir).filter((f) => f.endsWith(".json"));
+        const manifests: Array<Record<string, unknown>> = [];
+        for (const f of files) {
+          try {
+            const manifest = JSON.parse(readFileSync(join(xferDir, f), "utf-8"));
+            manifests.push(manifest);
+          } catch {
+            // Skip malformed manifest.
+          }
+        }
+        // Sort newest-first by createdAt fall back to mtime.
+        manifests.sort((a, b) => {
+          const aT = String(a["createdAt"] ?? "");
+          const bT = String(b["createdAt"] ?? "");
+          if (aT && bT) return bT.localeCompare(aT);
+          try {
+            const aS = statSync(join(xferDir, `${a["id"]}.json`)).mtimeMs;
+            const bS = statSync(join(xferDir, `${b["id"]}.json`)).mtimeMs;
+            return bS - aS;
+          } catch {
+            return 0;
+          }
+        });
+        return { entries: manifests.slice(0, max) };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("file.receive", async (params) => {
+      const { id, andDelete, destination } = params as {
+        id?: string;
+        andDelete?: boolean;
+        destination?: string;
+      };
+      if (typeof id !== "string") return { error: "id required" };
+      try {
+        const { readFileSync, copyFileSync, existsSync, unlinkSync, mkdirSync } =
+          await import("node:fs");
+        const { join, dirname } = await import("node:path");
+        const xferDir = join(resolveWotannHome(), "file-transfers");
+        const manifestPath = join(xferDir, `${id}.json`);
+        const binaryPath = join(xferDir, `${id}.bin`);
+        if (!existsSync(manifestPath) || !existsSync(binaryPath)) {
+          return { error: `transfer not found: ${id}` };
+        }
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+        let savedTo: string | null = null;
+        if (typeof destination === "string" && destination.length > 0) {
+          mkdirSync(dirname(destination), { recursive: true });
+          copyFileSync(binaryPath, destination);
+          savedTo = destination;
+        }
+        // Inline base64 only when destination not given (so the
+        // client can write it itself); otherwise just confirm the
+        // copy happened.
+        let base64: string | undefined;
+        if (!savedTo) {
+          base64 = readFileSync(binaryPath, { encoding: "base64" });
+        }
+        if (andDelete !== false) {
+          try {
+            unlinkSync(binaryPath);
+            unlinkSync(manifestPath);
+          } catch {
+            // Best-effort delete; log nothing.
+          }
+        }
+        return { ok: true, manifest, savedTo, base64 };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     // ── Clipboard cross-device sync (Round 16) ────────────────
     //
     // The user's CLI/Desktop/iOS surfaces all see the same daemon, so
