@@ -307,7 +307,6 @@ docs/IOS_SWIFT_DEEP_READ_*.md
 docs/KAIROS_RPC_FULL_DEEP_READ_*.md
 docs/MASTER_AUDIT_*.md
 docs/MASTER_PLAN_*.md
-!docs/MASTER_PLAN_V9.md
 docs/MASTER_SYNTHESIS_*.md
 docs/MEMORY_ARCHAEOLOGY.md
 docs/MEMORY_ORCHESTRATION_DEEP_READ_*.md
@@ -345,3 +344,23 @@ docs/superpowers/
 !docs/SELF_HOSTED_RUNNER_SETUP.md
 !docs/SURFACE_PARITY_REPORT.md
 !docs/UI_DESIGN_SPEC_*.md
+
+# =============================================================================
+# Round 19 — internal docs not published
+# Session-internal sprint scripts, audit lanes, research notes, release-prep
+# snapshots, and roadmap docs. These are useful within a session but should
+# never be committed to a public repo.
+# =============================================================================
+docs/AUTONOMOUS_EXECUTION_PROMPT_*.md
+docs/AUTONOMOUS_SPRINT_SUMMARY.md
+docs/EXECUTION_PROMPT_*.md
+docs/MASTER_PLAN_V*.md
+docs/LAUNCH_READINESS_*.md
+docs/PRE_RELEASE_CHECKLIST.md
+docs/RELEASE_v*_NOTES.md
+docs/archive/
+docs/internal/
+
+# Negated keep-list for legitimate non-Markdown assets under docs/internal/
+# (build inputs that happen to live in docs/internal/ — e.g. design tokens)
+!docs/internal/design-tokens.w3c.json
