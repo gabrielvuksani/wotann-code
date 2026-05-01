@@ -1318,6 +1318,28 @@ final class RPCClient: ObservableObject {
         return parseSnippet(snippetObj)
     }
 
+    // MARK: - Channels start/stop (Round 9 cross-surface fix)
+    //
+    // Daemon's channels.start / channels.stop RPCs (kairos-rpc.ts:4308,
+    // 4319) had ZERO iOS callers — phone users could read channel
+    // status (getChannelStatus) but couldn't toggle Telegram/Discord/
+    // Slack bridges. Wiring here unblocks the new toggle UI in
+    // ChannelStatusView.
+
+    func channelsStart(channel: String) async throws -> Bool {
+        let response = try await send("channels.start", params: ["channel": .string(channel)])
+        guard let obj = response.result?.objectValue else { return false }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        return rpcBool(obj, ["connected"]) ?? false
+    }
+
+    func channelsStop(channel: String) async throws -> Bool {
+        let response = try await send("channels.stop", params: ["channel": .string(channel)])
+        guard let obj = response.result?.objectValue else { return false }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        return rpcBool(obj, ["stopped"]) ?? true
+    }
+
     // MARK: - Recipes (Round 9 cross-surface fix)
     //
     // Daemon's recipe.list / recipe.run / recipe.cancel RPCs had ZERO

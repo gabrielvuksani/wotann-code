@@ -3,10 +3,17 @@ import SwiftUI
 // MARK: - ChannelStatusView
 
 /// Shows connected messaging channels (Telegram, Slack, Discord, etc.)
+///
+/// Round 9: previously read-only. Daemon's channels.start /
+/// channels.stop RPCs had ZERO iOS callers — phone users could see
+/// channel status but couldn't toggle bridges. This view now offers
+/// a per-row Connect / Disconnect swipe action wired through
+/// RPCClient.channelsStart/Stop.
 struct ChannelStatusView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @State private var channels: [ChannelInfo] = []
     @State private var isLoading = false
+    @State private var actionError: String?
 
     var body: some View {
         NavigationStack {
@@ -33,14 +40,37 @@ struct ChannelStatusView: View {
                     }
                     Spacer()
                 } else {
-                    List(channels) { channel in
-                        ChannelRow(channel: channel)
+                    List {
+                        ForEach(channels) { channel in
+                            ChannelRow(channel: channel)
+                                .swipeActions(edge: .trailing) {
+                                    if channel.connected {
+                                        Button("Disconnect", role: .destructive) {
+                                            stop(channel)
+                                        }
+                                    } else {
+                                        Button("Connect") {
+                                            start(channel)
+                                        }
+                                        .tint(WTheme.Colors.success)
+                                    }
+                                }
+                        }
                     }
                     .listStyle(.plain)
                 }
             }
             .navigationTitle("Channels")
             .navigationBarTitleDisplayMode(.large)
+            .alert("Channel action failed", isPresented: .init(
+                get: { actionError != nil },
+                set: { if !$0 { actionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { actionError = nil }
+            } message: {
+                Text(actionError ?? "")
+            }
+            .refreshable { loadChannels() }
             .onAppear { loadChannels() }
         }
     }
@@ -61,6 +91,28 @@ struct ChannelStatusView: View {
                 }
             } catch {
                 await MainActor.run { isLoading = false }
+            }
+        }
+    }
+
+    private func start(_ channel: ChannelInfo) {
+        Task {
+            do {
+                _ = try await connectionManager.rpcClient.channelsStart(channel: channel.name)
+                loadChannels()
+            } catch {
+                await MainActor.run { actionError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func stop(_ channel: ChannelInfo) {
+        Task {
+            do {
+                _ = try await connectionManager.rpcClient.channelsStop(channel: channel.name)
+                loadChannels()
+            } catch {
+                await MainActor.run { actionError = error.localizedDescription }
             }
         }
     }
