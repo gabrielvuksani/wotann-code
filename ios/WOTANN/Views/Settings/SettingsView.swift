@@ -249,6 +249,19 @@ struct SettingsView: View {
                 Label("Paired Devices", systemImage: "desktopcomputer")
             }
 
+            // Round 18 — cross-device clipboard + file inbox
+            NavigationLink {
+                ClipboardSyncView()
+            } label: {
+                Label("Clipboard Sync", systemImage: "doc.on.clipboard")
+            }
+
+            NavigationLink {
+                InboxView()
+            } label: {
+                Label("Inbox", systemImage: "tray.fill")
+            }
+
             NavigationLink {
                 ProviderSettings()
             } label: {
