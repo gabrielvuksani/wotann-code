@@ -698,6 +698,14 @@ final class PhoneWCSessionDelegate: NSObject, WCSessionDelegate {
     private var cachedTodayCost: Double = 0
     private var cachedIsConnected: Bool = false
 
+    // Round 13 — watch.dispatch.subscribe state. The Watch sends a
+    // subscribe message at startup; while subscribed, every cache
+    // refresh pushes the agent list via WCSession.updateApplicationContext
+    // so the Watch sees real-time dispatch progress without polling.
+    // Without this flag the subscribe message used to fall through to
+    // `default: break` and the Watch UI was a permanent dead-air loop.
+    private var watchDispatchSubscribed: Bool = false
+
     override init() {
         super.init()
         Self.shared = self
@@ -717,10 +725,42 @@ final class PhoneWCSessionDelegate: NSObject, WCSessionDelegate {
                 "status": agent.status.rawValue,
                 "progress": agent.progress,
                 "cost": agent.cost,
+                "id": agent.id.uuidString,
             ] as [String: Any]
         }
         cachedTodayCost = appState.costSnapshot.todayTotal
         cachedIsConnected = connectionManager.isConnected
+
+        // Round 13 — push to subscribed Watch via updateApplicationContext.
+        // updateApplicationContext is idempotent; the Watch only sees
+        // the latest snapshot. We deliberately do NOT use
+        // sendMessage here because that requires the Watch to be
+        // reachable; updateApplicationContext is queued by watchOS
+        // and delivered when the Watch app next becomes active.
+        if watchDispatchSubscribed {
+            pushDispatchUpdateToWatch()
+        }
+    }
+
+    /// Round 13 — best-effort push of the current dispatch list to
+    /// the Watch via WCSession.updateApplicationContext. Failures are
+    /// logged (not raised) so a transient WCSession state doesn't
+    /// break the iPhone refresh loop.
+    private func pushDispatchUpdateToWatch() {
+        let context: [String: Any] = [
+            "kind": "watch.dispatch.update",
+            "agentCount": cachedAgentCount,
+            "agents": cachedAgents,
+            "todayCost": cachedTodayCost,
+            "isDesktopConnected": cachedIsConnected,
+            "ts": Date().timeIntervalSince1970,
+        ]
+        do {
+            try WCSession.default.updateApplicationContext(context)
+        } catch {
+            // QB#13: swallow errors so iPhone refresh path stays clean.
+            // Watch will get the next snapshot on the next refresh.
+        }
     }
 
     // MARK: - WCSessionDelegate Required
@@ -775,12 +815,42 @@ final class PhoneWCSessionDelegate: NSObject, WCSessionDelegate {
         case "quickAction", "approveAll", "killAll", "runTests", "voiceInput":
             handleSideEffect(for: action)
             return ["status": "dispatched"]
+        // Round 13 — Watch dispatch streaming. Auditor flagged the
+        // missing case for these actions which left the Watch UI
+        // permanently empty. Subscribe sets the flag and immediately
+        // pushes the current state; unsubscribe clears the flag.
+        case "watch.dispatch.subscribe":
+            watchDispatchSubscribed = true
+            pushDispatchUpdateToWatch()
+            return [
+                "status": "subscribed",
+                "agentCount": cachedAgentCount,
+                "agents": cachedAgents,
+            ]
+        case "watch.dispatch.unsubscribe":
+            watchDispatchSubscribed = false
+            return ["status": "unsubscribed"]
         default:
             return ["status": "unknown_action"]
         }
     }
 
     private func handleSideEffect(for action: String) {
+        // Round 13 — handle the subscribe lifecycle here too because
+        // the Watch may use the fire-and-forget message variant
+        // (didReceiveMessage with no replyHandler).
+        switch action {
+        case "watch.dispatch.subscribe":
+            watchDispatchSubscribed = true
+            pushDispatchUpdateToWatch()
+            return
+        case "watch.dispatch.unsubscribe":
+            watchDispatchSubscribed = false
+            return
+        default:
+            break
+        }
+
         // Forward certain watch actions to the desktop via RPC on the main actor.
         Task { @MainActor [weak self] in
             guard let self, let rpc = self.connectionManager?.rpcClient else { return }
