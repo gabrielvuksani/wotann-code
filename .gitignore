@@ -282,6 +282,17 @@ pip-wheel-metadata/
 /SOURCE_EXTRACTION_MATRIX_*.md
 /HANDOFF.md
 /IMPLEMENTATION_PLAN.md
+# Defense-in-depth: internal-doc patterns at the repo root that have
+# historically appeared in agent sessions. Adding them here prevents
+# accidental commits even if AI agents bypass the curated workflow.
+/AUDIT_*.md
+/HANDOFF_*.md
+/PHASE_*.md
+/SESSION_*.md
+/RELEASE_v*_NOTES.md
+/SPRINT_*.md
+/DEEP_READ_*.md
+/SYNTHESIS_*.md
 
 # Internal docs/ (audits, phase progress, deep-reads, session handoffs, etc.)
 docs/_*.md
@@ -337,9 +348,19 @@ docs/WOTANN_TEST_FLAGS*
 docs/WOTANN_TESTS_INVENTORY*
 docs/superpowers/
 
-# Explicit keep-list for public docs (negated to survive broader patterns)
+# Explicit keep-list for public docs (alphabetized; negated to survive
+# broader ignore patterns and to document the *intentional* public surface).
+# Every entry below MUST correspond to an existing tracked file.
+!docs/ANDROID_NATIVE.md
+!docs/ANDROID_TAURI.md
+!docs/ANDROID_TERMUX.md
 !docs/AUTH.md
+!docs/BENCHMARKS.md
+!docs/build-templates/README.md
 !docs/CAPABILITY_ADAPTATION_MATRIX.md
+!docs/PR_CHECKS.md
+!docs/RECIPES.md
+!docs/RELEASE_INFRA.md
 !docs/SEA_BUILD_ENVIRONMENTAL_GATE.md
 !docs/SELF_HOSTED_RUNNER_SETUP.md
 !docs/SURFACE_PARITY_REPORT.md
