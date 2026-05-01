@@ -89,6 +89,11 @@ export function useAgentCursor(
         void commands.moveAgentCursor(event.x, event.y).catch(() => {
           overlayVisible.current = false;
         });
+        // Round 20 — color-code by action (move/click/scroll). We
+        // fire-and-forget; failures here are cosmetic only.
+        void commands.setAgentCursorAction(event.action).catch(() => {
+          /* swallowed — overlay shows the move/purple default */
+        });
       },
       onError: () => {
         // Network blip — the consumer auto-reconnects with backoff.

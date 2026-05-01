@@ -4,6 +4,23 @@
 <style>
   * { margin: 0; padding: 0; }
   html, body { background: transparent; overflow: hidden; pointer-events: none; }
+
+  /* Round 20 — color-coded action states. Default purple (move),
+     green (click), amber (scroll). Updated via the `cursor-action`
+     Tauri event from cursor_overlay.rs. */
+  body {
+    --cursor-color: #8b5cf6;
+    --cursor-glow: rgba(139, 92, 246, 0.6);
+  }
+  body[data-action="click"] {
+    --cursor-color: #10b981;
+    --cursor-glow: rgba(16, 185, 129, 0.7);
+  }
+  body[data-action="scroll"] {
+    --cursor-color: #f59e0b;
+    --cursor-glow: rgba(245, 158, 11, 0.6);
+  }
+
   .cursor {
     width: 16px;
     height: 16px;
@@ -15,24 +32,37 @@
   .cursor-ring {
     width: 16px;
     height: 16px;
-    border: 2px solid #8b5cf6;
+    border: 2px solid var(--cursor-color);
     border-radius: 50%;
-    box-shadow: 0 0 8px rgba(139, 92, 246, 0.6);
+    box-shadow: 0 0 8px var(--cursor-glow);
     animation: pulse 1.5s ease-in-out infinite;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
   .cursor-dot {
     width: 4px;
     height: 4px;
-    background: #8b5cf6;
+    background: var(--cursor-color);
     border-radius: 50%;
     position: absolute;
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
+    transition: background-color 0.15s ease;
+  }
+  /* On click action, briefly grow + pulse harder for 250ms before
+     settling. Triggered via JS adding a transient `cursor-flash`
+     class. */
+  body.cursor-flash .cursor-ring {
+    animation: flash 0.25s ease-out;
   }
   @keyframes pulse {
     0%, 100% { opacity: 0.8; transform: scale(1); }
     50% { opacity: 1; transform: scale(1.15); }
+  }
+  @keyframes flash {
+    0%   { transform: scale(1);   opacity: 1; }
+    50%  { transform: scale(1.6); opacity: 0.85; }
+    100% { transform: scale(1);   opacity: 0.8; }
   }
 </style>
 </head>
@@ -41,5 +71,35 @@
     <div class="cursor-ring"></div>
     <div class="cursor-dot"></div>
   </div>
+  <script type="module">
+    // Round 20 — listen for the `cursor-action` event emitted by
+    // cursor_overlay.rs and update body[data-action]. Tauri's JS API
+    // is auto-loaded into webview windows; we use a guarded try/catch
+    // so this overlay degrades gracefully if the API loader hasn't
+    // finished yet (rare race, but cheap to handle).
+    (async () => {
+      try {
+        const tauriEvent = window.__TAURI__?.event;
+        if (!tauriEvent || typeof tauriEvent.listen !== "function") return;
+        let flashTimer = null;
+        await tauriEvent.listen("cursor-action", (event) => {
+          const action = (event.payload && typeof event.payload === "string")
+            ? event.payload
+            : (event.payload?.action ?? "move");
+          document.body.dataset.action = action;
+          if (action === "click") {
+            document.body.classList.add("cursor-flash");
+            if (flashTimer) clearTimeout(flashTimer);
+            flashTimer = setTimeout(() => {
+              document.body.classList.remove("cursor-flash");
+            }, 260);
+          }
+        });
+      } catch (_err) {
+        // Silent — the overlay still works visually with the default
+        // purple "move" state.
+      }
+    })();
+  </script>
 </body>
 </html>

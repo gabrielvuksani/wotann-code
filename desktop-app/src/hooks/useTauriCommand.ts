@@ -713,6 +713,9 @@ export const commands = {
   moveAgentCursor: (x: number, y: number) => invoke<void>("move_agent_cursor", { x, y }),
   hideAgentCursor: () => invoke<void>("hide_agent_cursor"),
   destroyAgentCursor: () => invoke<void>("destroy_agent_cursor"),
+  // Round 20 — color-code the cursor by action (move/click/scroll).
+  setAgentCursorAction: (action: "move" | "click" | "scroll") =>
+    invoke<void>("set_agent_cursor_action", { action }),
 
   // ── Cross-device sync (Round 17 — clipboard + file-transfer) ─
 
