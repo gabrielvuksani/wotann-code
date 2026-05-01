@@ -4304,6 +4304,47 @@ pub async fn inspect_path(
     project_daemon_error(result)
 }
 
+// Round 11 — DOCX/XLSX pass-throughs. The daemon returns typed
+// content (text + headings + paragraph count for DOCX; sheets +
+// preview matrix for XLSX). Tauri layer stays generic JSON since
+// shape is broad and TS types live in useTauriCommand.ts.
+
+#[tauri::command]
+pub async fn doc_parse_docx(
+    path: String,
+    max_chars: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({ "path": path });
+    if let Some(n) = max_chars {
+        payload["maxChars"] = serde_json::Value::from(n);
+    }
+    let result = client.call("doc.parseDocx", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn doc_parse_xlsx(
+    path: String,
+    max_rows_per_sheet: Option<u32>,
+    max_cols_per_sheet: Option<u32>,
+    max_sheets: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({ "path": path });
+    if let Some(n) = max_rows_per_sheet {
+        payload["maxRowsPerSheet"] = serde_json::Value::from(n);
+    }
+    if let Some(n) = max_cols_per_sheet {
+        payload["maxColsPerSheet"] = serde_json::Value::from(n);
+    }
+    if let Some(n) = max_sheets {
+        payload["maxSheets"] = serde_json::Value::from(n);
+    }
+    let result = client.call("doc.parseXlsx", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
 #[tauri::command]
 pub async fn attest_genkey(id: Option<String>) -> Result<serde_json::Value, String> {
     let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
