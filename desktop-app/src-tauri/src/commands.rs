@@ -4304,6 +4304,122 @@ pub async fn inspect_path(
     project_daemon_error(result)
 }
 
+// Round 17 — Cross-device clipboard + file-transfer pass-throughs.
+//
+// Pair the daemon RPCs (clipboard.share/history/consume/inject/read,
+// file.send/list/receive) with Tauri commands so the Desktop UI can
+// call them through the standard ipc_client::try_kairos route.
+
+#[tauri::command]
+pub async fn clipboard_share(
+    text: String,
+    source: Option<String>,
+    content_type: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({ "text": text });
+    if let Some(s) = source {
+        payload["source"] = serde_json::Value::String(s);
+    }
+    if let Some(c) = content_type {
+        payload["contentType"] = serde_json::Value::String(c);
+    }
+    let result = client.call("clipboard.share", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_history(limit: Option<u32>) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({});
+    if let Some(n) = limit {
+        payload["limit"] = serde_json::Value::from(n);
+    }
+    let result = client.call("clipboard.history", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_consume(
+    id: String,
+    and_delete: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let payload = serde_json::json!({
+        "id": id,
+        "andDelete": and_delete.unwrap_or(true),
+    });
+    let result = client.call("clipboard.consume", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_inject(text: String) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let result = client
+        .call("clipboard.inject", serde_json::json!({ "text": text }))
+        .map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_read() -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let result = client.call("clipboard.read", serde_json::json!({})).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn file_send(
+    path: String,
+    name: Option<String>,
+    source: Option<String>,
+    content_type: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({ "path": path });
+    if let Some(n) = name {
+        payload["name"] = serde_json::Value::String(n);
+    }
+    if let Some(s) = source {
+        payload["source"] = serde_json::Value::String(s);
+    }
+    if let Some(c) = content_type {
+        payload["contentType"] = serde_json::Value::String(c);
+    }
+    let result = client.call("file.send", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn file_list(limit: Option<u32>) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({});
+    if let Some(n) = limit {
+        payload["limit"] = serde_json::Value::from(n);
+    }
+    let result = client.call("file.list", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
+#[tauri::command]
+pub async fn file_receive(
+    id: String,
+    destination: Option<String>,
+    and_delete: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let client = ipc_client::try_kairos().map_err(|e| e.to_string())?;
+    let mut payload = serde_json::json!({
+        "id": id,
+        "andDelete": and_delete.unwrap_or(true),
+    });
+    if let Some(d) = destination {
+        payload["destination"] = serde_json::Value::String(d);
+    }
+    let result = client.call("file.receive", payload).map_err(|e| e.to_string())?;
+    project_daemon_error(result)
+}
+
 // Round 11 — DOCX/XLSX pass-throughs. The daemon returns typed
 // content (text + headings + paragraph count for DOCX; sheets +
 // preview matrix for XLSX). Tauri layer stays generic JSON since

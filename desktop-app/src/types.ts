@@ -116,7 +116,9 @@ export type AppView =
   | "computer-use"
   | "council"
   | "training"
-  | "build";
+  | "build"
+  | "clipboard"
+  | "inbox";
 
 /** Legacy view aliases for backward compatibility during migration. */
 export type LegacyView = "arena" | "agents" | "pairing" | "playground" | "dispatch" | "tasks" | "connectors" | "remote" | "approvals" | "scheduled" | "plugins" | "projects" | "arbitrage" | "canvas";

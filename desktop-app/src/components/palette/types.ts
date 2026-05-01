@@ -24,6 +24,7 @@ export type PaletteCategory =
   | "Operations"
   | "Security & Privacy"
   | "Power"
+  | "Cross-device"
   | "Settings";
 
 /** A single palette command. */

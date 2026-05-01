@@ -125,6 +125,9 @@ const BrowsePanel = lazy(() => import("../browse/BrowsePanel").then((m) => ({ de
 // BuildPanel.tsx but never mounted, so `wotann build` had no Desktop
 // surface). Lazy-loaded to keep the entry chunk under budget.
 const BuildPanel = lazy(() => import("../build/BuildPanel").then((m) => ({ default: m.BuildPanel })));
+// Round 17 — cross-device clipboard + file inbox panels.
+const ClipboardPanel = lazy(() => import("../cross-device/ClipboardPanel").then((m) => ({ default: m.ClipboardPanel })));
+const InboxPanel = lazy(() => import("../cross-device/InboxPanel").then((m) => ({ default: m.InboxPanel })));
 // V9 T5.12 — cross-device Fleet Dashboard (separate from local AgentFleetDashboard).
 const FleetDashboard = lazy(() => import("../fleet/FleetDashboard").then((m) => ({ default: m.FleetDashboard })));
 // V9 T5.4 — Creations browser (per-session agent-output file list).
@@ -312,6 +315,14 @@ function WorkspaceContent({
       // Round 9 — `wotann build` desktop surface. Was an orphan
       // before this commit (defined but never reachable).
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><BuildPanel /></Suspense></ErrorBoundary>;
+    case "clipboard":
+      // Round 17 — cross-device clipboard sync UI. Pairs with iOS
+      // share extension and `wotann clip` CLI.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ClipboardPanel /></Suspense></ErrorBoundary>;
+    case "inbox":
+      // Round 17 — cross-device file inbox. Pairs with iOS document-
+      // picker share-extension and `wotann xfer` CLI.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><InboxPanel /></Suspense></ErrorBoundary>;
     case "fleet":
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><FleetDashboard /></Suspense></ErrorBoundary>;
     case "creations":
