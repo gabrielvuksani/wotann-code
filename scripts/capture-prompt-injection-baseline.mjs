@@ -25,7 +25,11 @@
  *   1 - current eval reports attack-success >= 2% (refuses to capture a bad baseline)
  *   2 - harness error (eval script failed with exit 2, or tool failure)
  *
- * Spec: docs/MASTER_PLAN_V9.md lines 1472-1510.
+ * Reference: V9 Tier 10 T10.5 — adversarial-eval baseline lock. The
+ * detailed spec previously lived in an internal master-plan doc that
+ * was removed in Round 19; the contract above + the CI gate at
+ * .github/workflows/agentic-browser-security.yml are the canonical
+ * source going forward.
  */
 
 import { spawn } from "node:child_process";
@@ -86,8 +90,6 @@ function printHelp() {
     "  0 - baseline written",
     "  1 - attack-success rate >= 2% (refuses to lock a bad baseline)",
     "  2 - harness error",
-    "",
-    "Spec: docs/MASTER_PLAN_V9.md lines 1472-1510.",
   ];
   console.log(msg.join("\n"));
 }

@@ -8,7 +8,9 @@ name: Agentic Browser Security - Adversarial Eval Gate
 #   - attack-success rate >= 2%   (V9 exit criterion)
 #   - any single case flips from block -> no-block vs the baseline
 #
-# Spec: docs/MASTER_PLAN_V9.md lines 1472-1510.
+# Reference: V9 Tier 10 T10.5 — the detailed plan previously lived in
+# an internal master-plan doc; this workflow + the eval harness in
+# scripts/run-prompt-injection-eval.mjs are the canonical source.
 #
 # Security note: no untrusted github.event.* inputs are interpolated
 # into any run: block. The only dynamic data consumed is eval-report.json
@@ -158,7 +160,7 @@ jobs:
             }
             lines.push('Download the full `prompt-injection-eval-report` artifact for per-case details.');
             lines.push('');
-            lines.push('Spec: docs/MASTER_PLAN_V9.md lines 1472-1510. Gate: `.github/workflows/agentic-browser-security.yml`.');
+            lines.push('Gate: `.github/workflows/agentic-browser-security.yml` · Eval: `scripts/run-prompt-injection-eval.mjs`.');
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
