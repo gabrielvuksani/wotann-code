@@ -203,6 +203,7 @@
 		B7DEE1B41664EF83A02442A2 /* ShimmerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 627097A2A23EDE498587CEB1 /* ShimmerView.swift */; };
 		B926DCC5041B06F6BC2F7C5E /* ApprovalSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55E72B99A5BFA538F432E6B /* ApprovalSheetView.swift */; };
 		BDC83197F8C35F6BA3CB39DA /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
+		BEC9BF1F0A723D554A5978EB /* CrossDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */; };
 		C116DB672495368BFF19D8EF /* DynamicType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343ECC15B823B45B47D8E5A1 /* DynamicType.swift */; };
 		C150949361BD4DF3D0AE95E8 /* ViewModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B8A2E47A7D1FD56830C0BC1 /* ViewModifiers.swift */; };
 		C476112B7F6A9A0697855FAB /* NodeCapabilityService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2901E175D942A163F3E0637 /* NodeCapabilityService.swift */; };
@@ -251,6 +252,7 @@
 		F679AE1E5698EF29A7154D97 /* EditorDocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CC2B8091D92CA0A89A803B4 /* EditorDocumentPicker.swift */; };
 		F6EE63B3011644DF40E6516B /* ExpandWithWOTANNIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C79A41A4A15C264BCCF2C8D /* ExpandWithWOTANNIntent.swift */; };
 		FB73488C0CB7A86377A9230E /* FirstRunSuccessView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDE936CC278C00E570B63335 /* FirstRunSuccessView.swift */; };
+		FCE521C207B8DD6401BA95BB /* CrossDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */; };
 		FFF304A635478FB42AA98140 /* ControlWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE7C84C303A55BAB2AF32993 /* ControlWidgetIntents.swift */; };
 /* End PBXBuildFile section */
 
@@ -365,6 +367,7 @@
 		3B6F914C0596A3F5D2D25FCB /* EditorThemes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorThemes.swift; sourceTree = "<group>"; };
 		3BCA579941CD0E9ACECB4761 /* WLogo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WLogo.swift; sourceTree = "<group>"; };
 		3D49F04230915DCF8EF70FF8 /* OnDeviceModelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceModelService.swift; sourceTree = "<group>"; };
+		3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrossDevice.swift; sourceTree = "<group>"; };
 		4309FC2C3B524EA48DBCA047 /* NorseSoundCues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NorseSoundCues.swift; sourceTree = "<group>"; };
 		43A84DF0B729ED60922A2B55 /* WOTANN.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WOTANN.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		45B4F959E45A9D3B79E30889 /* HandoffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffView.swift; sourceTree = "<group>"; };
@@ -1009,6 +1012,7 @@
 				96D331B25F3B1746FBC97D56 /* Recipes.swift */,
 				A80C65D992AB451367C7FBCC /* OperationsRunners.swift */,
 				DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */,
+				3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -1471,6 +1475,7 @@
 				E00F7A5471B44F448951EDCE /* Recipes.swift in Sources */,
 				1305845C92D78647A90CA82D /* OperationsRunners.swift in Sources */,
 				BDC83197F8C35F6BA3CB39DA /* DocReader.swift in Sources */,
+				BEC9BF1F0A723D554A5978EB /* CrossDevice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1685,6 +1690,7 @@
 				18ADFD2AD8320272693387CF /* OperationsRunners.swift in Sources */,
 				CD899DB9F286B42BADCA56D0 /* PipelinesView.swift in Sources */,
 				3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */,
+				FCE521C207B8DD6401BA95BB /* CrossDevice.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
