@@ -109,7 +109,15 @@ describe("withTiming wrapper", () => {
 
     const wrapped = withTiming(
       async (x: number) => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        // Busy-wait via performance.now() instead of setTimeout(10) —
+        // libuv's timer fires can be ~0.5-2ms early on shared CI
+        // runners, producing ~9.3ms wall time and breaking a strict
+        // >=10 assertion. Bound the busy-wait so the test cannot
+        // exceed ~15ms even in the worst case (Quality Bar #13).
+        const startBusy = performance.now();
+        while (performance.now() - startBusy < 12) {
+          await new Promise((r) => setImmediate(r));
+        }
         return x * 2;
       },
       "multiply",
