@@ -65,19 +65,51 @@ async function buildAvailabilityFromDiscovery(): Promise<ProviderAvailability> {
 }
 
 /**
- * Default first-run runner — short-circuits with a benign message
- * because the actual roundtrip needs a configured provider, which
- * the wizard is in the process of choosing. The downstream `wotann
- * init --wizard` workflow can be extended to inject a real runner
- * once the provider rung is selected.
+ * Default first-run runner — Round 9 wire.
+ *
+ * Previously: short-circuited with a stub message that lied to the
+ * user ("Wizard runner not yet wired to live provider"). The wizard's
+ * whole point is to confirm the user's first message works end-to-end;
+ * a stub runner makes the success screen meaningless.
+ *
+ * Now: attempt a real WotannRuntime query against whichever provider
+ * the wizard's discovery turned up. If discovery found nothing
+ * (truly unconfigured environment), surface the underlying error
+ * verbatim so the user knows what to fix.
  */
 const defaultFirstRunRunner: FirstRunQueryRunner = async function* (
-  _prompt: string,
+  prompt: string,
 ): AsyncGenerator<{ readonly text?: string; readonly tokensUsed?: number }, void, unknown> {
-  yield {
-    text: "Wizard runner not yet wired to live provider — finish init then run `wotann start`.\n",
-    tokensUsed: 0,
-  };
+  let runtime: import("../core/runtime.js").WotannRuntime | null = null;
+  try {
+    const { WotannRuntime } = await import("../core/runtime.js");
+    const { loadConfig } = await import("../core/config.js");
+    const config = loadConfig(process.cwd());
+    runtime = new WotannRuntime({ ...config, workingDir: process.cwd() });
+    let totalTokens = 0;
+    for await (const chunk of runtime.query({ prompt })) {
+      if (chunk.type === "text" && chunk.content) {
+        yield { text: chunk.content };
+      }
+      const tokensUsed =
+        (chunk as { tokensUsed?: number }).tokensUsed ??
+        (chunk as { usage?: { total?: number } }).usage?.total;
+      if (typeof tokensUsed === "number") {
+        totalTokens = tokensUsed;
+      }
+    }
+    if (totalTokens > 0) {
+      yield { text: "", tokensUsed: totalTokens };
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    yield {
+      text: `[wizard] First-run query failed: ${message}\nConfigure a provider (e.g. set ANTHROPIC_API_KEY) and retry.\n`,
+      tokensUsed: 0,
+    };
+  } finally {
+    runtime?.close();
+  }
 };
 
 // ── Public entry point ───────────────────────────────────────

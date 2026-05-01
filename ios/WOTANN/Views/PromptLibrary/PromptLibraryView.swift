@@ -45,6 +45,9 @@ struct PromptLibraryView: View {
     @State private var searchQuery = ""
     @State private var selectedCategory: String?
     @State private var showAddSheet = false
+    @State private var pendingVariableSnippet: PromptTemplate?
+    @State private var pendingVariableNames: [String] = []
+    @State private var pendingVariableValues: [String: String] = [:]
 
     /// View-level accessor for the synced prompt list. Falls back to
     /// the bundled default catalogue when the sync manager has zero
@@ -98,6 +101,25 @@ struct PromptLibraryView: View {
                         await sync.add(newTemplate, rpc: connectionManager.rpcClient)
                     }
                 }
+            }
+            .sheet(item: $pendingVariableSnippet) { snippet in
+                SnippetVariableSheet(
+                    snippetTitle: snippet.title,
+                    variableNames: pendingVariableNames,
+                    initialValues: pendingVariableValues,
+                    onCancel: {
+                        pendingVariableSnippet = nil
+                        pendingVariableValues = [:]
+                        pendingVariableNames = []
+                    },
+                    onConfirm: { values in
+                        let template = snippet
+                        pendingVariableSnippet = nil
+                        pendingVariableValues = [:]
+                        pendingVariableNames = []
+                        runUseTemplate(template, vars: values)
+                    }
+                )
             }
             .refreshable {
                 await sync.refresh(rpc: connectionManager.rpcClient)
@@ -214,8 +236,46 @@ struct PromptLibraryView: View {
     ///      through the existing `viewModel.sendMessage()` path — same
     ///      streaming/RPC plumbing as a manually-typed prompt.
     ///   4. Donate to Siri/Spotlight, switch tabs, dismiss.
+    /// Round 9 helper — extract `{{var}}` placeholders from a template.
+    /// Mirrors the daemon's extractVariables (snippet-store.ts) so the
+    /// iOS picker can preview which variables will be requested before
+    /// the daemon round-trip. Pure regex; no daemon needed.
+    private func extractVariablesFromTemplate(_ body: String) -> [String] {
+        let pattern = "\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*\\}\\}"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(body.startIndex..<body.endIndex, in: body)
+        let matches = regex.matches(in: body, range: range)
+        var seen = Set<String>()
+        var ordered: [String] = []
+        for match in matches {
+            guard match.numberOfRanges > 1,
+                  let r = Range(match.range(at: 1), in: body) else { continue }
+            let name = String(body[r])
+            if !seen.contains(name) {
+                seen.insert(name)
+                ordered.append(name)
+            }
+        }
+        return ordered
+    }
+
     private func useTemplate(_ template: PromptTemplate) {
         HapticService.shared.trigger(.buttonTap)
+        // Round 9: if the template has unfilled {{vars}} placeholders,
+        // open the variable picker FIRST instead of sending the raw
+        // template text (which would leak literal "{{name}}" into
+        // the chat). Mirrors Desktop SnippetPanel's variable form.
+        let detectedVars = extractVariablesFromTemplate(template.prompt)
+        if !detectedVars.isEmpty {
+            pendingVariableSnippet = template
+            pendingVariableNames = detectedVars
+            pendingVariableValues = Dictionary(uniqueKeysWithValues: detectedVars.map { ($0, "") })
+            return
+        }
+        runUseTemplate(template, vars: [:])
+    }
+
+    private func runUseTemplate(_ template: PromptTemplate, vars: [String: String]) {
         // Round 9 fix: connectionManager.rpcClient is a non-Optional
         // RPCClient instance, so the original `if let rpc, let
         // snippetId` was a compile error (RPCClient isn't Optional).
@@ -233,19 +293,26 @@ struct PromptLibraryView: View {
             var renderedText = template.prompt
             if let snippetId {
                 do {
-                    let result = try await rpc.snippetUse(id: snippetId, vars: [:])
+                    let result = try await rpc.snippetUse(id: snippetId, vars: vars)
                     if result.missingVars.isEmpty {
                         renderedText = result.rendered
+                    } else {
+                        // Best-effort local substitution for offline-only
+                        // entries OR when the user provided some but not
+                        // all variables. Leaves any unresolved {{name}}
+                        // visible in the chat so the user can hand-fill.
+                        renderedText = applyVariablesLocally(template.prompt, vars: vars)
                     }
-                    // If missingVars is non-empty the snippet has
-                    // {{variables}} that need user input. v1 falls
-                    // through to the raw template text so the user
-                    // sees the placeholders and can fill them inline
-                    // in the chat composer. A future enhancement is
-                    // an inline variable picker before send.
                 } catch {
-                    // Daemon offline / RPC error — fall through.
+                    // Daemon offline / RPC error — apply vars locally so
+                    // the user's input isn't wasted; the chat composer
+                    // gets the resolved text.
+                    renderedText = applyVariablesLocally(template.prompt, vars: vars)
                 }
+            } else {
+                // Offline-only snippet (no daemon binding); apply vars
+                // locally with the same regex pattern the daemon uses.
+                renderedText = applyVariablesLocally(template.prompt, vars: vars)
             }
             let trimmed = renderedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -409,6 +476,98 @@ private struct AddPromptSheet: View {
             }
         }
     }
+}
+
+// MARK: - SnippetVariableSheet (Round 9)
+//
+// Inline form for filling in a snippet's `{{var}}` placeholders before
+// dispatch. Mirrors the variable form in Desktop SnippetPanel.tsx so
+// the iOS path doesn't leak literal `{{name}}` into chat when a
+// snippet has unfilled placeholders. Submission hands the values
+// back to the parent which routes through runUseTemplate(_:vars:).
+private struct SnippetVariableSheet: View {
+    let snippetTitle: String
+    let variableNames: [String]
+    let initialValues: [String: String]
+    let onCancel: () -> Void
+    let onConfirm: ([String: String]) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var values: [String: String] = [:]
+    @FocusState private var focusedField: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Variables") {
+                    ForEach(variableNames, id: \.self) { name in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(name)
+                                .font(WTheme.Typography.caption)
+                                .foregroundColor(WTheme.Colors.textSecondary)
+                            TextField(
+                                name,
+                                text: Binding(
+                                    get: { values[name] ?? "" },
+                                    set: { values[name] = $0 }
+                                ),
+                                axis: .vertical
+                            )
+                            .lineLimit(1...3)
+                            .focused($focusedField, equals: name)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(snippetTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        onCancel()
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Use") {
+                        onConfirm(values)
+                        dismiss()
+                    }
+                    .disabled(variableNames.contains { (values[$0] ?? "").isEmpty })
+                }
+            }
+            .onAppear {
+                values = initialValues
+                focusedField = variableNames.first
+            }
+        }
+    }
+}
+
+// MARK: - Local variable substitution (Round 9)
+//
+// Daemon-side renderSnippet (snippet-store.ts) substitutes every
+// `{{var}}` with the value, leaving unbound placeholders intact and
+// reporting them in `missingVars`. We mirror that contract on iOS so
+// offline-only snippets and partial-fill cases produce the same
+// rendered output the daemon would.
+private func applyVariablesLocally(_ body: String, vars: [String: String]) -> String {
+    var rendered = body
+    for (name, value) in vars where !value.isEmpty {
+        // Match `{{ name }}` with optional whitespace, case-sensitive
+        // identifier match — matches the daemon regex
+        // /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g.
+        let pattern = "\\{\\{\\s*\(NSRegularExpression.escapedPattern(for: name))\\s*\\}\\}"
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let range = NSRange(rendered.startIndex..<rendered.endIndex, in: rendered)
+            rendered = regex.stringByReplacingMatches(
+                in: rendered,
+                range: range,
+                withTemplate: NSRegularExpression.escapedTemplate(for: value)
+            )
+        }
+    }
+    return rendered
 }
 
 #Preview {
