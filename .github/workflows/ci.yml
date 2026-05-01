@@ -57,15 +57,27 @@ jobs:
   # `--shard=N/M` matrix. The Wave 6.99-AP retry-loop and single-runner
   # approaches were both preempted by GH Actions free-tier mid-run
   # SIGTERMs at ~3 minutes. Empirical local timing shows the suite is
-  # 590 files / ~180 s on a single runner — sharded across 4 parallel
-  # runners that drops to ~45 s per shard, well inside the preemption
-  # window. Each shard is independent (vitest takes care of file-level
-  # routing), so a shard kill no longer takes the whole job down.
+  # 595 files / ~180 s on a single runner — sharded across N parallel
+  # runners that drops to ~180/N s per shard, well inside the
+  # preemption window. Each shard is independent (vitest handles
+  # file-level routing), so a shard kill no longer takes the whole
+  # job down.
+  #
+  # **Shard-count history**:
+  #   - 4 shards (Round 9 wave 1): ~45s/shard. Empirically too slow:
+  #     run 25195569471 had shards 1+2 killed by "runner has received
+  #     a shutdown signal" at the 3-minute mark on the free-tier
+  #     ubuntu pool, while shards 3+4 finished cleanly. The kill
+  #     pattern is non-deterministic (it's the runner pool reclaim,
+  #     not a deadline) so 4-way wasn't enough headroom.
+  #   - 8 shards (Round 9 wave 7): ~22s/shard. Within most reclaim
+  #     windows. If this still flakes, the next step is a self-hosted
+  #     runner (docs/SELF_HOSTED_RUNNER_SETUP.md) — at which point we
+  #     can drop the matrix entirely.
   #
   # `continue-on-error` REMOVED so a red shard blocks the merge again,
   # restoring V9 Wave 6.99-AP's regression enforcement intent without
-  # the preemption flake. If shards still get killed, increase shard
-  # count (4 → 6 → 8) before re-softening the gate.
+  # the preemption flake.
   test:
     name: Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: typecheck-build
@@ -74,10 +86,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each shard runs ~25% of the suite, completes in ~45 s well
-        # under the GH Actions free-tier mid-run kill window. Bumping
-        # to 6 or 8 is safe if 4 ever proves too slow.
-        shard: [1, 2, 3, 4]
+        # 8 shards × ~22s each — fits well under the GH Actions
+        # free-tier mid-run kill window (~3 min observed). See header
+        # comment for the empirical preemption history.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -88,12 +100,12 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
-      - name: Test (shard ${{ matrix.shard }}/4)
+      - name: Test (shard ${{ matrix.shard }}/8)
         # vitest's `--shard=I/N` deterministically partitions the test
         # files across N shards by hash. Each shard runs only its slice.
         # The `default` reporter keeps log volume modest; the matrix UI
         # already aggregates per-shard pass/fail.
-        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/4
+        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/8
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
