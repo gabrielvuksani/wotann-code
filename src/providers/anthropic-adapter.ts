@@ -126,7 +126,48 @@ export function getAnthropicCacheTracker(): CacheHitTracker {
   return anthropicCacheTracker;
 }
 
-export function createAnthropicAdapter(apiKey: string): ProviderAdapter {
+/**
+ * Round 28 — adapter mode discriminator.
+ *
+ * `api-key`           — standard Anthropic API key (sk-ant-api03-*).
+ *                       Sent as `x-api-key` header. Full feature
+ *                       surface: prompt-caching, 1M extended context,
+ *                       extended-thinking. Business / paid path.
+ * `subscription-direct` — subscription token minted by `claude
+ *                       setup-token` (sk-ant-oat01-*). Sent as
+ *                       `Authorization: Bearer` so the request looks
+ *                       identical to Claude Code's own. Required betas
+ *                       (claude-code-20250219, oauth-2025-04-20,
+ *                       fine-grained-tool-streaming-2025-05-14,
+ *                       interleaved-thinking-2025-05-14) are auto-
+ *                       injected on the path. Personal / free path —
+ *                       routes the user's existing claude.ai
+ *                       subscription quota. POLICY-FRAGILE: Anthropic
+ *                       has historically tightened/loosened this; if
+ *                       requests start 401-ing with
+ *                       "credential is only authorized for use with
+ *                       Claude Code", that's the policy reverting and
+ *                       the user should fall back to the spawn-CLI
+ *                       path (`createAnthropicCliAdapter()`).
+ */
+export type AnthropicAdapterMode = "api-key" | "subscription-direct";
+
+const SUBSCRIPTION_DIRECT_BETAS = Object.freeze([
+  "claude-code-20250219",
+  "oauth-2025-04-20",
+  "fine-grained-tool-streaming-2025-05-14",
+  "interleaved-thinking-2025-05-14",
+] as const);
+
+export interface AnthropicAdapterOptions {
+  readonly mode?: AnthropicAdapterMode;
+}
+
+export function createAnthropicAdapter(
+  apiKey: string,
+  options: AnthropicAdapterOptions = {},
+): ProviderAdapter {
+  const mode: AnthropicAdapterMode = options.mode ?? "api-key";
   const defaultConfig = getModelContextConfig(ANTHROPIC_SONNET, "anthropic");
   const capabilities: ProviderCapabilities = {
     supportsComputerUse: true,
@@ -138,7 +179,19 @@ export function createAnthropicAdapter(apiKey: string): ProviderAdapter {
   };
 
   function createClient(authToken?: string): Anthropic {
-    return new Anthropic({ apiKey: authToken ?? apiKey });
+    const tokenToUse = authToken ?? apiKey;
+    if (mode === "subscription-direct") {
+      // Bearer auth + subscription betas. Drop apiKey/x-api-key
+      // entirely — the SDK uses the second-arg `authToken` constructor
+      // option to switch wire format.
+      return new Anthropic({
+        authToken: tokenToUse,
+        defaultHeaders: {
+          "anthropic-beta": SUBSCRIPTION_DIRECT_BETAS.join(","),
+        },
+      });
+    }
+    return new Anthropic({ apiKey: tokenToUse });
   }
 
   async function* query(options: UnifiedQueryOptions): AsyncGenerator<StreamChunk> {
