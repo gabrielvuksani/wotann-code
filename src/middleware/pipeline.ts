@@ -44,6 +44,7 @@ import { AutoInstallMiddleware, createAutoInstallMiddleware } from "./auto-insta
 import { StaleDetectionMiddleware, createStaleDetectionMiddleware } from "./stale-detection.js";
 import { DoomLoopMiddleware, createDoomLoopMiddleware } from "./doom-loop.js";
 import { LoopDetector, createLoopDetectionMiddleware } from "./loop-detection.js";
+import { createToolFlowGateMiddleware, NO_RULES_PROVIDER } from "./tool-flow-gate.js";
 import {
   OutputTruncationMiddleware,
   createOutputTruncationMiddleware,
@@ -200,6 +201,12 @@ const PIPELINE: readonly Middleware[] = [
   createStaleDetectionMiddleware(defaultStaleDetectionInstance), // 23. Stale-read detection
   createDoomLoopMiddleware(defaultDoomLoopInstance), // 24. Doom loop detection
   createLoopDetectionMiddleware(defaultLoopDetectorInstance), // 24.5. Loop detection (Crush port, per-session)
+  // Round 29 — tool-flow-gate. Default rules-provider is empty so
+  // this layer is a pure no-op until callers register rules per-
+  // skill / per-recipe / per-session. The slot is here so when rules
+  // get layered, the per-session ledger is already populated by the
+  // current sequence; no warm-up phase needed.
+  createToolFlowGateMiddleware({ rulesProvider: NO_RULES_PROVIDER }), // 24.7. Tool-flow rule gate
   selfReflectionMiddleware, // 25. Self-reflection (post-response validation)
 ];
 
