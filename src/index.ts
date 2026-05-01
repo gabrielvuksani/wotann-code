@@ -8032,6 +8032,115 @@ xferCmd
     }
   });
 
+// ── wotann hooks (lifecycle hook visibility — Round 27) ───────
+//
+// WOTANN's hooks engine has 23 BUILT_IN guards (loop-detector,
+// secret-scanner, doom-loop, prompt-injection, etc.) but ZERO CLI
+// to inspect or toggle them. Users only see hooks via after-the-
+// fact rejection messages. This CLI lets users
+//   1. List every registered hook + which event/priority/profile
+//   2. Switch profiles (minimal | standard | strict)
+//   3. See the active profile at a glance
+//
+// Inspired by codex's `/hooks` browser TUI but rendered as CLI tables.
+// Cross-surface: same daemon RPCs (hooks.list / hooks.setProfile)
+// power Desktop and iOS hook panels.
+
+const hooksCmd = program
+  .command("hooks")
+  .description("List + manage lifecycle hooks (loop-detector, secret-scanner, etc.)");
+
+hooksCmd
+  .command("list")
+  .description("List every registered hook and the active profile")
+  .option("--json", "Output structured JSON instead of a pretty table")
+  .option("--event <name>", "Filter by event name (PreToolUse, PostToolUse, ...)")
+  .action(async (options: { json?: boolean; event?: string }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("hooks.list", {})) as {
+        hooks: ReadonlyArray<{
+          name: string;
+          event: string;
+          priority: number;
+          profile: string;
+          kind: string;
+        }>;
+        totalHooks: number;
+        activeProfile: string;
+        error?: string;
+      };
+      if (r.error) throw new Error(r.error);
+      const hooks = options.event ? r.hooks.filter((h) => h.event === options.event) : r.hooks;
+      if (options.json) {
+        console.log(JSON.stringify({ ...r, hooks }, null, 2));
+        return;
+      }
+      console.log(
+        chalk.bold(`\n${r.totalHooks} hooks · active profile: ${chalk.cyan(r.activeProfile)}\n`),
+      );
+      type HookRow = {
+        name: string;
+        event: string;
+        priority: number;
+        profile: string;
+        kind: string;
+      };
+      const byEvent: Record<string, HookRow[]> = {};
+      for (const h of hooks) {
+        const arr = byEvent[h.event] ?? [];
+        arr.push({ ...h });
+        byEvent[h.event] = arr;
+      }
+      for (const event of Object.keys(byEvent).sort()) {
+        const list = (byEvent[event] ?? []).slice().sort((a, b) => a.priority - b.priority);
+        console.log(chalk.bold(`  ${event}`) + chalk.dim(`  (${list.length})`));
+        for (const h of list) {
+          const profileColor =
+            h.profile === "strict"
+              ? chalk.red
+              : h.profile === "minimal"
+                ? chalk.green
+                : chalk.yellow;
+          console.log(
+            `    ${chalk.dim(String(h.priority).padStart(3))}  ${h.name.padEnd(28)}  ${profileColor(h.profile.padEnd(8))}  ${chalk.dim(h.kind)}`,
+          );
+        }
+        console.log();
+      }
+    } catch (err) {
+      console.error(
+        chalk.red(`hooks.list failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
+hooksCmd
+  .command("profile <profile>")
+  .description("Set active hook profile: minimal | standard | strict")
+  .action(async (profile: string) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("hooks.setProfile", { profile })) as {
+        ok: boolean;
+        activeProfile?: string;
+        error?: string;
+      };
+      if (r.error) throw new Error(r.error);
+      console.log(chalk.green(`✓ active profile: ${r.activeProfile}`));
+    } catch (err) {
+      console.error(
+        chalk.red(`hooks.setProfile failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
 // ── wotann clip (cross-device clipboard sync — Round 16) ──────
 //
 // Pairs with the new `clipboard.share` / `history` / `consume` daemon
