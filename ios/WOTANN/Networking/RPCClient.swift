@@ -1568,6 +1568,140 @@ final class RPCClient: ObservableObject {
         )
     }
 
+    // MARK: - Build status / cancel (cross-surface parity)
+    //
+    // Daemon's build.status (read-only) and build.cancel handlers
+    // (kairos-rpc.ts:9731,9735) had no iOS callers. opsBuild fires
+    // the run; these two wrappers let the new BuildView poll status
+    // and abort an in-flight run. Honest stub (QB#3) — daemon does
+    // not yet plumb an AbortSignal so cancel only flips the flag;
+    // we surface that behavior explicitly to users.
+
+    func buildStatus() async throws -> Bool {
+        let response = try await send("build.status", params: [:])
+        guard let obj = response.result?.objectValue else { return false }
+        return rpcBool(obj, ["running"]) ?? false
+    }
+
+    func buildCancel() async throws -> Bool {
+        let response = try await send("build.cancel", params: [:])
+        guard let obj = response.result?.objectValue else { return false }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        return rpcBool(obj, ["ok"]) ?? true
+    }
+
+    // MARK: - GDPR (Article 17 + Article 20)
+    //
+    // SettingsView already wires these inline; the typed wrappers let
+    // a dedicated PrivacySettingsView reuse the same daemon contract
+    // without re-encoding the params/key shape at every call site.
+
+    /// Returns the export artifact path (or empty string if no
+    /// WOTANN home was present and the daemon returned `empty:true`).
+    func gdprExport() async throws -> (path: String, sizeBytes: Int, empty: Bool) {
+        let response = try await send("gdpr.export", params: [:])
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "gdpr.export returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        if rpcBool(obj, ["empty"]) == true {
+            return (path: "", sizeBytes: 0, empty: true)
+        }
+        let path = rpcString(obj, ["path"]) ?? ""
+        let size = rpcInt(obj, ["sizeBytes"]) ?? 0
+        return (path: path, sizeBytes: size, empty: false)
+    }
+
+    /// Destructive — daemon requires `confirm: true` and refuses
+    /// otherwise. Returns the deleted path so the UI can confirm.
+    func gdprDelete() async throws -> (deleted: String, empty: Bool) {
+        let response = try await send("gdpr.delete", params: ["confirm": .bool(true)])
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "gdpr.delete returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        if rpcBool(obj, ["empty"]) == true {
+            return (deleted: "", empty: true)
+        }
+        return (deleted: rpcString(obj, ["deleted"]) ?? "", empty: false)
+    }
+
+    // MARK: - Hooks list / setProfile (cross-surface parity)
+    //
+    // Daemon's hooks.list (kairos-rpc.ts:7988) and hooks.setProfile
+    // (kairos-rpc.ts:8014) were CLI/Desktop-only. iOS now exposes a
+    // settings surface for the active profile + per-hook listing.
+
+    func hooksList() async throws -> (hooks: [HookInfo], activeProfile: String) {
+        let response = try await send("hooks.list", params: [:])
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "hooks.list returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        let arr = obj["hooks"]?.arrayValue ?? []
+        let hooks: [HookInfo] = arr.compactMap { value in
+            guard let h = value.objectValue,
+                  let name = rpcString(h, ["name"]),
+                  let event = rpcString(h, ["event"]) else { return nil }
+            return HookInfo(
+                name: name,
+                event: event,
+                profile: rpcString(h, ["profile"]) ?? "standard",
+                kind: rpcString(h, ["kind"]) ?? "unknown",
+                priority: rpcInt(h, ["priority"]) ?? 0
+            )
+        }
+        return (hooks: hooks, activeProfile: rpcString(obj, ["activeProfile"]) ?? "standard")
+    }
+
+    /// Set the active hook profile. Daemon validates the value as
+    /// one of "minimal" / "standard" / "strict"; anything else
+    /// returns an error envelope which we surface as a thrown
+    /// RPCError (QB#3 honest stub — no fake success).
+    func hooksSetProfile(_ profile: String) async throws -> String {
+        let response = try await send(
+            "hooks.setProfile",
+            params: ["profile": .string(profile)]
+        )
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "hooks.setProfile returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        return rpcString(obj, ["activeProfile"]) ?? profile
+    }
+
+    // MARK: - MCP add (extends MCPListView)
+    //
+    // Daemon's mcp.add (kairos-rpc.ts:4725) requires `name` and
+    // `command`; `args`, `transport` are optional. Extends the
+    // existing read/toggle wrappers in MCPListView so iOS gains
+    // full create-side parity with the macOS MCPTab.
+
+    func mcpAdd(
+        name: String,
+        command: String,
+        args: [String] = [],
+        transport: String = "stdio"
+    ) async throws -> String {
+        var params: [String: RPCValue] = [
+            "name": .string(name),
+            "command": .string(command),
+            "transport": .string(transport),
+        ]
+        if !args.isEmpty {
+            params["args"] = .array(args.map { .string($0) })
+        }
+        let response = try await send("mcp.add", params: params)
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "mcp.add returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        if rpcBool(obj, ["ok"]) != true {
+            throw RPCError(code: -32000, message: "mcp.add did not return ok")
+        }
+        return rpcString(obj, ["name"]) ?? name
+    }
+
     // MARK: - Channels start/stop (Round 9 cross-surface fix)
     //
     // Daemon's channels.start / channels.stop RPCs (kairos-rpc.ts:4308,

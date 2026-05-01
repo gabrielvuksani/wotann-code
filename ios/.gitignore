@@ -9,3 +9,9 @@ Local.xcconfig
 # Build artifacts
 DerivedData/
 build/
+
+# Allow the iOS Build view source (the `build/` ignore above is for
+# Xcode build-output dirs; on macOS the FS is case-insensitive so
+# `Build/` matches `build/` — negate explicitly).
+!WOTANN/Views/Build/
+!WOTANN/Views/Build/**

@@ -22,6 +22,12 @@ enum HapticEvent {
     case buttonTap
     case swipe
     case shake
+    // Round 18b/Round 11c referenced .success/.warning before these
+    // cases existed (ClipboardSyncView, InboxView, DocReaderView).
+    // Aliases mapped to the corresponding UINotificationFeedback so
+    // iOS compiles without changing call sites.
+    case success
+    case warning
 }
 
 // MARK: - HapticService
@@ -73,6 +79,8 @@ final class HapticService {
         case .buttonTap:           impactLight.impactOccurred()
         case .swipe:               impactLight.impactOccurred(intensity: 0.5)
         case .shake:               impactHeavy.impactOccurred()
+        case .success:             notification.notificationOccurred(.success)
+        case .warning:             notification.notificationOccurred(.warning)
         }
         #endif
     }
