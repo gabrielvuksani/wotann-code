@@ -110,5 +110,5 @@ export {
 
 /** Re-export the result shape for consumers who only import the registry. */
 export type { RetrievalModeResult as ResultForReExport } from "./retrieval-modes/types.js";
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
+ 
 type _ResultShape = RetrievalModeResult;

@@ -2323,7 +2323,7 @@ export class WotannRuntime {
         return;
       }
     } catch (err) {
-      // eslint-disable-next-line no-console
+       
       console.warn(
         `[WotannRuntime] checkDailyBudgetCap failed; allowing query: ${(err as Error).message}`,
       );
@@ -2796,7 +2796,7 @@ export class WotannRuntime {
           );
         }
       } catch (err) {
-        // eslint-disable-next-line no-console
+         
         console.warn(
           `[WotannRuntime] message-queue drain failed; continuing without queued messages: ${
             (err as Error).message

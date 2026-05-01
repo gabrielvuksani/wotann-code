@@ -97,7 +97,7 @@ export function setupProxyFromEnv(): ProxySetupResult {
     // try (and likely fail with a clearer "ECONNREFUSED" than a silent
     // dispatcher install bug).
     const message = err instanceof Error ? err.message : String(err);
-    // eslint-disable-next-line no-console -- startup log, no logger yet
+     
     console.warn(
       `[wotann] proxy setup failed: ${message}. ` +
         `HTTP_PROXY/HTTPS_PROXY env vars present but undici dispatcher ` +

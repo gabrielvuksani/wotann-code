@@ -221,7 +221,7 @@ export function runWorkspaceDream(
       // QB #6 — honest fallback. Log on stderr so operators can trace
       // failures, but do NOT block the dream cycle from returning the
       // (genuine) instinct + gotcha consolidation results.
-      // eslint-disable-next-line no-console
+       
       console.error(
         `[dream-runner] SelfEvolutionEngine.updateUserProfile failed: ${
           error instanceof Error ? error.message : String(error)
