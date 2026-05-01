@@ -79,6 +79,23 @@ export interface Snippet {
   readonly variables: readonly string[];
 }
 
+// ── Cross-device sync (Round 17) ──────────────────────────
+export interface ClipEntry {
+  readonly id: string;
+  readonly text: string;
+  readonly source: string;
+  readonly contentType: string;
+  readonly createdAt: string;
+}
+export interface FileTransferEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly source: string;
+  readonly contentType: string;
+  readonly createdAt: string;
+}
+
 // ── Doc parsing (DOCX / XLSX) ─────────────────────────────
 export interface DocxContent {
   readonly text: string;
@@ -696,6 +713,44 @@ export const commands = {
   moveAgentCursor: (x: number, y: number) => invoke<void>("move_agent_cursor", { x, y }),
   hideAgentCursor: () => invoke<void>("hide_agent_cursor"),
   destroyAgentCursor: () => invoke<void>("destroy_agent_cursor"),
+
+  // ── Cross-device sync (Round 17 — clipboard + file-transfer) ─
+
+  clipboardShare: (text: string, source?: string, contentType?: string) =>
+    invoke<{ ok: boolean; id: string; length: number; error?: string }>("clipboard_share", {
+      text,
+      source,
+      contentType,
+    }),
+  clipboardHistory: (limit?: number) =>
+    invoke<{ entries: ReadonlyArray<ClipEntry>; error?: string }>("clipboard_history", { limit }),
+  clipboardConsume: (id: string, andDelete: boolean = true) =>
+    invoke<{ ok: boolean; entry: ClipEntry; error?: string }>("clipboard_consume", {
+      id,
+      andDelete,
+    }),
+  clipboardInject: (text: string) =>
+    invoke<{ ok: boolean; length: number; error?: string }>("clipboard_inject", { text }),
+  clipboardRead: () =>
+    invoke<{ ok: boolean; text: string; length: number; error?: string }>("clipboard_read"),
+
+  fileSend: (path: string, name?: string, source?: string, contentType?: string) =>
+    invoke<{ ok: boolean; id: string; name: string; size: number; error?: string }>("file_send", {
+      path,
+      name,
+      source,
+      contentType,
+    }),
+  fileList: (limit?: number) =>
+    invoke<{ entries: ReadonlyArray<FileTransferEntry>; error?: string }>("file_list", { limit }),
+  fileReceive: (id: string, destination?: string, andDelete: boolean = true) =>
+    invoke<{
+      ok: boolean;
+      manifest: FileTransferEntry;
+      savedTo?: string;
+      base64?: string;
+      error?: string;
+    }>("file_receive", { id, destination, andDelete }),
 
   // ── Doc parsing (DOCX/XLSX) ───────────────────────────────
   docParseDocx: (path: string, maxChars?: number) =>

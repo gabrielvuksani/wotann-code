@@ -386,6 +386,24 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
         action: () => setView("build"),
       },
 
+      // ── Cross-device (Round 17 — clipboard + file inbox) ──
+      {
+        id: "clipboard-panel",
+        title: "Open Clipboard Sync",
+        subtitle: "Cross-device clipboard — share text with iOS / CLI",
+        category: "Cross-device",
+        icon: "📋",
+        action: () => setView("clipboard"),
+      },
+      {
+        id: "inbox-panel",
+        title: "Open Inbox",
+        subtitle: "Files shared from paired devices land here — pull to ~/Downloads",
+        category: "Cross-device",
+        icon: "📥",
+        action: () => setView("inbox"),
+      },
+
       // ── Snippets (Round 8 cross-surface prompt library) ──
       {
         id: "snippet-panel",
