@@ -3,6 +3,7 @@
  */
 
 import type { ProviderName, TransportType, AgentMessage } from "../core/types.js";
+import type { LLMFlowName } from "../intelligence/llm-flows.js";
 
 export interface ProviderCapabilities {
   readonly supportsComputerUse: boolean;
@@ -43,6 +44,21 @@ export interface UnifiedQueryOptions {
     readonly codeExecution?: boolean;
     readonly urlContext?: boolean;
   };
+  /**
+   * LLMFlow tag — tells the cost-tracker WHAT this call did, not just
+   * which provider/model. Resurrected from Round 26 (commit 2d5256e):
+   * the registry shipped without thread-through, leaving every span
+   * indexed only by `provider`. Threading `flow` through here lets
+   * dashboards group cost / latency by AGENT INTENT (chat vs critic
+   * vs memory vs architect-plan).
+   *
+   * QB #3 honest stub: leave this field UNDEFINED (the cost-tracker
+   * defaults to `UNTAGGED_INVOKE` rather than fabricating a flow that
+   * doesn't fit). Counts of UNTAGGED_INVOKE in the cost-tracker are
+   * the leading indicator of where the next thread-through should
+   * land. QB #7: per-call state, never module-global.
+   */
+  readonly flow?: LLMFlowName;
 }
 
 export interface ToolSchema {

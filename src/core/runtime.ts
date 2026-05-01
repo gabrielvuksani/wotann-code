@@ -100,6 +100,7 @@ import { loadConfig } from "./config.js";
 import { IntelligenceAmplifier } from "../intelligence/amplifier.js";
 import { ReasoningSandwich } from "../middleware/reasoning-sandwich.js";
 import { TraceAnalyzer } from "../intelligence/trace-analyzer.js";
+import { LLMFlow, type LLMFlowName } from "../intelligence/llm-flows.js";
 import { gatherLocalContext, formatContextForPrompt } from "../middleware/local-context.js";
 import { SessionBootstrapCache, formatSnapshotForPrompt } from "./bootstrap-snapshot.js";
 import {
@@ -2323,7 +2324,6 @@ export class WotannRuntime {
         return;
       }
     } catch (err) {
-       
       console.warn(
         `[WotannRuntime] checkDailyBudgetCap failed; allowing query: ${(err as Error).message}`,
       );
@@ -2796,7 +2796,6 @@ export class WotannRuntime {
           );
         }
       } catch (err) {
-         
         console.warn(
           `[WotannRuntime] message-queue drain failed; continuing without queued messages: ${
             (err as Error).message
@@ -4403,6 +4402,13 @@ export class WotannRuntime {
       // synthetic zero-cost entry preserves the call shape.
       const billing = this.providerBilling.get(responseProvider);
       const skipBilling = shouldZeroForSubscription(responseProvider, billing);
+      // Wave A3.1 — resurrect LLMFlow registry. Tag the cost-tracker
+      // span with what THIS call did (CHAT_RESPONSE for primary chat).
+      // Caller-supplied `options.flow` wins so specialised callers
+      // (architect, critic, memory-update) can override the default.
+      // QB #3: keep it honest — runtime owns the CHAT_RESPONSE default
+      // but never silently rewrites a caller's tag.
+      const costFlow: LLMFlowName = options.flow ?? LLMFlow.CHAT_RESPONSE;
       const costEntry = skipBilling
         ? { cost: 0 }
         : this.costTracker.record(
@@ -4420,6 +4426,7 @@ export class WotannRuntime {
                     : {}),
                 }
               : undefined,
+            costFlow,
           );
       const inputTokens = effectiveInputTokens;
       const outputTokens = effectiveOutputTokens;
