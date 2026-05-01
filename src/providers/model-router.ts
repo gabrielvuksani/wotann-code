@@ -374,11 +374,17 @@ export class ModelRouter {
         { provider: "copilot", model: COPILOT_GPT_ALIAS, tier: 3 },
         // Bug 3 (model-router tiers): OpenRouter sells the same Pro models
         // (Anthropic + OpenAI flagships) under the <vendor>/<model> slug
-        // convention. The `anthropic/claude-sonnet-4-7` slug routes Sonnet
+        // convention. The `anthropic/<sonnet-id>` slug routes Sonnet
         // via OpenRouter so plan/review tasks aren't excluded for
         // OpenRouter-only users. Falls AFTER direct providers so Anthropic-
         // direct wins when both auths exist.
-        { provider: "openrouter", model: "anthropic/claude-sonnet-4-7", tier: 3 },
+        // Wave A2: derive the Sonnet id from PROVIDER_DEFAULTS so a
+        // model-defaults.ts bump propagates through OpenRouter routing too.
+        {
+          provider: "openrouter",
+          model: `anthropic/${ANTHROPIC_DEFAULTS.defaultModel}`,
+          tier: 3,
+        },
       ]);
     }
 

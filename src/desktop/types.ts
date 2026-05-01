@@ -17,6 +17,12 @@
  * Backend: Calls WotannRuntime directly via Tauri commands
  */
 
+// Wave A2: per-worktree companion port resolution. Reads
+// `WOTANN_COMPANION_PORT` env when set; otherwise hashes cwd into the
+// 3849-3949 range so parallel daemons in different worktrees don't
+// collide on bind.
+import { resolveCompanionPort } from "../daemon/port-resolver.js";
+
 // ── Window Types ────────────────────────────────────────
 
 export interface DesktopWindow {
@@ -29,13 +35,13 @@ export interface DesktopWindow {
 }
 
 export type WindowType =
-  | "main"           // Primary chat window
-  | "diff"           // Visual diff viewer
-  | "canvas"         // Collaborative code editor
-  | "arena"          // Side-by-side model comparison
-  | "council"        // Multi-model deliberation view
-  | "settings"       // Configuration
-  | "companion";     // iOS companion pairing
+  | "main" // Primary chat window
+  | "diff" // Visual diff viewer
+  | "canvas" // Collaborative code editor
+  | "arena" // Side-by-side model comparison
+  | "council" // Multi-model deliberation view
+  | "settings" // Configuration
+  | "companion"; // iOS companion pairing
 
 export interface WindowBounds {
   readonly x: number;
@@ -63,9 +69,27 @@ export interface TrayQuickAction {
 
 export const DEFAULT_TRAY_ACTIONS: readonly TrayQuickAction[] = [
   { id: "new-chat", label: "New Chat", icon: "plus", command: "/clear", shortcut: "Cmd+N" },
-  { id: "voice", label: "Voice Input", icon: "mic", command: "/voice capture", shortcut: "Cmd+Shift+V" },
-  { id: "enhance", label: "Enhance Prompt", icon: "sparkles", command: "/enhance", shortcut: "Cmd+E" },
-  { id: "autonomous", label: "Autonomous Mode", icon: "robot", command: "/autonomous", shortcut: "Cmd+Shift+A" },
+  {
+    id: "voice",
+    label: "Voice Input",
+    icon: "mic",
+    command: "/voice capture",
+    shortcut: "Cmd+Shift+V",
+  },
+  {
+    id: "enhance",
+    label: "Enhance Prompt",
+    icon: "sparkles",
+    command: "/enhance",
+    shortcut: "Cmd+E",
+  },
+  {
+    id: "autonomous",
+    label: "Autonomous Mode",
+    icon: "robot",
+    command: "/autonomous",
+    shortcut: "Cmd+Shift+A",
+  },
   { id: "cost", label: "View Cost", icon: "dollar", command: "/cost" },
   { id: "context", label: "Context Inspector", icon: "gauge", command: "/inspect" },
 ];
@@ -75,17 +99,17 @@ export const DEFAULT_TRAY_ACTIONS: readonly TrayQuickAction[] = [
 export interface PromptEnhancerConfig {
   readonly enabled: boolean;
   readonly autoEnhance: boolean; // Auto-enhance on submit
-  readonly showDiff: boolean;    // Show before/after diff
+  readonly showDiff: boolean; // Show before/after diff
   readonly model: string | "best-available";
   readonly enhancementStyle: EnhancementStyle;
 }
 
 export type EnhancementStyle =
-  | "concise"      // Make shorter and more direct
-  | "detailed"     // Add specificity and context
-  | "technical"    // Add technical precision
-  | "creative"     // Make more creative/exploratory
-  | "structured";  // Add structure (steps, criteria)
+  | "concise" // Make shorter and more direct
+  | "detailed" // Add specificity and context
+  | "technical" // Add technical precision
+  | "creative" // Make more creative/exploratory
+  | "structured"; // Add structure (steps, criteria)
 
 export interface PromptEnhancerResult {
   readonly originalPrompt: string;
@@ -133,12 +157,12 @@ export interface CompanionDevice {
 }
 
 export type CompanionCapability =
-  | "voice-input"     // Can send voice recordings
-  | "push-notify"     // Can receive push notifications
-  | "file-share"      // Can share files
-  | "screen-share"    // Can share screen
-  | "remote-control"  // Can send commands
-  | "sync-history";   // Can sync conversation history
+  | "voice-input" // Can send voice recordings
+  | "push-notify" // Can receive push notifications
+  | "file-share" // Can share files
+  | "screen-share" // Can share screen
+  | "remote-control" // Can send commands
+  | "sync-history"; // Can sync conversation history
 
 export interface PairingRequest {
   readonly deviceId: string;
@@ -174,9 +198,9 @@ export interface DesktopConfig {
 
 export interface NotificationConfig {
   readonly enabled: boolean;
-  readonly onComplete: boolean;    // Notify when autonomous task completes
-  readonly onError: boolean;       // Notify on critical errors
-  readonly onChannel: boolean;     // Notify on channel messages
+  readonly onComplete: boolean; // Notify when autonomous task completes
+  readonly onError: boolean; // Notify on critical errors
+  readonly onChannel: boolean; // Notify on channel messages
   readonly sound: boolean;
   readonly badge: boolean;
 }
@@ -226,7 +250,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
     autoAcceptPairing: false,
     syncHistory: true,
     maxDevices: 3,
-    serverPort: 3849,
+    serverPort: resolveCompanionPort(),
   },
   startup: {
     openOnLogin: false,

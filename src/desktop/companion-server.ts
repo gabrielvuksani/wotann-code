@@ -45,6 +45,7 @@ import { hostname, networkInterfaces, platform as osPlatform } from "node:os";
 import { join as pathJoin } from "node:path";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
+import { resolveCompanionPort } from "../daemon/port-resolver.js";
 import { WebSocketServer } from "ws";
 import {
   takeScreenshot,
@@ -795,8 +796,11 @@ export class CompanionServer {
         : undefined;
     const envResolvedHost = envBindAll ? "0.0.0.0" : (envExplicitHost ?? "127.0.0.1");
 
+    // Wave A2: per-worktree port resolution defeats collisions between
+    // parallel daemons. `WOTANN_COMPANION_PORT` env var still wins;
+    // falls back to a deterministic hash of cwd (3849-3949 range).
     this.config = {
-      port: 3849,
+      port: resolveCompanionPort(),
       host: envResolvedHost,
       maxDevices: 3,
       sessionTimeoutMs: 24 * 60 * 60_000, // 24 hours

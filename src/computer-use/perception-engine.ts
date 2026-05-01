@@ -13,9 +13,10 @@
  *   ~100 tokens per element vs ~15K per raw screenshot.
  */
 
-import { platform } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
+import { join as pathJoin } from "node:path";
 import type { Perception, ScreenElement, ActiveWindow, CUAction } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -669,7 +670,10 @@ return output`;
   private async captureScreenshot(): Promise<Buffer | null> {
     switch (this.platform) {
       case "darwin": {
-        const tmpPath = `/tmp/wotann-screenshot-${Date.now()}.png`;
+        // Wave A2: os.tmpdir() + path.join() so this works on Windows too
+        // (where /tmp doesn't exist). Falls back to the OS-specific temp
+        // dir on every platform.
+        const tmpPath = pathJoin(tmpdir(), `wotann-screenshot-${Date.now()}.png`);
         await execFileAsync("screencapture", ["-x", "-t", "png", tmpPath]);
         const { readFile, unlink } = await import("node:fs/promises");
         const data = await readFile(tmpPath);
@@ -677,7 +681,7 @@ return output`;
         return data;
       }
       case "linux": {
-        const tmpPath = `/tmp/wotann-screenshot-${Date.now()}.png`;
+        const tmpPath = pathJoin(tmpdir(), `wotann-screenshot-${Date.now()}.png`);
         try {
           await execFileAsync("maim", [tmpPath]);
         } catch {

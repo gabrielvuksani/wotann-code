@@ -54,81 +54,132 @@ interface ProviderCapability {
 }
 
 // ── Cost table ────────────────────────────────────────────
+//
+// Wave A2: cost / latency / tier metadata is per-model and not derivable from
+// PROVIDER_DEFAULTS — the source-of-truth tracks model IDs, not prices.
+// We keep an explicit per-model PRICE_OVERRIDES table for the model IDs we
+// have firm public pricing for, and a tier-mapped DEFAULT_PRICE fallback for
+// every provider in PROVIDER_DEFAULTS we don't have firm numbers for. The
+// capability tier defaults are conservative (medium = "use unless cheaper
+// option meets minimums") so unknown providers don't masquerade as flagship.
 
-const PROVIDER_CAPABILITIES: readonly ProviderCapability[] = [
-  {
-    provider: "anthropic",
-    model: "claude-opus-4-7",
+interface PriceTuple {
+  readonly costPer1kInput: number;
+  readonly costPer1kOutput: number;
+  readonly capabilityTier: "low" | "medium" | "high" | "extreme";
+  readonly avgLatencyMs: number;
+}
+
+/** Per-model overrides for IDs we have firm public pricing for. */
+const PRICE_OVERRIDES: Readonly<Record<string, PriceTuple>> = {
+  "claude-opus-4-7": {
     costPer1kInput: 0.015,
     costPer1kOutput: 0.075,
     capabilityTier: "extreme",
     avgLatencyMs: 3000,
   },
-  {
-    provider: "anthropic",
-    model: "claude-sonnet-4-7",
+  "claude-sonnet-4-7": {
     costPer1kInput: 0.003,
     costPer1kOutput: 0.015,
     capabilityTier: "high",
     avgLatencyMs: 1500,
   },
-  {
-    provider: "anthropic",
-    model: "claude-haiku-4-5",
+  "claude-haiku-4-5": {
     costPer1kInput: 0.001,
     costPer1kOutput: 0.005,
     capabilityTier: "medium",
     avgLatencyMs: 500,
   },
-  {
-    provider: "openai",
-    model: "gpt-5.4",
+  "gpt-5.4": {
     costPer1kInput: 0.01,
     costPer1kOutput: 0.03,
     capabilityTier: "extreme",
     avgLatencyMs: 2500,
   },
-  {
-    provider: "openai",
-    model: "gpt-5.3-codex",
+  "gpt-5": {
     costPer1kInput: 0.003,
     costPer1kOutput: 0.012,
     capabilityTier: "high",
     avgLatencyMs: 1200,
   },
-  {
-    provider: "openai",
-    model: "gpt-4.1",
+  "gpt-5.3-codex": {
+    costPer1kInput: 0.003,
+    costPer1kOutput: 0.012,
+    capabilityTier: "high",
+    avgLatencyMs: 1200,
+  },
+  "gpt-4.1": {
     costPer1kInput: 0.002,
     costPer1kOutput: 0.008,
     capabilityTier: "medium",
     avgLatencyMs: 800,
   },
-  {
-    provider: "gemini",
-    model: "gemini-2.5-pro",
+  "gemini-3.1-pro": {
     costPer1kInput: 0.007,
     costPer1kOutput: 0.021,
     capabilityTier: "high",
     avgLatencyMs: 2000,
   },
-  {
-    provider: "gemini",
-    model: "gemini-2.5-flash",
+  "gemini-2.5-flash": {
     costPer1kInput: 0.0005,
     costPer1kOutput: 0.002,
     capabilityTier: "medium",
     avgLatencyMs: 400,
   },
-  {
-    provider: "ollama",
-    model: "llama-3.3-70b",
-    costPer1kInput: 0,
-    costPer1kOutput: 0,
-    capabilityTier: "medium",
-    avgLatencyMs: 5000,
-  },
-];
+};
+
+/**
+ * Conservative default for any provider entry where the chosen model isn't
+ * priced explicitly above. Local providers (ollama / lm-studio) override to
+ * zero-cost via the `LOCAL_PROVIDERS` set below.
+ */
+const DEFAULT_REMOTE_PRICE: PriceTuple = {
+  costPer1kInput: 0.003,
+  costPer1kOutput: 0.012,
+  capabilityTier: "medium",
+  avgLatencyMs: 1500,
+};
+const DEFAULT_LOCAL_PRICE: PriceTuple = {
+  costPer1kInput: 0,
+  costPer1kOutput: 0,
+  capabilityTier: "medium",
+  avgLatencyMs: 5000,
+};
+const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
+
+/**
+ * Build the capability table from PROVIDER_DEFAULTS so adding a provider in
+ * model-defaults.ts automatically propagates here. Each provider contributes
+ * its `defaultModel` (and `oracleModel` if distinct) — the cheapest option
+ * is exposed first via the cost-sort in `findCheapestRoute`.
+ */
+function buildProviderCapabilities(): readonly ProviderCapability[] {
+  const out: ProviderCapability[] = [];
+  for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    // QB#7 — same provider may be present multiple times when defaultModel
+    // and oracleModel differ. Dedupe by `${provider}:${model}`.
+    const seen = new Set<string>();
+    const candidates = [defaults.defaultModel, defaults.oracleModel];
+    for (const model of candidates) {
+      const key = `${providerName}:${model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const override = PRICE_OVERRIDES[model];
+      const fallback = LOCAL_PROVIDERS.has(providerName)
+        ? DEFAULT_LOCAL_PRICE
+        : DEFAULT_REMOTE_PRICE;
+      const tuple = override ?? fallback;
+      out.push({
+        provider: providerName as ProviderName,
+        model,
+        ...tuple,
+      });
+    }
+  }
+  return out;
+}
+
+const PROVIDER_CAPABILITIES: readonly ProviderCapability[] = buildProviderCapabilities();
 
 const CAPABILITY_ORDER: Record<string, number> = {
   low: 0,

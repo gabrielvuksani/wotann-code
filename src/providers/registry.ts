@@ -12,6 +12,7 @@ import { createCopilotAdapter } from "./copilot-adapter.js";
 import { createOllamaAdapter } from "./ollama-adapter.js";
 import { createOpenAIAdapter, createOpenAICompatAdapter } from "./openai-compat-adapter.js";
 import { createGeminiNativeAdapter } from "./gemini-native-adapter.js";
+import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 // bedrock-signer + vertex-oauth imports removed alongside the
 // consolidation that dropped Bedrock/Vertex from ProviderName.
 // Re-introduce them only if those providers move back into the
@@ -101,7 +102,11 @@ export function createProviderInfrastructure(
               provider: "gemini",
               baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
               apiKey: auth.token,
-              defaultModel: "gemini-3.1-flash",
+              // Wave A2: derive from PROVIDER_DEFAULTS so a single bump in
+              // model-defaults.ts propagates here. Compat-shim path picks the
+              // worker tier (flash) intentionally — the native path uses the
+              // default (pro) model.
+              defaultModel: PROVIDER_DEFAULTS["gemini"]!.workerModel,
               models: auth.models,
               capabilities: {
                 supportsComputerUse: false,
@@ -124,7 +129,8 @@ export function createProviderInfrastructure(
             provider: "huggingface",
             baseUrl: "https://router.huggingface.co/v1",
             apiKey: auth.token,
-            defaultModel: "meta-llama/Llama-3.3-70B-Instruct",
+            // Wave A2: derive from PROVIDER_DEFAULTS source-of-truth.
+            defaultModel: PROVIDER_DEFAULTS["huggingface"]!.defaultModel,
             models: auth.models,
             capabilities: {
               supportsComputerUse: false,
@@ -156,7 +162,8 @@ export function createProviderInfrastructure(
             provider: "openrouter",
             baseUrl: "https://openrouter.ai/api/v1",
             apiKey: auth.token,
-            defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+            // Wave A2: derive from PROVIDER_DEFAULTS source-of-truth.
+            defaultModel: PROVIDER_DEFAULTS["openrouter"]!.defaultModel,
             models: auth.models,
             capabilities: {
               supportsComputerUse: false,
