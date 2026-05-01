@@ -23,6 +23,8 @@ import {
   type ExecutionResult as CompositorExecutionResult,
 } from "./skill-compositor.js";
 import { SkillsGuard, type SkillScanResult } from "../security/skills-guard.js";
+import type { ToolRule } from "../orchestration/tool-rules.js";
+import { parseToolRulesFrontmatter } from "./tool-rules-parser.js";
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -48,6 +50,15 @@ export interface SkillMetadata {
   readonly always?: boolean;
   readonly category: string;
   readonly requires?: SkillRequirements;
+  /**
+   * Optional declarative tool-flow rules (Init/Continue/Terminal/Child).
+   * When the runtime activates a skill that declares `tool_rules` in
+   * its frontmatter, those rules are forwarded to the active
+   * `SkillRulesProvider` for the session and consumed by the
+   * tool-flow-gate middleware. Pre-existing skills without the field
+   * load unchanged (backward-compatible).
+   */
+  readonly toolRules?: readonly ToolRule[];
 }
 
 export interface LoadedSkill {
@@ -696,41 +707,48 @@ function parseSkillFrontmatter(content: string): SkillMetadata | null {
   const match = content.match(/^---\n([\s\S]*?)\n---/);
   if (!match?.[1]) return null;
 
+  let fm: Record<string, unknown>;
   try {
-    const fm = parseYaml(match[1]) as Record<string, unknown>;
-    if (!fm["name"] || !fm["description"]) return null;
-
-    const requires = fm["requires"] as Record<string, unknown> | undefined;
-    const nestedMetadata = asStringRecord(fm["metadata"]);
-    const version = (fm["version"] as string | undefined) ?? nestedMetadata?.["version"];
-    const allowedTools = parseAllowedTools(fm["allowed-tools"] ?? fm["allowedTools"]);
-
-    return {
-      name: fm["name"] as string,
-      description: fm["description"] as string,
-      version,
-      license: fm["license"] as string | undefined,
-      compatibility: fm["compatibility"] as string | undefined,
-      allowedTools,
-      extraMetadata: nestedMetadata,
-      format: "flat-markdown",
-      context: (fm["context"] as "fork" | "main") ?? "fork",
-      paths: (fm["paths"] as string[]) ?? [],
-      notFor: (fm["not_for"] as string[]) ?? (fm["notFor"] as string[]) ?? undefined,
-      always: (fm["always"] as boolean) ?? undefined,
-      category: (fm["category"] as string) ?? "custom",
-      requires: requires
-        ? {
-            bins: requires["bins"] as string[] | undefined,
-            anyBins: requires["anyBins"] as string[] | undefined,
-            env: requires["env"] as string[] | undefined,
-            os: requires["os"] as string[] | undefined,
-          }
-        : undefined,
-    };
+    fm = parseYaml(match[1]) as Record<string, unknown>;
   } catch {
     return null;
   }
+  if (!fm || !fm["name"] || !fm["description"]) return null;
+
+  const requires = fm["requires"] as Record<string, unknown> | undefined;
+  const nestedMetadata = asStringRecord(fm["metadata"]);
+  const version = (fm["version"] as string | undefined) ?? nestedMetadata?.["version"];
+  const allowedTools = parseAllowedTools(fm["allowed-tools"] ?? fm["allowedTools"]);
+  // QB#3 honest stubs: malformed `tool_rules` THROWS (caller surfaces
+  // a clear error). The skill is rejected — better to fail loudly
+  // than to load a skill whose declared flow rules silently no-op.
+  const toolRulesRaw = fm["tool_rules"] ?? fm["toolRules"];
+  const toolRules = parseToolRulesFrontmatter(toolRulesRaw);
+
+  return {
+    name: fm["name"] as string,
+    description: fm["description"] as string,
+    version,
+    license: fm["license"] as string | undefined,
+    compatibility: fm["compatibility"] as string | undefined,
+    allowedTools,
+    extraMetadata: nestedMetadata,
+    format: "flat-markdown",
+    context: (fm["context"] as "fork" | "main") ?? "fork",
+    paths: (fm["paths"] as string[]) ?? [],
+    notFor: (fm["not_for"] as string[]) ?? (fm["notFor"] as string[]) ?? undefined,
+    always: (fm["always"] as boolean) ?? undefined,
+    category: (fm["category"] as string) ?? "custom",
+    requires: requires
+      ? {
+          bins: requires["bins"] as string[] | undefined,
+          anyBins: requires["anyBins"] as string[] | undefined,
+          env: requires["env"] as string[] | undefined,
+          os: requires["os"] as string[] | undefined,
+        }
+      : undefined,
+    ...(toolRules ? { toolRules } : {}),
+  };
 }
 
 function resolveSkillEntry(entryPath: string): ResolvedSkill | null {

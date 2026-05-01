@@ -341,3 +341,68 @@ describe("loadRecipeFromFile", () => {
     expect(r.error).toMatch(/non-empty/);
   });
 });
+
+// Wave A3.2 — recipe-level tool_rules.
+describe("recipe-loader — tool_rules frontmatter", () => {
+  it("parses a recipe with tool_rules into typed ToolRule[]", () => {
+    const yaml = `
+version: 1
+id: with-rules
+title: Recipe that declares tool flow rules
+instructions: |
+  Use the tool rules to shape flow.
+parameters: []
+steps:
+  - type: bash
+    cmd: echo hi
+tool_rules:
+  - type: init
+    tool: Read
+  - type: terminal
+    tool: complete
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.recipe.toolRules).toEqual([
+      { kind: "init", tool: "Read" },
+      { kind: "terminal", tool: "complete" },
+    ]);
+  });
+
+  it("loads a recipe WITHOUT tool_rules (backward-compat)", () => {
+    const yaml = `
+version: 1
+id: no-rules
+title: No tool rules declared
+instructions: do
+parameters: []
+steps:
+  - type: bash
+    cmd: echo hi
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.recipe.toolRules).toBeUndefined();
+  });
+
+  it("returns ok:false when tool_rules is malformed (honest stub)", () => {
+    const yaml = `
+version: 1
+id: bad-rules
+title: bad
+instructions: do
+parameters: []
+steps:
+  - type: bash
+    cmd: echo hi
+tool_rules:
+  - type: nope
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toMatch(/tool_rules/);
+  });
+});

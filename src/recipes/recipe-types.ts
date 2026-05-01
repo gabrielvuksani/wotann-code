@@ -16,6 +16,8 @@
  *     loader/runtime tests via real YAML round-trips.
  */
 
+import type { ToolRule } from "../orchestration/tool-rules.js";
+
 // ── Top-level Recipe ──────────────────────────────────
 
 /**
@@ -37,6 +39,13 @@ export interface Recipe {
   readonly steps: readonly RecipeStep[];
   readonly subRecipes?: readonly RecipeSubRecipe[];
   readonly cron?: RecipeCron;
+  /**
+   * Optional declarative tool-flow rules — same schema as skill
+   * frontmatter. When set, the runtime forwards these into the
+   * active SkillRulesProvider for the executing session, so the
+   * tool-flow-gate middleware enforces them.
+   */
+  readonly toolRules?: readonly ToolRule[];
 }
 
 // ── Parameters ────────────────────────────────────────

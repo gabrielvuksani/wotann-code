@@ -44,7 +44,8 @@ import { AutoInstallMiddleware, createAutoInstallMiddleware } from "./auto-insta
 import { StaleDetectionMiddleware, createStaleDetectionMiddleware } from "./stale-detection.js";
 import { DoomLoopMiddleware, createDoomLoopMiddleware } from "./doom-loop.js";
 import { LoopDetector, createLoopDetectionMiddleware } from "./loop-detection.js";
-import { createToolFlowGateMiddleware, NO_RULES_PROVIDER } from "./tool-flow-gate.js";
+import { createToolFlowGateMiddleware } from "./tool-flow-gate.js";
+import { SkillRulesProvider } from "../orchestration/skill-rules-provider.js";
 import {
   OutputTruncationMiddleware,
   createOutputTruncationMiddleware,
@@ -133,6 +134,13 @@ function getDefaultAuditTrail(): AuditTrail | undefined {
 }
 const defaultTitleInstance = new TitleMiddleware();
 const defaultDeferredToolFilterInstance = new DeferredToolFilterMiddleware();
+// Wave A3.2 — resurrect tool-rules end-to-end. The default
+// SkillRulesProvider is a fresh per-pipeline instance; callers
+// register rules per-session via `addRulesFromSkill`. With no
+// registrations the middleware stays a no-op (same observable
+// behaviour as the old NO_RULES_PROVIDER), so the wiring is
+// backward-compatible.
+const defaultSkillRulesProviderInstance = new SkillRulesProvider();
 
 // V9 T10.P0.4 — Trifecta Guard middleware. Closure of the agentic-browser
 // P0 security gate: ANY tool call simultaneously satisfying Willison's
@@ -201,12 +209,16 @@ const PIPELINE: readonly Middleware[] = [
   createStaleDetectionMiddleware(defaultStaleDetectionInstance), // 23. Stale-read detection
   createDoomLoopMiddleware(defaultDoomLoopInstance), // 24. Doom loop detection
   createLoopDetectionMiddleware(defaultLoopDetectorInstance), // 24.5. Loop detection (Crush port, per-session)
-  // Round 29 — tool-flow-gate. Default rules-provider is empty so
-  // this layer is a pure no-op until callers register rules per-
-  // skill / per-recipe / per-session. The slot is here so when rules
-  // get layered, the per-session ledger is already populated by the
-  // current sequence; no warm-up phase needed.
-  createToolFlowGateMiddleware({ rulesProvider: NO_RULES_PROVIDER }), // 24.7. Tool-flow rule gate
+  // Round 29 + Wave A3.2 — tool-flow-gate wired to a real
+  // SkillRulesProvider. Until callers register rules per-session
+  // via `addRulesFromSkill`, the provider returns [] for every
+  // session and the layer behaves as a no-op. Once a skill or
+  // recipe with `tool_rules` is loaded, the runtime threads its
+  // rules into the provider for the active session and the gate
+  // surfaces violation diagnostics in `result.followUp`.
+  createToolFlowGateMiddleware({
+    rulesProvider: defaultSkillRulesProviderInstance.asProvider(),
+  }), // 24.7. Tool-flow rule gate
   selfReflectionMiddleware, // 25. Self-reflection (post-response validation)
 ];
 
@@ -299,6 +311,7 @@ export function createPipelineWithInstances(
   readonly sandboxAudit: SandboxAuditMiddleware;
   readonly title: TitleMiddleware;
   readonly deferredToolFilter: DeferredToolFilterMiddleware;
+  readonly skillRulesProvider: SkillRulesProvider;
 } {
   const nonInteractive = new NonInteractiveMiddleware();
   const planEnforcement = new PlanEnforcementMiddleware();
@@ -315,6 +328,7 @@ export function createPipelineWithInstances(
   const sandboxAudit = new SandboxAuditMiddleware();
   const title = new TitleMiddleware();
   const deferredToolFilter = new DeferredToolFilterMiddleware();
+  const skillRulesProvider = new SkillRulesProvider();
 
   const layers: readonly Middleware[] = [
     createToolPairValidatorMiddleware(toolPairValidator),
@@ -351,6 +365,9 @@ export function createPipelineWithInstances(
     createStaleDetectionMiddleware(staleDetection),
     createDoomLoopMiddleware(doomLoop),
     createLoopDetectionMiddleware(loopDetector),
+    createToolFlowGateMiddleware({
+      rulesProvider: skillRulesProvider.asProvider(),
+    }),
     selfReflectionMiddleware,
   ];
   return {
@@ -372,6 +389,7 @@ export function createPipelineWithInstances(
     sandboxAudit,
     title,
     deferredToolFilter,
+    skillRulesProvider,
   };
 }
 
@@ -482,4 +500,13 @@ export function getDefaultTitle(): TitleMiddleware {
 /** Get the default shared DeferredToolFilterMiddleware instance (Lane 2). */
 export function getDefaultDeferredToolFilter(): DeferredToolFilterMiddleware {
   return defaultDeferredToolFilterInstance;
+}
+
+/**
+ * Get the default shared SkillRulesProvider instance (Wave A3.2).
+ * Use this to register tool rules from skills, recipes, or any other
+ * source so the tool-flow-gate middleware can enforce them.
+ */
+export function getDefaultSkillRulesProvider(): SkillRulesProvider {
+  return defaultSkillRulesProviderInstance;
 }
