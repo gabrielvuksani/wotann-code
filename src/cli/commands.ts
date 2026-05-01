@@ -350,6 +350,64 @@ export async function runDoctor(targetDir: string): Promise<void> {
     }
   }
 
+  // Round 20 — AGENTS.md / CLAUDE.md divergence check.
+  //
+  // Many users edit BOTH AGENTS.md and CLAUDE.md (or .claude/CLAUDE.md
+  // and ~/.claude/CLAUDE.md) with subtly different prompt content.
+  // The agent then sees conflicting instructions depending on which
+  // file the loader picked. This check catches divergence early.
+  // Inspired by gastownhall/beads doctor/legacy.go.
+  try {
+    const candidates = [
+      join(targetDir, "AGENTS.md"),
+      join(targetDir, "CLAUDE.md"),
+      join(targetDir, ".claude/CLAUDE.md"),
+    ];
+    const present: Array<{ path: string; sha: string }> = [];
+    for (const c of candidates) {
+      if (existsSync(c)) {
+        const { createHash } = await import("node:crypto");
+        const text = readFileSync(c, "utf-8");
+        const sha = createHash("sha256").update(text).digest("hex").slice(0, 12);
+        present.push({ path: c, sha });
+      }
+    }
+    if (present.length >= 2) {
+      const allSameSha = present.every((p) => p.sha === present[0]?.sha);
+      if (allSameSha) {
+        checks.push({
+          name: "Agent-instructions divergence",
+          ok: true,
+          detail: `${present.length} files present and identical (${present[0]?.sha})`,
+        });
+      } else {
+        const summary = present
+          .map((p) => `${p.path.replace(targetDir + "/", "")}:${p.sha}`)
+          .join(", ");
+        checks.push({
+          name: "Agent-instructions divergence",
+          ok: false,
+          detail: `Diverged content across ${present.length} files: ${summary} — pick one as canonical and let the others import from it`,
+        });
+      }
+    } else {
+      checks.push({
+        name: "Agent-instructions divergence",
+        ok: true,
+        detail:
+          present.length === 1
+            ? `Single source: ${present[0]?.path.replace(targetDir + "/", "")}`
+            : "No AGENTS.md / CLAUDE.md present",
+      });
+    }
+  } catch (err) {
+    checks.push({
+      name: "Agent-instructions divergence",
+      ok: false,
+      detail: `Check failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
   // Print results
   for (const check of checks) {
     const icon = check.ok ? chalk.green("✓") : chalk.red("✗");
