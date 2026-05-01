@@ -299,6 +299,12 @@ struct SettingsView: View {
             }
 
             NavigationLink {
+                DocReaderView()
+            } label: {
+                Label("Doc Reader", systemImage: "doc.richtext")
+            }
+
+            NavigationLink {
                 DiagnosticsView()
             } label: {
                 Label("Diagnostics", systemImage: "stethoscope")
