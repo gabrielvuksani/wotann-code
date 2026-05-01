@@ -212,6 +212,13 @@ export class AgentBridge {
             inputSchema: t.inputSchema,
           }) as const,
       ),
+      // Wave A3.1 — forward LLMFlow tag onto the adapter layer so any
+      // future per-flow request shaping (e.g. cheaper model for
+      // embed_query, max-thinking for critic_review) can read it
+      // without re-plumbing. The cost-tracker reads it from the
+      // runtime side; this passthrough keeps the adapter layer
+      // observability-aware too.
+      ...(options.flow !== undefined ? { flow: options.flow } : {}),
     };
 
     // Walk the fallback chain until one succeeds

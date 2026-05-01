@@ -18,9 +18,22 @@
 
 // ── Types ──────────────────────────────────────────────
 
+import { LLMFlow, type LLMFlowName } from "./llm-flows.js";
+
 export type LlmQuery = (
   prompt: string,
-  options?: { readonly maxTokens?: number; readonly temperature?: number },
+  options?: {
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    /**
+     * Wave A3.1 — LLMFlow tag the LlmQuery implementation must
+     * forward to its underlying provider.query() so the cost-tracker
+     * can group spans by intent (CRITIC_REVIEW, MEMORY_UPDATE, etc.).
+     * Test stubs and bench shims may ignore the field; production
+     * wiring (index.ts -> runtime.query) MUST forward it.
+     */
+    readonly flow?: LLMFlowName;
+  },
 ) => Promise<string>;
 
 export interface CoVeConfig {
@@ -53,10 +66,11 @@ export async function chainOfVerification(
   const maxQuestions = config.maxVerificationQuestions ?? 4;
   const verifyTemp = config.verificationTemperature ?? 0;
 
-  // 1. Baseline answer
-  const baselineAnswer = (await config.llmQuery(userQuery)).trim();
+  // 1. Baseline answer — first-pass draft, tagged as the user-facing
+  // primary chat turn so the cost-tracker attributes it correctly.
+  const baselineAnswer = (await config.llmQuery(userQuery, { flow: LLMFlow.CHAT_RESPONSE })).trim();
 
-  // 2. Plan verification questions
+  // 2. Plan verification questions — critic-style self-review.
   const qPrompt = `You just produced an answer to a question. Now LIST up to ${maxQuestions} verification questions that would check the factual claims in your answer. Each question should be specific and independently verifiable. Output one question per line, no numbering.
 
 Question: ${userQuery}
@@ -64,7 +78,9 @@ Question: ${userQuery}
 Answer: ${baselineAnswer}
 
 Verification questions:`;
-  const qResponse = await config.llmQuery(qPrompt);
+  const qResponse = await config.llmQuery(qPrompt, {
+    flow: LLMFlow.CRITIC_REVIEW,
+  });
   const questions = parseQuestionList(qResponse).slice(0, maxQuestions);
 
   if (questions.length === 0) {
@@ -85,6 +101,7 @@ Verification questions:`;
         `Answer this fact-check question briefly and accurately:\n${question}`,
         {
           temperature: verifyTemp,
+          flow: LLMFlow.CRITIC_REVIEW,
         },
       )
     ).trim();
@@ -106,7 +123,9 @@ Verification checks:
 ${verificationsText}
 
 Corrected answer:`;
-  const finalAnswer = (await config.llmQuery(revisionPrompt)).trim();
+  const finalAnswer = (
+    await config.llmQuery(revisionPrompt, { flow: LLMFlow.CRITIC_REVIEW })
+  ).trim();
 
   const revisionNeeded =
     finalAnswer.length > 0 &&

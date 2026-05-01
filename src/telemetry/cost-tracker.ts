@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DailyCostStore } from "./daily-cost-store.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { LLMFlow, coerceFlow, type LLMFlowName } from "../intelligence/llm-flows.js";
 
 interface CostEntry {
   readonly timestamp: Date;
@@ -20,6 +21,14 @@ interface CostEntry {
   readonly cacheReadTokens?: number;
   /** Tokens written to prompt cache (usually 1.25x input rate). */
   readonly cacheWriteTokens?: number;
+  /**
+   * LLMFlow tag — what this call DID (chat vs critic vs memory vs
+   * architect-plan). Always present after Wave A3.1 thread-through;
+   * unwired callers that don't supply a flow get
+   * `LLMFlow.UNTAGGED_INVOKE` as the honest sentinel (QB #3) so
+   * dashboards can spot under-instrumented sites.
+   */
+  readonly flow: LLMFlowName;
 }
 
 interface SerializedCostEntry {
@@ -31,6 +40,10 @@ interface SerializedCostEntry {
   readonly cost: number;
   readonly cacheReadTokens?: number;
   readonly cacheWriteTokens?: number;
+  /** Persisted alongside other span fields so byFlow() survives a
+   *  process restart. Older cost-state files without the field are
+   *  rehydrated as `UNTAGGED_INVOKE` via coerceFlow(). */
+  readonly flow?: LLMFlowName;
 }
 
 /**
@@ -567,6 +580,7 @@ export class CostTracker {
     inputTokens: number,
     outputTokens: number,
     cacheTokens?: { cacheReadTokens?: number; cacheWriteTokens?: number },
+    flow?: LLMFlowName,
   ): CostEntry {
     // Wave 4G quality bar: record every turn honestly. Zero-token records
     // are preserved as valid data points — an empty provider response
@@ -577,6 +591,11 @@ export class CostTracker {
     // SB-NEW-8 fix: pass provider so prefixed lookups resolve for hosted-
     // OpenAI clones (azure/bedrock/sambanova/cerebras).
     const cost = this.estimateCost(model, inputTokens, outputTokens, cacheTokens, provider);
+    // Wave A3.1: store the LLMFlow tag so byFlow() can index spans by
+    // agent intent. QB #3 honest stub — when the caller doesn't supply
+    // a flow we tag UNTAGGED_INVOKE rather than fabricating a category;
+    // counts of UNTAGGED_INVOKE drive the next thread-through pass.
+    const resolvedFlow: LLMFlowName = flow ?? LLMFlow.UNTAGGED_INVOKE;
     const entry: CostEntry = {
       timestamp: new Date(),
       provider,
@@ -590,6 +609,7 @@ export class CostTracker {
       ...(cacheTokens?.cacheWriteTokens && cacheTokens.cacheWriteTokens > 0
         ? { cacheWriteTokens: cacheTokens.cacheWriteTokens }
         : {}),
+      flow: resolvedFlow,
     };
     this.entries.push(entry);
     // Wave 4-Z: cap in-memory entries at MAX_HISTORY (10000) so a
@@ -623,11 +643,25 @@ export class CostTracker {
    * `record()` callers continue to work; they just miss the cache
    * telemetry fields.
    */
-  recordTurn(provider: ProviderName, model: string, usage: TurnUsage): CostEntry {
-    return this.record(provider, model, usage.inputTokens, usage.outputTokens, {
-      ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
-      ...(usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
-    });
+  recordTurn(
+    provider: ProviderName,
+    model: string,
+    usage: TurnUsage,
+    flow?: LLMFlowName,
+  ): CostEntry {
+    return this.record(
+      provider,
+      model,
+      usage.inputTokens,
+      usage.outputTokens,
+      {
+        ...(usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+        ...(usage.cacheWriteTokens !== undefined
+          ? { cacheWriteTokens: usage.cacheWriteTokens }
+          : {}),
+      },
+      flow,
+    );
   }
 
   /**
@@ -716,6 +750,44 @@ export class CostTracker {
       result.set(entry.provider, (result.get(entry.provider) ?? 0) + entry.cost);
     }
     return result;
+  }
+
+  /**
+   * Wave A3.1 — group every recorded span by its LLMFlow tag.
+   *
+   * Returns a frozen Map keyed by LLMFlowName (or "untagged" when the
+   * caller didn't supply a flow), with `{ spans, cost, tokens }` per
+   * group. Used by observability dashboards (TUI cost view, desktop
+   * FleetDashboard, iOS cost panel) so the user can answer "what
+   * fraction of my spend goes to context-compression vs primary chat?"
+   * without re-parsing per-row entries.
+   *
+   * QB #7 immutability: returns a fresh Map on every call so callers
+   * can't mutate tracker state through the return value. Insertion
+   * order matches first-seen order across the entries array.
+   */
+  byFlow(): ReadonlyMap<
+    LLMFlowName,
+    { readonly spans: number; readonly cost: number; readonly tokens: number }
+  > {
+    const result = new Map<LLMFlowName, { spans: number; cost: number; tokens: number }>();
+    for (const entry of this.entries) {
+      const key: LLMFlowName = entry.flow;
+      const prev = result.get(key) ?? { spans: 0, cost: 0, tokens: 0 };
+      result.set(key, {
+        spans: prev.spans + 1,
+        cost: prev.cost + entry.cost,
+        tokens:
+          prev.tokens +
+          entry.inputTokens +
+          entry.outputTokens +
+          (entry.cacheReadTokens ?? 0) +
+          (entry.cacheWriteTokens ?? 0),
+      });
+    }
+    // Freeze the inner records so callers can't mutate them; return as
+    // ReadonlyMap to forbid Map.set().
+    return new Map([...result.entries()].map(([k, v]) => [k, Object.freeze({ ...v })]));
   }
 
   getEntryCount(): number {
@@ -873,7 +945,7 @@ export class CostTracker {
           // continue broadcasting so other subscribers still receive
           // the event. Avoid throwing — record() must remain
           // best-effort with respect to telemetry side-effects.
-           
+
           console.error(`[CostTracker] cost.warning handler threw at threshold=${threshold}:`, err);
         }
       }
@@ -970,6 +1042,11 @@ export class CostTracker {
         ...(parsed.entries ?? []).map((entry) => ({
           ...entry,
           timestamp: new Date(entry.timestamp),
+          // Wave A3.1 backward-compat: older cost-state files were
+          // written before flow was added. coerceFlow() re-asserts a
+          // valid LLMFlowName so byFlow() never sees `undefined` keys
+          // even when rehydrating pre-A3.1 files.
+          flow: coerceFlow(entry.flow),
         })),
       );
       this.budgetUsd = parsed.budgetUsd ?? null;

@@ -12,6 +12,7 @@
  */
 
 import type { LlmQuery } from "./chain-of-verification.js";
+import { LLMFlow } from "./llm-flows.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -52,7 +53,13 @@ export type CriticJudge = (task: CriticTask, candidate: CriticCandidate) => Prom
 export function llmQueryCritic(llmQuery: LlmQuery): CriticJudge {
   return async (task, candidate) => {
     const prompt = buildCriticPrompt(task, candidate);
-    const raw = await llmQuery(prompt, { temperature: 0 });
+    // Wave A3.1 — tag this span as CRITIC_REVIEW so cost dashboards
+    // can attribute critic spend separately from primary chat. The
+    // LlmQuery implementation forwards the flow to provider.query().
+    const raw = await llmQuery(prompt, {
+      temperature: 0,
+      flow: LLMFlow.CRITIC_REVIEW,
+    });
     return parseCriticResponse(raw);
   };
 }

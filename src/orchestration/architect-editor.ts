@@ -15,6 +15,7 @@
 
 import type { ProviderName } from "../core/types.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { LLMFlow, type LLMFlowName } from "../intelligence/llm-flows.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -62,6 +63,15 @@ export type ArchitectEditorExecutor = (options: {
   readonly provider?: ProviderName;
   readonly model?: string;
   readonly maxTokens?: number;
+  /**
+   * Wave A3.1 — LLMFlow tag the executor must thread through to its
+   * underlying provider.query() so the cost-tracker can index this
+   * span as ARCHITECT_PLAN vs EDITOR_APPLY rather than the generic
+   * CHAT_RESPONSE bucket. The executor is free to ignore the field
+   * (test stubs typically do), but production wiring (index.ts ->
+   * runtime.query) MUST forward it onto WotannQueryOptions.flow.
+   */
+  readonly flow?: LLMFlowName;
 }) => Promise<ArchitectEditorExecutorResult>;
 
 // ── Default Model Pairs ────────────────────────────────────
@@ -133,6 +143,7 @@ export async function runArchitectEditor(
     provider: config?.architectProvider,
     model: config?.architectModel,
     maxTokens: config?.maxArchitectTokens ?? 4096,
+    flow: LLMFlow.ARCHITECT_PLAN,
   });
   const architectOutput = architectResult.output;
   const architectTokens = architectResult.tokensUsed;
@@ -164,6 +175,7 @@ export async function runArchitectEditor(
     provider: config?.editorProvider,
     model: config?.editorModel,
     maxTokens: config?.maxEditorTokens ?? 8192,
+    flow: LLMFlow.EDITOR_APPLY,
   });
   const editorOutput = editorResult.output;
   const editorTokens = editorResult.tokensUsed;

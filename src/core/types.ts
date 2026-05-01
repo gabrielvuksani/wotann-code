@@ -147,6 +147,22 @@ export interface WotannQueryOptions {
    * strings are passed through unchanged (future task-type routing).
    */
   readonly taskClass?: "tau-bench-retail" | "tau-bench-airline" | string;
+  /**
+   * LLMFlow tag — describes the AGENT INTENT of this query so the
+   * cost-tracker can group spans by purpose, not just by provider.
+   *
+   * Resurrected from Round 26 (commit 2d5256e): `LLMFlow` registry
+   * shipped without thread-through. Adding the field here threads
+   * flow from the runtime caller -> bridge.query() -> provider adapter
+   * -> cost-tracker.record(), so observability dashboards can answer
+   * "what fraction of cost goes to context-compression vs primary
+   * chat vs critic review?".
+   *
+   * Honest default (QB #3): undefined. The runtime fills in
+   * CHAT_RESPONSE for primary chat; specialised callers
+   * (architect, critic, memory) override with their own tag.
+   */
+  readonly flow?: import("../intelligence/llm-flows.js").LLMFlowName;
 }
 
 // ── Tool Types ──────────────────────────────────────────────
