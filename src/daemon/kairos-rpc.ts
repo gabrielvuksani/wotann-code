@@ -9043,6 +9043,54 @@ export class KairosRPCHandler {
       }
     });
 
+    // ── Doc parsing (DOCX / XLSX — port of goose document_tool) ─
+    //
+    // Read binary Office documents into typed text + structure so
+    // the agent can answer "what's in contract.docx" without the
+    // user having to convert manually. Both processors use system
+    // `unzip` (already required by node_modules tarballs anyway)
+    // with a raw-byte fallback when unavailable.
+
+    this.handlers.set("doc.parseDocx", async (params) => {
+      const path = params["path"];
+      if (typeof path !== "string") return { error: "path required" };
+      const maxChars =
+        typeof params["maxChars"] === "number" ? (params["maxChars"] as number) : undefined;
+      try {
+        const { processDocx, isLikelyDocx } = await import("../tools/docx-processor.js");
+        if (!isLikelyDocx(path)) return { error: `not a DOCX (zip-magic check failed): ${path}` };
+        return await processDocx(path, maxChars !== undefined ? { maxChars } : {});
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("doc.parseXlsx", async (params) => {
+      const path = params["path"];
+      if (typeof path !== "string") return { error: "path required" };
+      const maxRows =
+        typeof params["maxRowsPerSheet"] === "number"
+          ? (params["maxRowsPerSheet"] as number)
+          : undefined;
+      const maxCols =
+        typeof params["maxColsPerSheet"] === "number"
+          ? (params["maxColsPerSheet"] as number)
+          : undefined;
+      const maxSheets =
+        typeof params["maxSheets"] === "number" ? (params["maxSheets"] as number) : undefined;
+      try {
+        const { processXlsx, isLikelyXlsx } = await import("../tools/xlsx-processor.js");
+        if (!isLikelyXlsx(path)) return { error: `not an XLSX (zip-magic check failed): ${path}` };
+        const opts: Record<string, number> = {};
+        if (maxRows !== undefined) opts["maxRowsPerSheet"] = maxRows;
+        if (maxCols !== undefined) opts["maxColsPerSheet"] = maxCols;
+        if (maxSheets !== undefined) opts["maxSheets"] = maxSheets;
+        return await processXlsx(path, opts);
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     // ── Inspect (magika port) ─────────────────────────────────
 
     this.handlers.set("inspect.path", async (params) => {

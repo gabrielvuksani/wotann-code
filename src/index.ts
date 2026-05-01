@@ -7803,6 +7803,109 @@ program
     }
   });
 
+// ── wotann doc (binary-doc parsing — DOCX/XLSX) ───────────────
+
+const docCmd = program
+  .command("doc")
+  .description("Parse binary office documents (DOCX/XLSX) into structured text");
+
+docCmd
+  .command("parse <file>")
+  .description("Parse a DOCX or XLSX file (auto-detected by zip magic)")
+  .option("--max-chars <n>", "Truncate text after N chars (DOCX only)", "50000")
+  .option("--max-rows <n>", "Cap rows per sheet (XLSX only)", "200")
+  .option("--max-cols <n>", "Cap columns per sheet (XLSX only)", "40")
+  .option("--max-sheets <n>", "Cap number of sheets to process (XLSX only)", "10")
+  .option("--json", "Output structured JSON instead of pretty text")
+  .action(
+    async (
+      file: string,
+      options: {
+        maxChars: string;
+        maxRows: string;
+        maxCols: string;
+        maxSheets: string;
+        json?: boolean;
+      },
+    ) => {
+      const { isLikelyDocx, processDocx } = await import("./tools/docx-processor.js");
+      const { isLikelyXlsx, processXlsx } = await import("./tools/xlsx-processor.js");
+      const isDocx = file.toLowerCase().endsWith(".docx") && isLikelyDocx(file);
+      const isXlsx = file.toLowerCase().endsWith(".xlsx") && isLikelyXlsx(file);
+      if (!isDocx && !isXlsx) {
+        console.error(chalk.red(`Not a DOCX/XLSX (extension or zip-magic mismatch): ${file}`));
+        process.exitCode = 1;
+        return;
+      }
+      try {
+        if (isDocx) {
+          const r = await processDocx(file, { maxChars: Number(options.maxChars) || 50_000 });
+          if (options.json) {
+            console.log(JSON.stringify(r, null, 2));
+          } else {
+            const meta = r.metadata;
+            console.log(chalk.bold(`\n${file}\n`));
+            console.log(`  ${chalk.dim("title")}     : ${meta.title || chalk.dim("(none)")}`);
+            console.log(`  ${chalk.dim("author")}    : ${meta.author || chalk.dim("(none)")}`);
+            console.log(`  ${chalk.dim("paragraphs")}: ${r.paragraphCount}`);
+            console.log(`  ${chalk.dim("size")}      : ${meta.fileSizeBytes} bytes`);
+            if (r.headings.length > 0) {
+              console.log("\n" + chalk.cyan("Headings:"));
+              for (const h of r.headings.slice(0, 10)) {
+                console.log(`  ${"#".repeat(h.level)} ${h.text}`);
+              }
+              if (r.headings.length > 10)
+                console.log(chalk.dim(`  …+${r.headings.length - 10} more`));
+            }
+            console.log("\n" + chalk.cyan("Text:"));
+            console.log(r.text);
+            if (meta.truncated)
+              console.log(chalk.dim(`\n[truncated at ${options.maxChars} chars]`));
+          }
+        } else {
+          const r = await processXlsx(file, {
+            maxRowsPerSheet: Number(options.maxRows) || 200,
+            maxColsPerSheet: Number(options.maxCols) || 40,
+            maxSheets: Number(options.maxSheets) || 10,
+          });
+          if (options.json) {
+            console.log(JSON.stringify(r, null, 2));
+          } else {
+            const meta = r.metadata;
+            console.log(chalk.bold(`\n${file}\n`));
+            console.log(`  ${chalk.dim("title")}  : ${meta.title || chalk.dim("(none)")}`);
+            console.log(`  ${chalk.dim("author")} : ${meta.author || chalk.dim("(none)")}`);
+            console.log(`  ${chalk.dim("sheets")} : ${r.sheets.length}`);
+            console.log(`  ${chalk.dim("size")}   : ${meta.fileSizeBytes} bytes`);
+            for (const s of r.sheets) {
+              console.log(
+                "\n" +
+                  chalk.cyan(`Sheet: ${s.name}`) +
+                  chalk.dim(` (${s.rowCount} × ${s.colCount}${s.truncated ? ", truncated" : ""})`),
+              );
+              const previewRows = s.rows.slice(0, 8);
+              for (const row of previewRows) {
+                console.log(
+                  "  " +
+                    row
+                      .slice(0, 8)
+                      .map((c) => (c.length > 16 ? c.slice(0, 16) + "…" : c))
+                      .join(" │ "),
+                );
+              }
+              if (s.rows.length > 8) console.log(chalk.dim(`  …+${s.rows.length - 8} more rows`));
+            }
+          }
+        }
+      } catch (err) {
+        console.error(
+          chalk.red(`Failed to parse: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        process.exitCode = 1;
+      }
+    },
+  );
+
 // ── wotann teams (ClawTeam port) ──────────────────────────────
 
 const teamsCmd = program
