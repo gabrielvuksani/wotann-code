@@ -7901,6 +7901,131 @@ docCmd
     },
   );
 
+// ── wotann clip (cross-device clipboard sync — Round 16) ──────
+//
+// Pairs with the new `clipboard.share` / `history` / `consume` daemon
+// RPCs. Lets the user push/pull text across CLI/Desktop/iOS without
+// the OS-level clipboard handing over. "Copy on phone, paste on Mac"
+// works through `wotann clip recv`.
+
+const clipCmd = program
+  .command("clip")
+  .description("Cross-device clipboard sync (share text via the daemon)");
+
+clipCmd
+  .command("send [text]")
+  .description("Share text into the cross-device clipboard. Reads stdin if [text] omitted.")
+  .option("--source <name>", "Identify which device shared this clip", "cli")
+  .option("--type <mime>", "Content-type label (default text/plain)", "text/plain")
+  .action(async (text: string | undefined, options: { source: string; type: string }) => {
+    let payload = text;
+    if (payload === undefined || payload === "-") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+      payload = Buffer.concat(chunks).toString("utf-8");
+    }
+    if (!payload || payload.length === 0) {
+      console.error(chalk.red("Empty clip — nothing to share"));
+      process.exitCode = 1;
+      return;
+    }
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("clipboard.share", {
+        text: payload,
+        source: options.source,
+        contentType: options.type,
+      })) as { ok: boolean; id?: string; length?: number; error?: string };
+      if (r.error) throw new Error(r.error);
+      console.log(chalk.green(`✓ shared: ${r.id}`));
+      console.log(chalk.dim(`  ${r.length} chars · pull with: wotann clip recv ${r.id}`));
+    } catch (err) {
+      console.error(chalk.red(`Send failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
+clipCmd
+  .command("recv [id]")
+  .description("Receive a clip — defaults to the most recent. Prints to stdout.")
+  .option("--keep", "Don't delete after reading (default: delete)")
+  .option("--copy", "Also paste into the local OS clipboard")
+  .action(async (id: string | undefined, options: { keep?: boolean; copy?: boolean }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      let clipId = id;
+      if (!clipId) {
+        const r = (await client.call("clipboard.history", { limit: 1 })) as {
+          entries: ReadonlyArray<{ id: string }>;
+          error?: string;
+        };
+        if (r.error) throw new Error(r.error);
+        if (r.entries.length === 0) {
+          console.error(chalk.dim("(clipboard history is empty)"));
+          process.exitCode = 1;
+          return;
+        }
+        clipId = r.entries[0]?.id;
+      }
+      const result = (await client.call("clipboard.consume", {
+        id: clipId,
+        andDelete: !options.keep,
+      })) as { ok: boolean; entry?: { text: string }; error?: string };
+      if (result.error) throw new Error(result.error);
+      const text = result.entry?.text ?? "";
+      process.stdout.write(text);
+      if (options.copy) {
+        await client.call("clipboard.inject", { text });
+      }
+    } catch (err) {
+      console.error(chalk.red(`Recv failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
+clipCmd
+  .command("list")
+  .description("List clipboard history (most recent first)")
+  .option("--limit <n>", "Max entries", "20")
+  .action(async (options: { limit: string }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const client = new ThinRPCClient();
+    await client.connect();
+    try {
+      const r = (await client.call("clipboard.history", {
+        limit: Number(options.limit) || 20,
+      })) as {
+        entries: ReadonlyArray<{
+          id: string;
+          text: string;
+          source: string;
+          contentType: string;
+          createdAt: string;
+        }>;
+        error?: string;
+      };
+      if (r.error) throw new Error(r.error);
+      if (r.entries.length === 0) {
+        console.log(chalk.dim("(empty)"));
+        return;
+      }
+      for (const e of r.entries) {
+        const preview =
+          e.text.length > 60
+            ? e.text.slice(0, 57).replace(/\n/g, " ") + "..."
+            : e.text.replace(/\n/g, " ");
+        console.log(`  ${chalk.cyan(e.id)}  ${chalk.dim(e.source.padEnd(8))}  ${preview}`);
+      }
+    } catch (err) {
+      console.error(chalk.red(`List failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
 // ── wotann agents (background task fleet — V9 T14 BackgroundAgentManager) ──
 //
 // Round 15 — closes a second orphan cluster identified by Agent 2's

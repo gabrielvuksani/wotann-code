@@ -8539,6 +8539,151 @@ export class KairosRPCHandler {
       return { ok: true };
     });
 
+    // ── Clipboard cross-device sync (Round 16) ────────────────
+    //
+    // The user's CLI/Desktop/iOS surfaces all see the same daemon, so
+    // we use the daemon as the rendezvous for cross-device clipboard
+    // sharing. clipboard.share writes a clip into ~/.wotann/clipboard
+    // -history.jsonl; clipboard.history lists; clipboard.consume reads
+    // and (optionally) deletes. No encryption beyond filesystem perms
+    // (the file is 0o600 mode and lives in the user's home).
+    //
+    // This is DIFFERENT from clipboard.inject (below) which writes to
+    // the LOCAL system clipboard. The two compose: user shares from
+    // phone (clipboard.share), Desktop subscribes to history changes
+    // and writes the latest entry to system clipboard (compose with
+    // clipboard.inject) — so "copy on phone, paste on Mac" works.
+
+    this.handlers.set("clipboard.share", async (params) => {
+      const { text, source, contentType } = params as {
+        text?: string;
+        source?: string;
+        contentType?: string;
+      };
+      if (typeof text !== "string" || text.length === 0) {
+        return { error: "text required" };
+      }
+      try {
+        const { mkdirSync, appendFileSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const { randomUUID } = await import("node:crypto");
+        const home = resolveWotannHome();
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        const clipFile = join(home, "clipboard-history.jsonl");
+        const entry = {
+          id: randomUUID().replace(/-/g, "").slice(0, 12),
+          text,
+          source: typeof source === "string" ? source : "unknown",
+          contentType: typeof contentType === "string" ? contentType : "text/plain",
+          createdAt: new Date().toISOString(),
+        };
+        appendFileSync(clipFile, JSON.stringify(entry) + "\n", { mode: 0o600 });
+        return { ok: true, id: entry.id, length: text.length };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("clipboard.history", async (params) => {
+      const { limit } = (params ?? {}) as { limit?: number };
+      const max = typeof limit === "number" && limit > 0 ? Math.min(limit, 500) : 50;
+      try {
+        const { readFileSync, existsSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const clipFile = join(resolveWotannHome(), "clipboard-history.jsonl");
+        if (!existsSync(clipFile)) return { entries: [] };
+        const lines = readFileSync(clipFile, "utf-8")
+          .split("\n")
+          .filter((l) => l.trim().length > 0);
+        const entries: Array<Record<string, unknown>> = [];
+        // Newest-last in file, so iterate from the end.
+        for (let i = lines.length - 1; i >= 0 && entries.length < max; i--) {
+          try {
+            const parsed = JSON.parse(lines[i] ?? "");
+            entries.push(parsed);
+          } catch {
+            // Skip malformed line.
+          }
+        }
+        return { entries };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("clipboard.consume", async (params) => {
+      const { id, andDelete } = params as { id?: string; andDelete?: boolean };
+      if (typeof id !== "string") return { error: "id required" };
+      try {
+        const { readFileSync, writeFileSync, existsSync } = await import("node:fs");
+        const { join } = await import("node:path");
+        const clipFile = join(resolveWotannHome(), "clipboard-history.jsonl");
+        if (!existsSync(clipFile)) return { error: "no clipboard history" };
+        const lines = readFileSync(clipFile, "utf-8")
+          .split("\n")
+          .filter((l) => l.trim().length > 0);
+        let foundEntry: Record<string, unknown> | null = null;
+        const remaining: string[] = [];
+        for (const line of lines) {
+          try {
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            if (parsed["id"] === id) {
+              foundEntry = parsed;
+              if (andDelete !== false) continue; // skip — we'll delete it
+            }
+          } catch {
+            // Keep malformed lines as-is to avoid data loss.
+          }
+          remaining.push(line);
+        }
+        if (!foundEntry) return { error: `clip not found: ${id}` };
+        if (andDelete !== false) {
+          writeFileSync(clipFile, remaining.length > 0 ? remaining.join("\n") + "\n" : "", {
+            mode: 0o600,
+          });
+        }
+        return { ok: true, entry: foundEntry };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    // Read the LOCAL system clipboard. Companion of clipboard.inject —
+    // gives the daemon a way to capture the user's current local
+    // clipboard so it can be shared cross-device.
+    this.handlers.set("clipboard.read", async () => {
+      try {
+        const bindings = ext()?.getComputerBindings?.();
+        // bindings doesn't yet declare getClipboard in its public type
+        // (it does declare setClipboard). Cast through `unknown` to
+        // probe the runtime member without locking the platform-bindings
+        // contract — when the binding adds getClipboard, the cast
+        // becomes a no-op.
+        const probe = bindings as unknown as { getClipboard?: () => Promise<string> };
+        if (typeof probe?.getClipboard === "function") {
+          const text = await probe.getClipboard();
+          return { ok: true, text, length: text.length };
+        }
+        // Fallback platform shells.
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        const run = promisify(execFile);
+        if (process.platform === "darwin") {
+          const r = await run("pbpaste", []);
+          const text = (r.stdout as string) ?? "";
+          return { ok: true, text, length: text.length };
+        }
+        if (process.platform === "linux") {
+          const r = await run("xclip", ["-selection", "clipboard", "-o"]);
+          const text = (r.stdout as string) ?? "";
+          return { ok: true, text, length: text.length };
+        }
+        return { error: `Unsupported platform: ${process.platform}` };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
     // ── Clipboard inject ───────────────────────────────────────
     this.handlers.set("clipboard.inject", async (params) => {
       const { text } = params as { text?: string };

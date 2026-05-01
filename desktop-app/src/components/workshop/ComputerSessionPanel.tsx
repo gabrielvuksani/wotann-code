@@ -41,6 +41,7 @@ import {
   type ReactElement,
 } from "react";
 import { useComputerSession } from "../../hooks/useComputerSession";
+import { useAgentCursor } from "../../hooks/useAgentCursor";
 import type { ComputerSessionEvent } from "../../daemon/sse-consumer";
 
 // ── Types ───────────────────────────────────────────────────
@@ -240,6 +241,12 @@ function LiveStream(props: LiveStreamProps): ReactElement {
   const result = useComputerSession(props.sessionId, {
     baseUrl: props.baseUrl,
   });
+
+  // Round 16 — wire the agent-cursor overlay to this live session so
+  // the user sees a transparent overlay highlighting where the agent
+  // is about to click. Closes the cursor_overlay zombie cluster
+  // identified by Agent 2's audit.
+  useAgentCursor(props.sessionId, props.baseUrl);
 
   // Newest-first slice for rendering. Hook delivers oldest-first so
   // we reverse here without mutating the source.
