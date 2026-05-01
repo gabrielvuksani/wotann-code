@@ -42,10 +42,7 @@ export interface VCMessage {
   readonly importance?: number;
 }
 
-export type VirtualizationStrategy =
-  | "topic-aware-shard"
-  | "recency-weighted"
-  | "importance-ranked";
+export type VirtualizationStrategy = "topic-aware-shard" | "recency-weighted" | "importance-ranked";
 
 export interface VirtualizationConfig {
   readonly maxTokens: number;
@@ -110,7 +107,7 @@ export class VirtualContextManager {
           messages,
           totalTokens,
           maxTokens: limit,
-          usagePercent: totalTokens / limit,
+          usagePercent: clampPct(totalTokens / limit),
         },
         newArchived: [],
       };
@@ -127,7 +124,15 @@ export class VirtualContextManager {
         messages: active,
         totalTokens: activeTokens,
         maxTokens: limit,
-        usagePercent: activeTokens / limit,
+        // Round 31 — clamp to [0, 1] for the same reason the
+        // oh-my-openagent fix exists: when the resolved limit
+        // mis-sizes (e.g. 1M model falls back to 200K resolver)
+        // raw values escape [0, 1] and any prompt that surfaces
+        // them ("CONTEXT WINDOW MONITOR: 144.7%") gets flagged
+        // as a prompt-injection attempt by safety-tuned models.
+        // Clamp is display-only — the threshold logic upstream
+        // continues to read raw token counts.
+        usagePercent: clampPct(activeTokens / limit),
       },
       newArchived,
     };
@@ -137,10 +142,7 @@ export class VirtualContextManager {
    * Retrieve archived segments relevant to a query.
    * Scores each segment by keyword overlap with the query.
    */
-  retrieveRelevantContext(
-    query: string,
-    maxTokens?: number,
-  ): RetrievalResult {
+  retrieveRelevantContext(query: string, maxTokens?: number): RetrievalResult {
     if (this.archived.length === 0 || query.trim().length === 0) {
       return { segments: [], totalTokensRetrieved: 0, query };
     }
@@ -244,9 +246,7 @@ export class VirtualContextManager {
     }
 
     // Prepend remaining overflow from the ones we skipped
-    const remaining = nonSystem.filter(
-      (m) => !active.includes(m) && !overflow.includes(m),
-    );
+    const remaining = nonSystem.filter((m) => !active.includes(m) && !overflow.includes(m));
 
     return {
       active: [...systemMessages, ...active],
@@ -269,7 +269,7 @@ export class VirtualContextManager {
       let priority = 0;
       if (m.role === "system") priority = 100;
       else if (m.topic && currentTopics.has(m.topic)) priority = 50;
-      else priority = idx / messages.length * 10;
+      else priority = (idx / messages.length) * 10;
       return { message: m, priority };
     });
 
@@ -299,7 +299,7 @@ export class VirtualContextManager {
     const scored = messages.map((m, idx) => {
       const rolePriority = m.role === "system" ? 100 : m.role === "user" ? 50 : 25;
       const importance = m.importance ?? 0;
-      const recency = idx / messages.length * 10;
+      const recency = (idx / messages.length) * 10;
       return { message: m, score: rolePriority + importance + recency };
     });
 
@@ -321,9 +321,7 @@ export class VirtualContextManager {
     return { active, overflow };
   }
 
-  private shardMessages(
-    messages: readonly VCMessage[],
-  ): readonly ArchivedSegment[] {
+  private shardMessages(messages: readonly VCMessage[]): readonly ArchivedSegment[] {
     if (messages.length === 0) return [];
 
     const shards: ArchivedSegment[] = [];
@@ -333,9 +331,7 @@ export class VirtualContextManager {
       const chunk = messages.slice(i, i + this.config.shardSize);
       const tokenCount = sumTokens(chunk);
       const topics = [
-        ...new Set(
-          chunk.map((m) => m.topic).filter((t): t is string => t !== undefined),
-        ),
+        ...new Set(chunk.map((m) => m.topic).filter((t): t is string => t !== undefined)),
       ];
 
       shards.push({
@@ -355,6 +351,20 @@ export class VirtualContextManager {
 
 // ── Module-Level Helpers ─────────────────────────────────────
 
+/**
+ * Round 31 — clamp a fraction to [0, 1] for safe display in
+ * SYSTEM-DIRECTIVE / context-monitor blocks. Raw `tokens / limit`
+ * can exceed 1.0 when the limit-resolver mis-sizes (e.g. 1M-context
+ * models that fall back to 200K resolver). Surfacing values like
+ * 144.7% trips safety-tuned models' prompt-injection detection.
+ * Threshold logic upstream still reads raw token counts; this is
+ * display-only.
+ */
+function clampPct(p: number): number {
+  if (!Number.isFinite(p)) return 0;
+  return Math.max(0, Math.min(1, p));
+}
+
 function sumTokens(messages: readonly VCMessage[]): number {
   return messages.reduce((sum, m) => sum + m.tokenEstimate, 0);
 }
@@ -367,10 +377,7 @@ function extractTerms(text: string): readonly string[] {
     .filter((t) => t.length > 2);
 }
 
-function buildSummary(
-  messages: readonly VCMessage[],
-  topics: readonly string[],
-): string {
+function buildSummary(messages: readonly VCMessage[], topics: readonly string[]): string {
   const roleBreakdown = messages.reduce<Record<string, number>>((acc, m) => {
     return { ...acc, [m.role]: (acc[m.role] ?? 0) + 1 };
   }, {});
