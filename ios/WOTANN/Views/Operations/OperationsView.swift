@@ -358,17 +358,101 @@ private struct CanaryTabView: View {
 }
 
 private struct EvolveTabView: View {
+    @EnvironmentObject var connectionManager: ConnectionManager
+    @State private var skillPath = ""
+    @State private var generations: Double = 3
+    @State private var writeBack = true
+    @State private var isRunning = false
+    @State private var lastOutput: String?
+    @State private var errorMessage: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
             Text("Skill Evolution").font(.title3.bold())
-            Text("The GEPA-style optimizer is a CLI workflow. Trigger from a terminal:")
+            // Round 9 wave 9 — was a documentation-only stub. Wired
+            // through `task.dispatch` (no daemon evolve.run RPC exists,
+            // CLI is the source of truth) so iOS can dispatch the same
+            // GEPA-optimizer run the CLI does. The agent picks up the
+            // task and runs `runEvolveCommand` server-side.
+            Text("Run the GEPA-style optimizer on a skill file. The agent dispatches against the desktop runtime.")
                 .font(.callout)
                 .foregroundColor(WTheme.Colors.textSecondary)
-            Text("wotann evolve <skill.md> --generations 3 --write")
-                .font(.body.monospaced())
-                .padding(WTheme.Spacing.sm)
+
+            TextField("Skill path (e.g. .wotann/skills/foo.md)", text: $skillPath)
+                .textFieldStyle(.roundedBorder)
+                .autocapitalization(.none)
+
+            HStack {
+                Text("Generations: \(Int(generations))")
+                    .font(WTheme.Typography.caption)
+                    .foregroundColor(WTheme.Colors.textSecondary)
+                Slider(value: $generations, in: 1...10, step: 1)
+            }
+
+            Toggle("Write best variant back to file", isOn: $writeBack)
+                .font(WTheme.Typography.caption)
+
+            Button {
+                run()
+            } label: {
+                if isRunning {
+                    HStack { ProgressView().scaleEffect(0.7); Text("Evolving…") }
+                } else {
+                    Label("Run evolve", systemImage: "wand.and.stars")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isRunning || skillPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if let errorMessage {
+                Text(errorMessage).foregroundColor(WTheme.Colors.warning).font(.caption)
+            }
+            if let lastOutput {
+                ScrollView(.vertical) {
+                    Text(lastOutput)
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(WTheme.Spacing.sm)
+                }
+                .frame(maxHeight: 200)
                 .background(WTheme.Colors.surfaceAlt)
                 .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm))
+            }
+        }
+    }
+
+    private func run() {
+        let trimmed = skillPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isRunning = true
+        errorMessage = nil
+        // Compose the equivalent CLI prompt — task.dispatch agents
+        // the runtime to execute the optimizer pipeline against the
+        // file. The agent has shell access; this is the same path
+        // the user would type at a terminal.
+        let writeFlag = writeBack ? " --write" : ""
+        let prompt = "wotann evolve \(trimmed) --generations \(Int(generations))\(writeFlag)"
+        Task {
+            do {
+                let request = DispatchRequest(
+                    prompt: prompt,
+                    provider: nil,
+                    model: nil,
+                    template: .custom
+                )
+                let task = try await connectionManager.rpcClient.dispatchTask(request)
+                await MainActor.run {
+                    lastOutput =
+                        "Dispatched task \(task.id.uuidString.prefix(8))…\nAgent will run: \(prompt)\n\nCheck the Work tab for live progress and the run output."
+                    isRunning = false
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isRunning = false
+                }
+            }
         }
     }
 }

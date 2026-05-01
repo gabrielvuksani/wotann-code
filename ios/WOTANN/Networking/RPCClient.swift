@@ -1318,6 +1318,165 @@ final class RPCClient: ObservableObject {
         return parseSnippet(snippetObj)
     }
 
+    // MARK: - Operations Runners (Round 9 wave 9)
+    //
+    // Daemon's build.run / deploy.run / deploy.targets / offload.run /
+    // offload.providers / offload.cancel / sop.run / sop.list /
+    // agentless.run RPCs had ZERO iOS callers — all 5 features were
+    // CLI/Desktop-only. iOS RecipesView (Round 9 wave 7) showed the
+    // pattern; these wrappers extend it to the rest of the operations
+    // family so phone users can dispatch any pipeline run.
+
+    /// Build a project variant. `prompt` is the spec; `variants` 1..5.
+    func opsBuild(prompt: String, variants: Int) async throws -> OpsBuildOutcome {
+        let response = try await send(
+            "build.run",
+            params: ["prompt": .string(prompt), "variants": .double(Double(variants))]
+        )
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "build.run returned non-object")
+        }
+        if let err = rpcString(obj, ["error"]) { throw RPCError(code: -32000, message: err) }
+        let success = rpcBool(obj, ["success"]) ?? false
+        let prompt = rpcString(obj, ["prompt"]) ?? ""
+        let variantArr = obj["variants"]?.arrayValue ?? []
+        let variants: [OpsBuildVariant] = variantArr.compactMap { value in
+            guard let v = value.objectValue,
+                  let id = rpcString(v, ["id"]) else { return nil }
+            return OpsBuildVariant(
+                id: id,
+                model: rpcString(v, ["model"]) ?? "unknown",
+                status: rpcString(v, ["status"]) ?? "unknown",
+                summary: rpcString(v, ["summary"]) ?? ""
+            )
+        }
+        return OpsBuildOutcome(success: success, prompt: prompt, variants: variants)
+    }
+
+    /// Discover deploy targets. Daemon returns a static list of
+    /// {id,name,kind} entries.
+    func opsDeployTargets() async throws -> [OpsDeployTarget] {
+        let response = try await send("deploy.targets", params: [:])
+        guard let obj = response.result?.objectValue else { return [] }
+        let arr = obj["targets"]?.arrayValue ?? []
+        return arr.compactMap { value in
+            guard let t = value.objectValue,
+                  let id = rpcString(t, ["id"]) else { return nil }
+            return OpsDeployTarget(
+                id: id,
+                name: rpcString(t, ["name"]) ?? id,
+                kind: rpcString(t, ["kind"]) ?? "unknown"
+            )
+        }
+    }
+
+    /// Run a deploy plan against a target. Returns success + log.
+    func opsDeployRun(target: String, env: String) async throws -> OpsDeployOutcome {
+        let response = try await send(
+            "deploy.run",
+            params: ["target": .string(target), "env": .string(env)]
+        )
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "deploy.run returned non-object")
+        }
+        return OpsDeployOutcome(
+            success: rpcBool(obj, ["success"]) ?? false,
+            target: rpcString(obj, ["target"]) ?? target,
+            env: rpcString(obj, ["env"]) ?? env,
+            log: rpcString(obj, ["log"]) ?? ""
+        )
+    }
+
+    /// List configured cloud-offload providers (anthropic-managed,
+    /// fly-sprites, cloudflare-agents).
+    func opsOffloadProviders() async throws -> [OpsOffloadProvider] {
+        let response = try await send("offload.providers", params: [:])
+        guard let obj = response.result?.objectValue else { return [] }
+        let arr = obj["providers"]?.arrayValue ?? []
+        return arr.compactMap { value in
+            guard let p = value.objectValue,
+                  let id = rpcString(p, ["id"]) else { return nil }
+            return OpsOffloadProvider(
+                id: id,
+                name: rpcString(p, ["name"]) ?? id,
+                description: rpcString(p, ["description"]) ?? "",
+                available: rpcBool(p, ["available"]) ?? false
+            )
+        }
+    }
+
+    func opsOffloadRun(provider: String, task: String) async throws -> OpsOffloadOutcome {
+        let response = try await send(
+            "offload.run",
+            params: ["provider": .string(provider), "task": .string(task)]
+        )
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "offload.run returned non-object")
+        }
+        return OpsOffloadOutcome(
+            success: rpcBool(obj, ["success"]) ?? false,
+            provider: rpcString(obj, ["provider"]) ?? provider,
+            output: rpcString(obj, ["output"]) ?? "",
+            costUsd: rpcDouble(obj, ["costUsd"]),
+            sessionId: rpcString(obj, ["sessionId"])
+        )
+    }
+
+    func opsOffloadCancel(provider: String) async throws {
+        _ = try await send("offload.cancel", params: ["provider": .string(provider)])
+    }
+
+    /// List configured SOPs (currently just "metagpt").
+    func opsSopList() async throws -> [OpsSopSummary] {
+        let response = try await send("sop.list", params: [:])
+        guard let obj = response.result?.objectValue else { return [] }
+        let arr = obj["sops"]?.arrayValue ?? []
+        return arr.compactMap { value in
+            guard let s = value.objectValue,
+                  let name = rpcString(s, ["name"]) else { return nil }
+            let stagesArr = s["stages"]?.arrayValue ?? []
+            return OpsSopSummary(
+                name: name,
+                description: rpcString(s, ["description"]) ?? "",
+                stages: stagesArr.compactMap { $0.stringValue }
+            )
+        }
+    }
+
+    func opsSopRun(name: String, idea: String, stages: [String]?) async throws -> OpsSopOutcome {
+        var params: [String: RPCValue] = ["name": .string(name), "idea": .string(idea)]
+        if let stages, !stages.isEmpty {
+            params["stages"] = .array(stages.map { RPCValue.string($0) })
+        }
+        let response = try await send("sop.run", params: params)
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "sop.run returned non-object")
+        }
+        let emittedArr = obj["emitted"]?.arrayValue ?? []
+        return OpsSopOutcome(
+            success: rpcBool(obj, ["success"]) ?? false,
+            name: rpcString(obj, ["name"]) ?? name,
+            emitted: emittedArr.compactMap { $0.stringValue },
+            log: rpcString(obj, ["log"]) ?? ""
+        )
+    }
+
+    /// Run an agentless edit (Anthropic-style minimal-diff workflow).
+    /// `prompt` describes the change; daemon returns a diff log.
+    func opsAgentlessRun(prompt: String) async throws -> OpsAgentlessOutcome {
+        let response = try await send(
+            "agentless.run",
+            params: ["prompt": .string(prompt)]
+        )
+        guard let obj = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "agentless.run returned non-object")
+        }
+        return OpsAgentlessOutcome(
+            success: rpcBool(obj, ["success"]) ?? false,
+            output: rpcString(obj, ["output", "diff", "log"]) ?? ""
+        )
+    }
+
     // MARK: - Channels start/stop (Round 9 cross-surface fix)
     //
     // Daemon's channels.start / channels.stop RPCs (kairos-rpc.ts:4308,

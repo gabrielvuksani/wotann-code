@@ -111,6 +111,14 @@ struct WorkView: View {
                         ) {
                             Label("Recipes", systemImage: "book.closed.fill")
                         }
+                        // Round 9 wave 9 — Pipelines: build/deploy/offload/
+                        // sop/agentless. All five had daemon handlers but
+                        // no iOS callers; this is the unified surface.
+                        NavigationLink(destination: PipelinesView()
+                            .environmentObject(connectionManager)
+                        ) {
+                            Label("Pipelines", systemImage: "hammer.fill")
+                        }
                     } label: {
                         Image(systemName: "square.grid.2x2.fill")
                             .accessibilityLabel("Workshop menu")
