@@ -228,6 +228,33 @@ interface ParseReject {
  * or an embedded empty-string literal inside a command name, we reject
  * without even calling parseShell.
  */
+/**
+ * Round 24 — detect `powershell.exe -Command "..."` / `pwsh -c "..."`
+ * wrappers and return the inner command string so the sanitizer can
+ * recursively check it. Returns null when the input isn't a recognized
+ * PS wrapper. The match is intentionally conservative — only handles
+ * the two canonical shapes (long form `-Command` and short form `-c`)
+ * with a quoted body. EncodedCommand (-EncodedCommand <base64>) is
+ * NOT unwrapped here; the caller falls through to existing prescan
+ * rules instead, because base64-encoded PowerShell is itself a strong
+ * attack signal.
+ *
+ * Returns the inner command verbatim — the caller re-runs the full
+ * sanitize pipeline on it.
+ */
+function unwrapPowerShellWrapper(raw: string): string | null {
+  const psBinaryRe =
+    /^(?:[A-Za-z]:[\\\/])?(?:[^\s\\\/]+[\\\/])*?(?:powershell|pwsh)(?:\.exe)?(?=\s|$)/i;
+  if (!psBinaryRe.test(raw)) return null;
+  if (/\s-(?:EncodedCommand|enc|e)\b/i.test(raw)) return null;
+  const cmdRe = /\s-(?:Command|c)\s+(?:"([^"]*)"|'([^']*)'|([^\s].*))$/i;
+  const m = cmdRe.exec(raw);
+  if (!m) return null;
+  const inner = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+  if (inner.length === 0) return null;
+  return inner;
+}
+
 function prescanForShellArtifacts(raw: string): ParseReject | null {
   // (5) hex-escaped bytes — `\xHH` anywhere in the command
   if (/\\x[0-9a-fA-F]{2}/.test(raw)) {
@@ -398,6 +425,38 @@ export function sanitizeCommand(cmd: string, options: SanitizerOptions = {}): Co
   // Reject commands that are too long (typical shell line is <4KB; >64KB indicates abuse)
   if (trimmed.length > 65536) {
     return { safe: false, severity: "danger", reason: "command exceeds 64KB" };
+  }
+
+  // Round 24 — PowerShell wrapper unwrap. When commands arrive as
+  //   `powershell.exe -NoProfile -Command "git push origin main"`
+  // or
+  //   `pwsh -c "rm -rf /"`,
+  // the rest of the pipeline only inspects "powershell.exe" / "pwsh"
+  // and never opens the inner string. That makes denylist rules
+  // like `["git", "push"]` or "rm -rf" silently bypassable on
+  // Windows/cross-platform. Detect the wrapper and recursively
+  // sanitize the unwrapped body so the inner command runs through
+  // every check (prescan, tokenize, BLOCKED/PRIVILEGED/WARN).
+  // Inspired by codex commit 4f96001f.
+  const unwrapped = unwrapPowerShellWrapper(trimmed);
+  if (unwrapped !== null && unwrapped !== trimmed) {
+    const innerVerdict = sanitizeCommand(unwrapped, options);
+    if (!innerVerdict.safe) {
+      return {
+        safe: false,
+        severity: innerVerdict.severity,
+        reason: `powershell-wrapped: ${innerVerdict.reason}`,
+      };
+    }
+    // Inner command is safe — still surface a warn so callers know
+    // the outer wrapper was unwrapped (helps with audit trails).
+    return innerVerdict.severity === "safe"
+      ? {
+          safe: true,
+          severity: "warn",
+          reason: "powershell-wrapped command (unwrapped + verified)",
+        }
+      : innerVerdict;
   }
 
   // 1. Pre-scan for shell artifacts that shell-quote collapses.
