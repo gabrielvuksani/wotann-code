@@ -7901,6 +7901,227 @@ docCmd
     },
   );
 
+// ── wotann compute (computer-use session lifecycle) ──────────
+//
+// Round 14 — closes the computer.session.* orphan cluster identified
+// by the cross-platform parity audit (Agent 2, 2026-04-30). Eight RPC
+// handlers (create/claim/step/approve/close/list/info/release) had no
+// caller on any user-facing surface; iOS only consumed claim/release.
+// This CLI gives the producer chain at least one human-driven entry
+// point and makes the pipeline testable end-to-end without hand-
+// coded JSON-RPC.
+//
+// Connects to the Engine via JSON-RPC over Unix Domain Socket (same
+// transport as `wotann doc parse`, `wotann inspect`, etc.) so the
+// command works regardless of which surface dispatched the daemon.
+
+const computeCmd = program
+  .command("compute")
+  .description("Drive a computer-use session through its lifecycle (create/step/approve/close)");
+
+computeCmd
+  .command("start <task>")
+  .description("Create a new computer-use session and print its id")
+  .option("--device <id>", "Creator device id (defaults to 'cli')", "cli")
+  .option("--mode <mode>", "Session mode: research | autopilot | focused | watch-only")
+  .option("--max-steps <n>", "Cap maximum steps", "20")
+  .option("--model <id>", "Model id to use (defaults to session-default)")
+  .action(
+    async (
+      task: string,
+      options: { device: string; mode?: string; maxSteps: string; model?: string },
+    ) => {
+      const { ThinRPCClient } = await import("./cli/thin-client.js");
+      const _client = new ThinRPCClient();
+      await _client.connect();
+      const rpcCall = (m: string, p?: Record<string, unknown>): Promise<unknown> =>
+        _client.call(m, p);
+      const spec: Record<string, unknown> = { task, maxSteps: Number(options.maxSteps) || 20 };
+      if (options.mode) spec["mode"] = options.mode;
+      if (options.model) spec["modelId"] = options.model;
+      try {
+        const result = (await rpcCall("computer.session.create", {
+          creatorDeviceId: options.device,
+          taskSpec: spec,
+        })) as { id: string; status: string; taskSpec: { task: string } };
+        console.log(chalk.bold(`\nSession created\n`));
+        console.log(`  id     : ${chalk.cyan(result.id)}`);
+        console.log(`  status : ${result.status}`);
+        console.log(`  task   : ${chalk.dim(result.taskSpec.task)}`);
+        console.log(
+          chalk.dim(`\n  Next: wotann compute step ${result.id} <action> [--params=...]`),
+        );
+      } catch (err) {
+        console.error(
+          chalk.red(
+            `Failed to create session: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+        process.exitCode = 1;
+      }
+    },
+  );
+
+computeCmd
+  .command("step <sessionId> <action>")
+  .description("Submit one step of an existing session")
+  .option("--device <id>", "Caller device id (must match claimer)", "cli")
+  .option("--params <json>", "JSON object of action params", "{}")
+  .action(
+    async (sessionId: string, action: string, options: { device: string; params: string }) => {
+      const { ThinRPCClient } = await import("./cli/thin-client.js");
+      const _client = new ThinRPCClient();
+      await _client.connect();
+      const rpcCall = (m: string, p?: Record<string, unknown>): Promise<unknown> =>
+        _client.call(m, p);
+      let params: unknown;
+      try {
+        params = JSON.parse(options.params);
+      } catch {
+        console.error(chalk.red("--params must be valid JSON"));
+        process.exitCode = 1;
+        return;
+      }
+      try {
+        const result = (await rpcCall("computer.session.step", {
+          sessionId,
+          deviceId: options.device,
+          step: { action, params },
+        })) as { status: string; lastAction?: { result?: unknown } };
+        console.log(chalk.bold(`\nStep dispatched\n`));
+        console.log(`  status : ${result.status}`);
+        if (result.lastAction?.result) {
+          console.log(`  result : ${JSON.stringify(result.lastAction.result, null, 2)}`);
+        }
+      } catch (err) {
+        console.error(
+          chalk.red(`Step failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        process.exitCode = 1;
+      }
+    },
+  );
+
+computeCmd
+  .command("approve <sessionId>")
+  .description("Approve or deny a pending action gate")
+  .option("--decision <verdict>", "allow | deny", "allow")
+  .option("--device <id>", "Caller device id", "cli")
+  .action(async (sessionId: string, options: { decision: string; device: string }) => {
+    if (options.decision !== "allow" && options.decision !== "deny") {
+      console.error(chalk.red("--decision must be allow|deny"));
+      process.exitCode = 1;
+      return;
+    }
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const _client = new ThinRPCClient();
+    await _client.connect();
+    const rpcCall = (m: string, p?: Record<string, unknown>): Promise<unknown> =>
+      _client.call(m, p);
+    try {
+      const result = (await rpcCall("computer.session.approve", {
+        sessionId,
+        deviceId: options.device,
+        decision: options.decision,
+      })) as { status: string };
+      console.log(chalk.green(`✓ ${options.decision} → status=${result.status}`));
+    } catch (err) {
+      console.error(
+        chalk.red(`Approval failed: ${err instanceof Error ? err.message : String(err)}`),
+      );
+      process.exitCode = 1;
+    }
+  });
+
+computeCmd
+  .command("close <sessionId>")
+  .description("Close a session with outcome done|failed")
+  .option("--device <id>", "Caller device id", "cli")
+  .option("--outcome <verdict>", "done | failed", "done")
+  .option("--result <json>", "Optional result payload (JSON string)")
+  .option("--error <message>", "Optional error message (used with --outcome=failed)")
+  .action(
+    async (
+      sessionId: string,
+      options: { device: string; outcome: string; result?: string; error?: string },
+    ) => {
+      if (options.outcome !== "done" && options.outcome !== "failed") {
+        console.error(chalk.red("--outcome must be done|failed"));
+        process.exitCode = 1;
+        return;
+      }
+      const { ThinRPCClient } = await import("./cli/thin-client.js");
+      const _client = new ThinRPCClient();
+      await _client.connect();
+      const rpcCall = (m: string, p?: Record<string, unknown>): Promise<unknown> =>
+        _client.call(m, p);
+      const payload: Record<string, unknown> = {
+        sessionId,
+        deviceId: options.device,
+        outcome: options.outcome,
+      };
+      if (options.result) {
+        try {
+          payload["result"] = JSON.parse(options.result);
+        } catch {
+          payload["result"] = options.result;
+        }
+      }
+      if (options.error) payload["error"] = options.error;
+      try {
+        const r = (await rpcCall("computer.session.close", payload)) as { status: string };
+        console.log(chalk.green(`✓ closed → status=${r.status}`));
+      } catch (err) {
+        console.error(
+          chalk.red(`Close failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        process.exitCode = 1;
+      }
+    },
+  );
+
+computeCmd
+  .command("list")
+  .description("List active computer-use sessions")
+  .option("--device <id>", "Filter by claimer device id")
+  .option("--status <state>", "Filter by status (created|claimed|running|awaitingApproval|closed)")
+  .action(async (options: { device?: string; status?: string }) => {
+    const { ThinRPCClient } = await import("./cli/thin-client.js");
+    const _client = new ThinRPCClient();
+    await _client.connect();
+    const rpcCall = (m: string, p?: Record<string, unknown>): Promise<unknown> =>
+      _client.call(m, p);
+    try {
+      const params: Record<string, string> = {};
+      if (options.device) params["deviceId"] = options.device;
+      if (options.status) params["status"] = options.status;
+      const result = (await rpcCall("computer.session.list", params)) as {
+        sessions: ReadonlyArray<{
+          id: string;
+          status: string;
+          taskSpec: { task: string };
+          claimedBy?: string;
+        }>;
+      };
+      const sessions = result.sessions ?? [];
+      if (sessions.length === 0) {
+        console.log(chalk.dim("No sessions found."));
+        return;
+      }
+      for (const s of sessions) {
+        const status = s.status === "running" ? chalk.green(s.status) : s.status;
+        console.log(
+          `  ${chalk.cyan(s.id.slice(0, 8))}  ${status.padEnd(20)}  ${
+            s.claimedBy ? chalk.dim(`(${s.claimedBy})`) : ""
+          }  ${chalk.dim(s.taskSpec.task.slice(0, 60))}`,
+        );
+      }
+    } catch (err) {
+      console.error(chalk.red(`List failed: ${err instanceof Error ? err.message : String(err)}`));
+      process.exitCode = 1;
+    }
+  });
+
 // ── wotann teams (ClawTeam port) ──────────────────────────────
 
 const teamsCmd = program
