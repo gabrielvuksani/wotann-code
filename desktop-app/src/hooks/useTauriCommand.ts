@@ -84,8 +84,21 @@ export interface TeamTemplateSummary {
   readonly name: string;
   readonly description: string;
   readonly source: "project" | "user" | "built-in";
-  readonly leader: { readonly name: string; readonly type: string };
-  readonly agents: readonly { readonly name: string; readonly type: string }[];
+  readonly leader: AgentSummary;
+  readonly agents: readonly AgentSummary[];
+}
+
+/// Per-agent shape emitted by `teams.listTemplates` — name, role
+/// type, and an optional `model` so the team-picker can show a
+/// model badge ("planner: opus, verifier: sonnet") without a
+/// follow-up `showTemplate` round-trip. `task` is intentionally
+/// dropped from the listing because rendered tasks are
+/// multi-paragraph; pull them via `teamsShowTemplate` when
+/// previewing a single template.
+export interface AgentSummary {
+  readonly name: string;
+  readonly type: string;
+  readonly model?: string;
 }
 
 export interface AgentSpec {
@@ -628,7 +641,7 @@ export const commands = {
 
   // ── Attest (protect-mcp port) ─────────────────────────────
   attestGenkey: (id?: string) =>
-    invoke<{ id: string; publicPem: string; existed?: boolean }>("attest_genkey", { id }),
+    invoke<{ id: string; publicPem: string; existed: boolean }>("attest_genkey", { id }),
   attestSign: (record: Record<string, unknown>, id?: string) =>
     invoke<unknown>("attest_sign", { record, id }),
   attestVerify: (envelope: Record<string, unknown>) =>

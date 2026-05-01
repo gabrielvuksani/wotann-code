@@ -152,6 +152,12 @@ function AttestTab(): React.JSX.Element {
   const [envelope, setEnvelope] = useState<unknown>();
   const [verifyResult, setVerifyResult] = useState<unknown>();
   const [error, setError] = useState<string | null>(null);
+  // Round 10 — surface the typed `existed` flag from attestGenkey.
+  // The daemon distinguishes "minted a fresh key for id=X" from
+  // "loaded the stored key" — without this banner the user can't
+  // tell whether they just rotated their audit identity or merely
+  // re-loaded an existing one. (ZOMBIE-TYPED-RECEIVE close.)
+  const [keyStatus, setKeyStatus] = useState<{ existed: boolean; id: string } | null>(null);
 
   const onSign = useCallback(async () => {
     setError(null);
@@ -181,6 +187,7 @@ function AttestTab(): React.JSX.Element {
     try {
       const r = await commands.attestGenkey(keyId);
       setEnvelope(r);
+      setKeyStatus({ existed: r.existed, id: r.id });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -197,6 +204,20 @@ function AttestTab(): React.JSX.Element {
         />
         <button type="button" onClick={onGenkey} style={buttonStyle}>Generate / load key</button>
       </div>
+      {keyStatus && (
+        <div style={{
+          fontSize: 12,
+          padding: "6px 10px",
+          borderRadius: 6,
+          background: keyStatus.existed ? "var(--surface-1)" : "var(--color-success-muted)",
+          color: keyStatus.existed ? "var(--text-secondary)" : "var(--color-success)",
+          border: `1px solid ${keyStatus.existed ? "var(--border-default)" : "var(--color-success)"}`,
+        }}>
+          {keyStatus.existed
+            ? `Loaded existing key for id=${keyStatus.id}. (No rotation occurred.)`
+            : `Minted a fresh key for id=${keyStatus.id}. Save the publicPem if you need to re-verify offline.`}
+        </div>
+      )}
       <div>
         <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>Record JSON</label>
         <textarea
