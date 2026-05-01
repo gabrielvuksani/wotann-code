@@ -40,6 +40,15 @@ export type BillingType = "subscription" | "api-key" | "free";
 
 export type AuthMethod =
   | "oauth-token"
+  // Round 28 — direct subscription token (sk-ant-oat01-*) sent as
+  // Authorization: Bearer to api.anthropic.com. Same Anthropic API
+  // endpoint as `api-key`, different wire format + required betas
+  // (claude-code-20250219, oauth-2025-04-20, etc.). Routes the
+  // user's claude.ai subscription quota. POLICY-FRAGILE — Anthropic
+  // can tighten / loosen acceptance; if 401s start surfacing, fall
+  // back to `oauth-token` (spawn-CLI) which the binary owns end-to-
+  // end.
+  | "subscription-direct"
   | "api-key"
   | "codex-jwt"
   | "github-pat"

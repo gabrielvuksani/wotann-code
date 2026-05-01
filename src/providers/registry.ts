@@ -52,8 +52,24 @@ export function createProviderInfrastructure(
 
     switch (auth.provider) {
       case "anthropic":
+        // Round 28 — three-way switch on auth.method.
+        //   oauth-token            → spawn the `claude` CLI binary
+        //                            (the safest path; binary owns
+        //                            creds + token rotation).
+        //   subscription-direct    → mint via `claude setup-token`,
+        //                            send as Authorization: Bearer
+        //                            to api.anthropic.com with the
+        //                            Claude-Code beta headers. Routes
+        //                            the user's claude.ai subscription
+        //                            quota directly. Policy-fragile.
+        //   anything else (api-key) → standard x-api-key path.
         if (auth.method === "oauth-token") {
           adapters.set("anthropic", createAnthropicCliAdapter());
+        } else if (auth.method === "subscription-direct") {
+          adapters.set(
+            "anthropic",
+            createAnthropicAdapter(auth.token, { mode: "subscription-direct" }),
+          );
         } else {
           adapters.set("anthropic", createAnthropicAdapter(auth.token));
         }
