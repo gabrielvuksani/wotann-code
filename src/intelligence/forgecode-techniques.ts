@@ -200,9 +200,11 @@ const MODEL_PROFILES: ReadonlyMap<string, ModelHarnessProfile> = new Map([
     },
   ],
   [
-    "gemini/gemini-2.5-pro",
+    "gemini/gemini-3.1-pro",
     {
-      model: "gemini-2.5-pro",
+      // Wave A2: aligned with PROVIDER_DEFAULTS["gemini"].defaultModel
+      // (was "gemini-2.5-pro" — pre-V14 model id).
+      model: "gemini-3.1-pro",
       provider: "gemini",
       promptStyle: "json" as const,
       toolCallFormat: "native" as const,

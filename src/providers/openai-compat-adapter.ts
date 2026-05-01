@@ -12,6 +12,7 @@ import type {
 } from "./types.js";
 import { anthropicToOpenAI } from "./format-translator.js";
 import { getModelContextConfig } from "../context/limits.js";
+import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { toOpenAITools } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 
@@ -436,11 +437,15 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
 
 export function createOpenAIAdapter(apiKey: string): ProviderAdapter {
   const defaultConfig = getModelContextConfig("gpt-5.4", "openai");
+  // Wave A2: derive default model from PROVIDER_DEFAULTS source-of-truth.
+  // The catalogue list still pins the explicit per-model variants we surface
+  // to listModels() — those are choice points (codex / 4.1 are user-pickable).
+  const openAIDefaults = PROVIDER_DEFAULTS["openai"]!;
   return createOpenAICompatAdapter({
     provider: "openai",
     baseUrl: "https://api.openai.com/v1",
     apiKey,
-    defaultModel: "gpt-4.1",
+    defaultModel: openAIDefaults.defaultModel,
     models: ["gpt-5.4", "gpt-5.3-codex", "gpt-4.1"],
     capabilities: {
       supportsComputerUse: false,

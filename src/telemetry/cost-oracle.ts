@@ -45,74 +45,72 @@ interface ModelPricing {
   readonly thinkingPer1k: number;
 }
 
-const PRICING_TABLE: readonly ModelPricing[] = [
-  {
-    provider: "anthropic",
-    model: "claude-opus-4-7",
-    inputPer1k: 0.015,
-    outputPer1k: 0.075,
-    thinkingPer1k: 0.015,
-  },
-  {
-    provider: "anthropic",
-    model: "claude-sonnet-4-7",
-    inputPer1k: 0.003,
-    outputPer1k: 0.015,
-    thinkingPer1k: 0.003,
-  },
-  {
-    provider: "anthropic",
-    model: "claude-haiku-4-5",
-    inputPer1k: 0.001,
-    outputPer1k: 0.005,
-    thinkingPer1k: 0.001,
-  },
-  {
-    provider: "openai",
-    model: "gpt-5.4",
-    inputPer1k: 0.01,
-    outputPer1k: 0.03,
-    thinkingPer1k: 0.01,
-  },
-  {
-    provider: "openai",
-    model: "gpt-5.3-codex",
-    inputPer1k: 0.003,
-    outputPer1k: 0.012,
-    thinkingPer1k: 0.003,
-  },
-  {
-    provider: "openai",
-    model: "gpt-4.1",
-    inputPer1k: 0.002,
-    outputPer1k: 0.008,
-    thinkingPer1k: 0.002,
-  },
-  {
-    provider: "gemini",
-    model: "gemini-2.5-pro",
-    inputPer1k: 0.007,
-    outputPer1k: 0.021,
-    thinkingPer1k: 0.007,
-  },
-  {
-    provider: "gemini",
-    model: "gemini-2.5-flash",
-    inputPer1k: 0.0005,
-    outputPer1k: 0.002,
-    thinkingPer1k: 0.0005,
-  },
-  { provider: "ollama", model: "llama-3.3-70b", inputPer1k: 0, outputPer1k: 0, thinkingPer1k: 0 },
-  // Free-tier escape hatch via OpenRouter's :free model variants —
-  // replaces the prior "free" umbrella that aliased to Groq/Cerebras.
-  {
-    provider: "openrouter",
-    model: "meta-llama/llama-3.3-70b-instruct:free",
-    inputPer1k: 0,
-    outputPer1k: 0,
-    thinkingPer1k: 0,
-  },
-];
+// Wave A2: per-model price overrides for IDs with firm public pricing.
+// Anything else falls back to a conservative DEFAULT (remote = paid;
+// local = $0). Adding a provider in model-defaults.ts automatically
+// extends PRICING_TABLE because we walk PROVIDER_DEFAULTS below.
+
+interface ModelPriceTuple {
+  readonly inputPer1k: number;
+  readonly outputPer1k: number;
+  readonly thinkingPer1k: number;
+}
+
+const PRICE_OVERRIDES: Readonly<Record<string, ModelPriceTuple>> = {
+  "claude-opus-4-7": { inputPer1k: 0.015, outputPer1k: 0.075, thinkingPer1k: 0.015 },
+  "claude-sonnet-4-7": { inputPer1k: 0.003, outputPer1k: 0.015, thinkingPer1k: 0.003 },
+  "claude-haiku-4-5": { inputPer1k: 0.001, outputPer1k: 0.005, thinkingPer1k: 0.001 },
+  "gpt-5.4": { inputPer1k: 0.01, outputPer1k: 0.03, thinkingPer1k: 0.01 },
+  "gpt-5": { inputPer1k: 0.003, outputPer1k: 0.012, thinkingPer1k: 0.003 },
+  "gpt-5.3-codex": { inputPer1k: 0.003, outputPer1k: 0.012, thinkingPer1k: 0.003 },
+  "gpt-4.1": { inputPer1k: 0.002, outputPer1k: 0.008, thinkingPer1k: 0.002 },
+  "gemini-3.1-pro": { inputPer1k: 0.007, outputPer1k: 0.021, thinkingPer1k: 0.007 },
+  "gemini-2.5-flash": { inputPer1k: 0.0005, outputPer1k: 0.002, thinkingPer1k: 0.0005 },
+  // Bedrock prices match Anthropic's direct API.
+  "anthropic.claude-sonnet-4-7": { inputPer1k: 0.003, outputPer1k: 0.015, thinkingPer1k: 0.003 },
+  "anthropic.claude-opus-4-7": { inputPer1k: 0.015, outputPer1k: 0.075, thinkingPer1k: 0.015 },
+};
+
+const DEFAULT_REMOTE: ModelPriceTuple = {
+  inputPer1k: 0.003,
+  outputPer1k: 0.012,
+  thinkingPer1k: 0.003,
+};
+const DEFAULT_LOCAL: ModelPriceTuple = { inputPer1k: 0, outputPer1k: 0, thinkingPer1k: 0 };
+// Free-tier providers: zero-cost regardless of model ID. `free` is the
+// historical Groq alias; `ollama` is the local runner.
+const FREE_PROVIDERS: ReadonlySet<string> = new Set(["free", "ollama"]);
+const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
+// Free model id suffixes (e.g. OpenRouter ":free" variants) — pricing-free
+// regardless of provider.
+function isFreeModel(model: string): boolean {
+  return model.endsWith(":free");
+}
+
+function buildPricingTable(): readonly ModelPricing[] {
+  const out: ModelPricing[] = [];
+  for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    const seen = new Set<string>();
+    const candidates = [defaults.defaultModel, defaults.workerModel, defaults.oracleModel];
+    for (const model of candidates) {
+      const key = `${providerName}:${model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const override = PRICE_OVERRIDES[model];
+      const isFreeProvider = FREE_PROVIDERS.has(providerName) || LOCAL_PROVIDERS.has(providerName);
+      const fallback = isFreeProvider || isFreeModel(model) ? DEFAULT_LOCAL : DEFAULT_REMOTE;
+      const tuple = override ?? fallback;
+      out.push({
+        provider: providerName as ProviderName,
+        model,
+        ...tuple,
+      });
+    }
+  }
+  return out;
+}
+
+const PRICING_TABLE: readonly ModelPricing[] = buildPricingTable();
 
 // ── Task complexity heuristics ────────────────────────────
 

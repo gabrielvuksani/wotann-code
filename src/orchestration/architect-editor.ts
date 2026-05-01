@@ -14,6 +14,7 @@
  */
 
 import type { ProviderName } from "../core/types.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -87,7 +88,11 @@ const MODEL_PAIRS: ReadonlyArray<{
   },
   {
     architect: { provider: "copilot", model: "gpt-4.1" },
-    editor: { provider: "ollama", model: "qwen3-coder" },
+    // Wave A2: derive Ollama editor model from PROVIDER_DEFAULTS source-of-
+    // truth. Previously hardcoded "qwen3-coder" which contradicts the
+    // workshop policy of "user installs whatever model they want" (Ollama
+    // default ships as gemma4:e4b — see model-defaults.ts:194).
+    editor: { provider: "ollama", model: PROVIDER_DEFAULTS["ollama"]!.defaultModel },
     label: "Copilot→Ollama (hybrid, low cost)",
   },
 ];

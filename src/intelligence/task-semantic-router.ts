@@ -230,18 +230,56 @@ const TRIVIAL_MODELS: readonly string[] = (() => {
   return list;
 })();
 
-// -- Cost estimates (USD per 1M tokens, rough averages) ---------------------
+// -- Cost estimates (USD per 1K input tokens, rough averages) --------------
 // V14.1+V14.3: bumped 4-6 → 4-7 (4-6 retires June 15, 2026). Pricing unchanged.
+//
+// Wave A2: per-model overrides for IDs with firm public pricing; everything
+// else inherits from PROVIDER_DEFAULTS (workerModel/defaultModel) with a
+// remote-default rate. Local providers map to $0 by virtue of being
+// listed in `LOCAL_PROVIDERS`. Adding a provider in model-defaults.ts
+// automatically extends this map.
 
-const COST_PER_1K_TOKENS: ReadonlyMap<string, number> = new Map([
-  ["claude-opus-4-7", 0.015], // $15 / 1M input
-  ["claude-sonnet-4-7", 0.003], // $3 / 1M input
+const COST_OVERRIDES: ReadonlyMap<string, number> = new Map([
+  ["claude-opus-4-7", 0.015],
+  ["claude-sonnet-4-7", 0.003],
+  ["claude-haiku-4-5", 0.001],
   ["gpt-5.4", 0.01],
   ["gpt-5", 0.003],
+  ["gpt-5.3-codex", 0.003],
+  ["gpt-4.1", 0.002],
   ["gemini-3.1-pro", 0.002],
   ["gemini-2.5-flash", 0.00025],
   ["gemma4:e4b", 0],
+  ["gemma4:26b", 0],
+  ["anthropic.claude-sonnet-4-7", 0.003],
+  ["anthropic.claude-opus-4-7", 0.015],
 ]);
+
+const COST_LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
+const COST_FREE_PROVIDERS: ReadonlySet<string> = new Set(["free"]);
+const COST_DEFAULT_REMOTE = 0.003;
+
+function isFreeModelId(id: string): boolean {
+  return id.endsWith(":free");
+}
+
+const COST_PER_1K_TOKENS: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  // Seed with explicit overrides first (highest precedence).
+  for (const [model, rate] of COST_OVERRIDES) map.set(model, rate);
+  // Fold in every provider's default/worker/oracle model so PROVIDER_DEFAULTS
+  // additions auto-extend pricing without losing the override precedence.
+  for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    const isFreeProvider =
+      COST_LOCAL_PROVIDERS.has(providerName) || COST_FREE_PROVIDERS.has(providerName);
+    for (const model of [defaults.defaultModel, defaults.workerModel, defaults.oracleModel]) {
+      if (map.has(model)) continue;
+      const rate = isFreeProvider || isFreeModelId(model) ? 0 : COST_DEFAULT_REMOTE;
+      map.set(model, rate);
+    }
+  }
+  return map;
+})();
 
 /**
  * Conservative per-1K-token rate used when a model isn't in the lookup

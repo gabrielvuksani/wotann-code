@@ -47,6 +47,7 @@ import type {
   ProviderRungCategory,
 } from "../providers/provider-ladder.js";
 import { PROVIDER_LADDER, selectFirstAvailable } from "../providers/provider-ladder.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 import type { FirstRunQueryRunner } from "./first-run-success.js";
 import type { MigrationPlan } from "../core/config-migration.js";
 import { FirstRunScreen } from "./onboarding-screens/first-run-screen.js";
@@ -104,6 +105,16 @@ export interface OnboardingEnvFlags {
   readonly hasOpenRouterKey: boolean;
   readonly ollamaReachable: boolean;
   readonly lmStudioReachable: boolean;
+  /**
+   * Wave A2: optional generic env snapshot that lets the wizard surface
+   * the long-tail providers (xAI, Mistral, Together, Fireworks, Perplexity,
+   * SambaNova, Azure, Bedrock, Vertex, etc.) defined in PROVIDER_DEFAULTS
+   * but not in the curated 12-rung ladder. Each entry is `provider -> bool`
+   * derived from `PROVIDER_DEFAULTS[provider].envKeys`. Consumers that
+   * want a complete picture can pass this through; consumers that only
+   * need the curated ladder can omit it (default: empty record).
+   */
+  readonly extraProviders?: Readonly<Record<string, boolean>>;
 }
 
 // ═══ Pure helpers (testable without mounting Ink) ═════════════════════════
@@ -114,7 +125,9 @@ export interface OnboardingEnvFlags {
  * Every ladder probe key maps to one boolean in the snapshot.
  */
 export function buildAvailabilityFromEnv(flags: OnboardingEnvFlags): ProviderAvailability {
-  return {
+  // Curated ladder rungs first — these are the 12 probes the wizard
+  // explicitly renders.
+  const base: Record<string, boolean> = {
     "claude-cli": flags.claudeCliAvailable,
     "codex-cli": flags.codexCliAvailable,
     "gh-token": flags.hasGhToken,
@@ -128,6 +141,36 @@ export function buildAvailabilityFromEnv(flags: OnboardingEnvFlags): ProviderAva
     "lm-studio-local": flags.lmStudioReachable,
     "openrouter-free": flags.hasOpenRouterKey,
   };
+  // Wave A2: fold in the long-tail provider snapshot so consumers that
+  // pre-resolved every PROVIDER_DEFAULTS entry get full coverage. Curated
+  // rungs above take precedence — the extras only surface providers
+  // that aren't already represented.
+  if (flags.extraProviders) {
+    for (const [providerName, present] of Object.entries(flags.extraProviders)) {
+      if (!(providerName in base)) base[providerName] = present;
+    }
+  }
+  return base;
+}
+
+/**
+ * Wave A2: derive a generic provider-presence snapshot from `process.env`
+ * for every entry in PROVIDER_DEFAULTS. First-present-wins per provider.
+ * Pure function — callers pass in the env snapshot they want sampled
+ * (default: process.env at call time). Used to populate
+ * `OnboardingEnvFlags.extraProviders` for the long-tail providers the
+ * curated ladder doesn't expose.
+ */
+export function detectExtraProvidersFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Readonly<Record<string, boolean>> {
+  const out: Record<string, boolean> = {};
+  for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (defaults.envKeys.length === 0) continue;
+    const present = defaults.envKeys.some((key) => Boolean(env[key]));
+    out[providerName] = present;
+  }
+  return out;
 }
 
 /**

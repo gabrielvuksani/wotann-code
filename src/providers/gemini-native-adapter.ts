@@ -32,6 +32,7 @@ import type {
 import { getModelContextConfig } from "../context/limits.js";
 import { toGeminiFunctionDeclarations } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
+import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 
 // ── Wire types (subset of the Gemini REST schema we use) ────────────
 
@@ -267,11 +268,13 @@ export function createGeminiNativeAdapter(
     supportsVision: true,
     supportsStreaming: true,
     supportsThinking: true,
-    maxContextWindow: getModelContextConfig("gemini-3.1-pro", "gemini").maxContextTokens,
+    maxContextWindow: getModelContextConfig(PROVIDER_DEFAULTS["gemini"]!.defaultModel, "gemini")
+      .maxContextTokens,
   };
 
   async function* query(opts: UnifiedQueryOptions): AsyncGenerator<StreamChunk> {
-    const model = opts.model ?? "gemini-3.1-pro";
+    // Wave A2: derive default from PROVIDER_DEFAULTS source-of-truth.
+    const model = opts.model ?? PROVIDER_DEFAULTS["gemini"]!.defaultModel;
     const authToken = opts.authToken ?? apiKey;
 
     // --- Build the request body ---------------------------------------
