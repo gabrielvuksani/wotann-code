@@ -197,6 +197,12 @@ export {
   resetDefaultVisionCache,
   type VisionCache,
 } from "./vision/cache.js";
+export {
+  resizeImage,
+  isSharpAvailable,
+  type ResizeRequest,
+  type ResizeResult,
+} from "./vision/resize.js";
 
 // ── Verifier (round 63) ──────────────────────────────────
 // Secondary AI critic loop. Public API for any caller wiring a verifier
