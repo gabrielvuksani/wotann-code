@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 // MARK: - Composer
 
@@ -35,11 +36,28 @@ struct Composer: View {
     var onMentionFile: ((String) -> Void)? = nil
     var quotedReply: String?
     var onClearQuote: (() -> Void)? = nil
+    /// Round 63 turn-24 — multimodal image attachment.
+    /// When set, the parent receives the picked image bytes ready to forward
+    /// as `images:` on the next `chat.send`. Pairs with the daemon-side
+    /// VisionInput conversion in handleChatSend (kairos-rpc.ts) so vision-
+    /// capable adapters can encode them.
+    var onImageAttached: ((Data) -> Void)? = nil
+    /// True when the parent is currently holding an attached image to send;
+    /// drives the thumbnail/clear UI in the composer.
+    var hasAttachedImage: Bool = false
+    /// Optional thumbnail for the parent's currently-attached image. iOS
+    /// renders this above the pill so the user sees what they attached.
+    var attachedImageThumbnail: Image? = nil
+    /// Fired when the user taps the (X) on the attached-image thumbnail.
+    var onClearAttachedImage: (() -> Void)? = nil
 
     @FocusState private var isFocused: Bool
     @State private var isPressingMic = false
     @State private var showFilePathSheet = false
     @State private var draftFilePath: String = ""
+    /// Round 63 turn-24 — Photo Library picker selection. Cleared on each
+    /// successful attach so the parent owns the actual `Data` bytes.
+    @State private var photoPickerItem: PhotosPickerItem?
 
     private var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -53,11 +71,25 @@ struct Composer: View {
             if let quoted = quotedReply, !quoted.isEmpty {
                 quoteCard(quoted)
             }
+            if hasAttachedImage {
+                attachedImageRow
+            }
             pill
             accessoryRow
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .onChange(of: photoPickerItem) { _, newItem in
+            guard let newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self) {
+                    await MainActor.run {
+                        onImageAttached?(data)
+                        photoPickerItem = nil
+                    }
+                }
+            }
+        }
         .background(WTheme.Colors.surface)
         .sheet(isPresented: $showFilePathSheet) {
             mentionPathSheet
@@ -267,10 +299,23 @@ struct Composer: View {
     }
 
     private var plusButton: some View {
-        Button(action: {
-            Haptics.shared.buttonTap()
-            onPlus()
-        }) {
+        // Round 63 turn-24 — Menu: existing onPlus action (file path / @file
+        // path) PLUS a PhotosPicker for image attachment. Vision-capable
+        // adapters encode picked images via the daemon's chat.send
+        // pipeline.
+        Menu {
+            Button {
+                Haptics.shared.buttonTap()
+                onPlus()
+            } label: {
+                Label("Attachment / File", systemImage: "doc")
+            }
+            // PhotosPicker is presented as a Menu item; the system surface
+            // takes care of permission prompt + native gallery UI.
+            PhotosPicker(selection: $photoPickerItem, matching: .images) {
+                Label("Photo Library", systemImage: "photo")
+            }
+        } label: {
             Image(systemName: "plus")
                 .font(.wotannScaled(size: 18, weight: .medium))
                 .foregroundColor(WTheme.Colors.textSecondary)
@@ -279,6 +324,52 @@ struct Composer: View {
                 .contentShape(Circle())
         }
         .accessibilityLabel("Add attachment")
+    }
+
+    /// Round 63 turn-24 — thumbnail row above the pill when an image is
+    /// attached. Renders the parent-supplied `attachedImageThumbnail` as a
+    /// small chip with an (x) clear control. Honest stub (QB#3): if the
+    /// parent didn't pass a thumbnail Image we still show the chip with a
+    /// placeholder symbol so the user knows there's something attached.
+    private var attachedImageRow: some View {
+        HStack(spacing: 8) {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let thumb = attachedImageThumbnail {
+                        thumb
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.wotannScaled(size: 18, weight: .medium))
+                            .foregroundColor(WTheme.Colors.textSecondary)
+                    }
+                }
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(WTheme.Colors.border, lineWidth: 1)
+                )
+
+                if let onClearAttachedImage {
+                    Button(action: onClearAttachedImage) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.wotannScaled(size: 16))
+                            .foregroundColor(.white)
+                            .background(Circle().fill(Color.black.opacity(0.55)))
+                    }
+                    .padding(2)
+                    .accessibilityLabel("Remove attached image")
+                }
+            }
+
+            Text("Image attached")
+                .font(.wotannScaled(size: 12))
+                .foregroundColor(WTheme.Colors.textSecondary)
+
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder

@@ -528,7 +528,18 @@ struct ChatViewContent: View {
                 editorFilePath = path
             },
             quotedReply: quotedReply,
-            onClearQuote: { quotedReply = nil }
+            onClearQuote: { quotedReply = nil },
+            // Round 63 turn-24 — vision/multimodal pipe. PhotosPicker in
+            // Composer hands us raw `Data`; we keep it on the view model
+            // and forward via `chat.send(images:)` on next send. Daemon
+            // converts to VisionInput via fromBuffer + threads to
+            // runtime.query({media}) per H3 audit closure.
+            onImageAttached: { data in viewModel.attachedImageData = data },
+            hasAttachedImage: viewModel.attachedImageData != nil,
+            attachedImageThumbnail: viewModel.attachedImageData.flatMap { data in
+                UIImage(data: data).map { Image(uiImage: $0) }
+            },
+            onClearAttachedImage: { viewModel.attachedImageData = nil }
         )
         .background(
             WTheme.Colors.surface

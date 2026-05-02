@@ -58,13 +58,14 @@
 	<string>WOTANN can write completed focus sessions back to Health when you opt in — purely for your own records, never shared off-device.</string>
 	<key>NFCReaderUsageDescription</key>
 	<string>WOTANN can pair with your desktop via an NFC tap. The NFC reader only activates when you choose "Pair with NFC" on the Pairing screen.</string>
-	<!-- NSPhotoLibraryUsageDescription removed in round 63 turn-23 (App
-	     Review 5.1.1 closure): privacy capability had no backing PHPicker
-	     / PhotosUI code in any iOS Swift file. The runtime-side vision
-	     pipeline (H3 audit closure) now threads media through
-	     WotannQueryOptions -> UnifiedQueryOptions -> adapters; when iOS
-	     PhotosPicker UI is implemented in a future round, this key
-	     should be re-added with the same user-facing string. -->
+	<!-- Round 63 turn-24: NSPhotoLibraryUsageDescription re-added now
+	     that backing PhotosUI code is implemented in
+	     ios/WOTANN/Views/Chat/Composer.swift (PhotosPicker mounted on
+	     the `+` attachment button) + iOS RPCClient.sendMessage(images:)
+	     overload + daemon-side base64 -> VisionInput conversion in
+	     handleChatSend. End-to-end vision pipe is now wired. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>WOTANN attaches images you pick from Photos to your conversation. Selection is per-image and stays on-device unless you send it to a provider.</string>
 
 	<key>NSUserNotificationsUsageDescription</key>
 	<string>WOTANN sends notifications when long-running tasks finish, when an approval is requested, or when a relayed task arrives from your desktop. You can disable any category in Settings.</string>
