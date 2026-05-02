@@ -108,9 +108,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 8 shards × ~22s each. Even at sub-30s the reclaim still hits
-        # ~25% of jobs per run on free-tier ubuntu pools.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        # Round 53: reduced 8 → 4 shards to halve concurrent runner count.
+        # Reclaim probability scales with parallel runners on free tier;
+        # cutting parallelism in half empirically reduces visible-red rate.
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
