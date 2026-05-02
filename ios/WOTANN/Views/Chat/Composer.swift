@@ -1,5 +1,10 @@
 import SwiftUI
 import PhotosUI
+import CoreTransferable
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Composer
 
@@ -36,28 +41,53 @@ struct Composer: View {
     var onMentionFile: ((String) -> Void)? = nil
     var quotedReply: String?
     var onClearQuote: (() -> Void)? = nil
-    /// Round 63 turn-24 — multimodal image attachment.
-    /// When set, the parent receives the picked image bytes ready to forward
+    /// Round 63 turn-25 (Lane C) — multimodal attachment funnel. Each
+    /// callback hands the parent fresh JPEG/PNG bytes ready to forward
     /// as `images:` on the next `chat.send`. Pairs with the daemon-side
-    /// VisionInput conversion in handleChatSend (kairos-rpc.ts) so vision-
-    /// capable adapters can encode them.
-    var onImageAttached: ((Data) -> Void)? = nil
-    /// True when the parent is currently holding an attached image to send;
-    /// drives the thumbnail/clear UI in the composer.
-    var hasAttachedImage: Bool = false
-    /// Optional thumbnail for the parent's currently-attached image. iOS
-    /// renders this above the pill so the user sees what they attached.
-    var attachedImageThumbnail: Image? = nil
-    /// Fired when the user taps the (X) on the attached-image thumbnail.
-    var onClearAttachedImage: (() -> Void)? = nil
+    /// VisionInput conversion in handleChatSend (kairos-rpc.ts) so
+    /// vision-capable adapters can encode them.
+    ///
+    /// `onImagesAttached` is the multi-image variant — appends the
+    /// supplied bytes to whatever the parent already holds, capped by
+    /// `maxAttachedImages`. PhotosPicker, the camera sheet, and the
+    /// video keyframe extractor all funnel through this single callback.
+    var onImagesAttached: (([Data]) -> Void)? = nil
+    /// Round 63 turn-25 — surface a user-visible attachment error
+    /// (camera permission revoked, video had zero duration, etc.). The
+    /// parent typically routes this into `viewModel.attachmentError` so
+    /// ChatView shows an alert.
+    var onAttachmentError: ((String) -> Void)? = nil
+    /// Currently-attached image bytes (multi-image). The composer
+    /// renders one thumbnail per entry with an individual clear button.
+    var attachedImagesData: [Data] = []
+    /// Per-index clear callback. The parent removes the entry at the
+    /// supplied index from its own state; composer only renders the UI.
+    var onClearAttachedImage: ((Int) -> Void)? = nil
+    /// Cap on how many images can be attached at once. PhotosPicker's
+    /// own `maxSelectionCount` mirrors this; we apply it again on the
+    /// camera/video paths so a clever user can't exceed it by mixing
+    /// sources.
+    var maxAttachedImages: Int = 4
 
     @FocusState private var isFocused: Bool
     @State private var isPressingMic = false
     @State private var showFilePathSheet = false
     @State private var draftFilePath: String = ""
-    /// Round 63 turn-24 — Photo Library picker selection. Cleared on each
-    /// successful attach so the parent owns the actual `Data` bytes.
-    @State private var photoPickerItem: PhotosPickerItem?
+    /// Round 63 turn-25 — Photo Library picker selection (multi-image).
+    /// Cleared on each successful attach so the parent owns the actual
+    /// `Data` bytes.
+    @State private var photoPickerItems: [PhotosPickerItem] = []
+    /// Round 63 turn-25 — Separate state for the video picker so its
+    /// `maxSelectionCount: 1` doesn't clash with the image picker's
+    /// multi-select. Both share the same `processPhotoPickerSelection`
+    /// pipeline once items arrive.
+    @State private var videoPickerItem: [PhotosPickerItem] = []
+    /// Round 63 turn-25 — show the camera capture sheet.
+    @State private var showCameraCapture = false
+    /// Round 63 turn-25 — show "extracting keyframes..." while a video
+    /// runs through KeyframeExtractor. We render a small inline progress
+    /// chip so the user knows something is happening on a 30s 1080p clip.
+    @State private var isExtractingVideoFrames = false
 
     private var hasText: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -71,29 +101,149 @@ struct Composer: View {
             if let quoted = quotedReply, !quoted.isEmpty {
                 quoteCard(quoted)
             }
-            if hasAttachedImage {
-                attachedImageRow
+            if !attachedImagesData.isEmpty || isExtractingVideoFrames {
+                attachedImagesRow
             }
             pill
             accessoryRow
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .onChange(of: photoPickerItem) { _, newItem in
-            guard let newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await MainActor.run {
-                        onImageAttached?(data)
-                        photoPickerItem = nil
-                    }
-                }
-            }
+        .onChange(of: photoPickerItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            // Snapshot + clear immediately so a fresh selection doesn't
+            // re-fire the loop. The Task captures the snapshot.
+            let items = newItems
+            photoPickerItems = []
+            Task { await processPhotoPickerSelection(items) }
+        }
+        .onChange(of: videoPickerItem) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let items = newItems
+            videoPickerItem = []
+            Task { await processPhotoPickerSelection(items) }
         }
         .background(WTheme.Colors.surface)
         .sheet(isPresented: $showFilePathSheet) {
             mentionPathSheet
         }
+        #if canImport(UIKit)
+        .fullScreenCover(isPresented: $showCameraCapture) {
+            CameraSheet(
+                onCapture: { jpeg in
+                    appendImagesRespectingCap([jpeg])
+                    showCameraCapture = false
+                },
+                onCancel: { showCameraCapture = false },
+                onError: { msg in
+                    onAttachmentError?(msg)
+                    showCameraCapture = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        #endif
+    }
+
+    // MARK: - PhotosPicker / Video / Camera processing
+
+    /// Process a fresh PhotosPicker selection. Distinguishes images from
+    /// videos by inspecting `supportedContentTypes`. Images are loaded as
+    /// raw bytes; videos go through the keyframe extractor.
+    ///
+    /// QB#3 — every failure path calls `onAttachmentError` so the user
+    /// sees a real message instead of a silent drop.
+    /// QB#10 — partial success is acceptable: if frame 3/4 fails to
+    /// extract we still attach 1-2-4 and surface the count.
+    @MainActor
+    private func processPhotoPickerSelection(
+        _ items: [PhotosPickerItem]
+    ) async {
+        var collected: [Data] = []
+        var sawVideo = false
+        for item in items {
+            if itemIsVideo(item) {
+                sawVideo = true
+                await collectVideoKeyframes(item, into: &collected)
+            } else {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    collected.append(data)
+                } else {
+                    onAttachmentError?("Could not load one of the selected items.")
+                }
+            }
+        }
+        if !collected.isEmpty {
+            appendImagesRespectingCap(collected)
+        } else if sawVideo {
+            // Already surfaced specific errors via onAttachmentError;
+            // nothing more to do.
+        } else {
+            onAttachmentError?("No usable images in the selection.")
+        }
+    }
+
+    /// True if PhotosPicker tagged this item as a movie/video. The check
+    /// is intentionally conservative — `image/heic` etc. should NOT be
+    /// treated as video even if the system gave them ambiguous types.
+    private func itemIsVideo(_ item: PhotosPickerItem) -> Bool {
+        for type in item.supportedContentTypes {
+            if type.conforms(to: .movie) || type.conforms(to: .video) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Run a video through the on-device keyframe extractor. Appends
+    /// collected JPEG bytes to `out`. Surfaces user-visible errors on
+    /// failure (QB#3).
+    @MainActor
+    private func collectVideoKeyframes(
+        _ item: PhotosPickerItem,
+        into out: inout [Data]
+    ) async {
+        #if canImport(UIKit)
+        isExtractingVideoFrames = true
+        defer { isExtractingVideoFrames = false }
+        // PhotosUI hands us a Movie via SwiftUI's transferable system —
+        // load it to a temp file URL so AVURLAsset can open it.
+        guard let movie = try? await item.loadTransferable(type: Movie.self) else {
+            onAttachmentError?("Could not load the selected video.")
+            return
+        }
+        do {
+            let bundle = try await KeyframeExtractor.extract(from: movie.url)
+            // Cleanup the temp copy regardless of outcome.
+            try? FileManager.default.removeItem(at: movie.url)
+            for jpeg in bundle.jpegData {
+                out.append(jpeg)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: movie.url)
+            onAttachmentError?(error.localizedDescription)
+        }
+        #else
+        onAttachmentError?("Video keyframe extraction requires iOS.")
+        #endif
+    }
+
+    /// Append `incoming` to the composer's set, respecting `maxAttachedImages`.
+    /// Surfaces a non-fatal note if items had to be dropped.
+    @MainActor
+    private func appendImagesRespectingCap(_ incoming: [Data]) {
+        let remaining = max(0, maxAttachedImages - attachedImagesData.count)
+        if remaining == 0 {
+            onAttachmentError?("Maximum of \(maxAttachedImages) images already attached.")
+            return
+        }
+        let toForward = Array(incoming.prefix(remaining))
+        if toForward.count < incoming.count {
+            onAttachmentError?(
+                "Only \(toForward.count) of \(incoming.count) item\(incoming.count == 1 ? "" : "s") attached (cap of \(maxAttachedImages))."
+            )
+        }
+        onImagesAttached?(toForward)
     }
 
     // MARK: - Mention path sheet
@@ -299,10 +449,13 @@ struct Composer: View {
     }
 
     private var plusButton: some View {
-        // Round 63 turn-24 — Menu: existing onPlus action (file path / @file
-        // path) PLUS a PhotosPicker for image attachment. Vision-capable
-        // adapters encode picked images via the daemon's chat.send
-        // pipeline.
+        // Round 63 turn-25 (Lane C) — Menu: file/path attachment, multi-
+        // image PhotosPicker (`maxSelectionCount: maxAttachedImages`),
+        // video PhotosPicker (extracted into keyframes on-device by
+        // KeyframeExtractor), and a Camera entry that surfaces
+        // CameraSheet for inline shutter capture. Daemon's chat.send
+        // already accepts `images: []` of any length, so the array
+        // funnels through the existing handleChatSend path.
         Menu {
             Button {
                 Haptics.shared.buttonTap()
@@ -310,11 +463,45 @@ struct Composer: View {
             } label: {
                 Label("Attachment / File", systemImage: "doc")
             }
-            // PhotosPicker is presented as a Menu item; the system surface
-            // takes care of permission prompt + native gallery UI.
-            PhotosPicker(selection: $photoPickerItem, matching: .images) {
+            // PhotosPicker — multi-image. The picker shows the system
+            // permission prompt the first time it's opened.
+            PhotosPicker(
+                selection: $photoPickerItems,
+                maxSelectionCount: max(1, maxAttachedImages - attachedImagesData.count),
+                matching: .images
+            ) {
                 Label("Photo Library", systemImage: "photo")
             }
+            // PhotosPicker — single video. We cap at 1 because each
+            // video produces 1-4 keyframes already, and stacking two
+            // videos in one turn is more confusing than useful for a
+            // chat UX. Uses a separate `videoPickerItem` selection so
+            // the maxSelectionCount: 1 doesn't clash with the image
+            // picker above.
+            PhotosPicker(
+                selection: $videoPickerItem,
+                maxSelectionCount: 1,
+                matching: .videos
+            ) {
+                Label("Video", systemImage: "film")
+            }
+            #if canImport(UIKit)
+            // Camera capture — only show on platforms where UIImagePickerController.camera is supported.
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button {
+                    Haptics.shared.buttonTap()
+                    if attachedImagesData.count >= maxAttachedImages {
+                        onAttachmentError?(
+                            "Maximum of \(maxAttachedImages) images already attached."
+                        )
+                    } else {
+                        showCameraCapture = true
+                    }
+                } label: {
+                    Label("Camera", systemImage: "camera")
+                }
+            }
+            #endif
         } label: {
             Image(systemName: "plus")
                 .font(.wotannScaled(size: 18, weight: .medium))
@@ -326,50 +513,94 @@ struct Composer: View {
         .accessibilityLabel("Add attachment")
     }
 
-    /// Round 63 turn-24 — thumbnail row above the pill when an image is
-    /// attached. Renders the parent-supplied `attachedImageThumbnail` as a
-    /// small chip with an (x) clear control. Honest stub (QB#3): if the
-    /// parent didn't pass a thumbnail Image we still show the chip with a
-    /// placeholder symbol so the user knows there's something attached.
-    private var attachedImageRow: some View {
-        HStack(spacing: 8) {
-            ZStack(alignment: .topTrailing) {
-                Group {
-                    if let thumb = attachedImageThumbnail {
-                        thumb
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } else {
-                        Image(systemName: "photo")
-                            .font(.wotannScaled(size: 18, weight: .medium))
-                            .foregroundColor(WTheme.Colors.textSecondary)
-                    }
+    /// Round 63 turn-25 (Lane C) — horizontal thumbnail strip above the
+    /// pill, one cell per attached image with an individual (x) clear
+    /// button. Also renders an "extracting frames..." placeholder while
+    /// `KeyframeExtractor` is running so the user gets feedback on
+    /// 30s+ videos.
+    private var attachedImagesRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(attachedImagesData.enumerated()), id: \.offset) { index, data in
+                    attachedImageCell(index: index, data: data)
                 }
-                .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(WTheme.Colors.border, lineWidth: 1)
-                )
-
-                if let onClearAttachedImage {
-                    Button(action: onClearAttachedImage) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.wotannScaled(size: 16))
-                            .foregroundColor(.white)
-                            .background(Circle().fill(Color.black.opacity(0.55)))
-                    }
-                    .padding(2)
-                    .accessibilityLabel("Remove attached image")
+                if isExtractingVideoFrames {
+                    extractingPlaceholder
                 }
             }
-
-            Text("Image attached")
-                .font(.wotannScaled(size: 12))
-                .foregroundColor(WTheme.Colors.textSecondary)
-
-            Spacer(minLength: 0)
+            .padding(.horizontal, 2)
         }
+        .frame(height: 64)
+    }
+
+    /// One cell in the attached-images strip. Uses `UIImage(data:)` to
+    /// produce a thumbnail; if decode fails we fall back to a generic
+    /// glyph (QB#3 — never silently drop, always show *something*).
+    @ViewBuilder
+    private func attachedImageCell(index: Int, data: Data) -> some View {
+        ZStack(alignment: .topTrailing) {
+            #if canImport(UIKit)
+            Group {
+                if let ui = UIImage(data: data) {
+                    Image(uiImage: ui)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.wotannScaled(size: 18, weight: .medium))
+                        .foregroundColor(WTheme.Colors.textSecondary)
+                }
+            }
+            #else
+            Image(systemName: "photo")
+                .font(.wotannScaled(size: 18, weight: .medium))
+                .foregroundColor(WTheme.Colors.textSecondary)
+            #endif
+        }
+        .frame(width: 56, height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(WTheme.Colors.border, lineWidth: 1)
+        )
+        .overlay(alignment: .topTrailing) {
+            if let onClearAttachedImage {
+                Button {
+                    onClearAttachedImage(index)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.wotannScaled(size: 16))
+                        .foregroundColor(.white)
+                        .background(Circle().fill(Color.black.opacity(0.55)))
+                }
+                .padding(2)
+                .accessibilityLabel("Remove attached image \(index + 1)")
+            }
+        }
+    }
+
+    /// In-flight placeholder rendered while a video is being decomposed
+    /// into keyframes. Same 56pt cell as a real thumbnail so the row
+    /// doesn't visibly jitter when the bundle arrives.
+    private var extractingPlaceholder: some View {
+        VStack(spacing: 4) {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .controlSize(.small)
+            Text("Frames")
+                .font(.wotannScaled(size: 9, weight: .medium, design: .rounded))
+                .foregroundColor(WTheme.Colors.textTertiary)
+        }
+        .frame(width: 56, height: 56)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(WTheme.Colors.surfaceAlt.opacity(0.6))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(WTheme.Colors.border, lineWidth: 1)
+        )
+        .accessibilityLabel("Extracting video keyframes")
     }
 
     @ViewBuilder
@@ -502,6 +733,38 @@ struct Composer: View {
             )
         }
         .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Movie Transferable
+//
+// Round 63 turn-25 — `Transferable` adapter for `PhotosPickerItem` so we
+// can load a chosen video as a temporary file URL on disk.
+// `loadTransferable(type: Movie.self)` writes the bytes into the shared
+// caches directory and returns the URL; the caller is responsible for
+// cleaning the temp file once the keyframe extractor has consumed it.
+//
+// We use `.movie` as the content type because it's the abstract umbrella
+// for `.mpeg4Movie`, `.quickTimeMovie`, `.avi`, etc. — anything PhotosUI
+// hands us that walks like a video.
+struct Movie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            // Copy to a writable temp file. PhotosUI sometimes hands us
+            // a URL inside a sandbox we can't outlive, so we always copy.
+            let copyURL = FileManager.default
+                .temporaryDirectory
+                .appendingPathComponent(
+                    "wotann-video-\(UUID().uuidString)-\(received.file.lastPathComponent)"
+                )
+            try? FileManager.default.removeItem(at: copyURL)
+            try FileManager.default.copyItem(at: received.file, to: copyURL)
+            return Movie(url: copyURL)
+        }
     }
 }
 

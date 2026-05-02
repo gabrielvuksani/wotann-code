@@ -69,4 +69,79 @@ describe("extractImageCandidatesFromParams", () => {
     };
     expect(extractImageCandidatesFromParams(params)).toEqual(["ok"]);
   });
+
+  // ── Round 63 turn-25 (Lane C) — multi-image / camera / video keyframes ──
+  //
+  // The iOS surface's new flow may send up to 4 images per turn
+  // (PhotosPicker maxSelectionCount: 4, or 1-4 keyframes from a single
+  // video extracted on-device by KeyframeExtractor.swift, or an
+  // image captured via CameraSheet). The daemon's wire contract is
+  // unchanged: still `images: [base64-string]`. These tests pin that
+  // contract for the new payload shapes so a future change to the
+  // extraction logic can't silently break the iOS side.
+
+  it("extracts a multi-image PhotosPicker selection (up to 4 entries)", () => {
+    // Mirrors what RPCClient.sendMessage(images:) sends after the user
+    // picks 4 photos in the system gallery.
+    const params = {
+      images: ["photo-1-b64", "photo-2-b64", "photo-3-b64", "photo-4-b64"],
+    };
+    expect(extractImageCandidatesFromParams(params)).toEqual([
+      "photo-1-b64",
+      "photo-2-b64",
+      "photo-3-b64",
+      "photo-4-b64",
+    ]);
+  });
+
+  it("extracts iOS-side video keyframes as a 4-image array", () => {
+    // KeyframeExtractor.swift extracts 1-4 JPEG frames per video and
+    // hands them to RPCClient.sendMessage(images:) — at the wire level
+    // they're indistinguishable from PhotosPicker images, which is
+    // exactly the simplification we want.
+    const params = {
+      images: [
+        "video-frame-0s-b64",
+        "video-frame-10s-b64",
+        "video-frame-20s-b64",
+        "video-frame-30s-b64",
+      ],
+    };
+    expect(extractImageCandidatesFromParams(params)).toEqual([
+      "video-frame-0s-b64",
+      "video-frame-10s-b64",
+      "video-frame-20s-b64",
+      "video-frame-30s-b64",
+    ]);
+  });
+
+  it("extracts a single camera-captured JPEG (CameraSheet shape)", () => {
+    // CameraSheet.swift JPEG-encodes one capture and forwards it as a
+    // 1-element images array. Same wire shape as a 1-photo gallery
+    // selection — there's no special "camera" flag.
+    const params = { images: ["camera-jpeg-b64"] };
+    expect(extractImageCandidatesFromParams(params)).toEqual(["camera-jpeg-b64"]);
+  });
+
+  it("extracts a mixed multi-source bundle in deterministic order", () => {
+    // Hypothetical: 1 camera capture, 2 PhotosPicker images, 1 keyframe
+    // from a short video — all forwarded in one turn through the same
+    // images: [] field. The extractor preserves array order, which is
+    // the contract iOS callers depend on so the user's mental ordering
+    // matches what the model sees.
+    const params = {
+      images: [
+        "camera-shot-b64",
+        "library-photo-1-b64",
+        "library-photo-2-b64",
+        "video-keyframe-b64",
+      ],
+    };
+    expect(extractImageCandidatesFromParams(params)).toEqual([
+      "camera-shot-b64",
+      "library-photo-1-b64",
+      "library-photo-2-b64",
+      "video-keyframe-b64",
+    ]);
+  });
 });

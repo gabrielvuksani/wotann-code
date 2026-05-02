@@ -210,6 +210,22 @@ struct ChatViewContent: View {
             )
             .environmentObject(connectionManager)
         }
+        // Round 63 turn-25 (Lane C) — alert any user-visible attachment
+        // error surfaced by the composer (camera permission denial,
+        // video keyframe extraction failure, max-images cap, etc.).
+        // QB#10 fail loud: failures never disappear silently.
+        .alert(
+            "Attachment Issue",
+            isPresented: Binding(
+                get: { viewModel.attachmentError != nil },
+                set: { if !$0 { viewModel.attachmentError = nil } }
+            ),
+            presenting: viewModel.attachmentError
+        ) { _ in
+            Button("OK", role: .cancel) { viewModel.attachmentError = nil }
+        } message: { msg in
+            Text(msg)
+        }
     }
 
     // MARK: - Cross-surface parity helpers
@@ -529,17 +545,25 @@ struct ChatViewContent: View {
             },
             quotedReply: quotedReply,
             onClearQuote: { quotedReply = nil },
-            // Round 63 turn-24 — vision/multimodal pipe. PhotosPicker in
-            // Composer hands us raw `Data`; we keep it on the view model
-            // and forward via `chat.send(images:)` on next send. Daemon
-            // converts to VisionInput via fromBuffer + threads to
-            // runtime.query({media}) per H3 audit closure.
-            onImageAttached: { data in viewModel.attachedImageData = data },
-            hasAttachedImage: viewModel.attachedImageData != nil,
-            attachedImageThumbnail: viewModel.attachedImageData.flatMap { data in
-                UIImage(data: data).map { Image(uiImage: $0) }
+            // Round 63 turn-25 (Lane C) — multi-image / camera / video
+            // multimodal pipe. PhotosPicker (multi), CameraSheet, and
+            // KeyframeExtractor all funnel JPEG/PNG bytes into
+            // `viewModel.attachedImagesData`. The send path forwards the
+            // whole array via `chat.send(images:)`; the daemon converts
+            // each entry to VisionInput via fromBuffer and threads them
+            // to runtime.query({media}) per H3 audit closure.
+            onImagesAttached: { fresh in
+                viewModel.attachedImagesData.append(contentsOf: fresh)
             },
-            onClearAttachedImage: { viewModel.attachedImageData = nil }
+            onAttachmentError: { msg in
+                viewModel.attachmentError = msg
+            },
+            attachedImagesData: viewModel.attachedImagesData,
+            onClearAttachedImage: { idx in
+                guard idx >= 0, idx < viewModel.attachedImagesData.count else { return }
+                viewModel.attachedImagesData.remove(at: idx)
+            },
+            maxAttachedImages: 4
         )
         .background(
             WTheme.Colors.surface
