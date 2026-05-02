@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!--
+  cursor-overlay-trail.html — fading-trail visualization for the
+  WOTANN cursor overlay. Independent companion to cursor-overlay.html
+  (which renders the live cursor); this overlay shows the LAST 5
+  cursor positions as a softening trail so the user can see where the
+  agent has been, not just where it is now.
+
+  INSPIRATION (verified May 2026)
+    Anthropic Computer Use docs require a virtual cursor visualization
+      so the human can see what the agent is doing:
+      https://platform.claude.com/docs/en/docs/build-with-claude/computer-use
+    macOS "Show Mouse Pointer Trail" / Slow-Mouse animations established
+      the pattern decades ago — fading trail = familiar UI.
+    Skyvern + Browserbase recordings render trail-style cursor history
+      for replay debugging:
+      https://www.skyvern.com/blog/
+
+  This file owns ITS OWN window. cursor-overlay.html and
+  cursor_overlay.rs are off-limits and unchanged. The Tauri side will
+  emit a `cursor-trail` event with the last-5 positions; this overlay
+  consumes it. Until the Rust side is wired, the overlay still renders
+  cleanly (no positions = empty trail) so it's never broken.
+-->
+<html>
+<head>
+<link rel="stylesheet" href="./cursor-overlay-trail.css" />
+</head>
+<body>
+  <svg class="trail" viewBox="0 0 1 1" preserveAspectRatio="none">
+    <!-- 5 dots, oldest = lowest opacity. Filled in by JS via CSS
+         custom properties on the parent body. The SVG viewBox uses
+         a 0..1 unit space so we can scale via stroke / r. -->
+    <circle id="t0" class="trail-dot" cx="0" cy="0" r="0" />
+    <circle id="t1" class="trail-dot" cx="0" cy="0" r="0" />
+    <circle id="t2" class="trail-dot" cx="0" cy="0" r="0" />
+    <circle id="t3" class="trail-dot" cx="0" cy="0" r="0" />
+    <circle id="t4" class="trail-dot" cx="0" cy="0" r="0" />
+  </svg>
+  <script type="module">
+    // Round 1 — listen for `cursor-trail` events emitted by the Rust
+    // side (cursor_overlay.rs companion path, NOT modified). The
+    // event payload is `{points: [{x, y}, ...]}` where x, y are in
+    // 0..1 normalized window space. We map those to viewBox 0..1 by
+    // setting cx/cy directly. Opacity ramps so index 4 = freshest =
+    // brightest, index 0 = oldest = nearly transparent.
+    const ids = ["t0", "t1", "t2", "t3", "t4"];
+    const opacities = [0.15, 0.3, 0.5, 0.7, 0.95];
+    const radii = [0.004, 0.005, 0.006, 0.007, 0.009];
+
+    function render(points) {
+      for (let i = 0; i < ids.length; i += 1) {
+        const el = document.getElementById(ids[i]);
+        if (!el) continue;
+        const p = points[i];
+        if (!p) {
+          el.setAttribute("r", "0");
+          el.setAttribute("opacity", "0");
+          continue;
+        }
+        el.setAttribute("cx", String(p.x));
+        el.setAttribute("cy", String(p.y));
+        el.setAttribute("r", String(radii[i]));
+        el.setAttribute("opacity", String(opacities[i]));
+      }
+    }
+
+    (async () => {
+      try {
+        const tauri = window.__TAURI__;
+        if (!tauri || !tauri.event) return;
+        await tauri.event.listen("cursor-trail", (ev) => {
+          const payload = ev?.payload;
+          if (!payload || !Array.isArray(payload.points)) return;
+          // Take the last 5 points only.
+          const tail = payload.points.slice(-5);
+          render(tail);
+        });
+      } catch {
+        // Rust side not available yet — overlay stays empty. This is
+        // an honest stub: no fake trail when no event channel.
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -323,6 +323,29 @@ const FREE_ENDPOINTS: readonly FreeEndpoint[] = [
     baseUrl: "https://openrouter.ai/api/v1",
     rateLimit: "200 requests/day",
   },
+  // Public-tier endpoints — anonymous, no env-key gating. These exist
+  // here purely so `wotann doctor` and the discovery summary can
+  // enumerate the no-signup surface area; the actual wiring lives in
+  // src/providers/public-tier/. Each entry cites the research file
+  // that documents the verification URL.
+  //
+  // Source: src/providers/public-tier/pollinations.ts (cites
+  // https://text.pollinations.ai/models verified 2026-05-01).
+  {
+    name: "Pollinations (anonymous)",
+    model: "openai",
+    baseUrl: "https://text.pollinations.ai/openai",
+    rateLimit: "anonymous burst per IP",
+  },
+  // Source: src/providers/public-tier/horde.ts (cites
+  // https://stablehorde.net/ — anonymous key 0000000000 verified
+  // 2026-05-01).
+  {
+    name: "AI Horde (anonymous)",
+    model: "koboldcpp/Llama-3.1-8B-Instruct",
+    baseUrl: "https://oai.aihorde.net/v1",
+    rateLimit: "lowest priority queue",
+  },
 ];
 
 async function discoverFreeEndpoints(): Promise<readonly FreeEndpoint[]> {

@@ -14,6 +14,7 @@ import { createOpenAIAdapter, createOpenAICompatAdapter } from "./openai-compat-
 import { createGeminiNativeAdapter } from "./gemini-native-adapter.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { createOpenCodeSstAdapter } from "./opencode-sst-adapter.js";
+import { createPublicTierFallbackChain } from "./public-tier/fallback-chain.js";
 
 const LONG_TAIL_BASE_URLS: Readonly<Record<string, string>> = {
   mistral: "https://api.mistral.ai/v1",
@@ -155,41 +156,44 @@ export function createProviderInfrastructure(
           }),
         );
         break;
-      case "public":
-        // Free public tier (Pollinations.ai anonymous endpoint).
+      case "public": {
+        // Free public tier — multi-endpoint fallback chain.
         //
-        // Wired through the OpenAI-compat adapter against
-        // text.pollinations.ai/openai with `apiKey: ""`. The adapter
-        // detects the empty token and skips the Authorization header
-        // entirely (Pollinations rejects malformed auth). Default
-        // model is "openai" — the only alias resolvable on the
-        // anonymous tier (resolves server-side to openai-fast,
-        // GPT-OSS 20B Reasoning LLM on OVH per
-        // https://text.pollinations.ai/models).
+        // Wired through createPublicTierFallbackChain() which orders
+        // dedicated anonymous adapters by priority:
+        //   1. Pollinations (text.pollinations.ai/openai, no key)
+        //   2. AI Horde     (oai.aihorde.net, anonymous key 0000000000)
+        //   3. HuggingFace  (no anonymous tier — honest stub, skipped)
         //
-        // Capabilities are conservative: tool calling is reported as
-        // available because Pollinations advertises tools:true on
-        // openai-fast, but vision/thinking are off. Context window
-        // sized to the documented 128k that GPT-OSS 20B supports.
-        adapters.set(
-          "public",
-          createOpenAICompatAdapter({
-            provider: "public",
-            baseUrl: "https://text.pollinations.ai/openai",
-            apiKey: "",
-            defaultModel: PROVIDER_DEFAULTS["public"]!.defaultModel,
-            models: auth.models.length > 0 ? auth.models : ["openai"],
-            capabilities: {
-              supportsComputerUse: false,
-              supportsToolCalling: true,
-              supportsVision: false,
-              supportsStreaming: true,
-              supportsThinking: false,
-              maxContextWindow: 128_000,
-            },
-          }),
-        );
+        // When the first adapter returns 429/queue-full, the chain
+        // falls through to the next anonymous endpoint automatically.
+        // Capabilities are the UNION of participating adapters so the
+        // model-router doesn't under-promise (Pollinations supports
+        // tools even though Horde doesn't).
+        //
+        // Each adapter has its own evidence-cited file under
+        // src/providers/public-tier/ — see those for the source URLs.
+        // Default model preserved as `PROVIDER_DEFAULTS["public"]!.defaultModel`
+        // so existing callers / tests / model-router behavior is unchanged.
+        const chain = createPublicTierFallbackChain();
+        const fallbackAdapter: ProviderAdapter = {
+          id: "public",
+          name: "public",
+          transport: "chat_completions",
+          capabilities: chain.capabilities,
+          query: (opts) => chain.query(opts),
+          listModels: async () => {
+            const fromChain = await chain.listModels();
+            if (fromChain.length > 0) return fromChain;
+            // Honor the discovered models override even when chain
+            // adapters all returned empty (offline / sandbox case).
+            return auth.models.length > 0 ? auth.models : ["openai"];
+          },
+          isAvailable: async () => true,
+        };
+        adapters.set("public", fallbackAdapter);
         break;
+      }
       case "openrouter":
         // OpenRouter cross-surface gap (independent v9 audit Gap-1):
         // OpenRouter was offered to users in iOS PairingProviderConfig,

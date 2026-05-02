@@ -218,6 +218,35 @@ const PRESETS: readonly ProviderPreset[] = [
     modelsEndpoint: "https://text.pollinations.ai/models",
     envKeys: [],
   },
+  // Public-tier sub-presets — these surface the individual anonymous
+  // endpoints the `public` provider's fallback chain consults. They are
+  // INFORMATIONAL: the registry's `case "public":` always uses the
+  // multi-adapter chain, but listing them here means the picker UI and
+  // `wotann providers presets` can show users the real list and the
+  // research provenance for each.
+  //
+  // Source: src/providers/public-tier/pollinations.ts (cites
+  // https://text.pollinations.ai/models verified 2026-05-01).
+  {
+    name: "public-pollinations",
+    label: "Public · Pollinations (anonymous, primary)",
+    baseUrl: "https://text.pollinations.ai/openai",
+    authMethod: "none",
+    defaultModel: "openai",
+    modelsEndpoint: "https://text.pollinations.ai/models",
+    envKeys: [],
+  },
+  // Source: src/providers/public-tier/horde.ts (cites
+  // https://stablehorde.net/ + https://oai.aihorde.net/ — anonymous
+  // key 0000000000 verified 2026-05-01).
+  {
+    name: "public-horde",
+    label: "Public · AI Horde (anonymous, slow fallback)",
+    baseUrl: "https://oai.aihorde.net/v1",
+    authMethod: "none",
+    defaultModel: "koboldcpp/Llama-3.1-8B-Instruct",
+    envKeys: [],
+  },
 ];
 
 // Sanity-check at load time: no duplicate names. Throwing here is OK

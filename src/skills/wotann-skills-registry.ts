@@ -444,6 +444,94 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     ],
     category: "research",
   },
+  // ── User-facing skill ports (exhaustive port pass) ─────────────────
+  // Six new skills produced by the exhaustive port pass over the URL
+  // list. Each is a real SKILL.md under skills/ — markdown only, no
+  // code. Categories reuse the existing union; no new category needed.
+  {
+    id: "refactor-with-tests",
+    file: "skills/refactor-with-tests.md",
+    description:
+      "Refactor with characterization tests written FIRST to lock current behavior before any structural change",
+    triggers: [
+      "refactor with tests",
+      "characterization tests",
+      "lock current behavior",
+      "tests before refactor",
+      "weak coverage refactor",
+    ],
+    category: "quality",
+  },
+  {
+    id: "debug-hypothesis-tree",
+    file: "skills/debug-hypothesis-tree.md",
+    description:
+      "Multi-hypothesis breadth-first tree debugging — expand 3-5 hypotheses one level, then prune by evidence",
+    triggers: [
+      "hypothesis tree",
+      "breadth first debug",
+      "multiple possible causes",
+      "competing hypotheses",
+      "prune by evidence",
+    ],
+    category: "debugging",
+  },
+  {
+    id: "security-recon-checklist",
+    file: "skills/security-recon-checklist.md",
+    description:
+      "Defender-side security reconnaissance checklist for your OWN systems — surface, metadata, TLS, IOC",
+    triggers: [
+      "security recon checklist",
+      "audit my surface",
+      "review my dns",
+      "tls posture audit",
+      "header hygiene",
+    ],
+    category: "security",
+  },
+  {
+    id: "design-doc-template",
+    file: "skills/design-doc-template.md",
+    description:
+      "Lightweight design-doc template with 8 sections — context, goals, alternatives, decision, risks, rollout",
+    triggers: [
+      "design doc template",
+      "write a design doc",
+      "architecture memo",
+      "rfc template",
+      "alternatives considered",
+    ],
+    category: "architecture",
+  },
+  {
+    id: "postmortem-template",
+    file: "skills/postmortem-template.md",
+    description:
+      "Blameless postmortem template focused on system gaps — timeline, five-whys, action items with owners",
+    triggers: [
+      "postmortem template",
+      "blameless postmortem",
+      "five whys",
+      "incident writeup",
+      "outage retrospective",
+    ],
+    category: "operations",
+  },
+  {
+    id: "command-block-replay",
+    file: "skills/command-block-replay.md",
+    description:
+      "Warp-style command-block replay — addressable command/output blocks with status and replay export",
+    triggers: [
+      "command block replay",
+      "replay session",
+      "warp blocks",
+      "export terminal blocks",
+      "block based history",
+    ],
+    category: "operations",
+  },
 ];
 
 /**
