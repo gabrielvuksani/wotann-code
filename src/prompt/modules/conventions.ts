@@ -1,6 +1,7 @@
 /**
  * Conventions prompt module -- injects project coding conventions
- * from .editorconfig, CLAUDE.md, and .wotann/rules/ into the system prompt.
+ * from .editorconfig, WOTANN.md (or CLAUDE.md fallback), and
+ * .wotann/rules/ into the system prompt.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -8,8 +9,34 @@ import { join } from "node:path";
 import type { PromptContext, PromptModuleEntry } from "../engine.js";
 
 /**
+ * Extract the "Architecture Rules" bullet list from a markdown file.
+ * Returns up to 5 rules.
+ */
+function extractArchitectureRules(filePath: string): readonly string[] {
+  if (!existsSync(filePath)) return [];
+  try {
+    const content = readFileSync(filePath, "utf-8").slice(0, 4000);
+    const rulesMatch = content.match(/## Architecture Rules\n([\s\S]*?)(?=\n## |\n$)/);
+    if (!rulesMatch?.[1]) return [];
+    return rulesMatch[1]
+      .split("\n")
+      .filter((l) => l.startsWith("- "))
+      .map((l) => l.replace(/^- /, ""))
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Extract coding conventions from the project configuration files.
  * Returns a compact summary suitable for system prompt injection.
+ *
+ * Source priority: WOTANN.md (canonical) → CLAUDE.md (cross-tool fallback).
+ * The first file with an "## Architecture Rules" section wins; subsequent
+ * files are skipped to avoid duplication. WOTANN.md is the project's own
+ * brand file (matching the AGENTS.md / claude.md / hermes.md per-tool
+ * naming convention).
  */
 function extractConventions(workingDir: string): readonly string[] {
   const conventions: string[] = [];
@@ -21,29 +48,20 @@ function extractConventions(workingDir: string): readonly string[] {
       const content = readFileSync(editorConfig, "utf-8");
       const indentStyle = content.match(/indent_style\s*=\s*(\w+)/)?.[1];
       const indentSize = content.match(/indent_size\s*=\s*(\d+)/)?.[1];
-      if (indentStyle) conventions.push(`Indent: ${indentStyle}${indentSize ? ` (${indentSize})` : ""}`);
+      if (indentStyle)
+        conventions.push(`Indent: ${indentStyle}${indentSize ? ` (${indentSize})` : ""}`);
     } catch {
       // Skip unreadable config
     }
   }
 
-  // CLAUDE.md / .wotann/AGENTS.md
-  const claudeMd = join(workingDir, "CLAUDE.md");
-  if (existsSync(claudeMd)) {
-    try {
-      const content = readFileSync(claudeMd, "utf-8").slice(0, 2000);
-      // Extract architecture rules section
-      const rulesMatch = content.match(/## Architecture Rules\n([\s\S]*?)(?=\n## |\n$)/);
-      if (rulesMatch?.[1]) {
-        const rules = rulesMatch[1]
-          .split("\n")
-          .filter((l) => l.startsWith("- "))
-          .map((l) => l.replace(/^- /, ""))
-          .slice(0, 5);
-        conventions.push(...rules);
-      }
-    } catch {
-      // Skip unreadable
+  // WOTANN.md (canonical) → CLAUDE.md (fallback). First with architecture
+  // rules wins to prevent double-injecting the same rules into the prompt.
+  for (const candidate of ["WOTANN.md", "CLAUDE.md"] as const) {
+    const rules = extractArchitectureRules(join(workingDir, candidate));
+    if (rules.length > 0) {
+      conventions.push(...rules);
+      break;
     }
   }
 
