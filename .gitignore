@@ -391,3 +391,95 @@ docs/internal/
 # Negated keep-list for legitimate non-Markdown assets under docs/internal/
 # (build inputs that happen to live in docs/internal/ — e.g. design tokens)
 !docs/internal/design-tokens.w3c.json
+
+# =============================================================================
+# Round 63 turn-23 — Internal markdown cleanup (production OSS hygiene).
+#
+# A "professional, production-grade" repo keeps canonical OSS docs and
+# runtime-loaded files in version control, and excludes intermediate
+# working artifacts (audit reports, deep reads, sprint progress, planning
+# docs, handoff notes, competitor extraction). Only files that a fresh
+# clone needs to USE the project (or that GitHub UI surfaces — README,
+# SECURITY, CONTRIBUTING, CODE_OF_CONDUCT, CHANGELOG) stay tracked.
+#
+# Runtime-loaded triad (WOTANN.md / identity.md / soul.md) and cross-tool
+# compatibility pointers (CLAUDE.md, AGENTS.md) are kept tracked because
+# the runtime auto-loads them on import — see src/prompt/engine.ts.
+# =============================================================================
+
+# Root-level intermediate working docs — gitignored
+ROADMAP.md
+TERMINALBENCH_STRATEGY.md
+IMPLEMENTATION_PLAN.md
+HANDOFF.md
+DECISIONS.md
+
+# design-brief/ — internal design briefs (entire directory)
+design-brief/
+
+# Audit reports
+docs/AUDIT_*.md
+docs/AUDIT_CLOSED_*.md
+
+# Deep-read syntheses — by-file structural summaries
+docs/*_DEEP_READ_*.md
+docs/*_SYNTHESIS_*.md
+docs/*_SYNTHESIZED.md
+
+# Master plan / synthesis documents
+docs/MASTER_*.md
+docs/NEXUS_V*_SYNTHESIS*.md
+
+# Competitor research and extraction
+docs/COMPETITOR_*.md
+docs/competitor-*.md
+docs/repo-updates-*.md
+docs/research-*.md
+
+# Session/sprint progress + handoff
+docs/SESSION_*.md
+docs/PHASE_*.md
+docs/POST_COMPACTION_*.md
+
+# Internal audits + reality reports
+docs/UX_AUDIT_*.md
+docs/UI_UX_AUDIT.md
+docs/SLASH_COMMAND_AUDIT.md
+docs/SESSION_HISTORY_AUDIT.md
+docs/CONFIG_REALITY.md
+docs/UI_REALITY.md
+docs/PROMPT_LIES.md
+docs/PROVIDER_HEALTH_REPORT.md
+docs/SPEC_VS_IMPL_DIFF.md
+docs/SURFACE_PARITY_REPORT.md
+docs/WIRING_GAP_REPORT.md
+docs/HIDDEN_STATE_REPORT.md
+docs/DEAD_CODE_*.md
+docs/GAP_*.md
+docs/TESTS_SUSPECT.md
+docs/UNKNOWN_UNKNOWNS.md
+docs/UI_DESIGN_SPEC_*.md
+docs/UI_PLATFORMS_DEEP_READ_*.md
+
+# Repo archaeology (one-off historical investigations)
+docs/GIT_ARCHAEOLOGY.md
+docs/MEMORY_ARCHAEOLOGY.md
+docs/MEMORY_ORCHESTRATION_DEEP_READ_*.md
+
+# Benchmark positioning / inventory
+docs/BENCHMARK_POSITION_*.md
+docs/WOTANN_INVENTORY.md
+
+# Channels / Core / Index / iOS / Tauri / Providers / Runtime deep reads
+docs/CHANNELS_*.md
+docs/CORE_DAEMON_*.md
+docs/DOCS_FULL_READ_*.md
+docs/INDEX_TS_CLI_*.md
+docs/IOS_SWIFT_*.md
+docs/KAIROS_RPC_*.md
+docs/PROVIDERS_MIDDLEWARE_*.md
+docs/RUNTIME_TS_TAIL_*.md
+docs/TAURI_RUST_*.md
+
+# Archived files
+*.archived.md
