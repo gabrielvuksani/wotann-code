@@ -34,6 +34,10 @@ import {
   NotImplementedBanner,
   type NotImplementedEnvelope,
 } from "../_shared/honestStub";
+import {
+  AnnotatedPreview,
+  type BrowserAnnotation,
+} from "./AnnotatedPreview.js";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -43,6 +47,9 @@ interface BuildVariantSummary {
   readonly status: "pending" | "running" | "success" | "failed";
   readonly summary?: string;
   readonly costUsd?: number;
+  /** Optional HTTP(S) URL that an iframe preview can load. Daemon may
+   *  populate this when a variant produces a runnable artifact. */
+  readonly previewUrl?: string;
 }
 
 interface BuildRunResult {
@@ -93,6 +100,12 @@ function parseVariants(raw: unknown): readonly BuildVariantSummary[] {
       status === "failed"
         ? status
         : "pending";
+    const previewUrlRaw = e["previewUrl"];
+    const previewUrl =
+      typeof previewUrlRaw === "string" &&
+      (previewUrlRaw.startsWith("http://") || previewUrlRaw.startsWith("https://"))
+        ? previewUrlRaw
+        : undefined;
     out.push({
       id: e["id"] as string,
       model: typeof e["model"] === "string" ? (e["model"] as string) : undefined,
@@ -101,6 +114,7 @@ function parseVariants(raw: unknown): readonly BuildVariantSummary[] {
         typeof e["summary"] === "string" ? (e["summary"] as string) : undefined,
       costUsd:
         typeof e["costUsd"] === "number" ? (e["costUsd"] as number) : undefined,
+      previewUrl,
     });
   }
   return Object.freeze(out);
@@ -130,6 +144,77 @@ export function BuildPanel(): ReactElement {
   const [statusRefreshing, setStatusRefreshing] = useState<boolean>(false);
   const [stubEnvelope, setStubEnvelope] =
     useState<NotImplementedEnvelope | null>(null);
+
+  // ── Preview / annotation state (QB#7 per-mount) ───────────────
+  // `selectedPreviewId` — which variant's previewUrl is currently
+  //   mounted in the AnnotatedPreview iframe (null = none).
+  // `manualPreviewUrl` — honest-stub fallback when the daemon hasn't
+  //   surfaced a previewUrl yet but the user has a server running.
+  // `annotations` — per-mount BrowserAnnotation list; rendered below
+  //   the preview regardless of daemon persistence (QB#3 honest stub).
+  // `annotateStatus` — surfaces whether the daemon accepted the
+  //   `build.annotate` post. We never silently drop annotations.
+  const [selectedPreviewId, setSelectedPreviewId] = useState<string | null>(
+    null,
+  );
+  const [manualPreviewUrl, setManualPreviewUrl] = useState<string>("");
+  const [annotations, setAnnotations] = useState<readonly BrowserAnnotation[]>(
+    [],
+  );
+  const [annotateStatus, setAnnotateStatus] = useState<
+    "idle" | "posting" | "ok" | "not-implemented" | "error"
+  >("idle");
+  const [annotateError, setAnnotateError] = useState<string | null>(null);
+
+  /**
+   * Forward an annotation to the daemon's `build.annotate` RPC if it
+   * exists, but always retain it in the per-mount list so the user
+   * sees their input even when persistence isn't wired (QB#3).
+   *
+   * The daemon currently has NO `build.annotate` handler — neither
+   * a real implementation nor a honest-stub envelope (verified via
+   * grep on src/daemon/ at edit time). The expected outcome on every
+   * call is `Method not found` from JSON-RPC, which we treat as the
+   * "not yet persisted" state. TODO(daemon-team): register a
+   * `build.annotate` handler in src/daemon/kairos-rpc.ts and either
+   * persist the annotation to the active build run or return the
+   * not_implemented envelope so this UI can light up cleanly.
+   */
+  const handleAnnotate = useCallback(
+    async (annotation: BrowserAnnotation): Promise<void> => {
+      // 1) Always retain locally — we never drop the user's input.
+      setAnnotations((prev) => [...prev, annotation]);
+      // 2) Best-effort daemon post.
+      setAnnotateStatus("posting");
+      setAnnotateError(null);
+      try {
+        const result = await rpcCall("build.annotate", {
+          tabId: annotation.tabId,
+          id: annotation.id,
+          target: annotation.target,
+          instruction: annotation.instruction,
+          timestamp: annotation.timestamp,
+        });
+        if (isNotImplemented(result)) {
+          setAnnotateStatus("not-implemented");
+          return;
+        }
+        setAnnotateStatus("ok");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // JSON-RPC's "Method not found" is the expected response until
+        // the daemon registers `build.annotate`. Surface it as the
+        // honest-stub state, not as a hard error.
+        if (/method not found/i.test(msg) || /unknown method/i.test(msg)) {
+          setAnnotateStatus("not-implemented");
+          return;
+        }
+        setAnnotateStatus("error");
+        setAnnotateError(msg);
+      }
+    },
+    [],
+  );
 
   const refreshStatus = useCallback(async (): Promise<void> => {
     setStatusRefreshing(true);
@@ -190,6 +275,28 @@ export function BuildPanel(): ReactElement {
       return { label: "Failed", color: "var(--color-error, #ef4444)" };
     return { label: "Idle", color: "var(--color-text-secondary)" };
   }, [isRunning, lastResult]);
+
+  // Resolve the URL to load in the preview iframe. Preference order:
+  //   1. The previewUrl from the variant the user selected.
+  //   2. A manually-entered URL from the input box (honest-stub
+  //      fallback so the panel works before the daemon emits URLs).
+  const effectivePreviewUrl = useMemo<string | null>(() => {
+    if (selectedPreviewId !== null) {
+      const variant = lastResult?.variants.find(
+        (v) => v.id === selectedPreviewId,
+      );
+      if (variant?.previewUrl) return variant.previewUrl;
+    }
+    const trimmed = manualPreviewUrl.trim();
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+      return trimmed;
+    }
+    return null;
+  }, [selectedPreviewId, manualPreviewUrl, lastResult]);
+
+  const effectiveTabId = useMemo<string>(() => {
+    return selectedPreviewId ?? "build-preview-manual";
+  }, [selectedPreviewId]);
 
   if (stubEnvelope) {
     return (
@@ -530,6 +637,36 @@ export function BuildPanel(): ReactElement {
                       ${v.costUsd.toFixed(4)}
                     </span>
                   )}
+                  {v.previewUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedPreviewId((cur) =>
+                          cur === v.id ? null : v.id,
+                        )
+                      }
+                      className="btn-press"
+                      data-testid={`build-variant-preview-${v.id}`}
+                      style={{
+                        padding: "2px 8px",
+                        fontSize: "var(--font-size-2xs, 10px)",
+                        fontWeight: 600,
+                        borderRadius: "var(--radius-sm, 6px)",
+                        border: "1px solid var(--border-subtle)",
+                        background:
+                          selectedPreviewId === v.id
+                            ? "var(--color-primary)"
+                            : "var(--surface-2)",
+                        color:
+                          selectedPreviewId === v.id
+                            ? "#fff"
+                            : "var(--color-text-secondary)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {selectedPreviewId === v.id ? "Hide" : "Preview"}
+                    </button>
+                  )}
                 </div>
                 {v.summary && (
                   <p
@@ -545,6 +682,225 @@ export function BuildPanel(): ReactElement {
               </li>
             ))}
           </ul>
+        )}
+
+        {/* Preview pane — round 64 wire for AnnotatedPreview / AnnotationOverlay
+            "zombie component" finding. Only renders when the user has either
+            selected a variant with a previewUrl or pasted a manual URL.
+            QB#3 honest stub: annotations are ALWAYS retained locally, with
+            a status pill showing whether the daemon `build.annotate` RPC
+            accepted the post (currently expected to be `not-implemented`). */}
+        {(lastResult !== null || manualPreviewUrl.length > 0) && (
+          <section
+            data-testid="build-preview-section"
+            style={{
+              marginTop: "var(--space-md, 12px)",
+              padding: "var(--space-md, 12px)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: "var(--radius-sm, 6px)",
+              background: "var(--surface-1)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "var(--space-sm, 8px)",
+            }}
+          >
+            <header
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "var(--space-sm, 8px)",
+              }}
+            >
+              <h3
+                style={{
+                  margin: 0,
+                  fontSize: "var(--font-size-sm, 13px)",
+                  fontWeight: 600,
+                  color: "var(--color-text-primary)",
+                }}
+              >
+                Preview
+              </h3>
+              <span
+                style={{
+                  fontSize: "var(--font-size-2xs, 10px)",
+                  color: "var(--color-text-secondary)",
+                }}
+              >
+                Click anywhere on the iframe to drop an annotation pin.
+              </span>
+            </header>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "var(--space-sm, 8px)",
+              }}
+            >
+              <label
+                htmlFor="build-preview-url"
+                style={{
+                  fontSize: "var(--font-size-xs, 11px)",
+                  color: "var(--color-text-secondary)",
+                }}
+              >
+                URL
+              </label>
+              <input
+                id="build-preview-url"
+                type="text"
+                placeholder="http://localhost:3000"
+                value={manualPreviewUrl}
+                onChange={(e) => {
+                  setManualPreviewUrl(e.target.value);
+                  // A manual URL takes over from any selected variant
+                  // so the iframe doesn't lock to a stale variant URL.
+                  if (e.target.value.length > 0) setSelectedPreviewId(null);
+                }}
+                data-testid="build-preview-manual-url"
+                style={{
+                  flex: 1,
+                  padding: "4px 8px",
+                  fontSize: "var(--font-size-xs, 11px)",
+                  fontFamily: "var(--font-mono)",
+                  background: "var(--surface-2)",
+                  color: "var(--color-text-primary)",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "var(--radius-sm, 6px)",
+                }}
+              />
+            </div>
+
+            {effectivePreviewUrl !== null ? (
+              <AnnotatedPreview
+                src={effectivePreviewUrl}
+                tabId={effectiveTabId}
+                width={720}
+                height={480}
+                onAnnotate={(ann) => {
+                  void handleAnnotate(ann);
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  padding: "var(--space-md, 12px)",
+                  fontSize: "var(--font-size-xs, 11px)",
+                  color: "var(--color-text-secondary)",
+                  fontStyle: "italic",
+                  textAlign: "center",
+                }}
+              >
+                Paste a preview URL above, or click Preview on a variant that
+                exposes one.
+              </div>
+            )}
+
+            {/* Annotation list + persistence indicator (QB#3). */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "var(--space-xs, 4px)",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--space-sm, 8px)",
+                }}
+              >
+                <h4
+                  style={{
+                    margin: 0,
+                    fontSize: "var(--font-size-xs, 11px)",
+                    fontWeight: 600,
+                    color: "var(--color-text-primary)",
+                  }}
+                >
+                  Annotations ({annotations.length})
+                </h4>
+                {annotateStatus === "not-implemented" && (
+                  <span
+                    data-testid="build-annotate-stub"
+                    style={{
+                      fontSize: "var(--font-size-2xs, 10px)",
+                      fontStyle: "italic",
+                      color: "var(--color-text-secondary)",
+                    }}
+                  >
+                    Annotations not yet persisted to daemon
+                    (build.annotate handler missing).
+                  </span>
+                )}
+                {annotateStatus === "ok" && (
+                  <span
+                    style={{
+                      fontSize: "var(--font-size-2xs, 10px)",
+                      color: "var(--color-success, #4ade80)",
+                    }}
+                  >
+                    Persisted
+                  </span>
+                )}
+                {annotateStatus === "posting" && (
+                  <span
+                    style={{
+                      fontSize: "var(--font-size-2xs, 10px)",
+                      color: "var(--color-text-secondary)",
+                    }}
+                  >
+                    Posting…
+                  </span>
+                )}
+                {annotateStatus === "error" && annotateError !== null && (
+                  <span
+                    style={{
+                      fontSize: "var(--font-size-2xs, 10px)",
+                      color: "var(--color-error, #ef4444)",
+                    }}
+                  >
+                    {annotateError}
+                  </span>
+                )}
+              </div>
+              {annotations.length === 0 ? (
+                <div
+                  style={{
+                    fontSize: "var(--font-size-xs, 11px)",
+                    color: "var(--color-text-secondary)",
+                    fontStyle: "italic",
+                  }}
+                >
+                  No annotations yet.
+                </div>
+              ) : (
+                <ol
+                  data-testid="build-annotation-list"
+                  style={{
+                    margin: 0,
+                    padding: "0 0 0 18px",
+                    fontSize: "var(--font-size-xs, 11px)",
+                    color: "var(--color-text-secondary)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                  }}
+                >
+                  {annotations.map((a) => (
+                    <li key={a.id}>
+                      <span style={{ fontFamily: "var(--font-mono)" }}>
+                        ({Math.round(a.target.x)},{Math.round(a.target.y)})
+                      </span>{" "}
+                      — {a.instruction}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </section>
         )}
       </div>
     </div>

@@ -4224,8 +4224,42 @@ export class WotannRuntime {
             if (this.verifierHistory.length > WotannRuntime.VERIFIER_HISTORY_CAP) {
               this.verifierHistory.shift();
             }
+            // M4 polish: fire VerifierGate hook so subscribed plugins
+            // observe every verdict (and optionally the decided action).
+            // Hook errors are caught + warned (QB#10 fail loud) instead
+            // of silently swallowed; a misbehaving subscriber must not
+            // break the verifier's primary stream behaviour. If the
+            // engine is somehow undefined we warn (QB#3 honest stub)
+            // and continue — never silent-skip. Decided action is
+            // computed once here so the same value flows into both the
+            // hook payload (for observability) and the chunk-emitting
+            // branch below (the runtime's actual behaviour).
+            const decidedAction = !verdict.bypassed
+              ? this.verifierEngine.decide(verdict)
+              : undefined;
+            if (this.config.enableHooks !== false) {
+              const { buildVerifierGatePayload } =
+                await import("../hooks/verifier-gate-helpers.js");
+              const verifierGatePayload = buildVerifierGatePayload({
+                verdict,
+                sessionId: this.session.id,
+                turnId: this.session.id,
+                userTask: options.prompt,
+                primaryResponse: fullContent,
+                ...(decidedAction !== undefined ? { decidedAction } : {}),
+              });
+              if (this.hookEngine !== undefined && this.hookEngine !== null) {
+                try {
+                  await this.hookEngine.fire(verifierGatePayload);
+                } catch (hookErr) {
+                  console.warn(`[WOTANN] VerifierGate hook failed: ${(hookErr as Error).message}`);
+                }
+              } else {
+                console.warn("[WOTANN] VerifierGate hook skipped: hookEngine unavailable");
+              }
+            }
             if (!verdict.bypassed) {
-              const action = this.verifierEngine.decide(verdict);
+              const action = decidedAction ?? this.verifierEngine.decide(verdict);
               if (action.kind === "surface") {
                 yield {
                   type: "text" as const,
