@@ -4175,19 +4175,38 @@ export class WotannRuntime {
           if (this.verifierEngine === null) {
             const { createVerifierEngine } = await import("../verification/verifier-engine.js");
             const { createJudgeAdapter } = await import("../verification/judge-adapter.js");
-            const { BALANCED_STRATEGIES, DEFAULT_VERIFIER_CONFIG } =
-              await import("../verification/index.js");
+            const verifierMod = await import("../verification/index.js");
             const responseAdapter = this.infra.adapters.get(responseProvider);
             if (responseAdapter) {
               const judge = createJudgeAdapter(responseAdapter, { model: responseModel });
+              // Round 63 turn-10: respect WOTANN_VERIFIER_MODE env var
+              // (set by the CLI --verify flag) to pick the strategy
+              // preset. Falls through to BALANCED on unknown values.
+              const mode = (process.env["WOTANN_VERIFIER_MODE"] ?? "balanced").toLowerCase();
+              const strategies = (() => {
+                switch (mode) {
+                  case "fast":
+                    return verifierMod.M1_STRATEGIES;
+                  case "deep":
+                  case "full":
+                    return verifierMod.FULL_STRATEGIES;
+                  case "factual":
+                    return verifierMod.FACTUAL_STRATEGIES;
+                  case "tool-call":
+                    return verifierMod.TOOL_CALL_STRATEGIES;
+                  case "balanced":
+                  default:
+                    return verifierMod.BALANCED_STRATEGIES;
+                }
+              })();
               const cfg = this.config.verifierConfig ?? {
-                ...DEFAULT_VERIFIER_CONFIG,
+                ...verifierMod.DEFAULT_VERIFIER_CONFIG,
                 enabled: true,
               };
               this.verifierEngine = createVerifierEngine({
                 config: cfg,
                 judge,
-                strategies: BALANCED_STRATEGIES,
+                strategies,
               });
             }
           }

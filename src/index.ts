@@ -66,6 +66,38 @@ program
   .description("WOTANN — The All-Father of AI Agent Harnesses")
   .version(VERSION);
 
+// Round 63 verifier M4 polish: --verify global flag. When set, opts the
+// process into the secondary VerifierEngine (8 strategies, 5 presets)
+// for the remainder of this CLI invocation. The flag sets the
+// WOTANN_VERIFIER env var BEFORE any subcommand action runs, so the
+// runtime constructor (which reads the env var directly) picks it up.
+//
+// Accepted values: off | fast | balanced | deep | factual.
+//   off       → engine disabled (same as default; explicit override)
+//   fast      → 3 cheapest strategies (safety, faithfulness, format)
+//   balanced  → fast + guardian-wrapper
+//   deep      → all 8 strategies
+//   factual   → faithfulness + hallucination + cove
+//
+// `--verify` with no value is treated as "balanced" (the recommended
+// default for opt-in users).
+program.option(
+  "--verify [mode]",
+  "Enable secondary AI verifier (off|fast|balanced|deep|factual; default 'balanced' when bare)",
+);
+program.hook("preAction", (thisCommand) => {
+  const opts = thisCommand.opts() as { readonly verify?: string | boolean };
+  if (opts.verify === undefined || opts.verify === false) return;
+  // Bare `--verify` resolves to true; named modes resolve to their string.
+  const mode = typeof opts.verify === "string" ? opts.verify : "balanced";
+  if (mode === "off") {
+    process.env["WOTANN_VERIFIER"] = "0";
+    return;
+  }
+  process.env["WOTANN_VERIFIER"] = "1";
+  process.env["WOTANN_VERIFIER_MODE"] = mode;
+});
+
 // V9 Wave 6.99-AP / Wave 5-T fix: Commander.js by default prints "unknown
 // command" / "too many arguments" / "unknown option" errors to stderr
 // and then calls process.exit(0) via its own outputHelpIfRequested path,
