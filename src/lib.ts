@@ -162,6 +162,20 @@ export {
   type IngestResult,
 } from "./vision/ingest.js";
 export { sniffMime, verifyMime } from "./vision/mime-sniff.js";
+// Round 63 vision M3 additions
+export {
+  getPolicyForProvider,
+  checkSinglePolicy,
+  checkBatchPolicy,
+  type SizePolicy,
+  type PolicyCheckResult,
+} from "./vision/size-policy.js";
+export {
+  createVisionCache,
+  getDefaultVisionCache,
+  resetDefaultVisionCache,
+  type VisionCache,
+} from "./vision/cache.js";
 
 // ── Verifier (round 63) ──────────────────────────────────
 // Secondary AI critic loop. Public API for any caller wiring a verifier
