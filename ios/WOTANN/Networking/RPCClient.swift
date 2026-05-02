@@ -1986,3 +1986,51 @@ final class RPCClient: ObservableObject {
 extension RPCError: @unchecked Sendable, LocalizedError {
     var errorDescription: String? { message }
 }
+
+// MARK: - Cross-surface parity wrappers (Auth/Architect/Stuck)
+//
+// Adds typed RPC wrappers for the daemon methods exposed by
+// `kairos-rpc.ts`: auth.* (LoginView), architect with `prompt`
+// param (ArchitectView), and route.classify (StuckSheet).
+extension RPCClient {
+    func authAnthropicLogin() async throws -> [String: RPCValue] {
+        let response = try await send("auth.anthropic-login")
+        return response.result?.objectValue ?? [:]
+    }
+
+    func authCodexLogin() async throws -> [String: RPCValue] {
+        let response = try await send("auth.codex-login")
+        return response.result?.objectValue ?? [:]
+    }
+
+    func authDetectExisting() async throws -> [String: RPCValue] {
+        let response = try await send("auth.detect-existing")
+        return response.result?.objectValue ?? [:]
+    }
+
+    func authImportCodex(path: String) async throws -> [String: RPCValue] {
+        let response = try await send("auth.import-codex", params: [
+            "path": .string(path),
+        ])
+        return response.result?.objectValue ?? [:]
+    }
+
+    /// Architect — daemon expects `prompt` (or `question`). The
+    /// pre-existing `runArchitect(query:)` wrapper sends `query`
+    /// which is dropped by the handler, so this is a separate,
+    /// correctly-named wrapper for the new ArchitectView surface.
+    func runArchitect(prompt: String) async throws -> String {
+        let response = try await send("architect", params: [
+            "prompt": .string(prompt),
+        ])
+        if let s = response.result?.stringValue { return s }
+        return response.result?.objectValue?["result"]?.stringValue ?? ""
+    }
+
+    func classifyRoute(prompt: String) async throws -> [String: RPCValue] {
+        let response = try await send("route.classify", params: [
+            "prompt": .string(prompt),
+        ])
+        return response.result?.objectValue ?? [:]
+    }
+}

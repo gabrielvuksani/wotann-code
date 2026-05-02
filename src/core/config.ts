@@ -8,6 +8,7 @@ import { join, parse } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { WotannConfig, HookProfile, ProviderName } from "./types.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { isWorkspaceTrusted } from "../utils/trusted-workspaces.js";
 
@@ -144,12 +145,6 @@ function filterUntrustedProjectConfig(
 export function loadConfigFromEnv(): Partial<WotannConfig> {
   const providers: Record<string, { enabled: boolean; apiKey?: string; baseUrl?: string }> = {};
 
-  // Provider consolidation: detect the eight first-class providers
-  // (anthropic, openai, codex, copilot, ollama, gemini, openrouter,
-  // huggingface). Long-tail providers (mistral, deepseek, xai, etc.)
-  // are reachable through OpenRouter using `<vendor>/<model>` slugs
-  // — that's literally what OpenRouter exists for.
-
   if (process.env["ANTHROPIC_API_KEY"] || process.env["CLAUDE_CODE_OAUTH_TOKEN"]) {
     providers["anthropic"] = { enabled: true, apiKey: process.env["ANTHROPIC_API_KEY"] };
   }
@@ -181,11 +176,6 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
   if (process.env["OLLAMA_URL"] || process.env["OLLAMA_HOST"]) {
     providers["ollama"] = {
       enabled: true,
-      // Round 9: route through the single resolveOllamaHost() helper
-      // so OLLAMA_URL / OLLAMA_HOST precedence + scheme normalization
-      // (bare `host:port` → `http://host:port`) match every other
-      // call site. Previously this branch had a flipped precedence
-      // (URL > HOST) vs the rest of the codebase.
       baseUrl: resolveOllamaHost(),
     };
   }
@@ -202,6 +192,17 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
         process.env["HUGGING_FACE_HUB_TOKEN"],
       baseUrl: "https://router.huggingface.co/v1",
     };
+  }
+
+  for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (providers[name]) continue;
+    for (const key of defaults.envKeys) {
+      const value = process.env[key];
+      if (value) {
+        providers[name] = { enabled: true, apiKey: value };
+        break;
+      }
+    }
   }
 
   return Object.keys(providers).length > 0 ? { providers } : {};

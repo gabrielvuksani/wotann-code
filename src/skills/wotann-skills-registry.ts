@@ -37,7 +37,8 @@ export type WotannSkillCategory =
   | "architecture"
   | "database"
   | "operations"
-  | "research";
+  | "research"
+  | "document-creation";
 
 /**
  * One skill entry. The `file` field is relative to the project root so
@@ -219,6 +220,67 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
       "page on-call",
     ],
     category: "operations",
+  },
+  // ── Anthropic-imports (Port A) ─────────────────────────────────────
+  // Honest scaffolds — see skills/anthropic-imports/*.md for status.
+  // Each entry resolves to skills/anthropic-imports/<id>.md (top-level
+  // skills dir, NOT .wotann/skills) so the loader can distinguish
+  // imported scaffolds from project-local skills.
+  {
+    id: "docx-create",
+    file: "skills/anthropic-imports/docx-create.md",
+    description:
+      "Scaffold: create Microsoft Word (.docx) documents from structured content. Imported from anthropics/skills (status: scaffold; not yet wired)",
+    triggers: [
+      "create a word doc",
+      "create a docx",
+      "generate a word document",
+      "export to docx",
+      "write a microsoft word document",
+    ],
+    category: "document-creation",
+  },
+  {
+    id: "pdf-create",
+    file: "skills/anthropic-imports/pdf-create.md",
+    description:
+      "Scaffold: create PDF documents from structured content. Imported from anthropics/skills (status: scaffold; not yet wired)",
+    triggers: [
+      "create a pdf",
+      "generate a pdf",
+      "export to pdf",
+      "render a pdf report",
+      "save as pdf",
+    ],
+    category: "document-creation",
+  },
+  {
+    id: "pptx-create",
+    file: "skills/anthropic-imports/pptx-create.md",
+    description:
+      "Scaffold: create PowerPoint (.pptx) presentations from structured content. Imported from anthropics/skills (status: scaffold; not yet wired)",
+    triggers: [
+      "create a powerpoint",
+      "generate a pptx",
+      "build slides",
+      "render a presentation",
+      "export to powerpoint",
+    ],
+    category: "document-creation",
+  },
+  {
+    id: "xlsx-create",
+    file: "skills/anthropic-imports/xlsx-create.md",
+    description:
+      "Scaffold: create Excel (.xlsx) workbooks from tabular data. Imported from anthropics/skills (status: scaffold; not yet wired)",
+    triggers: [
+      "create an excel",
+      "generate a xlsx",
+      "export to excel",
+      "build a spreadsheet",
+      "save as xlsx",
+    ],
+    category: "document-creation",
   },
 ];
 

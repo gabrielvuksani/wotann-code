@@ -143,6 +143,8 @@ const StudioTab = lazy(() => import("../studio/StudioTab").then((m) => ({ defaul
 const AutomationsPanel = lazy(() => import("../automations/AutomationsPanel").then((m) => ({ default: m.AutomationsPanel })));
 // Wave-new — Audit Log view (queries `audit.query` with type + date filters).
 const AuditLogView = lazy(() => import("../security/AuditLogView").then((m) => ({ default: m.AuditLogView })));
+// Cross-surface parity — Diagnostics view (calls daemon `doctor` RPC).
+const DiagnosticsView = lazy(() => import("../diagnostics/DiagnosticsView").then((m) => ({ default: m.DiagnosticsView })));
 
 // ── Resizable Panel Hook ───────────────────────────────────────────
 
@@ -346,6 +348,9 @@ function WorkspaceContent({
       // Read-only audit log view. Queries audit.query with type + date
       // filters. Reachable via the command palette under "Security & Privacy".
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><AuditLogView /></Suspense></ErrorBoundary>;
+    case "diagnostics":
+      // First-class doctor RPC surface — mirrors CLI `wotann doctor`.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><DiagnosticsView /></Suspense></ErrorBoundary>;
     default:
       return <ErrorBoundary><ChatView /></ErrorBoundary>;
   }

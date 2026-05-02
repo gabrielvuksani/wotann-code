@@ -3844,6 +3844,631 @@ mcpCmd
     console.log(chalk.dim(`Restart the engine for changes to take effect: wotann engine restart`));
   });
 
+// ── wotann cli (false-claim wire: Round 43 detectInstalledCLIs) ─
+//
+// `cli-registry` (above, line ~763) walks PATH using the lighter
+// `src/providers/cli-registry.ts` registry. The newer
+// `src/cli/cli-detection.ts` adds nine entries (claude-code, codex,
+// hermes, openclaw, opencode, gemini-cli, ollama, aider, gh-cli) plus
+// version capture via `execFile`. This subcommand exposes that detector
+// without disturbing the existing registry command — both stay live so
+// users can pick the surface they want.
+
+const cliCmd = program.command("cli").description("Local AI agent CLI detection utilities");
+
+cliCmd
+  .command("detect")
+  .description("Detect installed AI agent CLIs (claude-code, codex, ollama, …) with versions")
+  .option("--timeout <ms>", "Per-binary version probe timeout in milliseconds", "5000")
+  .option("--json", "Emit JSON instead of a human-readable table")
+  .action(async (options: { timeout?: string; json?: boolean }) => {
+    const { detectInstalledCLIs, CLI_REGISTRY } = await import("./cli/cli-detection.js");
+    const timeoutMs = (() => {
+      const n = Number(options.timeout);
+      return Number.isFinite(n) && n > 0 ? n : 5_000;
+    })();
+    const detected = await detectInstalledCLIs({ timeoutMs });
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(detected, null, 2) + "\n");
+      return;
+    }
+    console.log(chalk.bold(`\nInstalled AI agent CLIs\n`));
+    let installedCount = 0;
+    for (const def of CLI_REGISTRY) {
+      const r = detected[def.id];
+      if (!r) continue;
+      const tag = r.installed ? chalk.green("OK ") : chalk.dim("--");
+      const version = r.version ?? (r.installed ? "?" : "—");
+      const path = r.path ?? "—";
+      const errSuffix = r.error ? chalk.dim(` (${r.error})`) : "";
+      console.log(
+        `  ${tag} ${chalk.cyan(def.displayName.padEnd(22))} ${version.padEnd(12)} ${chalk.dim(path)}${errSuffix}`,
+      );
+      if (r.installed) installedCount++;
+    }
+    console.log();
+    console.log(chalk.dim(`  ${installedCount} of ${CLI_REGISTRY.length} CLIs found in PATH`));
+    console.log();
+  });
+
+// ── wotann mcp discover / mcp health (false-claim wire: Round 45) ─
+//
+// `src/mcp/discovery.ts` (discoverMcpServers) and
+// `src/mcp/health-probe.ts` (probeMcpServers) were ported but never
+// reached the CLI. These two subcommands hang them off the existing
+// `mcp` command group without touching the existing import / list /
+// add / remove handlers. `mcp.json` shape: `{ mcpServers: { name: { ... } } }`
+// matching the upstream Anthropic MCP convention.
+
+mcpCmd
+  .command("discover")
+  .description(
+    "Scan known upstream tool config paths (Claude Desktop, Cursor, Windsurf, …) for MCP servers",
+  )
+  .option("--json", "Emit JSON instead of a human-readable summary")
+  .action(async (options: { json?: boolean }) => {
+    const { discoverMcpServers, totalUniqueServers } = await import("./mcp/discovery.js");
+    const sources = await discoverMcpServers();
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(sources, null, 2) + "\n");
+      return;
+    }
+    console.log(chalk.bold(`\nMCP server discovery\n`));
+    for (const src of sources) {
+      const count = Object.keys(src.servers).length;
+      const where = src.path ?? chalk.dim("(not installed)");
+      const errSuffix = src.error ? chalk.red(` error: ${src.error}`) : "";
+      console.log(
+        `  ${chalk.cyan(src.source.padEnd(20))} ${String(count).padStart(3)} servers   ${chalk.dim(where)}${errSuffix}`,
+      );
+      for (const name of Object.keys(src.servers)) {
+        const def = src.servers[name];
+        if (!def) continue;
+        const args = def.args ? ` ${def.args.join(" ")}` : "";
+        console.log(chalk.dim(`      • ${name}: ${def.command}${args}`));
+      }
+    }
+    console.log();
+    console.log(
+      chalk.dim(`  ${totalUniqueServers(sources)} unique servers across ${sources.length} sources`),
+    );
+    console.log();
+  });
+
+mcpCmd
+  .command("health")
+  .description("Probe configured MCP servers (initialize → tools/list) and report status")
+  .option("--timeout <ms>", "Per-server probe timeout in milliseconds", "10000")
+  .option("--json", "Emit JSON instead of a human-readable table")
+  .option("--config <path>", "Path to mcp.json (defaults to ~/.wotann/mcp.json)")
+  .action(async (options: { timeout?: string; json?: boolean; config?: string }) => {
+    const { probeMcpServers, formatProbeSummary } = await import("./mcp/health-probe.js");
+    const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+    const fs = await import("node:fs");
+    const timeoutMs = (() => {
+      const n = Number(options.timeout);
+      return Number.isFinite(n) && n > 0 ? n : 10_000;
+    })();
+    const configPath = options.config ?? resolveWotannHomeSubdir("mcp.json");
+    if (!fs.existsSync(configPath)) {
+      console.error(
+        chalk.yellow(
+          `No MCP config at ${configPath}. Run \`wotann mcp import --from-claude\` or pass --config <path>.`,
+        ),
+      );
+      process.exit(0);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    } catch (err) {
+      console.error(chalk.red(`Failed to parse ${configPath}: ${(err as Error).message}`));
+      process.exit(1);
+    }
+    const servers =
+      parsed && typeof parsed === "object" && "mcpServers" in parsed
+        ? ((parsed as { mcpServers?: Record<string, unknown> }).mcpServers ?? {})
+        : (parsed as Record<string, unknown>);
+    const targets: Array<{
+      name: string;
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+    }> = [];
+    for (const [name, def] of Object.entries(servers as Record<string, unknown>)) {
+      if (!def || typeof def !== "object") continue;
+      const d = def as Record<string, unknown>;
+      const command = typeof d["command"] === "string" ? (d["command"] as string) : "";
+      if (!command) continue;
+      const args = Array.isArray(d["args"])
+        ? (d["args"] as unknown[]).filter((a): a is string => typeof a === "string")
+        : undefined;
+      const env =
+        d["env"] && typeof d["env"] === "object"
+          ? Object.fromEntries(
+              Object.entries(d["env"] as Record<string, unknown>).filter(
+                (entry): entry is [string, string] => typeof entry[1] === "string",
+              ),
+            )
+          : undefined;
+      targets.push({ name, command, ...(args ? { args } : {}), ...(env ? { env } : {}) });
+    }
+    if (targets.length === 0) {
+      console.log(chalk.dim(`No MCP servers configured in ${configPath}.`));
+      return;
+    }
+    const results = await probeMcpServers(targets, { timeoutMs });
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(results, null, 2) + "\n");
+      return;
+    }
+    console.log(chalk.bold(`\nMCP server health\n`));
+    let okCount = 0;
+    for (const t of targets) {
+      const r = results[t.name];
+      if (!r) continue;
+      const tag = r.ok ? chalk.green("OK ") : chalk.red("FAIL");
+      console.log(`  ${tag} ${formatProbeSummary(t.name, r)}`);
+      if (r.ok) okCount++;
+    }
+    console.log();
+    console.log(chalk.dim(`  ${okCount} of ${targets.length} servers healthy`));
+    console.log();
+  });
+
+// ── wotann issue (false-claim wire: Round 48 IssueGraph) ──────
+//
+// IssueGraph (src/orchestration/issue-graph.ts) is a Beads-style hash-
+// based dependency tracker. Persists to ~/.wotann/issue-graph.json so
+// the in-memory graph survives across CLI invocations. Verbs:
+//   create, list, claim, ready
+
+const issueCmd = program.command("issue").description("Issue-graph (Beads-style) task tracker");
+
+const ISSUE_GRAPH_FILE = "issue-graph.json";
+
+const loadIssueGraph = async (): Promise<{
+  graph: import("./orchestration/issue-graph.js").IssueGraph;
+  persistPath: string;
+  saveSnapshot: () => Promise<void>;
+}> => {
+  const { IssueGraph } = await import("./orchestration/issue-graph.js");
+  const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+
+  const persistPath = resolveWotannHomeSubdir(ISSUE_GRAPH_FILE);
+  let graph: import("./orchestration/issue-graph.js").IssueGraph;
+  if (fs.existsSync(persistPath)) {
+    try {
+      const raw = fs.readFileSync(persistPath, "utf-8");
+      const snapshot = JSON.parse(
+        raw,
+      ) as import("./orchestration/issue-graph.js").IssueGraphSnapshot;
+      graph = IssueGraph.restore(snapshot);
+    } catch {
+      graph = new IssueGraph();
+    }
+  } else {
+    graph = new IssueGraph();
+  }
+  const saveSnapshot = async (): Promise<void> => {
+    const dir = path.dirname(persistPath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const snap = graph.persist();
+    fs.writeFileSync(persistPath, JSON.stringify(snap, null, 2));
+  };
+  return { graph, persistPath, saveSnapshot };
+};
+
+issueCmd
+  .command("create <title...>")
+  .description("Create a new issue. Generates a hash-based ID (collision-free across agents).")
+  .option(
+    "-d, --description <text>",
+    "Free-form description body (recommended for non-trivial issues)",
+    "",
+  )
+  .option("-p, --priority <level>", "Priority: 0 (critical) … 4 (backlog)", "2")
+  .option("-t, --type <kind>", "Issue type (bug, feature, task, epic, chore, …)", "task")
+  .option("--creator <name>", "Issue author name", "anonymous")
+  .action(
+    async (
+      titleParts: readonly string[],
+      options: { description: string; priority: string; type: string; creator: string },
+    ) => {
+      const { graph, persistPath, saveSnapshot } = await loadIssueGraph();
+      const priorityNum = (() => {
+        const n = Number(options.priority);
+        if (Number.isInteger(n) && n >= 0 && n <= 4) return n as 0 | 1 | 2 | 3 | 4;
+        return 2;
+      })();
+      const issue = graph.create({
+        title: titleParts.join(" "),
+        description: options.description,
+        priority: priorityNum,
+        type: options.type,
+        creator: options.creator,
+      });
+      await saveSnapshot();
+      console.log(chalk.green(`✓ ${issue.id}`));
+      console.log(chalk.dim(`  ${issue.title}`));
+      console.log(
+        chalk.dim(`  priority=${issue.priority} type=${issue.type} creator=${issue.creator}`),
+      );
+      console.log(chalk.dim(`  saved → ${persistPath}`));
+    },
+  );
+
+issueCmd
+  .command("list")
+  .description("List every issue in the graph")
+  .option("--status <status>", "Filter by status (open, in_progress, blocked, closed, deferred)")
+  .option("--json", "Emit JSON")
+  .action(async (options: { status?: string; json?: boolean }) => {
+    const { graph } = await loadIssueGraph();
+    const all = graph.list();
+    const filtered = options.status ? all.filter((i) => i.status === options.status) : all;
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(filtered, null, 2) + "\n");
+      return;
+    }
+    if (filtered.length === 0) {
+      console.log(chalk.dim("No issues."));
+      return;
+    }
+    console.log(chalk.bold(`\n${filtered.length} issue(s)\n`));
+    for (const i of filtered) {
+      const tag =
+        i.status === "closed"
+          ? chalk.dim("✓")
+          : i.status === "in_progress"
+            ? chalk.yellow("⏳")
+            : chalk.cyan("○");
+      const assignee = i.assignee ? chalk.dim(` @${i.assignee}`) : "";
+      console.log(`  ${tag} ${chalk.bold(i.id.padEnd(14))} P${i.priority}  ${i.title}${assignee}`);
+    }
+    console.log();
+  });
+
+issueCmd
+  .command("claim <id> <assignee>")
+  .description("Atomically claim an issue (sets assignee + status=in_progress)")
+  .action(async (id: string, assignee: string) => {
+    const { graph, saveSnapshot } = await loadIssueGraph();
+    const result = graph.claim(id, assignee);
+    if (result.kind === "claimed") {
+      await saveSnapshot();
+      console.log(chalk.green(`✓ claimed ${id} → ${assignee}`));
+      return;
+    }
+    if (result.kind === "already_claimed") {
+      console.error(chalk.yellow(`already claimed by ${result.currentAssignee}`));
+      process.exit(2);
+    }
+    if (result.kind === "closed") {
+      console.error(chalk.yellow(`issue is closed`));
+      process.exit(3);
+    }
+    console.error(chalk.red(`not found: ${id}`));
+    process.exit(1);
+  });
+
+issueCmd
+  .command("ready")
+  .description("List issues that are open and have no open `blocks` predecessor")
+  .option("--json", "Emit JSON")
+  .action(async (options: { json?: boolean }) => {
+    const { graph } = await loadIssueGraph();
+    const ready = graph.ready();
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(ready, null, 2) + "\n");
+      return;
+    }
+    if (ready.length === 0) {
+      console.log(chalk.dim("No ready issues."));
+      return;
+    }
+    console.log(chalk.bold(`\n${ready.length} ready issue(s) (priority asc, createdAt asc)\n`));
+    for (const i of ready) {
+      console.log(`  ${chalk.cyan(i.id.padEnd(14))} P${i.priority}  ${i.title}`);
+    }
+    console.log();
+  });
+
+// ── wotann generator-loop (false-claim wire: Round 48 ─────────
+// runGeneratorAgentLoop). Drives one iteration of the pure
+// generator-driven agent harness with a fixture LLM/dispatcher pair
+// so operators can confirm the loop's event sequence end-to-end. The
+// existing `wotann debug` command (line ~2811) accepts free-form
+// positional args via a default action handler, and mixing
+// `.command()` subcommands with such a default breaks Commander's
+// parser, so we expose this wire at the top level instead.
+program
+  .command("generator-loop")
+  .description(
+    "Drive runGeneratorAgentLoop with a fixture LLM/dispatcher (one iteration) for testing",
+  )
+  .requiredOption("--task <prompt>", "User input the synthetic LLM will echo back")
+  .option("--max-turns <n>", "Maximum turns to run", "1")
+  .action(async (options: { task: string; maxTurns: string }) => {
+    const { runGeneratorAgentLoop } = await import("./orchestration/generator-agent-loop.js");
+    const maxTurns = (() => {
+      const n = Number(options.maxTurns);
+      return Number.isInteger(n) && n > 0 ? n : 1;
+    })();
+
+    // Fixture LLM: produces a single tool call on turn 1, then no tool
+    // calls (terminal). Demonstrates the iterator's exit semantics so
+    // operators can confirm the wire works end-to-end.
+    const llm: import("./orchestration/generator-agent-loop.js").LLMRunner = async ({ turn }) => {
+      if (turn === 1) {
+        return {
+          content: `[fixture] turn ${turn}`,
+          toolCalls: [
+            {
+              id: `tc-${turn}`,
+              toolName: "echo",
+              args: { text: options.task },
+            },
+          ],
+        };
+      }
+      return { content: `[fixture] turn ${turn}: done`, toolCalls: [] };
+    };
+    const dispatch: import("./orchestration/generator-agent-loop.js").ToolDispatcher = async (
+      request,
+    ) => {
+      return {
+        data: { echoed: request.args["text"] ?? "" },
+      };
+    };
+
+    let turnCount = 0;
+    let exitReason: string | null = null;
+    for await (const evt of runGeneratorAgentLoop({
+      userInput: options.task,
+      llm,
+      dispatch,
+      maxTurns,
+    })) {
+      switch (evt.kind) {
+        case "turn_start":
+          turnCount++;
+          console.log(chalk.cyan(`▸ turn ${evt.turn}`));
+          break;
+        case "model_response":
+          console.log(chalk.dim(`  model: ${evt.content}`));
+          break;
+        case "tool_dispatch":
+          console.log(
+            chalk.dim(`  dispatch: ${evt.request.toolName}(${JSON.stringify(evt.request.args)})`),
+          );
+          break;
+        case "tool_result":
+          console.log(chalk.dim(`  result: ${JSON.stringify(evt.outcome.data)}`));
+          break;
+        case "turn_end":
+          console.log(chalk.dim(`  turn end (next=${evt.nextPrompt ?? "—"})`));
+          break;
+        case "exit":
+          exitReason = evt.reason;
+          console.log(chalk.green(`▪ exit: ${evt.reason}`));
+          break;
+      }
+    }
+    console.log();
+    console.log(chalk.dim(`  ran ${turnCount} turn(s); exit=${exitReason ?? "?"}`));
+  });
+
+// ── wotann skill source (false-claim wire: Round 48 SkillSource) ─
+//
+// `src/skills/skill-source-adapter.ts` (GitHostSkillAdapter, fetch) and
+// `src/marketplace/skill-quarantine.ts` (evaluateQuarantine, ledger)
+// were ported but never reached the CLI. The `skill source` subcommand
+// group exposes:
+//   - `list`  — show the configured sources from ~/.wotann/skill-sources.json
+//   - `add`   — register a new source
+//   - `fetch` — fetch a named skill from a registered source URL and
+//               route through evaluateQuarantine; mismatched hashes
+//               or denied patterns produce a quarantine verdict.
+
+const skillCmd = program
+  .command("skill")
+  .description("Skill source management (provenance-tracked fetching)");
+
+const skillSourceCmd = skillCmd
+  .command("source")
+  .description("Manage external skill sources (GitHub, GitLab, Gitea)");
+
+interface SkillSourceConfigEntry {
+  readonly id: string;
+  readonly host: string;
+  readonly repo: string;
+  readonly path: string | null;
+  readonly ref: string | null;
+}
+
+interface SkillSourceConfig {
+  readonly version: 1;
+  readonly sources: readonly SkillSourceConfigEntry[];
+}
+
+const SKILL_SOURCE_FILE = "skill-sources.json";
+
+const loadSkillSourceConfig = async (): Promise<{
+  readonly config: SkillSourceConfig;
+  readonly path: string;
+}> => {
+  const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+  const fs = await import("node:fs");
+  const path = resolveWotannHomeSubdir(SKILL_SOURCE_FILE);
+  if (!fs.existsSync(path)) {
+    return { config: { version: 1, sources: [] }, path };
+  }
+  try {
+    const raw = fs.readFileSync(path, "utf-8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "version" in parsed &&
+      (parsed as { version: unknown }).version === 1 &&
+      Array.isArray((parsed as { sources?: unknown }).sources)
+    ) {
+      return {
+        config: parsed as SkillSourceConfig,
+        path,
+      };
+    }
+  } catch {
+    /* fall through */
+  }
+  return { config: { version: 1, sources: [] }, path };
+};
+
+const writeSkillSourceConfig = async (config: SkillSourceConfig, path: string): Promise<void> => {
+  const fs = await import("node:fs");
+  const pathMod = await import("node:path");
+  const dir = pathMod.dirname(path);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path, JSON.stringify(config, null, 2));
+};
+
+skillSourceCmd
+  .command("list")
+  .description("List registered skill sources")
+  .option("--json", "Emit JSON")
+  .action(async (options: { json?: boolean }) => {
+    const { config, path } = await loadSkillSourceConfig();
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(config, null, 2) + "\n");
+      return;
+    }
+    if (config.sources.length === 0) {
+      console.log(chalk.dim(`No skill sources registered (config at ${path}).`));
+      console.log(
+        chalk.dim(`Add one: wotann skill source add <id> <host> <repo> [--path <p>] [--ref <r>]`),
+      );
+      return;
+    }
+    console.log(chalk.bold(`\n${config.sources.length} skill source(s)\n`));
+    for (const s of config.sources) {
+      console.log(
+        `  ${chalk.cyan(s.id.padEnd(20))} ${s.host}/${s.repo}${s.path ? `/${s.path}` : ""}${s.ref ? `@${s.ref}` : ""}`,
+      );
+    }
+    console.log();
+    console.log(chalk.dim(`  config: ${path}`));
+    console.log();
+  });
+
+skillSourceCmd
+  .command("add <id> <host> <repo>")
+  .description("Register a new skill source (e.g. add my-skills github.com owner/repo)")
+  .option("--path <subpath>", "Path within the repo (e.g. `skills`)")
+  .option("--ref <ref>", "Branch, tag, or commit reference")
+  .action(
+    async (id: string, host: string, repo: string, options: { path?: string; ref?: string }) => {
+      const { config, path: configPath } = await loadSkillSourceConfig();
+      if (config.sources.some((s) => s.id === id)) {
+        console.error(chalk.red(`source "${id}" already exists`));
+        process.exit(1);
+      }
+      const next: SkillSourceConfig = {
+        version: 1,
+        sources: [
+          ...config.sources,
+          {
+            id,
+            host,
+            repo,
+            path: options.path ?? null,
+            ref: options.ref ?? null,
+          },
+        ],
+      };
+      await writeSkillSourceConfig(next, configPath);
+      console.log(chalk.green(`✓ added skill source "${id}" → ${host}/${repo}`));
+      console.log(chalk.dim(`  config: ${configPath}`));
+    },
+  );
+
+skillSourceCmd
+  .command("fetch <sourceId> <skillName>")
+  .description("Fetch a skill from a registered source and run it through quarantine evaluation")
+  .option("--strict", "Quarantine `community`-trust manifests unconditionally (high-security mode)")
+  .action(async (sourceId: string, skillName: string, options: { strict?: boolean }) => {
+    const { GitHostSkillAdapter, buildGhCliFetcher } =
+      await import("./skills/skill-source-adapter.js");
+    const { evaluateQuarantine, QuarantineLedger } =
+      await import("./marketplace/skill-quarantine.js");
+    const { execFileNoThrow } = await import("./utils/execFileNoThrow.js");
+
+    const { config } = await loadSkillSourceConfig();
+    const source = config.sources.find((s) => s.id === sourceId);
+    if (!source) {
+      console.error(chalk.red(`source "${sourceId}" not registered`));
+      console.error(chalk.dim(`Run \`wotann skill source list\` to see available sources.`));
+      process.exit(1);
+    }
+
+    // Wrap execFileNoThrow into the GitHostFetcher signature.
+    const fetcher = buildGhCliFetcher(async (file, args) => {
+      const result = await execFileNoThrow(file, [...args]);
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    });
+
+    const adapter = new GitHostSkillAdapter({
+      sourceId,
+      fetcher,
+      defaultRef: {
+        host: source.host,
+        repo: source.repo,
+        path: source.path,
+        ref: source.ref,
+      },
+    });
+
+    const result = await adapter.fetch(skillName);
+    if (result.kind === "error") {
+      console.error(
+        chalk.red(`fetch failed: ${result.reason}${result.detail ? ` (${result.detail})` : ""}`),
+      );
+      process.exit(2);
+    }
+
+    const verdict = evaluateQuarantine(result.manifest, {
+      lockFile: { version: 1, entries: {} },
+      strictMode: options.strict === true,
+    });
+
+    const ledger = new QuarantineLedger();
+    ledger.record(result.manifest, verdict);
+
+    console.log(chalk.bold(`\nFetched: ${result.manifest.name}\n`));
+    console.log(chalk.dim(`  description: ${result.manifest.description || "(none)"}`));
+    console.log(chalk.dim(`  trust:       ${result.manifest.trustLevel}`));
+    console.log(chalk.dim(`  hash:        ${result.manifest.contentHash.slice(0, 16)}…`));
+    console.log(chalk.dim(`  files:       ${Object.keys(result.manifest.files).length}`));
+    console.log();
+    if (verdict.kind === "allow") {
+      console.log(chalk.green(`✓ allowed (trust=${verdict.trustLevel})`));
+    } else {
+      console.log(
+        chalk.red(
+          `✗ quarantined: ${verdict.reason}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+        ),
+      );
+      process.exit(3);
+    }
+    console.log();
+  });
+
 // ── wotann lsp ───────────────────────────────────────────────
 
 const lspCmd = program
@@ -10205,6 +10830,140 @@ snipCmd
       store.close();
     }
   });
+
+// ── Port B: wotann design lint ─────────────────────────────
+// Lint a design.md token brief against scanned source files.
+// design-md-spec.ts parses; design-lint.ts validates (undefined/unused
+// tokens, kebab-case names, valid CSS color literals).
+const designLintCmd =
+  program.commands.find((c) => c.name() === "design") ?? program.command("design");
+designLintCmd
+  .command("lint")
+  .description("Lint a design.md token brief against scanned source files")
+  .option("--brief <path>", "Path to the design.md token brief", "design-brief/design.md")
+  .option("--root <dir>", "Root directory to scan for token references", process.cwd())
+  .option("--json", "Emit findings as JSON instead of plaintext", false)
+  .action(async (opts: { brief?: string; root?: string; json?: boolean }) => {
+    const { lintBriefAgainstSources, formatLintReport } =
+      await import("./cli/commands/design-lint.js");
+    try {
+      const briefPath = opts.brief ?? "design-brief/design.md";
+      const rootDir = opts.root ?? process.cwd();
+      const report = lintBriefAgainstSources(briefPath, rootDir);
+      if (opts.json) {
+        process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+      } else {
+        process.stdout.write(formatLintReport(report) + "\n");
+      }
+      process.exit(report.errorCount > 0 ? 1 : 0);
+    } catch (err) {
+      process.stderr.write(
+        chalk.red(`design lint failed: ${err instanceof Error ? err.message : String(err)}`) + "\n",
+      );
+      process.exit(2);
+    }
+  });
+
+// ── Port C: wotann providers presets ────────────────────────
+// Provider preset library — list every known preset or show details.
+const providersCmd =
+  program.commands.find((c) => c.name() === "providers") ?? program.command("providers");
+providersCmd
+  .command("presets")
+  .description("List every known provider preset (cc-switch port)")
+  .option("--json", "Emit as JSON", false)
+  .action(async (opts: { json?: boolean }) => {
+    const { listPresets } = await import("./providers/preset-library.js");
+    const presets = listPresets();
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(presets, null, 2) + "\n");
+      return;
+    }
+    process.stdout.write(chalk.bold(`\n${presets.length} provider preset(s)\n\n`));
+    for (const p of presets) {
+      const auth = p.authMethod.padEnd(8);
+      const url = p.baseUrl || chalk.dim("(none)");
+      process.stdout.write(
+        `  ${chalk.cyan(p.name.padEnd(16))} ${chalk.dim(auth)} ${chalk.green(p.label)}\n`,
+      );
+      process.stdout.write(`  ${"".padEnd(16)} ${chalk.dim(url)}\n`);
+      process.stdout.write(`  ${"".padEnd(16)} ${chalk.dim(`default: ${p.defaultModel}`)}\n\n`);
+    }
+  });
+
+providersCmd
+  .command("preset <name>")
+  .description("Show details for a single provider preset")
+  .option("--json", "Emit as JSON", false)
+  .action(async (name: string, opts: { json?: boolean }) => {
+    const { getPreset } = await import("./providers/preset-library.js");
+    const preset = getPreset(name);
+    if (!preset) {
+      process.stderr.write(chalk.red(`unknown preset: ${name}\n`));
+      process.stderr.write(chalk.dim("Run `wotann providers presets` to list known presets.\n"));
+      process.exit(2);
+    }
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(preset, null, 2) + "\n");
+      return;
+    }
+    process.stdout.write(chalk.bold(`\nProvider preset: ${preset.label}\n\n`));
+    process.stdout.write(`  ${chalk.dim("name:".padEnd(20))} ${preset.name}\n`);
+    process.stdout.write(`  ${chalk.dim("auth method:".padEnd(20))} ${preset.authMethod}\n`);
+    process.stdout.write(`  ${chalk.dim("base URL:".padEnd(20))} ${preset.baseUrl || "(none)"}\n`);
+    process.stdout.write(`  ${chalk.dim("default model:".padEnd(20))} ${preset.defaultModel}\n`);
+    if (preset.modelsEndpoint) {
+      process.stdout.write(
+        `  ${chalk.dim("models endpoint:".padEnd(20))} ${preset.modelsEndpoint}\n`,
+      );
+    }
+    if (preset.envKeys.length > 0) {
+      process.stdout.write(`  ${chalk.dim("env vars:".padEnd(20))} ${preset.envKeys.join(", ")}\n`);
+    }
+    process.stdout.write("\n");
+  });
+
+// ── Port D: wotann tools markitdown ─────────────────────────
+// Universal file -> markdown converter. Detects type by extension and
+// routes to the appropriate processor; honest errors when external
+// tooling is missing (Whisper API key for audio, python markitdown for
+// pptx, OCR backend for images).
+const toolsCmd = program.commands.find((c) => c.name() === "tools") ?? program.command("tools");
+toolsCmd
+  .command("markitdown <file>")
+  .description("Convert a file (pdf/docx/xlsx/pptx/image/audio/text) to markdown")
+  .option("--max-chars <n>", "Soft cap on extracted text length", "100000")
+  .option(
+    "--audio-provider <name>",
+    "Audio transcription provider: deepgram | openai | auto",
+    "auto",
+  )
+  .option("--json", "Emit result as JSON", false)
+  .action(
+    async (file: string, opts: { maxChars?: string; audioProvider?: string; json?: boolean }) => {
+      const { convertToMarkdown } = await import("./tools/markitdown-bridge.js");
+      const maxChars = Number.parseInt(opts.maxChars ?? "100000", 10);
+      const audioProvider =
+        opts.audioProvider === "deepgram" || opts.audioProvider === "openai"
+          ? opts.audioProvider
+          : "auto";
+      const result = await convertToMarkdown(file, {
+        maxChars: Number.isFinite(maxChars) ? maxChars : 100_000,
+        audioProvider,
+      });
+      if (opts.json) {
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+        process.exit(result.ok ? 0 : 1);
+      }
+      if (!result.ok) {
+        process.stderr.write(chalk.red(`markitdown failed (${result.kind}): ${result.error}\n`));
+        if (result.hint) process.stderr.write(chalk.dim(`hint: ${result.hint}\n`));
+        process.exit(1);
+      }
+      process.stdout.write(result.markdown);
+      if (!result.markdown.endsWith("\n")) process.stdout.write("\n");
+    },
+  );
 
 // "unknown command" instead of "too many arguments for 'start'".
 const argvAfterNode = process.argv.slice(2);

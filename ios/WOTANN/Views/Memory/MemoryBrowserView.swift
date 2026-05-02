@@ -19,6 +19,9 @@ struct MemoryBrowserView: View {
     @State private var showAddSheet = false
     @State private var editingMemory: MemoryResult?
     @State private var actionError: String?
+    /// Cross-surface parity: nightly extract progress state.
+    @State private var isDreaming = false
+    @State private var dreamCompleted = false
 
     var body: some View {
         NavigationStack {
@@ -36,6 +39,15 @@ struct MemoryBrowserView: View {
                 .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
                 .padding(.horizontal, WTheme.Spacing.lg)
                 .padding(.top, WTheme.Spacing.md)
+
+                // Cross-surface parity: nightly extract / Dream
+                // button. Calls the daemon's `dream` RPC which runs
+                // the autoDream learning extraction over the recent
+                // session log. Exposed here because Memory is the
+                // surface where the extracted observations land.
+                dreamButton
+                    .padding(.horizontal, WTheme.Spacing.lg)
+                    .padding(.top, WTheme.Spacing.sm)
 
                 if let errorMessage {
                     ErrorBanner(
@@ -216,6 +228,74 @@ struct MemoryBrowserView: View {
                 await MainActor.run {
                     errorMessage = error.localizedDescription
                     isLoading = false
+                }
+            }
+        }
+    }
+
+    // MARK: - Dream / Nightly Extract (cross-surface parity)
+
+    @ViewBuilder
+    private var dreamButton: some View {
+        Button(action: runDream) {
+            HStack(spacing: WTheme.Spacing.sm) {
+                Image(systemName: "moon.stars.fill")
+                    .foregroundColor(WTheme.Colors.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isDreaming
+                        ? "Running nightly extract..."
+                        : (dreamCompleted ? "Nightly extract complete" : "Run nightly extract"))
+                        .font(WTheme.Typography.subheadline)
+                        .foregroundColor(WTheme.Colors.textPrimary)
+                    Text("Distill recent sessions into durable patterns and cases")
+                        .font(WTheme.Typography.caption2)
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                }
+                Spacer()
+                if isDreaming {
+                    ProgressView()
+                        .tint(WTheme.Colors.primary)
+                } else if dreamCompleted {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(WTheme.Colors.success)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                }
+            }
+            .padding(WTheme.Spacing.md)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(WTheme.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDreaming || !connectionManager.isPaired)
+        .accessibilityLabel("Run nightly extract")
+    }
+
+    private func runDream() {
+        guard connectionManager.isPaired else {
+            actionError = "Pair with the desktop to run the nightly extract."
+            return
+        }
+        guard !isDreaming else { return }
+        isDreaming = true
+        dreamCompleted = false
+        Task {
+            do {
+                try await connectionManager.rpcClient.triggerDream()
+                await MainActor.run {
+                    isDreaming = false
+                    dreamCompleted = true
+                }
+                // Refresh memories so the freshly-extracted entries
+                // appear immediately.
+                searchMemories()
+            } catch {
+                await MainActor.run {
+                    isDreaming = false
+                    actionError = "Nightly extract failed: \(error.localizedDescription)"
                 }
             }
         }

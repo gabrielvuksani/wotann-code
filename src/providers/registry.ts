@@ -13,11 +13,20 @@ import { createOllamaAdapter } from "./ollama-adapter.js";
 import { createOpenAIAdapter, createOpenAICompatAdapter } from "./openai-compat-adapter.js";
 import { createGeminiNativeAdapter } from "./gemini-native-adapter.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
-// bedrock-signer + vertex-oauth imports removed alongside the
-// consolidation that dropped Bedrock/Vertex from ProviderName.
-// Re-introduce them only if those providers move back into the
-// first-class set (and their type entries return).
 import { createOpenCodeSstAdapter } from "./opencode-sst-adapter.js";
+
+const LONG_TAIL_BASE_URLS: Readonly<Record<string, string>> = {
+  mistral: "https://api.mistral.ai/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  xai: "https://api.x.ai/v1",
+  groq: "https://api.groq.com/openai/v1",
+  free: "https://api.groq.com/openai/v1",
+  cerebras: "https://api.cerebras.ai/v1",
+  together: "https://api.together.xyz/v1",
+  fireworks: "https://api.fireworks.ai/inference/v1",
+  perplexity: "https://api.perplexity.ai",
+  sambanova: "https://api.sambanova.ai/v1",
+};
 import { ModelRouter } from "./model-router.js";
 import { RateLimitManager } from "./rate-limiter.js";
 import { AgentBridge } from "../core/agent-bridge.js";
@@ -184,20 +193,34 @@ export function createProviderInfrastructure(
           }),
         );
         break;
+      default: {
+        const baseUrl = LONG_TAIL_BASE_URLS[auth.provider];
+        const defaults = PROVIDER_DEFAULTS[auth.provider];
+        if (baseUrl && defaults) {
+          adapters.set(
+            auth.provider,
+            createOpenAICompatAdapter({
+              provider: auth.provider,
+              baseUrl,
+              apiKey: auth.token,
+              defaultModel: defaults.defaultModel,
+              models: auth.models,
+              capabilities: {
+                supportsComputerUse: false,
+                supportsToolCalling: true,
+                supportsVision: false,
+                supportsStreaming: true,
+                supportsThinking: false,
+                maxContextWindow: getMaxContextWindow(auth.provider, defaults.defaultModel),
+              },
+            }),
+          );
+        }
+        break;
+      }
     }
 
-    // Audit gap (T12.21): src/providers/opencode-sst-adapter.ts (sst/opencode
-    // port) was written + tested but never registered, so `wotann login
-    // opencode` could not produce an adapter. The OpenCode SST adapter
-    // exposes its own surface (id "opencode-sst", an AsyncGenerator query,
-    // listModels, isAvailable) — we wrap it inline into the canonical
-    // ProviderAdapter shape so it slots into the rest of the registry's
-    // Map<ProviderName, ProviderAdapter>. The cast to ProviderName is the
-    // narrow, file-scoped concession needed to register a provider whose
-    // name isn't yet in the central ProviderName union (extending that
-    // union touches dozens of files; doing it here keeps the wiring
-    // local until the union is expanded).
-    if ((auth.provider as string) === "opencode" && !adapters.has(auth.provider)) {
+    if (auth.provider === "opencode" && !adapters.has(auth.provider)) {
       const inner = createOpenCodeSstAdapter({
         apiKey: auth.token,
       });

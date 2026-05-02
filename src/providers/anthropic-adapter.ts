@@ -31,6 +31,7 @@ import {
 } from "./prompt-cache-warmup.js";
 import { toAnthropicTools } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
+import { tryRepairJson } from "./anthropic-stream-decoder.js";
 
 /**
  * Minimum token length for a system block to be worth caching.
@@ -397,21 +398,32 @@ export function createAnthropicAdapter(
             const state = blockState.get(index);
             if (state?.kind === "tool_use") {
               let parsedInput: Record<string, unknown> = {};
-              try {
-                parsedInput =
-                  state.partialJson.length > 0
-                    ? (JSON.parse(state.partialJson) as Record<string, unknown>)
-                    : {};
-              } catch {
-                // Malformed tool arguments — surface as an error chunk so the
-                // caller can decide to retry vs. hand raw text to the model.
-                yield {
-                  type: "error",
-                  content: `Anthropic: malformed tool_use arguments for ${state.toolName ?? "unknown"}`,
-                  model,
-                  provider: "anthropic",
-                };
-                continue;
+              if (state.partialJson.length > 0) {
+                // Round 51: protect the SDK's already-deserialized events
+                // against truncated / proxy-mangled `input_json_delta`
+                // accumulators by routing the JSON through the repair
+                // sequence shared with the SSE decoder. Trailing comma,
+                // unclosed string, and unbalanced bracket get auto-
+                // recovered before we surface a typed error chunk.
+                try {
+                  parsedInput = JSON.parse(state.partialJson) as Record<string, unknown>;
+                } catch {
+                  const repair = tryRepairJson(state.partialJson);
+                  if (repair.value !== null) {
+                    parsedInput = repair.value;
+                  } else {
+                    // Malformed tool arguments past repair — surface as an
+                    // error chunk so the caller can decide to retry vs.
+                    // hand raw text to the model.
+                    yield {
+                      type: "error",
+                      content: `Anthropic: malformed tool_use arguments for ${state.toolName ?? "unknown"}`,
+                      model,
+                      provider: "anthropic",
+                    };
+                    continue;
+                  }
+                }
               }
               yieldedAnyChunk = true;
               yield {
