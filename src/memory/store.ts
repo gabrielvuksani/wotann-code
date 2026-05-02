@@ -49,7 +49,6 @@ import {
   listRooms as palaceListRooms,
   countTree as palaceCountTree,
   renderTree as palaceRenderTree,
-  filterByQuery as palaceFilterByQuery,
   type MemPalacePath,
   type MemPalaceQuery,
   type MemPalaceEntry,

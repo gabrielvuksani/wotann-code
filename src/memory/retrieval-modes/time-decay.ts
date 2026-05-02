@@ -11,7 +11,7 @@
  * "relevant recent" without discarding month-old context. Callers
  * can override via opts.params.halflifeDays.
  */
-import type { RetrievalContext, RetrievalMode, RetrievalHit } from "./types.js";
+import type { RetrievalMode, RetrievalHit } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 export const timeDecay: RetrievalMode = {

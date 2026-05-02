@@ -19,13 +19,6 @@ const COPILOT_CLAUDE_OPUS = "claude-opus-4.7";
 const COPILOT_CLAUDE_SONNET = "claude-sonnet-4.7";
 const COPILOT_CLAUDE_HAIKU = "claude-haiku-4.5";
 
-// ── AWS Bedrock namespace (anthropic.* prefix) ────────────────────────────
-const BEDROCK_SONNET = "anthropic.claude-sonnet-4-7";
-const BEDROCK_HAIKU = "anthropic.claude-haiku-4-5";
-
-// ── Google Vertex namespace (Anthropic publishes to Vertex with -native ids) ─
-const VERTEX_SONNET = "claude-sonnet-4-7";
-
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -292,78 +285,6 @@ export async function autoPullDefaultLocalModel(
     // AbortError is expected — the pull takes minutes, we just wanted to start it.
     return { initiated: true, model, reason };
   }
-}
-
-// ── Free Endpoint Discovery ─────────────────────────────────
-
-interface FreeEndpoint {
-  readonly name: string;
-  readonly model: string;
-  readonly baseUrl: string;
-  readonly rateLimit: string;
-}
-
-const FREE_ENDPOINTS: readonly FreeEndpoint[] = [
-  {
-    name: "Cerebras",
-    model: "llama-4-scout-17b-16e",
-    baseUrl: "https://api.cerebras.ai/v1",
-    rateLimit: "1M tokens/day",
-  },
-  {
-    name: "Groq",
-    model: "llama-3.3-70b-versatile",
-    baseUrl: "https://api.groq.com/openai/v1",
-    rateLimit: "14.4K requests/day",
-  },
-  // Google Gemini is now a dedicated provider (see "gemini" in discoverProviders)
-  {
-    name: "OpenRouter Free",
-    model: "meta-llama/llama-4-scout:free",
-    baseUrl: "https://openrouter.ai/api/v1",
-    rateLimit: "200 requests/day",
-  },
-  // Public-tier endpoints — anonymous, no env-key gating. These exist
-  // here purely so `wotann doctor` and the discovery summary can
-  // enumerate the no-signup surface area; the actual wiring lives in
-  // src/providers/public-tier/. Each entry cites the research file
-  // that documents the verification URL.
-  //
-  // Source: src/providers/public-tier/pollinations.ts (cites
-  // https://text.pollinations.ai/models verified 2026-05-01).
-  {
-    name: "Pollinations (anonymous)",
-    model: "openai",
-    baseUrl: "https://text.pollinations.ai/openai",
-    rateLimit: "anonymous burst per IP",
-  },
-  // Source: src/providers/public-tier/horde.ts (cites
-  // https://stablehorde.net/ — anonymous key 0000000000 verified
-  // 2026-05-01).
-  {
-    name: "AI Horde (anonymous)",
-    model: "koboldcpp/Llama-3.1-8B-Instruct",
-    baseUrl: "https://oai.aihorde.net/v1",
-    rateLimit: "lowest priority queue",
-  },
-];
-
-async function discoverFreeEndpoints(): Promise<readonly FreeEndpoint[]> {
-  const available: FreeEndpoint[] = [];
-  if (process.env["CEREBRAS_API_KEY"]) {
-    const e = FREE_ENDPOINTS.find((ep) => ep.name === "Cerebras");
-    if (e) available.push(e);
-  }
-  if (process.env["GROQ_API_KEY"]) {
-    const e = FREE_ENDPOINTS.find((ep) => ep.name === "Groq");
-    if (e) available.push(e);
-  }
-  // Google Gemini now has its own provider — no longer in free endpoints
-  if (process.env["OPENROUTER_API_KEY"]) {
-    const e = FREE_ENDPOINTS.find((ep) => ep.name === "OpenRouter Free");
-    if (e) available.push(e);
-  }
-  return available;
 }
 
 // ── Claude CLI Detection ───────────────────────────────────

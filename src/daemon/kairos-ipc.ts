@@ -9,7 +9,7 @@
 
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";

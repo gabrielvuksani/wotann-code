@@ -17,7 +17,6 @@ import {
   realpathSync,
 } from "node:fs";
 import { join, dirname, resolve as resolvePath } from "node:path";
-import { homedir } from "node:os";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
@@ -8990,7 +8989,7 @@ export class KairosRPCHandler {
         quietHours?: { start: string; end: string };
       };
       try {
-        const { writeFileSync, mkdirSync } = await import("node:fs");
+        const { mkdirSync } = await import("node:fs");
         // V9 Wave 6.7 (M-N9) — sensitive directory: 0o700 to match the
         // daemon's other wotann-home creators. Notification prefs live
         // alongside session tokens; matching perms keeps the security

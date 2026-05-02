@@ -178,7 +178,7 @@ export async function runGrepSubagent(
 
   try {
     rawHits = await ripgrepSearch(query, root, options, maxSnippetLen);
-  } catch (e) {
+  } catch {
     engine = "node-fallback";
     // Fall back to Node walker so callers get an answer, not a silent zero.
     try {

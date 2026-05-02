@@ -440,12 +440,11 @@ async function runWithTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * Read the raw request body as a UTF-8 string. Distinct from the
- * legacy `readJson` (kept for backwards compatibility) because the
- * H-3 HMAC verifier needs the raw bytes BEFORE JSON parsing — re-
- * serializing parsed JSON does not always reproduce the exact byte
- * sequence (key ordering, whitespace), so HMAC must verify the wire
- * bytes the sender actually signed.
+ * Read the raw request body as a UTF-8 string. The H-3 HMAC verifier
+ * needs the raw bytes BEFORE JSON parsing — re-serializing parsed JSON
+ * does not always reproduce the exact byte sequence (key ordering,
+ * whitespace), so HMAC must verify the wire bytes the sender actually
+ * signed.
  */
 async function readRaw(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -453,12 +452,6 @@ async function readRaw(req: IncomingMessage): Promise<string> {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks).toString("utf-8");
-}
-
-async function readJson(req: IncomingMessage): Promise<unknown> {
-  const raw = await readRaw(req);
-  if (raw.trim().length === 0) return {};
-  return JSON.parse(raw);
 }
 
 function sendJson(res: ServerResponse, code: number, body: object): void {

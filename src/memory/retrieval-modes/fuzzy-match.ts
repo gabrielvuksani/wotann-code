@@ -11,7 +11,7 @@
  * implementation uses iterative DP, ~O(|q|*|k|) time, and caps at a
  * small distance window so pathological pairs don't blow up.
  */
-import type { RetrievalContext, RetrievalMode, RetrievalHit } from "./types.js";
+import type { RetrievalMode, RetrievalHit } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 const MAX_COMPARE_LEN = 120; // clip to avoid O(n*m) blowups

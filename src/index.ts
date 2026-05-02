@@ -4035,7 +4035,6 @@ const loadIssueGraph = async (): Promise<{
   const { IssueGraph } = await import("./orchestration/issue-graph.js");
   const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
   const fs = await import("node:fs");
-  const path = await import("node:path");
 
   const persistPath = resolveWotannHomeSubdir(ISSUE_GRAPH_FILE);
   let graph: import("./orchestration/issue-graph.js").IssueGraph;
@@ -5064,7 +5063,7 @@ program
         await import("./orchestration/long-horizon-orchestrator.js");
       const { createRuntime } = await import("./core/runtime.js");
       const { runRuntimeQuery } = await import("./cli/runtime-query.js");
-      const { readFileSync, mkdirSync, writeFileSync } = await import("node:fs");
+      const { readFileSync } = await import("node:fs");
 
       // Load phases.json.
       let phasesRaw: unknown;

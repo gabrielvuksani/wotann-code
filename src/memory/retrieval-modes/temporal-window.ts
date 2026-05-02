@@ -10,12 +10,7 @@
  * Fallback: when entries carry only a flat `timestamp` (unit tests),
  * we treat it as both axes.
  */
-import type {
-  RetrievalContext,
-  RetrievalMode,
-  RetrievalHit,
-  RetrievalModeOptions,
-} from "./types.js";
+import type { RetrievalMode, RetrievalHit, RetrievalModeOptions } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 interface TemporalWindowParams {
