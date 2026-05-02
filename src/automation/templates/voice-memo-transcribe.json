@@ -1,0 +1,49 @@
+{
+  "id": "voice-memo-transcribe",
+  "name": "Voice Memo Transcription",
+  "description": "On webhook from the voice channel: transcribe the audio attachment, summarize, file under the day's notes, and send the user a confirmation reply.",
+  "trigger": {
+    "kind": "webhook",
+    "path": "/automation/voice/memo"
+  },
+  "nodes": [
+    {
+      "id": "fetch-audio",
+      "tool": "channels.fetch-attachment",
+      "inputs": { "messageId": "{{webhook.messageId}}", "type": "audio" },
+      "next": ["transcribe"]
+    },
+    {
+      "id": "transcribe",
+      "tool": "skills.voice-transcribe",
+      "inputs": { "language": "auto", "diarize": false },
+      "next": ["summarize"]
+    },
+    {
+      "id": "summarize",
+      "tool": "skills.summarize",
+      "inputs": { "maxLength": 200, "style": "bullets" },
+      "next": ["save-note"]
+    },
+    {
+      "id": "save-note",
+      "tool": "memory.append",
+      "inputs": {
+        "topicKey": "voice-memos/{{date.today}}",
+        "type": "memo",
+        "content": "{{transcribe.text}}",
+        "summary": "{{summarize.text}}"
+      },
+      "next": ["confirm"]
+    },
+    {
+      "id": "confirm",
+      "tool": "channels.unified-inbox.reply",
+      "inputs": {
+        "msgId": "{{webhook.messageId}}",
+        "text": "Transcribed and saved. Summary: {{summarize.text}}"
+      }
+    }
+  ],
+  "tags": ["voice", "transcribe", "memory", "webhook"]
+}

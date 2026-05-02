@@ -1,0 +1,47 @@
+{
+  "id": "cost-alert",
+  "name": "Cost Alert",
+  "description": "Every 15 minutes, check 24h spend per session against budget. If any session exceeds 80% of its cap, post a warning. At 100%, freeze that session.",
+  "trigger": {
+    "kind": "cron",
+    "cron": "*/15 * * * *"
+  },
+  "nodes": [
+    {
+      "id": "fetch-spend",
+      "tool": "telemetry.cost-tracker.windowed",
+      "inputs": { "window": "24h", "groupBy": "session" },
+      "next": ["check-thresholds"]
+    },
+    {
+      "id": "check-thresholds",
+      "tool": "automation.threshold-check",
+      "inputs": {
+        "rules": [
+          { "name": "warn", "atPercent": 80, "of": "session.budget" },
+          { "name": "freeze", "atPercent": 100, "of": "session.budget" }
+        ]
+      },
+      "next": ["alert", "freeze"]
+    },
+    {
+      "id": "alert",
+      "tool": "channels.send",
+      "inputs": {
+        "channel": "{{config.alert_channel}}",
+        "format": "markdown",
+        "template": "Sessions over 80%: {{check-thresholds.warn}}"
+      },
+      "next": []
+    },
+    {
+      "id": "freeze",
+      "tool": "session.freeze",
+      "inputs": {
+        "sessions": "{{check-thresholds.freeze}}",
+        "reason": "budget cap reached"
+      }
+    }
+  ],
+  "tags": ["scheduled", "cost", "budget", "telemetry"]
+}

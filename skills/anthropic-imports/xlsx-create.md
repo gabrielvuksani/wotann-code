@@ -1,10 +1,11 @@
 ---
 name: xlsx-create
-description: Create Microsoft Excel (.xlsx) workbooks from structured tabular data. Imported scaffold from anthropics/skills.
+description: Create Microsoft Excel (.xlsx) workbooks from structured tabular data. Pure-Node implementation.
 type: anthropic-import
-status: scaffold
+status: runtime
 context: fork
-paths: []
+paths:
+  - src/skills/anthropic-imports/xlsx-writer.ts
 category: document-creation
 triggers:
   - create an excel
@@ -14,44 +15,53 @@ triggers:
   - save as xlsx
 ---
 
-# xlsx-create (scaffold)
+# xlsx-create (runtime)
 
-> **Status: scaffold.** Reference implementation lives at
-> [`anthropics/skills/document-skills/xlsx`](https://github.com/anthropics/skills/tree/main/document-skills/xlsx).
-> Requires shared-strings encoding logic, formula compiler, and styling
-> templates that are NOT vendored into WOTANN at this time. HONEST stub.
+> **Status: runtime.** Implementation lives at
+> [`src/skills/anthropic-imports/xlsx-writer.ts`](../../src/skills/anthropic-imports/xlsx-writer.ts).
+> Pure-Node — no NPM dep. Inline-strings encoding (no shared-strings
+> table required) keeps the implementation simple while remaining
+> spec-compliant.
 
-## Intended capability
+## Capability (current)
 
-Generate a `.xlsx` (Office Open XML Spreadsheet) workbook from a
-structured cell matrix:
+- Multiple named sheets in one workbook
+- Cell types: number, string, boolean, formula (formulas are emitted as
+  strings; Excel evaluates them itself)
+- Workbook metadata (title, author, creator)
 
-- Multiple sheets with names
-- Cell types: number, string, boolean, date, formula
-- Cell formatting: font, color, alignment, number format
-- Merged cells, frozen panes
-- Conditional formatting (basic rules)
-- Tables with headers and auto-filter
-- Workbook metadata (title, author, last-modified)
+## Capability (NOT yet implemented)
 
-## Wiring pointer
+Cell styling/colors, conditional formatting, merged cells, frozen panes,
+tables, charts, pivots, dates as native Excel serial numbers. Add
+incrementally on top of the pure-Node ZIP + Open XML base.
 
-When promoted to a runtime skill:
+## How to use
 
-1. Pair with `src/tools/xlsx-processor.ts` (already implemented) — read
-   path already exists; this skill is the write path.
-2. Implementation: build `xl/sharedStrings.xml`, `xl/worksheets/sheet*.xml`,
-   `xl/styles.xml` via pure TS, ZIP with boilerplate. Node `zlib` only;
-   no NPM dep.
-3. Formulas: emit as Excel formula strings (e.g. `=SUM(A1:A10)`); leave
-   evaluation to Excel itself rather than implementing a formula engine.
-4. Tool surface: `create_xlsx(outputPath, workbook)` registered in the
-   middleware tool registry.
+```ts
+import { createXlsxBuffer, type XlsxWorkbook } from "wotann/skills/anthropic-imports/xlsx-writer";
 
-## Why this is a scaffold (not stub-only)
+const wb: XlsxWorkbook = {
+  metadata: { title: "Sales", author: "Gabriel" },
+  sheets: [
+    {
+      name: "Q3",
+      rows: [
+        [{ kind: "string", value: "Region" }, { kind: "string", value: "Total" }],
+        [{ kind: "string", value: "EU" }, { kind: "number", value: 12345 }],
+      ],
+    },
+  ],
+};
+fs.writeFileSync("sales.xlsx", createXlsxBuffer(wb));
+```
 
-WOTANN Quality Bar #6 forbids "silent success" — a half-built XLSX that
-opens with a "file is corrupt" dialog in Excel would be worse than
-nothing. Honest scaffold + clear error is the right v0.
+The function throws on duplicate sheet names, forbidden chars, or
+non-finite numbers (Quality Bar #6).
+
+## Wiring
+
+Pairs with `src/tools/xlsx-processor.ts` (read path); `xlsx-writer.ts`
+is the write path. Tool surface: `create_xlsx(outputPath, workbook)`.
 
 Authoring source: github.com/anthropics/skills/tree/main/document-skills/xlsx

@@ -1,10 +1,11 @@
 ---
 name: pdf-create
-description: Create PDF documents from structured content. Imported scaffold from anthropics/skills.
+description: Create PDF documents from structured content. Pure-Node implementation; no external toolchain.
 type: anthropic-import
-status: scaffold
+status: runtime
 context: fork
-paths: []
+paths:
+  - src/skills/anthropic-imports/pdf-writer.ts
 category: document-creation
 triggers:
   - create a pdf
@@ -14,45 +15,49 @@ triggers:
   - save as pdf
 ---
 
-# pdf-create (scaffold)
+# pdf-create (runtime)
 
-> **Status: scaffold.** Reference implementation lives at
-> [`anthropics/skills/document-skills/pdf`](https://github.com/anthropics/skills/tree/main/document-skills/pdf).
-> The reference relies on a Python toolchain (reportlab / weasyprint) and
-> font assets that are NOT vendored into WOTANN at this time. This file
-> is an HONEST stub.
+> **Status: runtime.** Implementation lives at
+> [`src/skills/anthropic-imports/pdf-writer.ts`](../../src/skills/anthropic-imports/pdf-writer.ts).
+> Pure-Node — no NPM dep, no Python, no embedded TTF fonts. Uses the
+> 14 built-in PDF base fonts (Helvetica + Helvetica-Bold).
 
-## Intended capability
+## Capability (current)
 
-Render a structured document to a `.pdf`:
+- Title-style heading (Helvetica-Bold, 18pt)
+- Plain paragraph text (Helvetica, 12pt) with word-wrap and pagination
+- Multi-page output (US Letter, 1-inch margins)
+- Document metadata (title, author, subject, creator)
 
-- Typeset paragraphs with line-breaking and pagination
-- Headings, lists, tables, images
-- Embedded fonts (TTF/OTF) for predictable rendering
-- Page numbering, headers, footers
-- Document metadata (title, author, keywords)
-- Optional: digital signature stub, form fields, hyperlinks
+## Capability (NOT yet implemented)
 
-## Wiring pointer
+Lists, tables, images, hyperlinks, embedded TTF fonts, page numbering,
+headers/footers, form fields, digital signatures. The pure-Node base set
+is intentionally tight — extensions can be added incrementally.
 
-When promoted to a runtime skill:
+## How to use
 
-1. Pair with `src/tools/pdf-processor.ts` (already implemented) — read path
-   already exists; this skill is the write path.
-2. Implementation options:
-   a. Native: emit raw PDF (a small subset is feasible — see
-      `pdfkit` algorithm; ~1.5K LOC for headings + paragraphs).
-   b. Bridged: shell out to `pandoc` if installed (HTML → PDF).
-   c. Bridged: shell out to `wkhtmltopdf` or headless Chromium.
-   The honest path is to detect what's available at runtime and fail
-   loudly with installation guidance when nothing is.
-3. Tool surface: `create_pdf(outputPath, document)` registered in the
-   middleware tool registry.
+```ts
+import { createPdfBuffer, type PdfDocument } from "wotann/skills/anthropic-imports/pdf-writer";
 
-## Why this is a scaffold (not stub-only)
+const doc: PdfDocument = {
+  metadata: { title: "Q3 Report", author: "Gabriel" },
+  body: [
+    { kind: "heading", text: "Quarterly Report" },
+    { kind: "paragraph", text: "Revenue grew 12% YoY..." },
+  ],
+};
+const buffer = createPdfBuffer(doc);
+fs.writeFileSync("report.pdf", buffer);
+```
 
-WOTANN Quality Bar #6 ("honest stubs over silent success"). Returning a
-plausible-looking PDF byte stream when the toolchain isn't present would
-violate the "no silent vendor-biased fallback" rule.
+The function throws on invalid input rather than emitting a corrupt
+file (Quality Bar #6).
+
+## Wiring
+
+Pairs with `src/tools/pdf-processor.ts` (read path); `pdf-writer.ts` is
+the write path. The middleware tool registry can expose
+`create_pdf(outputPath, document)` as a callable tool.
 
 Authoring source: github.com/anthropics/skills/tree/main/document-skills/pdf

@@ -1,0 +1,51 @@
+{
+  "id": "github-pr-triage",
+  "name": "GitHub PR Triage",
+  "description": "Webhook from GitHub on PR open: classify as bug-fix / feature / refactor / docs, label, request reviewers, and post a summary to the team channel.",
+  "trigger": {
+    "kind": "webhook",
+    "path": "/automation/github/pr"
+  },
+  "nodes": [
+    {
+      "id": "fetch-diff",
+      "tool": "connectors.github.fetch-pr-diff",
+      "inputs": { "prNumber": "{{webhook.pull_request.number}}" },
+      "next": ["classify"]
+    },
+    {
+      "id": "classify",
+      "tool": "skills.pr-classifier",
+      "inputs": { "categories": ["bug-fix", "feature", "refactor", "docs", "test"] },
+      "next": ["label", "review-needed"]
+    },
+    {
+      "id": "label",
+      "tool": "connectors.github.add-labels",
+      "inputs": {
+        "prNumber": "{{webhook.pull_request.number}}",
+        "labels": ["{{classify.category}}"]
+      },
+      "next": ["notify"]
+    },
+    {
+      "id": "review-needed",
+      "tool": "connectors.github.request-reviewers",
+      "inputs": {
+        "prNumber": "{{webhook.pull_request.number}}",
+        "team": "{{config.review_team}}"
+      },
+      "next": ["notify"]
+    },
+    {
+      "id": "notify",
+      "tool": "channels.send",
+      "inputs": {
+        "channel": "{{config.eng_channel}}",
+        "format": "markdown",
+        "template": "PR #{{webhook.pull_request.number}} classified as {{classify.category}}, reviewers requested."
+      }
+    }
+  ],
+  "tags": ["github", "pr", "triage", "webhook"]
+}

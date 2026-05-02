@@ -1,0 +1,41 @@
+name: bug-fix
+description: Reproduce a bug, diagnose root cause, fix, and verify the fix sticks.
+steps:
+  - name: reproduce
+    type: deterministic
+    description: Run the failing test (or repro script) to confirm the bug exists.
+    script: "npm test -- --reporter=verbose 2>&1 | tee /tmp/wotann-bug-repro.log"
+  - name: collect-context
+    type: deterministic
+    description: Collect git status, recent commits, and the failing file paths.
+    script: "git status --short && git log --oneline -10"
+    dependsOn:
+      - reproduce
+  - name: diagnose
+    type: ai
+    description: Identify the root cause from the failure log + recent diff.
+    prompt: >-
+      Read /tmp/wotann-bug-repro.log and `git diff HEAD~3` to find the
+      root cause. Output: ROOT_CAUSE, AFFECTED_FILES, MINIMAL_FIX_PLAN.
+    dependsOn:
+      - collect-context
+  - name: implement-fix
+    type: ai
+    description: Implement the smallest fix that resolves the failure.
+    prompt: >-
+      Apply MINIMAL_FIX_PLAN. Constraints — change only the files listed in
+      AFFECTED_FILES, no scope creep, no refactoring, no new dependencies.
+    dependsOn:
+      - diagnose
+  - name: verify-fix
+    type: deterministic
+    description: Re-run the originally failing test plus the full suite.
+    script: "npm test"
+    dependsOn:
+      - implement-fix
+  - name: typecheck
+    type: deterministic
+    description: Confirm the fix didn't break TS strict typing.
+    script: "npm run typecheck"
+    dependsOn:
+      - implement-fix

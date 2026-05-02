@@ -282,6 +282,52 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     ],
     category: "document-creation",
   },
+  // ── User-facing eval / testing skills (Port G) ─────────────────────
+  // Surface the promptfoo-style harness + provider matrix + missing-tests
+  // analyzer to the prompt engine so triggers like "evaluate this prompt"
+  // route through the right runtime path.
+  {
+    id: "evaluate-prompt",
+    file: "skills/evaluate-prompt.md",
+    description:
+      "Run a prompt across N providers with promptfoo-style assertions and produce a JSON report",
+    triggers: [
+      "evaluate this prompt",
+      "test this prompt across providers",
+      "check the prompt against assertions",
+      "run prompt evals",
+      "run an eval matrix",
+    ],
+    category: "testing",
+  },
+  {
+    id: "compare-providers",
+    file: "skills/compare-providers.md",
+    description:
+      "Side-by-side provider comparison with cost, latency, and assertion-pass deltas to pick a winner",
+    triggers: [
+      "compare providers",
+      "which provider is best",
+      "benchmark providers",
+      "provider matrix",
+      "cost vs quality",
+    ],
+    category: "research",
+  },
+  {
+    id: "find-missing-tests",
+    file: "skills/find-missing-tests.md",
+    description:
+      "Identify untested or under-tested code paths and propose targeted tests by blast-radius priority",
+    triggers: [
+      "find missing tests",
+      "what is untested",
+      "coverage gaps",
+      "which functions need tests",
+      "prioritize tests",
+    ],
+    category: "testing",
+  },
 ];
 
 /**

@@ -1,0 +1,57 @@
+name: pr-review
+description: Multi-dimensional review of an open PR — security, correctness, style.
+steps:
+  - name: fetch-diff
+    type: deterministic
+    description: Fetch the PR diff vs. the base branch.
+    script: "gh pr diff $PR_NUMBER > /tmp/wotann-pr.diff"
+  - name: list-files
+    type: deterministic
+    description: List the files touched by the PR.
+    script: "gh pr view $PR_NUMBER --json files --jq '.files[].path'"
+    dependsOn:
+      - fetch-diff
+  - name: security-review
+    type: ai
+    description: OWASP-shaped security review of the diff.
+    prompt: >-
+      Read /tmp/wotann-pr.diff. Find security regressions: secrets in code,
+      SQL injection, XSS, missing input validation, unsafe deserialization,
+      auth bypasses, CSRF holes. Emit findings as JSON {severity, file, line, why}.
+    dependsOn:
+      - list-files
+  - name: correctness-review
+    type: ai
+    description: Logic-bug, immutability, error-handling review.
+    prompt: >-
+      Read /tmp/wotann-pr.diff. Hunt for logic bugs, mutation that should be
+      immutable, swallowed errors, off-by-one indices, race conditions.
+      Emit findings as JSON {severity, file, line, why}.
+    dependsOn:
+      - list-files
+  - name: style-review
+    type: ai
+    description: Style and naming review.
+    prompt: >-
+      Read /tmp/wotann-pr.diff. Check naming, file size, function length,
+      and code-style rules from the project CLAUDE.md / AGENTS.md. Emit
+      findings as JSON {severity, file, line, why}.
+    dependsOn:
+      - list-files
+  - name: synthesize
+    type: ai
+    description: Merge findings into a single ranked review summary.
+    prompt: >-
+      Combine security-review, correctness-review, style-review outputs.
+      Dedup overlapping findings. Rank by severity. Format as a single
+      Markdown PR review comment with a CRITICAL/HIGH/MEDIUM/LOW grouping.
+    dependsOn:
+      - security-review
+      - correctness-review
+      - style-review
+  - name: post-comment
+    type: deterministic
+    description: Post the synthesized review as a PR comment.
+    script: "gh pr comment $PR_NUMBER --body-file /tmp/wotann-pr-review.md"
+    dependsOn:
+      - synthesize

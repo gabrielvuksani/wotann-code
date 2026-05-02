@@ -1,0 +1,45 @@
+{
+  "id": "slack-incident-route",
+  "name": "Slack Incident Routing",
+  "description": "When a Slack message contains an incident keyword, page the on-call agent, open a tracking issue, and reply to the thread with the incident link.",
+  "trigger": {
+    "kind": "channel",
+    "channel": "slack"
+  },
+  "nodes": [
+    {
+      "id": "match-incident",
+      "tool": "automation.match-keywords",
+      "inputs": {
+        "keywords": ["incident", "outage", "p0", "p1", "page on-call"],
+        "caseInsensitive": true
+      },
+      "next": ["page-oncall", "open-issue"]
+    },
+    {
+      "id": "page-oncall",
+      "tool": "skills.incident-commander",
+      "inputs": { "severity": "p1", "owner": "{{config.oncall_team}}" },
+      "next": ["reply-thread"]
+    },
+    {
+      "id": "open-issue",
+      "tool": "connectors.github.create-issue",
+      "inputs": {
+        "repo": "{{config.incident_repo}}",
+        "labels": ["incident", "p1"],
+        "title": "Incident: {{trigger.message.summary}}"
+      },
+      "next": ["reply-thread"]
+    },
+    {
+      "id": "reply-thread",
+      "tool": "channels.unified-inbox.reply",
+      "inputs": {
+        "msgId": "{{trigger.message.id}}",
+        "text": "Incident opened: {{open-issue.url}}. On-call paged."
+      }
+    }
+  ],
+  "tags": ["incident", "slack", "github", "channel-trigger"]
+}

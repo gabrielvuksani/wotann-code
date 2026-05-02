@@ -78,6 +78,8 @@
 		3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
 		406704D6B31A083DC6E4526F /* EditorMinimap.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED26AC1220458FBD3F572ECF /* EditorMinimap.swift */; };
 		418A37A17B04D896EF876A21 /* ChannelStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */; };
+		974C29AF0DCF45078F71D327 /* RPCClientSelfImprove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */; };
+		E2F6D4F5CF2442D78199CDD0 /* SelfImproveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */; };
 		4265C8FA93D8E2FB730D8D8D /* WOTANNIntents.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		42F5170B64F5447C38E3BDCD /* AutopilotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610EF178DA5E748C345B1DED /* AutopilotView.swift */; };
 		42F9D7D152939A7052AED056 /* EditorLSPBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256F7BFBBD67D7BE3729E604 /* EditorLSPBridge.swift */; };
@@ -504,6 +506,8 @@
 		CB9A981F573E85D37732C2E8 /* HealthInsightsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthInsightsSettingsView.swift; sourceTree = "<group>"; };
 		CDE936CC278C00E570B63335 /* FirstRunSuccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRunSuccessView.swift; sourceTree = "<group>"; };
 		D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelStatusView.swift; sourceTree = "<group>"; };
+		A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPCClientSelfImprove.swift; sourceTree = "<group>"; };
+		FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfImproveView.swift; sourceTree = "<group>"; };
 		D48D608B58154F3ED996D202 /* LoadingIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadingIndicator.swift; sourceTree = "<group>"; };
 		D6AD97E216D2F4F086620005 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		D6B4110A52172F8908E3648F /* ShareView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareView.swift; sourceTree = "<group>"; };
@@ -1255,6 +1259,8 @@
 			isa = PBXGroup;
 			children = (
 				D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */,
+				A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */,
+				FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */,
 			);
 			path = Channels;
 			sourceTree = "<group>";
@@ -1612,6 +1618,8 @@
 				A180D7C55613211C0E2CBC3C /* CameraService.swift in Sources */,
 				369783EB878E8A5C8637BB23 /* CarPlayService.swift in Sources */,
 				418A37A17B04D896EF876A21 /* ChannelStatusView.swift in Sources */,
+				974C29AF0DCF45078F71D327 /* RPCClientSelfImprove.swift in Sources */,
+				E2F6D4F5CF2442D78199CDD0 /* SelfImproveView.swift in Sources */,
 				E62DAA859946DB68FB459F8E /* ChatInputBar.swift in Sources */,
 				64D3AB74590BD2B886C408CA /* ChatView.swift in Sources */,
 				A03D49902DB81EDABBF7AA7E /* ChatViewModel.swift in Sources */,
