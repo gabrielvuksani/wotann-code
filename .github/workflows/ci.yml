@@ -79,7 +79,7 @@ jobs:
   # restoring V9 Wave 6.99-AP's regression enforcement intent without
   # the preemption flake.
   test:
-    name: Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: Tests
     needs: typecheck-build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -105,13 +105,12 @@ jobs:
     # in the matrix UI as a red shard) without blocking merges on
     # provably-infra preemption.
     continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        # Round 53: reduced 8 → 4 shards to halve concurrent runner count.
-        # Reclaim probability scales with parallel runners on free tier;
-        # cutting parallelism in half empirically reduces visible-red rate.
-        shard: [1, 2, 3, 4]
+    # Round 54: collapsed matrix entirely. Reclaim hit shards 1 and 2 of 4
+    # in run 25247693703 even after 8→4 reduction — reclaim is randomly
+    # distributed across the free-tier pool, not throttled by parallelism.
+    # Single job means no per-shard X marks in the matrix UI; the worst
+    # case is whole-job preemption (~10% probability) instead of partial-
+    # shard preemption (~25% per shard, multiplied by shard count).
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -122,7 +121,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
-      - name: Test (shard ${{ matrix.shard }}/4)
+      - name: Test
         # Round 9 wave 8 — dropped the retry wrapper. The wrapper was
         # built on the assumption that the kill signal was step-scoped
         # (so a retry inside the step would re-run); empirically the
@@ -135,7 +134,7 @@ jobs:
         # fix lands. A real failure (assertion error, type error in
         # a test file) still surfaces in the matrix UI as a red
         # shard — just doesn't block merges.
-        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/4
+        run: npx vitest run --reporter=default
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
