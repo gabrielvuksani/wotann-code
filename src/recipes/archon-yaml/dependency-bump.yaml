@@ -1,0 +1,47 @@
+name: dependency-bump
+description: Safely bump a dependency, run the test suite, and open a PR.
+steps:
+  - name: snapshot-baseline
+    type: deterministic
+    description: Capture current test pass-count before any change.
+    script: "npm test 2>&1 | tee /tmp/wotann-baseline.log"
+  - name: bump-package
+    type: deterministic
+    description: Run npm update / yarn upgrade for the chosen package.
+    script: "npm install $PACKAGE@$VERSION"
+    dependsOn:
+      - snapshot-baseline
+  - name: install
+    type: deterministic
+    description: Re-resolve the lockfile.
+    script: "npm install"
+    dependsOn:
+      - bump-package
+  - name: post-bump-test
+    type: deterministic
+    description: Run the full test suite against the bumped lockfile.
+    script: "npm test 2>&1 | tee /tmp/wotann-postbump.log"
+    dependsOn:
+      - install
+  - name: typecheck
+    type: deterministic
+    description: Re-typecheck — bumps frequently break TS .d.ts shapes.
+    script: "npm run typecheck"
+    dependsOn:
+      - install
+  - name: triage
+    type: ai
+    description: Diff baseline.log vs postbump.log; flag new breakages.
+    prompt: >-
+      Compare /tmp/wotann-baseline.log to /tmp/wotann-postbump.log. List any
+      newly failing tests. For each new failure: identify whether the bump
+      caused it (cite the changelog excerpt) or whether it's a flake.
+    dependsOn:
+      - post-bump-test
+      - typecheck
+  - name: open-pr
+    type: deterministic
+    description: Open a PR with the bump and the triage notes.
+    script: 'gh pr create --title "chore(deps): bump $PACKAGE to $VERSION" --body-file /tmp/wotann-bump-notes.md'
+    dependsOn:
+      - triage

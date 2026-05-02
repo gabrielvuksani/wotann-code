@@ -1,10 +1,11 @@
 ---
 name: pptx-create
-description: Create Microsoft PowerPoint (.pptx) presentations from structured content. Imported scaffold from anthropics/skills.
+description: Create Microsoft PowerPoint (.pptx) presentations from structured content. Pure-Node implementation.
 type: anthropic-import
-status: scaffold
+status: runtime
 context: fork
-paths: []
+paths:
+  - src/skills/anthropic-imports/pptx-writer.ts
 category: document-creation
 triggers:
   - create a powerpoint
@@ -14,43 +15,47 @@ triggers:
   - export to powerpoint
 ---
 
-# pptx-create (scaffold)
+# pptx-create (runtime)
 
-> **Status: scaffold.** Reference implementation lives at
-> [`anthropics/skills/document-skills/pptx`](https://github.com/anthropics/skills/tree/main/document-skills/pptx).
-> Requires slide-master XML templates and a layout-engine that are NOT
-> vendored into WOTANN at this time. HONEST stub only.
+> **Status: runtime.** Implementation lives at
+> [`src/skills/anthropic-imports/pptx-writer.ts`](../../src/skills/anthropic-imports/pptx-writer.ts).
+> Pure-Node — no NPM dep. Minimal slide-layout + slide-master + theme
+> are emitted inline so PowerPoint and Keynote both recognize the file.
 
-## Intended capability
+## Capability (current)
 
-Generate a `.pptx` (Office Open XML Presentation) file from a structured
-slide list:
+- N slides, each with a title + bullet list
+- One slide layout (title + content)
+- Single default theme (Calibri + standard Office accent colors)
+- Document metadata (title, author, creator)
 
-- Title slide, content slides, section dividers
-- Bulleted lists with nested levels
-- Inline images (PNG/JPG)
-- Tables with simple styling
-- Notes pane per slide
-- Slide masters / themes (basic palette swap)
-- Chart placeholders (data → bar/line/pie)
+## Capability (NOT yet implemented)
 
-## Wiring pointer
+Inline images, tables, charts, animations, notes pane, multi-layout
+themes, nested bullet levels. Extensions can plug in alongside the
+existing slide layout / master scaffolding.
 
-When promoted to a runtime skill:
+## How to use
 
-1. Implementation: build `ppt/slides/slide{N}.xml` via pure TS, ZIP with
-   the boilerplate (`[Content_Types].xml`, `_rels/.rels`, `ppt/_rels`,
-   `ppt/slideLayouts/`, minimal `ppt/theme/theme1.xml`). Same approach as
-   `docx-create` — Node `zlib` for deflate; no NPM dep.
-2. Optional bridge to `python-scripts/markitdown` for the inverse flow
-   (PDF → PPTX) which we can already partially read but cannot write.
-3. Tool surface: `create_pptx(outputPath, presentation)` registered in
-   the middleware tool registry.
+```ts
+import { createPptxBuffer, type PptxPresentation } from "wotann/skills/anthropic-imports/pptx-writer";
 
-## Why this is a scaffold (not stub-only)
+const deck: PptxPresentation = {
+  metadata: { title: "Kickoff", author: "Gabriel" },
+  slides: [
+    { title: "Welcome", bullets: ["agenda", "team", "milestones"] },
+    { title: "Q4 plan", bullets: ["ship feature X", "harden feature Y"] },
+  ],
+};
+fs.writeFileSync("kickoff.pptx", createPptxBuffer(deck));
+```
 
-WOTANN Quality Bar #6. Pretending to render a deck without the layout
-engine in place would silently produce a corrupt file or, worse, an
-empty deck. Honest scaffold + clear error is the correct first step.
+The function throws when the slide list is empty or any slide is
+malformed (Quality Bar #6).
+
+## Wiring
+
+Tool surface: `create_pptx(outputPath, presentation)` registered in the
+middleware tool registry.
 
 Authoring source: github.com/anthropics/skills/tree/main/document-skills/pptx

@@ -1,0 +1,59 @@
+name: refactor
+description: Behavior-preserving refactor — characterize, transform, verify equivalence.
+steps:
+  - name: snapshot-tests
+    type: deterministic
+    description: Run the full suite and snapshot pass/fail counts BEFORE any change.
+    script: "npm test 2>&1 | tee /tmp/wotann-pre-refactor.log"
+  - name: lock-baseline
+    type: deterministic
+    description: Lock current commit as the baseline reference.
+    script: "git rev-parse HEAD > /tmp/wotann-refactor-baseline.sha"
+    dependsOn:
+      - snapshot-tests
+  - name: characterize
+    type: ai
+    description: Generate characterization tests for any uncovered public surface.
+    prompt: >-
+      For $TARGET_FILE / $TARGET_DIR, generate characterization tests that
+      pin down current public behavior — including quirks. These tests are
+      the safety net for the refactor. Goal: 100% public-API coverage.
+    dependsOn:
+      - lock-baseline
+  - name: run-characterization
+    type: deterministic
+    description: All characterization tests must pass before we touch anything.
+    script: "npm test -- --reporter=verbose"
+    dependsOn:
+      - characterize
+  - name: refactor-pass
+    type: ai
+    description: Apply the requested refactor — extract, rename, reshape — without changing behavior.
+    prompt: >-
+      Apply $REFACTOR_PLAN to $TARGET. Hard rules — preserve every public
+      signature, preserve every characterization test, no new features, no
+      "while I'm here" cleanups outside the plan.
+    dependsOn:
+      - run-characterization
+  - name: verify-equivalence
+    type: deterministic
+    description: Re-run the full suite — must match baseline exactly.
+    script: "npm test 2>&1 | tee /tmp/wotann-post-refactor.log"
+    dependsOn:
+      - refactor-pass
+  - name: typecheck
+    type: deterministic
+    description: TS strict typing must still pass.
+    script: "npm run typecheck"
+    dependsOn:
+      - refactor-pass
+  - name: diff-summary
+    type: ai
+    description: Summarize the refactor diff for the commit message.
+    prompt: >-
+      Compare /tmp/wotann-pre-refactor.log to /tmp/wotann-post-refactor.log.
+      They MUST match exactly — surface any divergence as a CRITICAL block.
+      If they match, write a Conventional-Commit message describing the refactor.
+    dependsOn:
+      - verify-equivalence
+      - typecheck

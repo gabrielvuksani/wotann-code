@@ -1,0 +1,41 @@
+{
+  "id": "daily-summary",
+  "name": "Daily Summary",
+  "description": "Every weekday at 09:00 local, summarize the previous day's chat traffic, GitHub activity, and cost across all sessions, then post to a channel.",
+  "trigger": {
+    "kind": "cron",
+    "cron": "0 9 * * 1-5"
+  },
+  "nodes": [
+    {
+      "id": "fetch-chat",
+      "tool": "channels.unified-inbox.list",
+      "inputs": { "since": "yesterday-00:00", "limit": 500 },
+      "next": ["fetch-github"]
+    },
+    {
+      "id": "fetch-github",
+      "tool": "connectors.github.activity",
+      "inputs": { "window": "24h", "scope": "user" },
+      "next": ["fetch-cost"]
+    },
+    {
+      "id": "fetch-cost",
+      "tool": "telemetry.cost-tracker.report",
+      "inputs": { "window": "24h", "groupBy": "session" },
+      "next": ["summarize"]
+    },
+    {
+      "id": "summarize",
+      "tool": "skills.daily-summary",
+      "inputs": { "format": "markdown", "maxLength": 2000 },
+      "next": ["post"]
+    },
+    {
+      "id": "post",
+      "tool": "channels.send",
+      "inputs": { "channel": "{{config.summary_channel}}", "format": "markdown" }
+    }
+  ],
+  "tags": ["scheduled", "summary", "telemetry", "github", "channels"]
+}

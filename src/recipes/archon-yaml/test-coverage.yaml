@@ -1,0 +1,46 @@
+name: test-coverage
+description: Find under-tested files and add focused unit tests until coverage targets are hit.
+steps:
+  - name: measure-baseline
+    type: deterministic
+    description: Compute current coverage report.
+    script: "npm run coverage -- --reporter=json > /tmp/wotann-cov.json"
+  - name: rank-files
+    type: ai
+    description: Rank source files by coverage gap × business criticality.
+    prompt: >-
+      Read /tmp/wotann-cov.json. For each file with line-coverage < 80%,
+      rank it by (1 - lineCov) × heuristic_criticality (auth, payment,
+      data-integrity files weighted higher). Emit a JSON array of the top 10.
+    dependsOn:
+      - measure-baseline
+  - name: design-tests
+    type: ai
+    description: Design test cases for each top-ranked file (RED phase).
+    prompt: >-
+      For each of the top-10 files, propose unit tests covering the
+      uncovered branches. Output: per-file list of {description, expected,
+      arrange, act, assert}. Do not implement yet — design only.
+    dependsOn:
+      - rank-files
+  - name: write-tests
+    type: ai
+    description: Implement the designed tests (GREEN phase).
+    prompt: >-
+      Implement the test cases from design-tests. Tests must be ESM,
+      vitest-compatible, and live under tests/ matching the source file's
+      path. Follow the project's strict TS rules — no any, no console.log.
+    dependsOn:
+      - design-tests
+  - name: run-new-tests
+    type: deterministic
+    description: Confirm new tests pass and coverage moved.
+    script: "npm test && npm run coverage"
+    dependsOn:
+      - write-tests
+  - name: report
+    type: deterministic
+    description: Summarize coverage delta.
+    script: "node scripts/report-coverage-delta.mjs /tmp/wotann-cov.json"
+    dependsOn:
+      - run-new-tests

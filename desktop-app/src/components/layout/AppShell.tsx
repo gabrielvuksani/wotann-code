@@ -145,6 +145,16 @@ const AutomationsPanel = lazy(() => import("../automations/AutomationsPanel").th
 const AuditLogView = lazy(() => import("../security/AuditLogView").then((m) => ({ default: m.AuditLogView })));
 // Cross-surface parity — Diagnostics view (calls daemon `doctor` RPC).
 const DiagnosticsView = lazy(() => import("../diagnostics/DiagnosticsView").then((m) => ({ default: m.DiagnosticsView })));
+// Training fine-tune dashboard — calls `train.extract` / `train.status` RPCs.
+const TrainingDashboard = lazy(() => import("../training/TrainingDashboard").then((m) => ({ default: m.TrainingDashboard })));
+// Self-improve trigger panel — calls `self.improve` RPC, falls back to honest stub.
+const SelfImprovePanel = lazy(() => import("../intelligence/SelfImprovePanel").then((m) => ({ default: m.SelfImprovePanel })));
+// Provider preset switcher — lists presets via daemon RPC + Tauri shell fallback.
+const ProviderPresetSwitcher = lazy(() => import("../settings/ProviderPresetSwitcher").then((m) => ({ default: m.ProviderPresetSwitcher })));
+// Plan/act dual-pane — Cline-style read-only plan + live chat.
+const PlanActDualPane = lazy(() => import("../chat/PlanActDualPane").then((m) => ({ default: m.PlanActDualPane })));
+// Multi-provider chat — submit one prompt to N providers via `council` RPC.
+const MultiProviderChat = lazy(() => import("../chat/MultiProviderChat").then((m) => ({ default: m.MultiProviderChat })));
 
 // ── Resizable Panel Hook ───────────────────────────────────────────
 
@@ -351,6 +361,21 @@ function WorkspaceContent({
     case "diagnostics":
       // First-class doctor RPC surface — mirrors CLI `wotann doctor`.
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><DiagnosticsView /></Suspense></ErrorBoundary>;
+    case "training-dashboard":
+      // Task 1 — calls daemon `train.extract` / `train.status`.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><TrainingDashboard /></Suspense></ErrorBoundary>;
+    case "self-improve":
+      // Task 2 — single button that triggers daemon `self.improve` RPC.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><SelfImprovePanel /></Suspense></ErrorBoundary>;
+    case "provider-presets":
+      // Task 3 — provider preset switcher (cc-switch port).
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ProviderPresetSwitcher /></Suspense></ErrorBoundary>;
+    case "plan-act":
+      // Task 6 — Cline-style dual-pane plan/act.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><PlanActDualPane /></Suspense></ErrorBoundary>;
+    case "multi-provider":
+      // Task 7 — multi-provider chat fan-out via `council` RPC.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><MultiProviderChat /></Suspense></ErrorBoundary>;
     default:
       return <ErrorBoundary><ChatView /></ErrorBoundary>;
   }
