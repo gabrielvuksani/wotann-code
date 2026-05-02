@@ -22,6 +22,7 @@
 
 import { parse as parseYaml } from "yaml";
 import { readFile } from "node:fs/promises";
+import { sanitizeSkillInput } from "../skills/input-sanitizer.js";
 import type {
   Recipe,
   RecipeCron,
@@ -43,9 +44,10 @@ export function parseRecipeYaml(source: string): RecipeLoadResult {
   if (typeof source !== "string") {
     return { ok: false, error: "recipe-loader: source must be a string" };
   }
+  const sanitized = sanitizeSkillInput(source);
   let raw: unknown;
   try {
-    raw = parseYaml(source);
+    raw = parseYaml(sanitized);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     return { ok: false, error: `recipe-loader: YAML parse error: ${reason}` };

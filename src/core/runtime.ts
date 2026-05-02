@@ -22,6 +22,7 @@ import type {
   BillingType,
 } from "./types.js";
 import { extractTrackedFilePath } from "./tool-path-extractor.js";
+import { applyBoundToolFilter } from "./runtime/bound-tool-filter.js";
 import { MessageQueue, type PendingMessage } from "./message-queue.js";
 import type { StreamChunk } from "../providers/types.js";
 import { discoverProviders } from "../providers/discovery.js";
@@ -2970,6 +2971,8 @@ export class WotannRuntime {
         }
       }
 
+      const filteredTools = applyBoundToolFilter(effectiveTools, middlewareCtx?.boundToolNames);
+
       this.refreshContextTelemetry({
         conversationContext,
         systemParts: [
@@ -2977,7 +2980,7 @@ export class WotannRuntime {
           memoryActivation.prompt,
           skillActivation.prompt,
         ],
-        tools: effectiveTools,
+        tools: filteredTools,
       });
 
       // Stage-0 pressure relief (deepagents TruncateArgsSettings port).

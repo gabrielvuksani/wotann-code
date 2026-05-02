@@ -18,11 +18,12 @@ describe("Middleware Pipeline", () => {
       // P1-B6 added LoopDetection at 24.5 (Crush port, per-session).
       // V9 T10.P0.4 added TrifectaGuard at 5.7 (lethal-trifecta gate).
       // Round 30 added ToolFlowGate at 24.7 (tool-rules consumer).
-      // Total: 35 layers.
+      // Round 52 added SanitizeToolInputs + ModelCallLimit (open-swe ports).
+      // Total: 37 layers.
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(35);
+      expect(names).toHaveLength(37);
       expect(names[0]).toBe("ToolPairValidator");
       expect(names[1]).toBe("IntentGate");
       expect(names).toContain("TrifectaGuard");
