@@ -8685,9 +8685,10 @@ export class KairosRPCHandler {
         return { error: "path required" };
       }
       try {
-        const { mkdirSync, statSync, copyFileSync, writeFileSync } = await import("node:fs");
+        const { mkdirSync, statSync, copyFileSync } = await import("node:fs");
         const { join, basename } = await import("node:path");
         const { randomUUID } = await import("node:crypto");
+        const { atomicWriteJson } = await import("../utils/atomic-write.js");
         if (!statSync(filePath).isFile()) {
           return { error: `not a file: ${filePath}` };
         }
@@ -8710,7 +8711,10 @@ export class KairosRPCHandler {
           contentType: typeof contentType === "string" ? contentType : "application/octet-stream",
           createdAt: new Date().toISOString(),
         };
-        writeFileSync(join(xferDir, `${id}.json`), JSON.stringify(manifest), { mode: 0o600 });
+        // atomicWriteJson: a partial manifest write would orphan the .bin
+        // (peer would never discover the transfer); temp+fsync+rename keeps
+        // the .json file either fully present or absent.
+        await atomicWriteJson(join(xferDir, `${id}.json`), manifest, { mode: 0o600 });
         return { ok: true, id, name: fileName, size };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };

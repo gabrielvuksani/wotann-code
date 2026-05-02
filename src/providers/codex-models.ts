@@ -35,9 +35,9 @@
  *     fails to load (programmer error — shouldn't happen), we throw.
  */
 
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { atomicWriteJson } from "../utils/atomic-write.js";
 
 // ── Static fallback ─────────────────────────────────────────
 
@@ -151,11 +151,13 @@ function readCache(): DiskCacheEntry | null {
   }
 }
 
-function writeCache(entry: DiskCacheEntry): void {
+async function writeCache(entry: DiskCacheEntry): Promise<void> {
   try {
     const path = cachePath();
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(entry, null, 2), "utf-8");
+    // atomicWriteJson handles ensureDir + temp+fsync+rename for crash safety:
+    // this cache is read on every session start, so a half-written file would
+    // make us look like a broken plan-detection until the user clears it.
+    await atomicWriteJson(path, entry);
   } catch {
     // Cache writes are best-effort — failure here only forces a
     // re-fetch on the next call, which is acceptable. Silent swallow
@@ -353,7 +355,7 @@ export async function discoverCodexModels(input: DiscoverInput): Promise<CodexMo
           fetchedAt: Date.now(),
           planType: planType ?? cached.planType,
         };
-        writeCache(refreshed);
+        await writeCache(refreshed);
         return {
           models: visibleModels(refreshed.models),
           source: "cached",
@@ -370,7 +372,7 @@ export async function discoverCodexModels(input: DiscoverInput): Promise<CodexMo
           accountId: input.accountId,
           planType,
         };
-        writeCache(entry);
+        await writeCache(entry);
         return {
           models: visibleModels(models),
           source: "live",

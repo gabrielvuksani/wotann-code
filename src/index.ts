@@ -10960,7 +10960,7 @@ toolsCmd
   );
 
 // ── Orphan-wires registrar (V9 follow-up) ─────────────────────
-// Mounts 12 previously-orphaned library modules under `wotann ow <verb>`
+// Mounts 14 previously-orphaned library modules under `wotann ow <verb>`
 // via a single `registerOrphanWires(program)` call. Each subcommand is a
 // thin Commander wrapper (≤80 LOC) that lives in src/cli/orphan-wires/.
 {
