@@ -96,6 +96,13 @@ struct ChatViewContent: View {
     /// Bound to `Composer.onMentionFile` so a `@file:<path>` mention pushes
     /// EditorView fullscreen with the file pre-loaded.
     @State private var editorFilePath: String?
+    /// Cross-surface parity: research / stuck panic-button sheets.
+    /// Initial topic for research is parsed from `/research <topic>`
+    /// when the user types it directly into the composer.
+    @State private var showResearchSheet = false
+    @State private var researchInitialTopic: String = ""
+    @State private var showStuckSheet = false
+    @State private var stuckInitialContext: String = ""
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -172,6 +179,59 @@ struct ChatViewContent: View {
                 }
             )
         }
+        // Cross-surface parity: research slash-command and panic
+        // button sheets. Both feed assistant content back into the
+        // composer when the user opts to "Insert".
+        .sheet(isPresented: $showResearchSheet) {
+            ResearchSheet(
+                initialTopic: researchInitialTopic,
+                onInsert: { text in
+                    if viewModel.inputText.isEmpty {
+                        viewModel.inputText = text
+                    } else {
+                        viewModel.inputText += "\n\n" + text
+                    }
+                    researchInitialTopic = ""
+                }
+            )
+            .environmentObject(connectionManager)
+        }
+        .sheet(isPresented: $showStuckSheet) {
+            StuckSheet(
+                initialContext: stuckInitialContext,
+                onApplySuggestion: { suggestion in
+                    if viewModel.inputText.isEmpty {
+                        viewModel.inputText = suggestion
+                    } else {
+                        viewModel.inputText += "\n\n" + suggestion
+                    }
+                    stuckInitialContext = ""
+                }
+            )
+            .environmentObject(connectionManager)
+        }
+    }
+
+    // MARK: - Cross-surface parity helpers
+
+    /// Detects `/research <topic>` slash-command. Returns the topic
+    /// (possibly empty) when the input begins with `/research `.
+    private func parseResearchSlash(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/research") else { return nil }
+        let suffix = trimmed.dropFirst("/research".count)
+        return String(suffix).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Build the rolling context the Stuck panic button passes to
+    /// `route.classify`. Uses the last user message (preferred) or
+    /// the current composer text as the prompt.
+    private func recentStuckContext() -> String {
+        if let lastUser = viewModel.messages.reversed().first(where: { $0.role == .user }) {
+            return lastUser.content
+        }
+        let typed = viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed
     }
 
     // MARK: - Connection Status
@@ -239,6 +299,21 @@ struct ChatViewContent: View {
                     .foregroundColor(WTheme.Colors.textSecondary)
             }
             .accessibilityLabel("Meet Mode")
+        }
+        // Cross-surface parity: panic button to call route.classify
+        // on the recent context. Sits next to Meet so it's reachable
+        // without opening the overflow menu — when stuck, every
+        // extra tap matters.
+        ToolbarItem(placement: .secondaryAction) {
+            Button {
+                stuckInitialContext = recentStuckContext()
+                showStuckSheet = true
+            } label: {
+                Image(systemName: "questionmark.circle.fill")
+                    .foregroundColor(WTheme.Colors.warning)
+            }
+            .accessibilityLabel("Stuck")
+            .accessibilityHint("Classify your task and get an unblock suggestion")
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
@@ -416,7 +491,19 @@ struct ChatViewContent: View {
             currentProvider: displayProvider,
             estimatedCost: estimatedCost,
             autopilotOn: autopilotOn,
-            onSend: { viewModel.sendMessage() },
+            onSend: {
+                // Cross-surface parity: intercept `/research <topic>`
+                // before falling through to the regular send path so
+                // the slash-command opens the dedicated sheet rather
+                // than dispatching the literal text to the assistant.
+                if let topic = parseResearchSlash(viewModel.inputText) {
+                    researchInitialTopic = topic
+                    viewModel.inputText = ""
+                    showResearchSheet = true
+                    return
+                }
+                viewModel.sendMessage()
+            },
             onEnhance: { viewModel.enhancePrompt() },
             onCancel: { viewModel.cancelStreaming() },
             onVoicePressHold: { showVoiceInline = true },
@@ -425,7 +512,14 @@ struct ChatViewContent: View {
                 autopilotOn.toggle()
                 Haptics.shared.toggleOn()
             },
-            onSlashCommand: nil,
+            // Tapping the `/` chip pops the research sheet pre-filled
+            // with whatever the user already typed (minus the leading
+            // `/research ` prefix, if any).
+            onSlashCommand: {
+                researchInitialTopic = parseResearchSlash(viewModel.inputText)
+                    ?? viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+                showResearchSheet = true
+            },
             onMention: nil,
             onSkill: nil,
             onMentionFile: { path in

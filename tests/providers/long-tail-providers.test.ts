@@ -1,0 +1,134 @@
+/**
+ * Long-tail provider unblock — verifies that registry adapter creation
+ * and config env detection iterate PROVIDER_DEFAULTS rather than the
+ * 8-case switch / 8-key allowlist that previously hid 14 providers.
+ */
+
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createProviderInfrastructure } from "../../src/providers/registry.js";
+import { loadConfigFromEnv } from "../../src/core/config.js";
+import { PROVIDER_DEFAULTS } from "../../src/providers/model-defaults.js";
+import type { ProviderAuth } from "../../src/core/types.js";
+
+function authFor(provider: string, token: string, models: readonly string[] = []): ProviderAuth {
+  return {
+    provider,
+    method: "api-key",
+    token,
+    billing: "api-key",
+    transport: "chat_completions",
+    models,
+  };
+}
+
+describe("registry: long-tail providers reach an adapter via openai-compat default", () => {
+  it("produces a Mistral adapter from a Mistral ProviderAuth", () => {
+    const infra = createProviderInfrastructure([
+      authFor("mistral", "ml-test-key", ["mistral-large-3", "codestral"]),
+    ]);
+    const adapter = infra.adapters.get("mistral");
+    expect(adapter).toBeDefined();
+    expect(adapter!.name).toBe("mistral");
+    expect(adapter!.transport).toBe("chat_completions");
+  });
+
+  it("produces a DeepSeek adapter from a DeepSeek ProviderAuth", () => {
+    const infra = createProviderInfrastructure([
+      authFor("deepseek", "ds-test-key", ["deepseek-v4"]),
+    ]);
+    const adapter = infra.adapters.get("deepseek");
+    expect(adapter).toBeDefined();
+    expect(adapter!.name).toBe("deepseek");
+  });
+
+  it("produces adapters for the documented OpenAI-compat long-tail set", () => {
+    const longTail = ["xai", "groq", "cerebras", "together", "fireworks", "perplexity", "sambanova"];
+    const infra = createProviderInfrastructure(
+      longTail.map((p) => authFor(p, `${p}-test-key`)),
+    );
+    for (const provider of longTail) {
+      expect(infra.adapters.get(provider), `missing adapter for ${provider}`).toBeDefined();
+    }
+  });
+
+  it("does not register an adapter for an unknown long-tail provider with no baseUrl", () => {
+    const infra = createProviderInfrastructure([
+      authFor("not-a-real-provider", "fake-key"),
+    ]);
+    expect(infra.adapters.get("not-a-real-provider")).toBeUndefined();
+  });
+});
+
+describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => {
+  const allKeys = Object.values(PROVIDER_DEFAULTS).flatMap((d) => d.envKeys);
+
+  beforeEach(() => {
+    for (const key of allKeys) vi.stubEnv(key, "");
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
+    vi.stubEnv("GOOGLE_AI_API_KEY", "");
+    vi.stubEnv("HUGGING_FACE_HUB_TOKEN", "");
+    vi.stubEnv("OLLAMA_URL", "");
+    vi.stubEnv("OLLAMA_HOST", "");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("detects mistral when only MISTRAL_API_KEY is set", () => {
+    vi.stubEnv("MISTRAL_API_KEY", "ml-only-key");
+    const config = loadConfigFromEnv();
+    expect(config.providers?.["mistral"]).toEqual({
+      enabled: true,
+      apiKey: "ml-only-key",
+    });
+  });
+
+  it("detects deepseek when only DEEPSEEK_API_KEY is set", () => {
+    vi.stubEnv("DEEPSEEK_API_KEY", "ds-only-key");
+    const config = loadConfigFromEnv();
+    expect(config.providers?.["deepseek"]).toEqual({
+      enabled: true,
+      apiKey: "ds-only-key",
+    });
+  });
+
+  it("detects xai when only XAI_API_KEY is set", () => {
+    vi.stubEnv("XAI_API_KEY", "xai-only-key");
+    const config = loadConfigFromEnv();
+    expect(config.providers?.["xai"]).toEqual({
+      enabled: true,
+      apiKey: "xai-only-key",
+    });
+  });
+
+  it("detects every long-tail provider when its declared env key is set", () => {
+    const longTailKeys: ReadonlyArray<readonly [string, string]> = [
+      ["mistral", "MISTRAL_API_KEY"],
+      ["deepseek", "DEEPSEEK_API_KEY"],
+      ["xai", "XAI_API_KEY"],
+      ["cerebras", "CEREBRAS_API_KEY"],
+      ["together", "TOGETHER_API_KEY"],
+      ["fireworks", "FIREWORKS_API_KEY"],
+      ["perplexity", "PERPLEXITY_API_KEY"],
+      ["sambanova", "SAMBANOVA_API_KEY"],
+      ["groq", "GROQ_API_KEY"],
+    ];
+    for (const [, key] of longTailKeys) {
+      vi.stubEnv(key, `${key}-value`);
+    }
+    const config = loadConfigFromEnv();
+    for (const [provider, key] of longTailKeys) {
+      expect(config.providers?.[provider], `missing config for ${provider}`).toEqual({
+        enabled: true,
+        apiKey: `${key}-value`,
+      });
+    }
+  });
+
+  it("preserves first-class anthropic detection (CLAUDE_CODE_OAUTH_TOKEN path)", () => {
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oat01-test");
+    const config = loadConfigFromEnv();
+    expect(config.providers?.["anthropic"]?.enabled).toBe(true);
+  });
+});

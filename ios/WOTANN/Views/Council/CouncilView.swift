@@ -30,6 +30,7 @@ struct CouncilView: View {
     @State private var viewModel = CouncilViewModel()
     @State private var prompt: String = ""
     @State private var selectedProviders: Set<String> = Set(defaultProviders)
+    @State private var showArchitect = false
 
     var body: some View {
         NavigationStack {
@@ -40,6 +41,7 @@ struct CouncilView: View {
                     VStack(alignment: .leading, spacing: WTheme.Spacing.lg) {
                         composer
                         providerSelector
+                        architectButton
                         responsesList
                         if let error = viewModel.errorMessage {
                             Text(error)
@@ -59,7 +61,45 @@ struct CouncilView: View {
                 viewModel.configure(rpcClient: connectionManager.rpcClient)
                 viewModel.subscribe()
             }
+            .sheet(isPresented: $showArchitect) {
+                ArchitectView()
+                    .environmentObject(connectionManager)
+            }
         }
+    }
+
+    // Cross-surface parity: sibling button to Council. Architect is a
+    // single-model focused-design call instead of a multi-model
+    // deliberation, so it gets its own sheet rather than mixing into
+    // the council response list.
+    private var architectButton: some View {
+        Button {
+            showArchitect = true
+        } label: {
+            HStack(spacing: WTheme.Spacing.sm) {
+                Image(systemName: "ruler")
+                    .font(.system(size: 16, weight: .medium))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Architect")
+                        .font(WTheme.Typography.headline)
+                    Text("Single-model architectural design")
+                        .font(WTheme.Typography.caption2)
+                        .foregroundColor(WTheme.Colors.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(WTheme.Colors.textTertiary)
+            }
+            .foregroundColor(WTheme.Colors.textPrimary)
+            .padding(WTheme.Spacing.md)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(WTheme.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Architect")
+        .accessibilityHint("Open the Architect mode for system design")
     }
 
     // MARK: - Sections

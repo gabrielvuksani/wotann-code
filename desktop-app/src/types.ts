@@ -118,7 +118,8 @@ export type AppView =
   | "training"
   | "build"
   | "clipboard"
-  | "inbox";
+  | "inbox"
+  | "diagnostics";
 
 /** Legacy view aliases for backward compatibility during migration. */
 export type LegacyView = "arena" | "agents" | "pairing" | "playground" | "dispatch" | "tasks" | "connectors" | "remote" | "approvals" | "scheduled" | "plugins" | "projects" | "arbitrage" | "canvas";

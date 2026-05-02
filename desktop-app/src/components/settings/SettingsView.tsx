@@ -16,6 +16,7 @@ import { SettingsAdvancedSection } from "./SettingsAdvancedSection";
 import { WORKSPACE_PRESETS } from "../../lib/workspace-presets";
 import type { WorkspacePreset } from "../../types";
 import { ConnectorsGUI } from "../connectors/ConnectorsGUI";
+import { MCPServersPanel } from "./MCPServersPanel";
 import { PluginManager } from "../plugins/PluginManager";
 import { ExecApprovals } from "../security/ExecApprovals";
 import { QRCodeSVG } from "qrcode.react";
@@ -40,6 +41,7 @@ const SECTIONS: readonly SettingsSection[] = [
   { id: "voice", label: "Voice" },
   { id: "memory", label: "Memory" },
   { id: "connectors", label: "Connectors" },
+  { id: "mcp", label: "MCP Servers" },
   { id: "plugins", label: "Plugins" },
   { id: "channels", label: "Channels" },
   { id: "knowledge", label: "Knowledge & Learning" },
@@ -360,6 +362,12 @@ export function SettingsView() {
         {activeSection === "connectors" && (
           <div className="space-y-4">
             <ConnectorsGUI />
+          </div>
+        )}
+
+        {activeSection === "mcp" && (
+          <div className="space-y-4">
+            <MCPServersPanel />
           </div>
         )}
 

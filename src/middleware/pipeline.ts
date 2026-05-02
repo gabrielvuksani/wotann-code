@@ -69,6 +69,11 @@ import {
   createLLMErrorHandlingMiddleware,
 } from "./llm-error-handling.js";
 import { SandboxAuditMiddleware, createSandboxAuditMiddleware } from "./sandbox-audit.js";
+import {
+  SanitizeToolInputsMiddleware,
+  createSanitizeToolInputsMiddleware,
+} from "./sanitize-tool-inputs.js";
+import { ModelCallLimitMiddleware, createModelCallLimitMiddleware } from "./model-call-limit.js";
 import { AuditTrail } from "../telemetry/audit-trail.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -100,6 +105,9 @@ const defaultGuardrailProviderInstance = new GuardrailProviderMiddleware(new All
 const defaultDanglingToolCallInstance = new DanglingToolCallMiddleware();
 const defaultLLMErrorHandlingInstance = new LLMErrorHandlingMiddleware();
 const defaultSandboxAuditInstance = new SandboxAuditMiddleware();
+// Round 30 — open-swe ports (SanitizeToolInputs + ModelCallLimit).
+const defaultSanitizeToolInputsInstance = new SanitizeToolInputsMiddleware();
+const defaultModelCallLimitInstance = new ModelCallLimitMiddleware();
 
 // GA-05 (V9_UNIFIED_GAP_MATRIX_2026-04-25) — lazy AuditTrail singleton.
 // Constructed on first read (not at module load) so test runs that never
@@ -226,6 +234,15 @@ const PIPELINE: readonly Middleware[] = [
   createToolFlowGateMiddleware({
     rulesProvider: defaultSkillRulesProviderInstance.asProvider(),
   }), // 24.7. Tool-flow rule gate
+  // ── Round 30 — open-swe ports (inserted just before SelfReflection
+  // so the existing "SelfReflection remains last" invariant holds).
+  // SanitizeToolInputs (order 5.8) is a no-op unless the ctx carries
+  // pendingToolName / pendingToolInput. ModelCallLimit (order 24.8)
+  // sits after every loop / doom detector. Both before-hooks run in
+  // array order; the declared `order` constants remain accurate
+  // documentation of intended logical position. ──
+  createSanitizeToolInputsMiddleware(defaultSanitizeToolInputsInstance), // 5.8 Sanitize tool inputs
+  createModelCallLimitMiddleware(defaultModelCallLimitInstance), // 24.8 Model call limit
   selfReflectionMiddleware, // 25. Self-reflection (post-response validation)
 ];
 

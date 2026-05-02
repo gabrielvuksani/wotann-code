@@ -473,7 +473,16 @@ export async function runHealthCheckBatch(
  * If an adapter's capabilities drift, update this table too — the tests
  * in tests/providers/health-check.test.ts pin the expected shape.
  */
-export const PROVIDER_CAPABILITY_MATRIX: Readonly<Record<ProviderName, ProviderCapabilities>> = {
+const DEFAULT_CAPABILITIES: ProviderCapabilities = {
+  supportsComputerUse: false,
+  supportsToolCalling: true,
+  supportsVision: false,
+  supportsStreaming: true,
+  supportsThinking: false,
+  maxContextWindow: 128_000,
+};
+
+export const PROVIDER_CAPABILITY_MATRIX: Readonly<Record<string, ProviderCapabilities>> = {
   anthropic: {
     supportsComputerUse: true,
     supportsToolCalling: true,
@@ -549,5 +558,5 @@ export const PROVIDER_CAPABILITY_MATRIX: Readonly<Record<ProviderName, ProviderC
  * without any real credentials configured.
  */
 export function dryRunReportForProvider(provider: ProviderName): HealthReport {
-  return dryRunReport(provider, PROVIDER_CAPABILITY_MATRIX[provider]);
+  return dryRunReport(provider, PROVIDER_CAPABILITY_MATRIX[provider] ?? DEFAULT_CAPABILITIES);
 }

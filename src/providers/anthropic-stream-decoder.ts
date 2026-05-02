@@ -182,6 +182,28 @@ function repairAndParse(raw: string): RepairResult {
 }
 
 /**
+ * Public alias for {@link repairAndParse}. Lets adapters (e.g. the
+ * Anthropic SDK adapter that consumes already-parsed events but still
+ * needs the same repair sequence for inner JSON fragments such as
+ * `input_json_delta` accumulators) reuse the same heuristics without
+ * exporting the internal {@link RepairResult} type — callers receive
+ * just the recovered object plus the list of repairs applied.
+ *
+ * Returns `{ value: null, repaired: [] }` for trivially-bad inputs
+ * (non-string, empty, etc.) so callers can branch with a single
+ * `if (result.value === null)` check.
+ */
+export function tryRepairJson(raw: string): {
+  readonly value: Record<string, unknown> | null;
+  readonly repaired: ReadonlyArray<string>;
+} {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return { value: null, repaired: [] };
+  }
+  return repairAndParse(raw);
+}
+
+/**
  * Synchronous decode of one raw SSE chunk. Yields zero or more
  * decoded events. The chunk may contain:
  *   - multiple events separated by `\n\n`

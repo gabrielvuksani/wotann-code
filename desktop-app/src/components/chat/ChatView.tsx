@@ -15,6 +15,7 @@ import { MessageBubble } from "./MessageBubble";
 import { ComposerInput, type ComposerChipValue } from "./ComposerInput";
 import { FocusView, type FocusMessage } from "./FocusView";
 import { useStreaming } from "../../hooks/useStreaming";
+import { commands } from "../../hooks/useTauriCommand";
 // StreamingIndicator rendered inside MessageBubble — not needed here
 import type { ChatMode } from "../../types";
 import { WORKSPACE_PRESETS, getQuickActionVisual, getActionRoute } from "../../lib/workspace-presets";
@@ -261,40 +262,97 @@ function WelcomeScreen() {
  */
 function ChatComposerBar() {
   const [value, setValue] = useState("");
+  const [researching, setResearching] = useState(false);
   const activeConversationId = useStore((s) => s.activeConversationId);
   const addConversation = useStore((s) => s.addConversation);
   const setActiveConversation = useStore((s) => s.setActiveConversation);
+  const addMessage = useStore((s) => s.addMessage);
   const isStreaming = useStore((s) => s.isStreaming);
   const { sendMessage } = useStreaming();
+
+  const ensureConversation = useCallback((titleSeed: string): string => {
+    let convId = activeConversationId;
+    if (!convId) {
+      convId = `conv-${Date.now()}`;
+      const preview = titleSeed.slice(0, 80);
+      addConversation({
+        id: convId,
+        title: preview || "New Chat",
+        preview,
+        updatedAt: Date.now(),
+        provider: useStore.getState().provider || "",
+        model: useStore.getState().model || "",
+        cost: 0,
+        messageCount: 0,
+      });
+      setActiveConversation(convId);
+    }
+    return convId;
+  }, [activeConversationId, addConversation, setActiveConversation]);
+
+  // Run the daemon `research` RPC and stream the result into the
+  // conversation as an assistant message. Handles both the
+  // `/research <topic>` slash command and the dedicated Research button.
+  const runResearch = useCallback(async (topic: string) => {
+    const trimmedTopic = topic.trim();
+    if (!trimmedTopic) return;
+    const convId = ensureConversation(`Research: ${trimmedTopic}`);
+    addMessage(convId, {
+      id: `msg-${Date.now()}-user`,
+      role: "user",
+      content: `/research ${trimmedTopic}`,
+      timestamp: Date.now(),
+    });
+    setResearching(true);
+    try {
+      const r = await commands.deepResearch(trimmedTopic);
+      const body = r?.result ?? "";
+      addMessage(convId, {
+        id: `msg-${Date.now()}-research`,
+        role: "assistant",
+        content: body || "Research returned no content.",
+        timestamp: Date.now(),
+      });
+    } catch (err) {
+      addMessage(convId, {
+        id: `msg-${Date.now()}-research-err`,
+        role: "assistant",
+        content: `research RPC failed: ${err instanceof Error ? err.message : String(err)}`,
+        timestamp: Date.now(),
+      });
+    } finally {
+      setResearching(false);
+    }
+  }, [ensureConversation, addMessage]);
 
   const handleSubmit = useCallback(
     (text: string, _chips: readonly ComposerChipValue[]) => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      // Auto-create conversation if none exists (parity with PromptInput).
-      let convId = activeConversationId;
-      if (!convId) {
-        convId = `conv-${Date.now()}`;
-        const preview = trimmed.slice(0, 80);
-        addConversation({
-          id: convId,
-          title: preview || "New Chat",
-          preview,
-          updatedAt: Date.now(),
-          // Empty-string sentinel when no provider is selected — daemon
-          // routes via discovery instead of biasing toward Ollama.
-          provider: useStore.getState().provider || "",
-          model: useStore.getState().model || "",
-          cost: 0,
-          messageCount: 0,
-        });
-        setActiveConversation(convId);
+      // Slash-command: `/research <topic>` short-circuits the streaming
+      // path and routes to the deep_research RPC instead, mirroring iOS.
+      if (trimmed.startsWith("/research")) {
+        const topic = trimmed.slice("/research".length).trim();
+        if (topic.length > 0) {
+          setValue("");
+          void runResearch(topic);
+          return;
+        }
       }
+      const convId = ensureConversation(trimmed);
       sendMessage(convId, trimmed);
       setValue("");
     },
-    [activeConversationId, addConversation, setActiveConversation, sendMessage],
+    [ensureConversation, sendMessage, runResearch],
   );
+
+  const onResearchClick = useCallback(() => {
+    const raw = value.trim();
+    const topic = raw.startsWith("/research") ? raw.slice("/research".length).trim() : raw;
+    if (!topic) return;
+    setValue("");
+    void runResearch(topic);
+  }, [value, runResearch]);
 
   return (
     <div style={{ padding: "12px 24px 16px", flexShrink: 0 }}>
@@ -303,9 +361,34 @@ function ChatComposerBar() {
           value={value}
           onChange={setValue}
           onSubmit={handleSubmit}
-          disabled={isStreaming && !value.trim()}
+          disabled={(isStreaming && !value.trim()) || researching}
           maxRows={8}
         />
+        <div
+          style={{
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+            marginTop: 6, fontSize: 11, color: "var(--color-text-muted)",
+          }}
+        >
+          <span>
+            Tip: type <code style={{ fontFamily: "ui-monospace, monospace" }}>/research &lt;topic&gt;</code> to run a deep-research RPC
+          </span>
+          <button
+            onClick={onResearchClick}
+            disabled={researching || value.trim() === ""}
+            aria-label="Run research on current input"
+            style={{
+              minHeight: 28, padding: "0 12px", borderRadius: 6,
+              border: "1px solid var(--border-subtle)",
+              background: "transparent",
+              color: researching || value.trim() === "" ? "var(--color-text-dim)" : "var(--accent)",
+              fontSize: 11, fontWeight: 600,
+              cursor: researching || value.trim() === "" ? "not-allowed" : "pointer",
+            }}
+          >
+            {researching ? "Researching..." : "Research"}
+          </button>
+        </div>
       </div>
     </div>
   );

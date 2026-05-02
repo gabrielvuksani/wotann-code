@@ -616,7 +616,7 @@ export function getModelBypassProfile(provider: string, model: string): ModelByp
  * When a provider can't fully bypass, this returns the next best option.
  */
 export function getSecurityFallbackChain(provider: ProviderName): readonly ProviderName[] {
-  const chains: Record<ProviderName, readonly ProviderName[]> = {
+  const chains: Record<string, readonly ProviderName[]> = {
     anthropic: ["anthropic", "ollama"],
     openai: ["openai", "openrouter", "ollama"],
     codex: ["codex", "openrouter", "ollama"],
@@ -626,7 +626,7 @@ export function getSecurityFallbackChain(provider: ProviderName): readonly Provi
     huggingface: ["huggingface", "ollama"],
     openrouter: ["openrouter", "ollama"],
   };
-  return chains[provider];
+  return chains[provider] ?? [provider, "openrouter", "ollama"];
 }
 
 // ── Recommended Uncensored Models ───────────────────────

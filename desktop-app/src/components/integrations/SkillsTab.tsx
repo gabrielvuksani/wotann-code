@@ -1,10 +1,19 @@
 /**
  * SkillsTab — grid of skill cards with search + right-drawer reader.
- * RPCs: skills.list, skills.read
+ * RPCs: skills.list (via commands.getSkills), skills.search
+ *       (via commands.searchSkills), skills.read.
+ *
+ * Cross-surface parity: the prior `safeInvoke("get_skills")` swallowed
+ * RPC errors and never used the typed daemon client. We now call the
+ * typed `commands.getSkills` (mirrors the iOS `daemonRpc.call("skills.list")`
+ * pattern) and surface RPC errors instead of silently rendering an empty
+ * grid. The search box additionally fans out to `skills.search` for
+ * fuzzy matching when the query is non-trivial.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
+import { commands } from "../../hooks/useTauriCommand";
 import { PALETTE, safeInvoke } from "./IntegrationsView";
 
 interface Skill {
@@ -20,20 +29,52 @@ interface Props { readonly onRefresh?: () => Promise<void> | void }
 
 export function SkillsTab({ onRefresh: _onRefresh }: Props) {
   const [skills, setSkills] = useState<readonly Skill[]>([]);
+  const [serverFiltered, setServerFiltered] = useState<readonly Skill[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
   const [openName, setOpenName] = useState<string | null>(null);
   const [drawerContent, setDrawerContent] = useState<string | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
+  const searchTokenRef = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const r = await safeInvoke<readonly Skill[]>("get_skills");
-    setSkills(r ?? []);
-    setLoading(false);
+    setError(null);
+    try {
+      const r = await commands.getSkills();
+      setSkills(r ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSkills([]);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  // Debounced server-side search via daemon `skills.search` RPC. Local
+  // substring filter handles snappy 1-2 char queries; longer queries
+  // fan out to the daemon for richer matching.
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 3) { setServerFiltered(null); return; }
+    const token = ++searchTokenRef.current;
+    setSearching(true);
+    const handle = setTimeout(async () => {
+      try {
+        const r = await commands.searchSkills(trimmed);
+        if (searchTokenRef.current === token) setServerFiltered(r ?? []);
+      } catch {
+        if (searchTokenRef.current === token) setServerFiltered(null);
+      } finally {
+        if (searchTokenRef.current === token) setSearching(false);
+      }
+    }, 250);
+    return () => clearTimeout(handle);
+  }, [query]);
 
   const open = useCallback(async (name: string) => {
     setOpenName(name);
@@ -54,30 +95,48 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (q === "") return skills;
+    if (serverFiltered !== null && q.length >= 3) return serverFiltered;
     return skills.filter((s) =>
       s.name.toLowerCase().includes(q) ||
       (s.description ?? "").toLowerCase().includes(q) ||
       (s.tags ?? []).some((t) => t.toLowerCase().includes(q)),
     );
-  }, [skills, query]);
+  }, [skills, query, serverFiltered]);
 
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "row", overflow: "hidden" }}>
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <div style={{ padding: "16px 24px 0 24px" }}>
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search skills by name or tag..."
-            aria-label="Search skills"
-            style={{
-              width: "100%", minHeight: 44, padding: "0 14px", borderRadius: 10,
-              background: PALETTE.surface, border: `1px solid ${PALETTE.divider}`,
-              color: PALETTE.textPrimary, fontSize: 13, outline: "none",
-            }}
-          />
+          <div style={{ position: "relative" }}>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search skills by name, tag, or description..."
+              aria-label="Search skills"
+              style={{
+                width: "100%", minHeight: 44, padding: "0 14px", borderRadius: 10,
+                background: PALETTE.surface, border: `1px solid ${PALETTE.divider}`,
+                color: PALETTE.textPrimary, fontSize: 13, outline: "none",
+              }}
+            />
+            {searching && (
+              <span aria-hidden="true" style={{
+                position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)",
+                fontSize: 11, color: PALETTE.textTertiary,
+              }}>searching...</span>
+            )}
+          </div>
         </div>
+        {error !== null && (
+          <div role="alert" style={{
+            margin: "12px 24px 0", padding: 10,
+            background: "rgba(255,69,58,0.08)", border: "1px solid rgba(255,69,58,0.3)",
+            borderRadius: 8, color: PALETTE.danger, fontSize: 12,
+          }}>
+            skills.list RPC failed: {error}
+          </div>
+        )}
         {loading ? (
           <div style={{ padding: 32, color: PALETTE.textSecondary, fontSize: 13 }}>Loading skills...</div>
         ) : filtered.length === 0 ? (
