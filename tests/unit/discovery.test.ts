@@ -41,6 +41,12 @@ describe("Provider Discovery", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("CODEX_HOME", "");
     vi.stubEnv("CODEX_AUTH_JSON_PATH", "/nonexistent/path");
+    // Free public tier (Pollinations.ai anonymous endpoint) is
+    // always-on by design. Disable it for the bare-no-keys
+    // assertions below so the test still pins "no providers
+    // configured" semantics. Coverage of the public tier itself
+    // lives in tests/providers/public-free-tier.test.ts.
+    vi.stubEnv("WOTANN_DISABLE_PUBLIC", "1");
   });
 
   afterEach(() => {
@@ -158,10 +164,12 @@ describe("Provider Discovery", () => {
       const detected = await discoverProviders(NO_CLI);
       const statuses = formatFullStatus(detected);
 
-      // Provider consolidation: 21 → 8 first-class providers
+      // Provider consolidation: 21 → 9 first-class providers
       // (anthropic, openai, codex, copilot, ollama, gemini, openrouter,
-      // huggingface). Long-tail providers reach through OpenRouter.
-      expect(statuses.length).toBe(8);
+      // huggingface, public). Long-tail providers reach through
+      // OpenRouter; "public" is the always-on Pollinations.ai
+      // anonymous tier so a bare install still has chat.
+      expect(statuses.length).toBe(9);
 
       // Anthropic should be active
       const anthropic = statuses.find((s) => s.provider === "anthropic");

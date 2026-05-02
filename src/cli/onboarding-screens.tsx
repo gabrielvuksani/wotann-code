@@ -388,11 +388,23 @@ export function reduceWizard(state: WizardStep, action: WizardAction): WizardSte
 
 interface WelcomeScreenProps {
   readonly hardware: HardwareProfile;
+  /**
+   * Whether any real provider key (Anthropic/OpenAI/Groq/etc.) was
+   * detected. When false the welcome screen shows a small banner
+   * pointing the user at the always-on public free tier so they know
+   * they can chat immediately even before configuring anything.
+   */
+  readonly hasRealProvider: boolean;
   readonly onNext: () => void;
   readonly onCancel: () => void;
 }
 
-function WelcomeScreen({ hardware, onNext, onCancel }: WelcomeScreenProps): React.ReactElement {
+function WelcomeScreen({
+  hardware,
+  hasRealProvider,
+  onNext,
+  onCancel,
+}: WelcomeScreenProps): React.ReactElement {
   useInput((_input, key) => {
     if (key.return) onNext();
     else if (key.escape) onCancel();
@@ -428,6 +440,14 @@ function WelcomeScreen({ hardware, onNext, onCancel }: WelcomeScreenProps): Reac
       </Box>
       <Box marginTop={1} flexDirection="column">
         <Text>WOTANN will walk you through picking a provider in &lt;90 seconds.</Text>
+        {!hasRealProvider && (
+          <Box marginTop={1} flexDirection="column">
+            <Text color="green">
+              No API keys detected — using free public tier (rate-limited, no signup needed).
+            </Text>
+            <Text dimColor>Sign up for Anthropic / Groq / etc. later for higher limits.</Text>
+          </Box>
+        )}
         <Box gap={1} marginTop={1}>
           <Text color="cyan" bold>
             Enter
@@ -728,6 +748,15 @@ export function OnboardingApp(props: OnboardingAppProps): React.ReactElement {
   const [step, setStep] = React.useState<WizardStep>({ kind: "welcome" });
   const app = useApp();
 
+  // Detect whether the user has at least one *real* provider rung
+  // available. The always-on public free tier (Pollinations.ai
+  // anonymous) lives outside the curated 12-rung ladder, so we look
+  // at the ladder probes directly. When nothing on the ladder
+  // resolves, the welcome screen surfaces a banner about the public
+  // tier so first-run users know they can chat immediately. Computed
+  // inline (no state) — every render reflects the current snapshot.
+  const hasRealProvider = PROVIDER_LADDER.some((rung) => props.availability[rung.probe] === true);
+
   const dispatch = React.useCallback(
     (action: WizardAction) => {
       setStep((prev) => {
@@ -759,6 +788,7 @@ export function OnboardingApp(props: OnboardingAppProps): React.ReactElement {
       return (
         <WelcomeScreen
           hardware={props.hardware}
+          hasRealProvider={hasRealProvider}
           onNext={() => dispatch({ type: "next-from-welcome" })}
           onCancel={() => {
             props.onComplete?.({

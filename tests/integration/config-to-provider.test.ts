@@ -38,8 +38,8 @@ describe("Integration: Config → Provider Pipeline", () => {
     const providers = await discoverProviders({ checkClaudeCli: () => false });
     // Might find Ollama if running locally, or zero
     const statuses = formatFullStatus(providers);
-    // Provider consolidation: 8 first-class providers (was 21).
-    expect(statuses.length).toBe(8);
+    // Provider consolidation: 8 first-class + 1 public free tier (Round 53).
+    expect(statuses.length).toBe(9);
   });
 
   it("creates infrastructure from discovered providers", async () => {

@@ -14,7 +14,21 @@
  *
  * From Hermes v0.5.0 privacy.redact_pii pattern.
  * Configurable: toggle per category, whitelist specific patterns.
+ *
+ * Overlap fix (Round 32, opensre port): the prior single-cursor walk
+ * that sorted findings descending and slice-replaced lost the wider
+ * match when two patterns overlapped (e.g., `john@x.com` matched as
+ * `email` AND inside an `auth_url`). The redact loop now routes
+ * findings through `mergeOverlappingSpans` + `applyMergedSpans` from
+ * `./redact-overlapping-spans.ts` so overlaps collapse deterministically
+ * to the wider/higher-priority span.
  */
+
+import {
+  mergeOverlappingSpans,
+  applyMergedSpans,
+  type RedactSpan,
+} from "./redact-overlapping-spans.js";
 
 export type PIICategory =
   | "email"
@@ -71,6 +85,32 @@ interface PIIPattern {
   readonly validate?: (match: string) => boolean;
   readonly format: (match: string, style: "mask" | "placeholder" | "hash") => string;
 }
+
+/**
+ * Priority used by `mergeOverlappingSpans` when two findings overlap.
+ * Higher = wins on tie. Auth URLs and credit cards are the highest-stakes
+ * leaks (full credentials / PCI data) so they outrank a generic `email`
+ * match nested inside them.
+ */
+const CATEGORY_PRIORITY: Readonly<Record<PIICategory, number>> = Object.freeze({
+  auth_url: 100,
+  credit_card: 95,
+  ssn: 90,
+  passport: 85,
+  aws_account_id: 80,
+  email: 50,
+  phone: 50,
+  ip_address: 40,
+  date_of_birth: 35,
+  k8s_namespace: 30,
+  k8s_pod: 30,
+  k8s_cluster: 30,
+  service_name: 25,
+  infra_hostname: 25,
+  physical_address: 20,
+  name_field: 15,
+  custom: 10,
+});
 
 const DEFAULT_CONFIG: PIIRedactorConfig = {
   enabled: true,
@@ -307,7 +347,6 @@ export class PIIRedactor {
 
     this.totalScans++;
     const findings: PIIFinding[] = [];
-    let redactedText = text;
 
     for (const pattern of PII_PATTERNS) {
       if (!this.config.categories.has(pattern.category)) continue;
@@ -334,13 +373,19 @@ export class PIIRedactor {
       }
     }
 
-    const sortedFindings = [...findings].sort((a, b) => b.startIndex - a.startIndex);
-    for (const finding of sortedFindings) {
-      redactedText =
-        redactedText.slice(0, finding.startIndex) +
-        finding.redacted +
-        redactedText.slice(finding.endIndex);
-    }
+    // Overlap-safe replacement (opensre port). Build RedactSpans, merge
+    // overlapping/adjacent spans (longer + higher-priority wins), then
+    // apply via the disjoint-spans helper. Without this step a finding
+    // like the email inside an `auth_url` would silently mutate the
+    // string under a later finding's coordinates and corrupt output.
+    const spans: readonly RedactSpan[] = findings.map((f) => ({
+      start: f.startIndex,
+      end: f.endIndex,
+      replacement: f.redacted,
+      priority: CATEGORY_PRIORITY[f.category],
+    }));
+    const merged = mergeOverlappingSpans(spans);
+    const redactedText = applyMergedSpans(text, merged);
 
     this.totalRedactions += findings.length;
 

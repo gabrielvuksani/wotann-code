@@ -27,6 +27,15 @@ describe("interactive bootstrap", () => {
     vi.stubEnv("HUGGINGFACE_API_KEY", "");
     vi.stubEnv("HUGGING_FACE_HUB_TOKEN", "");
     vi.stubEnv("OLLAMA_URL", "http://localhost:99999");
+    // Free public tier (Pollinations.ai anonymous endpoint) is
+    // always-on by design. The runtime in this test goes through
+    // its OWN discoverProviders() call (the injected
+    // discoverProvidersFn=[] only affects the bootstrap layer,
+    // not the runtime's internal discovery). To keep the assertion
+    // "no provider error surfaces when env is empty" intact, opt
+    // out of the public tier here. Coverage of the public tier
+    // path lives in tests/providers/public-free-tier.test.ts.
+    vi.stubEnv("WOTANN_DISABLE_PUBLIC", "1");
   }
 
   it("creates a full WotannRuntime for a clean workspace", async () => {

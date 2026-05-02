@@ -1,10 +1,11 @@
 ---
 name: docx-create
-description: Create Microsoft Word (.docx) documents from structured content. Imported scaffold from anthropics/skills.
+description: Create Microsoft Word (.docx) documents from structured content. Wired runtime path; pure-Node OOXML emission.
 type: anthropic-import
-status: scaffold
+status: runtime
 context: fork
-paths: []
+paths:
+  - src/skills/anthropic-imports/docx-writer.ts
 category: document-creation
 triggers:
   - create a word doc
@@ -14,14 +15,13 @@ triggers:
   - write a microsoft word document
 ---
 
-# docx-create (scaffold)
+# docx-create (runtime)
 
-> **Status: scaffold.** Reference implementation lives at
-> [`anthropics/skills/document-skills/docx`](https://github.com/anthropics/skills/tree/main/document-skills/docx).
-> The full library requires external assets (XML templates, font metrics,
-> theme bundles) that are NOT vendored into WOTANN at this time. This file
-> is an HONEST stub — it documents the contract and the wiring intent, but
-> the runtime path is not yet enabled.
+> **Status: runtime.** Implementation at
+> [`src/skills/anthropic-imports/docx-writer.ts`](../../src/skills/anthropic-imports/docx-writer.ts).
+> Inspired by the reference at
+> [`anthropics/skills/document-skills/docx`](https://github.com/anthropics/skills/tree/main/document-skills/docx),
+> ported as a minimal pure-Node Office Open XML emitter.
 
 ## Intended capability
 
@@ -35,26 +35,27 @@ Generate a `.docx` (Office Open XML) file from a structured document tree:
 - Page breaks, section breaks, headers/footers
 - Document metadata (title, author, subject)
 
-## Wiring pointer
+## Implemented
 
-When this scaffold is promoted to a runtime skill:
+Headings (H1-H6), plain paragraphs, bulleted/numbered lists, and core
+metadata (title/author/subject/creator). The writer emits a valid ZIP
+archive with the standard Office Open XML parts: `[Content_Types].xml`,
+`_rels/.rels`, `word/_rels/document.xml.rels`, `word/document.xml`,
+`word/styles.xml`, `word/numbering.xml`, `docProps/core.xml`.
 
-1. Pair with `src/tools/docx-processor.ts` (already implemented) which is
-   the *read* path — this skill is the *write* path. They share the same
-   Office Open XML conventions.
-2. Implementation strategy: build a `<word/document.xml>` body via a
-   pure-TS DOM, then ZIP it together with the standard boilerplate
-   (`[Content_Types].xml`, `_rels/.rels`, `word/_rels/document.xml.rels`,
-   minimal `word/styles.xml`). Use Node's `zlib` for deflate; no NPM
-   dependency required.
-3. Expose as a tool named `create_docx(outputPath, document)` in the
-   middleware tool registry.
+Pairs with `src/tools/docx-processor.ts` (the read path).
 
-## Why this is a scaffold (not stub-only)
+## Not yet implemented
 
-Per WOTANN Quality Bar #6 ("honest stubs over silent success"), this skill
-must NOT be marked production-ready. Until the wiring is real, prompts
-that match the triggers should be told the feature is not yet available
-rather than returning a fake "OK" response.
+Tables, inline images, headers/footers, page breaks, themes, custom
+fonts. Add incrementally — the ZIP + Open XML scaffolding is the hard
+part and is now in place.
 
-Authoring source: github.com/anthropics/skills/tree/main/document-skills/docx
+## Public API
+
+- `createDocxBuffer(doc: DocxDocument): Buffer` — returns a valid
+  `.docx` byte stream, ready to write to disk.
+- `smokeDocument(): DocxDocument` — small reference document used by
+  tests and quick smoke checks.
+
+Reference source: github.com/anthropics/skills/tree/main/document-skills/docx
