@@ -244,7 +244,7 @@ interface ParseReject {
  */
 function unwrapPowerShellWrapper(raw: string): string | null {
   const psBinaryRe =
-    /^(?:[A-Za-z]:[\\\/])?(?:[^\s\\\/]+[\\\/])*?(?:powershell|pwsh)(?:\.exe)?(?=\s|$)/i;
+    /^(?:[A-Za-z]:[\\/])?(?:[^\s\\/]+[\\/])*?(?:powershell|pwsh)(?:\.exe)?(?=\s|$)/i;
   if (!psBinaryRe.test(raw)) return null;
   if (/\s-(?:EncodedCommand|enc|e)\b/i.test(raw)) return null;
   const cmdRe = /\s-(?:Command|c)\s+(?:"([^"]*)"|'([^']*)'|([^\s].*))$/i;

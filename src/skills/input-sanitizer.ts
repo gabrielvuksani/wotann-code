@@ -16,8 +16,11 @@
  *   - QB#7 per-call — pure functions, no module state
  */
 
+// eslint-disable-next-line no-control-regex
 const NULL_BYTE_RE = /\x00/g;
+// eslint-disable-next-line no-control-regex
 const SUSPICIOUS_CONTROL_RE = /[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+// eslint-disable-next-line no-misleading-character-class
 const ZERO_WIDTH_RE = /[\u200B\u200C\u200D\uFEFF]/g;
 
 export function sanitizeSkillInput(raw: unknown): string {
@@ -30,8 +33,11 @@ export function sanitizeSkillInput(raw: unknown): string {
 
 export function hasSuspiciousChars(raw: unknown): boolean {
   if (typeof raw !== "string" || raw.length === 0) return false;
+  // eslint-disable-next-line no-control-regex
   if (/\x00/.test(raw)) return true;
+  // eslint-disable-next-line no-control-regex
   if (/[\x01-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(raw)) return true;
+  // eslint-disable-next-line no-misleading-character-class
   if (/[\u200B\u200C\u200D\uFEFF]/.test(raw)) return true;
   return false;
 }
