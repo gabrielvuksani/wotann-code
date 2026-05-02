@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { MiddlewarePipeline, createDefaultPipeline } from "../../src/middleware/pipeline.js";
+import { createDefaultPipeline } from "../../src/middleware/pipeline.js";
 import { analyzeIntentFast } from "../../src/middleware/intent-gate.js";
 import { TTSREngine } from "../../src/middleware/ttsr.js";
 import { detectFrustration, classifyRisk, forcedVerificationMiddleware } from "../../src/middleware/layers.js";
@@ -17,11 +17,12 @@ describe("Middleware Pipeline", () => {
       // GuardrailProvider, LLMErrorHandling, DeferredToolFilter, Title).
       // P1-B6 added LoopDetection at 24.5 (Crush port, per-session).
       // V9 T10.P0.4 added TrifectaGuard at 5.7 (lethal-trifecta gate).
-      // Total: 34 layers.
+      // Round 30 added ToolFlowGate at 24.7 (tool-rules consumer).
+      // Total: 35 layers.
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(34);
+      expect(names).toHaveLength(35);
       expect(names[0]).toBe("ToolPairValidator");
       expect(names[1]).toBe("IntentGate");
       expect(names).toContain("TrifectaGuard");
@@ -160,6 +161,7 @@ describe("Middleware Pipeline", () => {
       const engine = new TTSREngine([{
         trigger: /CUSTOM_PATTERN/,
         injection: "Custom injection",
+        severity: "info",
         maxFiresPerSession: 1,
         firedCount: 0,
       }]);
