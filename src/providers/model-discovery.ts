@@ -41,10 +41,10 @@
  *   show. Errors are logged via `process.stderr.write`, not thrown.
  */
 
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import type { ProviderName } from "../core/types.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { atomicWriteJson } from "../utils/atomic-write.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
 
 // ── Public types ────────────────────────────────────────────
@@ -111,20 +111,22 @@ function readCache(provider: ProviderName, token: string | undefined): DiskCache
   }
 }
 
-function writeCache(
+async function writeCache(
   provider: ProviderName,
   models: readonly string[],
   token: string | undefined,
-): void {
+): Promise<void> {
   try {
     const path = cachePath(provider);
-    mkdirSync(dirname(path), { recursive: true });
     const entry: DiskCacheEntry = {
       models,
       fetchedAt: Date.now(),
       tokenFingerprint: tokenFingerprint(token),
     };
-    writeFileSync(path, JSON.stringify(entry, null, 2), "utf-8");
+    // atomicWriteJson handles ensureDir + temp+fsync+rename for crash safety:
+    // a partial write here can corrupt the cache, which is read on every
+    // session start and would force callers to rebuild from network.
+    await atomicWriteJson(path, entry);
   } catch {
     // Cache writes are best-effort. A failed write only forces the
     // next call to re-fetch; user impact is bounded to "slightly
@@ -340,7 +342,7 @@ export async function discoverModelsForProvider(
       // picker.
       return fallbackResult("provider returned 0 models");
     }
-    writeCache(provider, models, token);
+    await writeCache(provider, models, token);
     return {
       provider,
       models,
