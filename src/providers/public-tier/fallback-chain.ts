@@ -27,6 +27,8 @@
 import type { StreamChunk, UnifiedQueryOptions, ProviderCapabilities } from "../types.js";
 import type { PublicTierAdapter } from "./pollinations.js";
 import { createPollinationsAdapter } from "./pollinations.js";
+import { createLlm7Adapter } from "./llm7.js";
+import { createOvhCloudAdapter } from "./ovhcloud.js";
 import { createHordeAdapter } from "./horde.js";
 import {
   createHuggingFaceFreeAdapter,
@@ -45,14 +47,30 @@ interface BuildOptions {
 }
 
 /**
- * Build the default chain: Pollinations → Horde → HuggingFace stub.
+ * Build the default chain by priority:
+ *   10 Pollinations  — fast small model (GPT-OSS 20B), 1 req / 15 sec
+ *   20 LLM7.io       — 30 RPM anon, vision (GLM-4.6V), code (Codestral)
+ *   30 OVHcloud      — Llama 3.3 70B, GPT-OSS 120B, Qwen2.5-VL 72B; 2 RPM/IP
+ *   50 AI Horde      — uncensored fallback (worst latency, best variety)
+ *   ?? HuggingFace stub — only if anonymously available (currently not)
+ *
+ * Round 63 turn-23: added LLM7 + OVHcloud per the no-login-cloud
+ * research brief. OVH is the first WOTANN free-tier with vision
+ * support, closing the gap with curated competitors that gate behind
+ * signup + credit card.
+ *
  * Filters out adapters that flag themselves unavailable (the HF stub
  * advertises `isAnonymouslyAvailable === false` so it's effectively
  * skipped on the live path; we still keep it in `adapters` so callers
  * can introspect for documentation).
  */
 export function buildDefaultPublicTierChain(): readonly PublicTierAdapter[] {
-  const chain: PublicTierAdapter[] = [createPollinationsAdapter(), createHordeAdapter()];
+  const chain: PublicTierAdapter[] = [
+    createPollinationsAdapter(),
+    createLlm7Adapter(),
+    createOvhCloudAdapter(),
+    createHordeAdapter(),
+  ];
   // HuggingFace stub: keep in the chain ONLY when an anonymous tier
   // exists. As of 2026-05-01 it never does, so the stub is skipped.
   if (isHuggingFaceAnonymouslyAvailable()) {
