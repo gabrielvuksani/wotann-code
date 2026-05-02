@@ -317,6 +317,35 @@ final class RPCClient: ObservableObject {
         ])
     }
 
+    /// Round 63 turn-24 — multimodal `chat.send` with image attachments.
+    ///
+    /// Each `Data` entry is base64-encoded and forwarded as the `images`
+    /// array on the daemon's `chat.send` params. The daemon validates +
+    /// converts each into a `VisionInput` (`src/vision/ingest.ts:fromBuffer`)
+    /// and threads them to `runtime.query({ media })` per the H3 audit
+    /// closure (round 63 turn-23). Vision-capable adapters (anthropic,
+    /// openai-compat, gemini-native, ollama) encode them automatically.
+    ///
+    /// Honest stub (QB#3): on the daemon side, an unrecognized or
+    /// malformed image surfaces as a `stream.error` event with a clear
+    /// "Image validation failed" reason — the iOS caller observes this
+    /// via the streaming chunks and renders it to the user.
+    func sendMessage(
+        conversationId: UUID,
+        prompt: String,
+        images: [Data]
+    ) async throws -> RPCResponse {
+        if images.isEmpty {
+            return try await sendMessage(conversationId: conversationId, prompt: prompt)
+        }
+        let imageValues: [RPCValue] = images.map { .string($0.base64EncodedString()) }
+        return try await send("chat.send", params: [
+            "conversationId": .string(conversationId.uuidString),
+            "content": .string(prompt),
+            "images": .array(imageValues),
+        ])
+    }
+
     func getConversations() async throws -> [Conversation] {
         let response = try await send("conversations.list")
         let values = response.result?.arrayValue

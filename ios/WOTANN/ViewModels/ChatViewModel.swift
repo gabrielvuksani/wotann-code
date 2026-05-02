@@ -14,6 +14,12 @@ final class ChatViewModel: ObservableObject {
     @Published var showEnhanceSheet = false
     @Published var enhancedText = ""
     @Published var enhanceImprovements: [String] = []
+    /// Round 63 turn-24 — attached image bytes from PhotosPicker. The
+    /// Composer hands the raw `Data` here; `sendMessage()` reads + clears
+    /// it on dispatch so the next send forwards the image to the daemon's
+    /// `chat.send(images:)` overload. Vision-capable adapters encode it
+    /// via the H3 audit-closure media-threading path.
+    @Published var attachedImageData: Data?
 
     let conversationId: UUID
 
@@ -248,10 +254,24 @@ final class ChatViewModel: ObservableObject {
                     }
                 )
 
-                _ = try await connectionManager.rpcClient.sendMessage(
-                    conversationId: conversationId,
-                    prompt: text
-                )
+                // Round 63 turn-24 — multimodal send. Capture and clear
+                // the attached image so the next user turn starts fresh.
+                // Daemon's chat.send validates + converts to VisionInput
+                // via fromBuffer + threads to runtime.query({media}).
+                let imagesToSend: [Data] = attachedImageData.map { [$0] } ?? []
+                attachedImageData = nil
+                if imagesToSend.isEmpty {
+                    _ = try await connectionManager.rpcClient.sendMessage(
+                        conversationId: conversationId,
+                        prompt: text
+                    )
+                } else {
+                    _ = try await connectionManager.rpcClient.sendMessage(
+                        conversationId: conversationId,
+                        prompt: text,
+                        images: imagesToSend
+                    )
+                }
                 // V9 T14.3 — Siri suggestion donation. Donate the
                 // intent AFTER the successful send so Siri only
                 // surfaces flows that actually completed. Failures

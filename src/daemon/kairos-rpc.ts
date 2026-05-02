@@ -877,6 +877,25 @@ function detectImageMime(buf: Buffer): string | null {
  * Returns `null` if all images valid, or the first error encountered.
  */
 export function validateImageParams(params: Record<string, unknown>): string | null {
+  const candidates = extractImageCandidatesFromParams(params);
+  for (const c of candidates) {
+    const result = validateBase64Image(c);
+    if (!result.ok) return result.error ?? "Invalid image";
+  }
+  return null;
+}
+
+/**
+ * Round 63 turn-24 (post-audit H3 deepening): extract base64 image strings
+ * from RPC params in the same shapes `validateImageParams` checks, but
+ * return them as a typed array for downstream conversion to `VisionInput[]`.
+ *
+ * Honest stub (QB#3): returns empty array when nothing extractable. Caller
+ * decides whether absence of media is an error or just "text-only query".
+ */
+export function extractImageCandidatesFromParams(
+  params: Record<string, unknown>,
+): readonly string[] {
   const candidates: string[] = [];
   const images = params["images"];
   if (Array.isArray(images)) {
@@ -902,12 +921,7 @@ export function validateImageParams(params: Record<string, unknown>): string | n
       }
     }
   }
-
-  for (const c of candidates) {
-    const result = validateBase64Image(c);
-    if (!result.ok) return result.error ?? "Invalid image";
-  }
-  return null;
+  return candidates;
 }
 
 // ── KAIROS RPC Handler ───────────────────────────────────
@@ -1959,6 +1973,53 @@ export class KairosRPCHandler {
     const requestedModel = (params["model"] as string | undefined) ?? "";
     const requestedProvider = (params["provider"] as string | undefined) ?? "";
 
+    // Round 63 turn-24: convert iOS-supplied images (base64) to VisionInput[]
+    // and forward as `media` so vision-capable adapters (anthropic / openai-
+    // compat / gemini-native / ollama) can encode them. Per H3 audit
+    // closure the runtime now accepts media; this completes the wire from
+    // iOS RPC to adapter encoding. Honest stub (QB#3): if image extraction
+    // fails we surface the failure as a stream.error rather than silently
+    // dropping — the validation step above already accepted these strings.
+    const imageCandidates = extractImageCandidatesFromParams(params);
+    const media: ReturnType<typeof Array.from<import("../vision/types.js").VisionInput>> = [];
+    if (imageCandidates.length > 0) {
+      const { fromBuffer } = await import("../vision/ingest.js");
+      for (const candidate of imageCandidates) {
+        const stripped = candidate.includes(",")
+          ? (candidate.split(",", 2)[1] ?? candidate)
+          : candidate;
+        let buffer: Buffer;
+        try {
+          buffer = Buffer.from(stripped, "base64");
+        } catch (err) {
+          yield {
+            jsonrpc: "2.0",
+            method: "stream.error",
+            params: {
+              type: "error",
+              content: `Image decode failed: ${err instanceof Error ? err.message : String(err)}`,
+              sessionId,
+            },
+          };
+          return;
+        }
+        const result = fromBuffer(buffer);
+        if (!result.ok) {
+          yield {
+            jsonrpc: "2.0",
+            method: "stream.error",
+            params: {
+              type: "error",
+              content: `Image ingest failed: ${result.error}${result.detail ? ` — ${result.detail}` : ""}`,
+              sessionId,
+            },
+          };
+          return;
+        }
+        media.push(result.input);
+      }
+    }
+
     // Try the runtime streaming path first.
     try {
       let runtimeHasProviders = false;
@@ -1974,6 +2035,7 @@ export class KairosRPCHandler {
           prompt,
           model: requestedModel || undefined,
           provider: requestedProvider ? (requestedProvider as never) : undefined,
+          ...(media.length > 0 ? { media } : {}),
         })) {
           const chunkType = chunk.type as "text" | "thinking" | "tool_use" | "done" | "error";
           yield {
