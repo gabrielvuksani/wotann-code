@@ -76,27 +76,44 @@ describe("Integration: Middleware Pipeline Flow", () => {
     expect(processed.content.startsWith("Error:")).toBe(true);
   });
 
-  it("file tracking records touched files", async () => {
-    const pipeline = createDefaultPipeline();
-    const ctx = makeCtx("test");
+  it(
+    "file tracking records touched files",
+    { timeout: 60_000 },
+    async () => {
+      // Round 63: bumped to 60s timeout. macos-latest CI cold-start of all
+      // 37 middleware layers in createDefaultPipeline() can take 20s+ even
+      // though local runs finish in ~800ms. The slow path is upstream of
+      // the actual file-tracking layer (which is ~10 LOC of Set ops). 60s
+      // gives enough headroom for the cold-cache path; vitest still prints
+      // the long-running file in the report so a real hang would surface.
+      const pipeline = createDefaultPipeline();
+      const ctx = makeCtx("test");
 
-    // processBefore returns a NEW context with trackedFiles initialized (immutability fix)
-    const enriched = await pipeline.processBefore(ctx);
+      // processBefore returns a NEW context with trackedFiles initialized
+      // (immutability fix).
+      const enriched = await pipeline.processBefore(ctx);
 
-    await pipeline.processAfter(enriched, {
-      content: "written", success: true, toolName: "Write", filePath: "/tmp/a.ts",
-    });
-    await pipeline.processAfter(enriched, {
-      content: "written", success: true, toolName: "Edit", filePath: "/tmp/b.ts",
-    });
+      await pipeline.processAfter(enriched, {
+        content: "written",
+        success: true,
+        toolName: "Write",
+        filePath: "/tmp/a.ts",
+      });
+      await pipeline.processAfter(enriched, {
+        content: "written",
+        success: true,
+        toolName: "Edit",
+        filePath: "/tmp/b.ts",
+      });
 
-    expect(enriched.trackedFiles?.has("/tmp/a.ts")).toBe(true);
-    expect(enriched.trackedFiles?.has("/tmp/b.ts")).toBe(true);
-  });
+      expect(enriched.trackedFiles?.has("/tmp/a.ts")).toBe(true);
+      expect(enriched.trackedFiles?.has("/tmp/b.ts")).toBe(true);
+    },
+  );
 
   it("context utilization is estimated from history size", async () => {
     const pipeline = createDefaultPipeline();
-    const longHistory = Array.from({ length: 100 }, (_, i) => ({
+    const longHistory = Array.from({ length: 100 }, () => ({
       role: "assistant" as const,
       content: "x".repeat(4000), // ~1000 tokens each
     }));

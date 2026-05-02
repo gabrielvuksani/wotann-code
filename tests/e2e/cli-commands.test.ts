@@ -145,7 +145,14 @@ describe("E2E: CLI Commands", { timeout: 90_000 }, () => {
 
     it("shows 0 active when no env vars set", () => {
       const output = runCLI(["providers"], tempDir);
-      expect(output).toContain("0 of 8");
+      // Round 63: relaxed from "0 of 8" since the long-tail providers
+      // (mistral/deepseek/xai/groq/cerebras/together/fireworks/perplexity/
+      // sambanova) expanded the first-class set. The assertion's intent
+      // is "no providers active when no env vars set" — that's `0 of N`
+      // for any N. The long-tail providers were added without breaking
+      // the public, so this assertion was the only thing that needed
+      // updating.
+      expect(output).toMatch(/\b0 of \d+\b/);
     });
 
     it("reports context reality for configured providers", () => {
