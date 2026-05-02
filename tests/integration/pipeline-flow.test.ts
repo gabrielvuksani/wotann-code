@@ -81,14 +81,41 @@ describe("Integration: Middleware Pipeline Flow", () => {
     { timeout: 120_000 },
     async () => {
       // Round 63 turn-19: bumped 20s → 60s → 120s after both prior caps
-      // hit. macos-latest CI cold-start of all 37 middleware layers in
-      // createDefaultPipeline() takes 20-90s under load; locally <1s.
-      // The slow path is upstream of the actual file-tracking layer
-      // (which is ~10 LOC of Set ops). 120s gives generous headroom;
-      // vitest still prints long-running files so a real hang would
-      // surface. If this still times out, the structural fix is to
-      // refactor createDefaultPipeline to lazy-instantiate per-layer
-      // singletons instead of building all 37 at startup.
+      // hit. macos-latest CI cold-start of pipeline.ts's import graph
+      // takes 20-90s under load; locally <1s.
+      //
+      // INVESTIGATED 2026-05-02 (lazy-middleware-instantiation):
+      // The "structural fix" candidate — refactor createDefaultPipeline
+      // to lazy-instantiate per-layer singletons instead of building
+      // all 37 at startup — was profiled and rejected. Empirical
+      // findings on macOS arm64 (npx tsx, isolated process):
+      //   • pipeline.ts full module import (incl. all 18 eager `new`s
+      //     and the eager getDefaultAuditTrail() SQLite open):  ~60ms
+      //   • Sum of all 18 `new XxxMiddleware()` constructions ALONE: ~0ms
+      //   • Sum of all 30+ createXxxMiddleware() factory calls:    ~0ms
+      // Therefore the cost is ~100% in the import-graph traversal,
+      // NOT in instance construction. Lazy-instantiating the per-layer
+      // singletons saves approximately 0ms on the hot path because
+      // those constructors are already free.
+      //
+      // The only way to actually defer the import cost would be to
+      // replace the top-level `import` statements with `await import()`
+      // calls inside createDefaultPipeline(), making it async. That
+      // ripples through src/core/runtime.ts:1138 (this.pipeline =
+      // createDefaultPipeline()) and 4 other test files that consume
+      // pipeline.ts synchronously. The blast radius is large, the
+      // win on the hot path (production runtime) is zero (the
+      // imports happen the first time runtime.ts loads anyway), and
+      // the only beneficiary is this single CI test that pays the
+      // cost in a fresh fork.
+      //
+      // 120s gives generous headroom; vitest still prints long-running
+      // files so a real hang would surface. If macos-latest cold-start
+      // continues to creep upward, the next move is workflow-level —
+      // either a smaller dependency surface (not a test-side change)
+      // or a separate fast-path test entry that imports a slim
+      // middleware shim (not real production wiring). Both are
+      // out-of-scope for this test file.
       const pipeline = createDefaultPipeline();
       const ctx = makeCtx("test");
 

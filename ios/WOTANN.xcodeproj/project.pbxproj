@@ -78,8 +78,6 @@
 		3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
 		406704D6B31A083DC6E4526F /* EditorMinimap.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED26AC1220458FBD3F572ECF /* EditorMinimap.swift */; };
 		418A37A17B04D896EF876A21 /* ChannelStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */; };
-		974C29AF0DCF45078F71D327 /* RPCClientSelfImprove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */; };
-		E2F6D4F5CF2442D78199CDD0 /* SelfImproveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */; };
 		4265C8FA93D8E2FB730D8D8D /* WOTANNIntents.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		42F5170B64F5447C38E3BDCD /* AutopilotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610EF178DA5E748C345B1DED /* AutopilotView.swift */; };
 		42F9D7D152939A7052AED056 /* EditorLSPBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256F7BFBBD67D7BE3729E604 /* EditorLSPBridge.swift */; };
@@ -88,6 +86,7 @@
 		481C9D67B053D8902B076595 /* WOTANNWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = F07191AA06DB1EBD470BC3C6 /* WOTANNWidgetBundle.swift */; };
 		484A399229E3B32B2262F5B3 /* StreamHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E94BB3B9EA1C286FDA30EBD5 /* StreamHandler.swift */; };
 		486ECB17F37AA67F81CC6E65 /* CostDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBCD366A7A90C0978E6EDFF8 /* CostDashboardView.swift */; };
+		48AF132CFE80F0EF9E158EE2 /* VerifierBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA4E1208F1CBCB356DFE089B /* VerifierBadgeView.swift */; };
 		49FF00FFD76483925D6BDD1C /* ProviderSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A26BD8F0DAC8CF59E3802FDF /* ProviderSettings.swift */; };
 		4B2B8F9744436031A95B4521 /* AskWOTANNIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B13A84BD6A2788C00E99026 /* AskWOTANNIntent.swift */; };
 		4C5ADBCD4D292B72D1142701 /* MessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BD8A16B6A0160E8B8DCCFC /* MessageRow.swift */; };
@@ -162,6 +161,7 @@
 		95929E4DD403D4A69BE7C835 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B13E4DA73820D9FCF4970BD /* Conversation.swift */; };
 		96304EB62393E395A9A37663 /* QuickActionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B555E3593E5CDF1B76E6429D /* QuickActionCard.swift */; };
 		969787205F01442A0DC13CF0 /* CostModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 004B1EA5CCD16314B7069723 /* CostModels.swift */; };
+		974C29AF0DCF45078F71D327 /* RPCClientSelfImprove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */; };
 		977BE94DFFE3286BA4D78D9D /* ECDHManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08D3A7144D5D2C2E6EB4EF9D /* ECDHManager.swift */; };
 		9835229EE035E2B4898820FD /* WebSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 614A3CF377AB282F4EC259AA /* WebSocketClient.swift */; };
 		990C890CAE5FBECE7E2E4F4F /* OfflineQueueService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A75380AA0684C081EB6D23C /* OfflineQueueService.swift */; };
@@ -216,6 +216,7 @@
 		BEC9BF1F0A723D554A5978EB /* CrossDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */; };
 		C116DB672495368BFF19D8EF /* DynamicType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343ECC15B823B45B47D8E5A1 /* DynamicType.swift */; };
 		C150949361BD4DF3D0AE95E8 /* ViewModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B8A2E47A7D1FD56830C0BC1 /* ViewModifiers.swift */; };
+		C2613E04B4A902E24EB87B1F /* AggregateVerdict.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55F9F08A74260C35D8F897B8 /* AggregateVerdict.swift */; };
 		C27EEBA6EBB66FAE5453228E /* MCPSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95161328B7349F6B73C5486A /* MCPSettingsView.swift */; };
 		C476112B7F6A9A0697855FAB /* NodeCapabilityService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2901E175D942A163F3E0637 /* NodeCapabilityService.swift */; };
 		C5CE1A66DC1EB161C1558B32 /* SkillsBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9003A806325BCF9CDBF76A53 /* SkillsBrowserView.swift */; };
@@ -238,6 +239,7 @@
 		D482B4D4DCDC0ED3A3EF2BDF /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80FEAB65125D51F4349D403B /* LiveActivityManager.swift */; };
 		D4E12CF6E11E7CABEA5B7194 /* EditorCompletionList.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF42885D2A956A057770576F /* EditorCompletionList.swift */; };
 		D7B9EB89239758BBCF0F2C2A /* DispatchComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64652E5E2C9C5206F40AE7FF /* DispatchComposer.swift */; };
+		D914A070D30890A8D0406C48 /* VerifierBadgeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB0F79819393812C46F6BEA /* VerifierBadgeViewModel.swift */; };
 		DA26FD22682FF3AF5EB51FF6 /* WOTANNApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24C97237B85B61F2D27207DF /* WOTANNApp.swift */; };
 		DAAAB31021407BF55304D2C3 /* EditorDiffGutterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D515E59F6AC80EB168385F /* EditorDiffGutterView.swift */; };
 		DAF5C6C1AA00339232EB1692 /* WebSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 614A3CF377AB282F4EC259AA /* WebSocketClient.swift */; };
@@ -247,6 +249,7 @@
 		E00F7A5471B44F448951EDCE /* Recipes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96D331B25F3B1746FBC97D56 /* Recipes.swift */; };
 		E05C161E29A356E16CC3ACF5 /* ContinuityCameraService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BA0CD3724CA1F7EC99FA705 /* ContinuityCameraService.swift */; };
 		E29DAFD5639C5B66B7817553 /* VoiceInlineSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8AD8628EEF43D2366116211 /* VoiceInlineSheet.swift */; };
+		E2F6D4F5CF2442D78199CDD0 /* SelfImproveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */; };
 		E62DAA859946DB68FB459F8E /* ChatInputBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA375824DDFAE6048A43B02 /* ChatInputBar.swift */; };
 		E6B2B04A350B2B58C408694F /* CostLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27041BBB4A499FA6232D20B4 /* CostLabel.swift */; };
 		E7A137D7269CCE52B28C6622 /* ShareLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F6AF05DE4B3606EB690BF01 /* ShareLink.swift */; };
@@ -402,6 +405,7 @@
 		4E2F50683D2C4BBE89E48A3A /* MCPListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPListView.swift; sourceTree = "<group>"; };
 		4E80A34FF0260230786838F6 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		4EEA12DDC8F97D420CF68F55 /* AgentListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentListView.swift; sourceTree = "<group>"; };
+		55F9F08A74260C35D8F897B8 /* AggregateVerdict.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AggregateVerdict.swift; sourceTree = "<group>"; };
 		56AF325DD086EFD6F26C3C66 /* AmbientCrossDeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbientCrossDeviceView.swift; sourceTree = "<group>"; };
 		57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WOTANNIntents.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		58391B0AE930D6688D799000 /* EditorHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHoverCard.swift; sourceTree = "<group>"; };
@@ -436,6 +440,7 @@
 		7B8A2E47A7D1FD56830C0BC1 /* ViewModifiers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewModifiers.swift; sourceTree = "<group>"; };
 		7CA913FB6F34E3EE31044AA2 /* CostWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CostWidget.swift; sourceTree = "<group>"; };
 		7D6864246D4628EF37DC9B32 /* TeamsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TeamsView.swift; sourceTree = "<group>"; };
+		7EB0F79819393812C46F6BEA /* VerifierBadgeViewModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VerifierBadgeViewModel.swift; sourceTree = "<group>"; };
 		7F0B5B7E2D8D66209D1CBA27 /* HeroAsk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeroAsk.swift; sourceTree = "<group>"; };
 		80CCBB631AFE4063CE846F87 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		80FEAB65125D51F4349D403B /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
@@ -472,6 +477,7 @@
 		A44D4A70E5A741B1628A2243 /* SummarizeWithWOTANNIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SummarizeWithWOTANNIntent.swift; sourceTree = "<group>"; };
 		A6A26C169C39F688EC9293DC /* EditorFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorFindBar.swift; sourceTree = "<group>"; };
 		A70B0D67B2B376870737B3A1 /* NotificationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSettings.swift; sourceTree = "<group>"; };
+		A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPCClientSelfImprove.swift; sourceTree = "<group>"; };
 		A800000000000000000A0001 /* ApprovalQueueService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalQueueService.swift; sourceTree = "<group>"; };
 		A800000000000000000A0003 /* ApprovalQueueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalQueueView.swift; sourceTree = "<group>"; };
 		A800000000000000000A0005 /* ApprovalDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalDetailView.swift; sourceTree = "<group>"; };
@@ -506,8 +512,6 @@
 		CB9A981F573E85D37732C2E8 /* HealthInsightsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthInsightsSettingsView.swift; sourceTree = "<group>"; };
 		CDE936CC278C00E570B63335 /* FirstRunSuccessView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRunSuccessView.swift; sourceTree = "<group>"; };
 		D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelStatusView.swift; sourceTree = "<group>"; };
-		A723A3F9C617492F81F7CEE6 /* RPCClientSelfImprove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPCClientSelfImprove.swift; sourceTree = "<group>"; };
-		FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfImproveView.swift; sourceTree = "<group>"; };
 		D48D608B58154F3ED996D202 /* LoadingIndicator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadingIndicator.swift; sourceTree = "<group>"; };
 		D6AD97E216D2F4F086620005 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		D6B4110A52172F8908E3648F /* ShareView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareView.swift; sourceTree = "<group>"; };
@@ -517,6 +521,7 @@
 		D8D1475BC2D39CBC79EC84BB /* MessageContextMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageContextMenu.swift; sourceTree = "<group>"; };
 		D94F11679EB5835110D5BE7E /* PipelinesView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PipelinesView.swift; sourceTree = "<group>"; };
 		D9F3F3E66CE5DE1EBA948B98 /* EditorViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViewModel.swift; sourceTree = "<group>"; };
+		DA4E1208F1CBCB356DFE089B /* VerifierBadgeView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = VerifierBadgeView.swift; sourceTree = "<group>"; };
 		DB696B240B6E51844DACAD3C /* WHaptics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WHaptics.swift; sourceTree = "<group>"; };
 		DC0AC9767EE7AB489B6DA7CD /* RemoteDesktopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDesktopView.swift; sourceTree = "<group>"; };
 		DDAA8B494D7CEB7C8785FA41 /* LoginView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
@@ -548,6 +553,7 @@
 		F9A710340FD9555B23051765 /* WotannStingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WotannStingService.swift; sourceTree = "<group>"; };
 		FBCA5677FBF5FF63F853CA43 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		FBCD366A7A90C0978E6EDFF8 /* CostDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CostDashboardView.swift; sourceTree = "<group>"; };
+		FC18DCC699C749B5A7E79055 /* SelfImproveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfImproveView.swift; sourceTree = "<group>"; };
 		FC4279027D915B49348FAA83 /* TaskDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskDetailView.swift; sourceTree = "<group>"; };
 		FD4FCFB6760540EF97A7DA40 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		FF2C467534932F2AF3DCB79A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -836,6 +842,7 @@
 				66643B58A66403D337392579 /* DocReader */,
 				E11E743086B85E006EBBC9CA /* Build */,
 				8A2A3BDB530B4985BC95A4C6 /* Auth */,
+				69542B00D183A60AB4E5F314 /* Verifier */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -998,6 +1005,16 @@
 			path = DesignSystem;
 			sourceTree = "<group>";
 		};
+		69542B00D183A60AB4E5F314 /* Verifier */ = {
+			isa = PBXGroup;
+			children = (
+				DA4E1208F1CBCB356DFE089B /* VerifierBadgeView.swift */,
+				7EB0F79819393812C46F6BEA /* VerifierBadgeViewModel.swift */,
+			);
+			name = Verifier;
+			path = Verifier;
+			sourceTree = "<group>";
+		};
 		6B0E001A55EFA123BC0665A1 /* Creations */ = {
 			isa = PBXGroup;
 			children = (
@@ -1063,6 +1080,7 @@
 				DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */,
 				3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */,
 				634E5F4D56A955D806C806B8 /* HookInfo.swift */,
+				55F9F08A74260C35D8F897B8 /* AggregateVerdict.swift */,
 			);
 			path = Models;
 			sourceTree = "<group>";
@@ -1789,6 +1807,9 @@
 				F9A408CC6CC5251D86095476 /* ArchitectView.swift in Sources */,
 				EEB9F1EDA0A55041D15AA76B /* ResearchSheet.swift in Sources */,
 				FEE04A6C64243803D995BB92 /* StuckSheet.swift in Sources */,
+				C2613E04B4A902E24EB87B1F /* AggregateVerdict.swift in Sources */,
+				48AF132CFE80F0EF9E158EE2 /* VerifierBadgeView.swift in Sources */,
+				D914A070D30890A8D0406C48 /* VerifierBadgeViewModel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
