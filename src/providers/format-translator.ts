@@ -26,9 +26,31 @@ interface AnthropicContentBlock {
 
 // ── OpenAI Format Types ─────────────────────────────────────
 
+/**
+ * Round 63: OpenAI vision content parts. The Chat Completions API accepts
+ * a mixed array of text + image_url parts on a single user message —
+ * matching the same shape openai-compat-adapter produces in its own
+ * encodeOpenAIMedia(). When an Anthropic image block survives the
+ * translation here, we emit a real `image_url` part instead of the prior
+ * lossy "[Image attached]" placeholder.
+ */
+type OpenAIContentPart =
+  | { readonly type: "text"; readonly text: string }
+  | {
+      readonly type: "image_url";
+      readonly image_url: { readonly url: string; readonly detail?: "auto" | "low" | "high" };
+    };
+
 interface OpenAIMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
-  readonly content: string | null;
+  /**
+   * Content shape:
+   *   - `string` — plain text (no media, no thinking metadata)
+   *   - `null` — assistant turn that's purely tool_calls (no text)
+   *   - `OpenAIContentPart[]` — multipart content (vision-bearing turn,
+   *     mix of text + image_url)
+   */
+  readonly content: string | null | readonly OpenAIContentPart[];
   readonly tool_calls?: readonly OpenAIToolCall[];
   readonly tool_call_id?: string;
   readonly name?: string;
@@ -56,6 +78,7 @@ export function anthropicToOpenAI(messages: readonly AnthropicMessage[]): readon
 
     // Complex content blocks
     const textParts: string[] = [];
+    const imageParts: OpenAIContentPart[] = [];
     const toolCalls: OpenAIToolCall[] = [];
 
     for (const block of msg.content) {
@@ -99,22 +122,101 @@ export function anthropicToOpenAI(messages: readonly AnthropicMessage[]): readon
           break;
 
         case "image":
-          // Images described as text for non-vision models
-          textParts.push("[Image attached]");
+          // Round 63 vision M2: emit a real `image_url` content part instead
+          // of the prior lossy "[Image attached]" string. Anthropic image
+          // blocks ship base64 bytes via `block.source`; OpenAI accepts the
+          // same as a `data:<mime>;base64,<payload>` URL.
+          if (block.source && block.source.type === "base64") {
+            imageParts.push({
+              type: "image_url",
+              image_url: {
+                url: `data:${block.source.media_type};base64,${block.source.data}`,
+                detail: "auto",
+              },
+            });
+          } else {
+            // Fallback: source missing or non-base64 (e.g. URL-typed
+            // block in a future Anthropic SDK version). Keep the
+            // breadcrumb so the model still sees something.
+            textParts.push("[Image attached — encoding unsupported by translator]");
+          }
           break;
       }
     }
 
-    if (textParts.length > 0 || toolCalls.length > 0) {
+    if (textParts.length > 0 || imageParts.length > 0 || toolCalls.length > 0) {
+      // Build content: prefer the multipart array when imageParts exist,
+      // else plain string when only text, else null when only tool_calls.
+      let content: string | null | readonly OpenAIContentPart[];
+      if (imageParts.length > 0) {
+        const allParts: OpenAIContentPart[] = [
+          ...imageParts,
+          ...(textParts.length > 0 ? [{ type: "text" as const, text: textParts.join("\n") }] : []),
+        ];
+        content = allParts;
+      } else if (textParts.length > 0) {
+        content = textParts.join("\n");
+      } else {
+        content = null;
+      }
       result.push({
         role: msg.role,
-        content: textParts.length > 0 ? textParts.join("\n") : null,
+        content,
         tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
       });
     }
   }
 
   return result;
+}
+
+/**
+ * Coerce OpenAI multipart content into Anthropic content blocks. Used by
+ * `openAIToAnthropic` when a message arrives with the new vision-bearing
+ * shape. Image-url parts become Anthropic `image` blocks; text parts merge.
+ *
+ * For data: URLs we extract the base64 payload + MIME and emit a base64
+ * source. For remote URLs we emit a text breadcrumb (Anthropic Messages API
+ * historically required base64; URL sources arrived later — see the
+ * adapter for the current authoritative encoder).
+ */
+function openAIPartsToAnthropicBlocks(
+  parts: readonly OpenAIContentPart[],
+): readonly AnthropicContentBlock[] {
+  const blocks: AnthropicContentBlock[] = [];
+  for (const part of parts) {
+    if (part.type === "text") {
+      blocks.push({ type: "text", text: part.text });
+    } else if (part.type === "image_url") {
+      const url = part.image_url.url;
+      const dataUrlMatch = url.match(/^data:([^;,]+);base64,(.+)$/);
+      if (dataUrlMatch) {
+        blocks.push({
+          type: "image",
+          source: { type: "base64", media_type: dataUrlMatch[1]!, data: dataUrlMatch[2]! },
+        });
+      } else {
+        // Remote URL — surface as text breadcrumb. Adapter-level encoding
+        // can fetch + base64 if needed.
+        blocks.push({ type: "text", text: `[Remote image attached: ${url}]` });
+      }
+    }
+  }
+  return blocks;
+}
+
+/** Coerce a possibly-multipart OpenAI content into a flat string for legacy paths. */
+function flattenOpenAIContent(content: string | null | readonly OpenAIContentPart[]): string {
+  if (typeof content === "string") return content;
+  if (content === null) return "";
+  // Multipart — concatenate text parts; mention image parts inline.
+  const pieces: string[] = [];
+  for (const part of content) {
+    if (part.type === "text") pieces.push(part.text);
+    else if (part.type === "image_url")
+      pieces.push(`[image attached: ${part.image_url.url.slice(0, 60)}…]`);
+  }
+  return pieces.join("\n");
 }
 
 export function openAIToAnthropic(messages: readonly OpenAIMessage[]): readonly AnthropicMessage[] {
@@ -132,7 +234,8 @@ export function openAIToAnthropic(messages: readonly OpenAIMessage[]): readonly 
           {
             type: "tool_result",
             tool_use_id: msg.tool_call_id,
-            content: msg.content ?? "",
+            content:
+              typeof msg.content === "string" ? msg.content : flattenOpenAIContent(msg.content),
           },
         ],
       });
@@ -143,8 +246,12 @@ export function openAIToAnthropic(messages: readonly OpenAIMessage[]): readonly 
     if (msg.tool_calls && msg.tool_calls.length > 0) {
       const blocks: AnthropicContentBlock[] = [];
 
-      if (msg.content) {
-        blocks.push({ type: "text", text: msg.content });
+      if (msg.content !== null && msg.content !== undefined) {
+        if (typeof msg.content === "string") {
+          if (msg.content.length > 0) blocks.push({ type: "text", text: msg.content });
+        } else {
+          blocks.push(...openAIPartsToAnthropicBlocks(msg.content));
+        }
       }
 
       for (const call of msg.tool_calls) {
@@ -160,9 +267,17 @@ export function openAIToAnthropic(messages: readonly OpenAIMessage[]): readonly 
       continue;
     }
 
-    // Simple text messages
+    // Simple text or multipart messages
     if (msg.role === "user" || msg.role === "assistant") {
-      result.push({ role: msg.role, content: msg.content ?? "" });
+      if (msg.content === null || msg.content === undefined) {
+        result.push({ role: msg.role, content: "" });
+      } else if (typeof msg.content === "string") {
+        result.push({ role: msg.role, content: msg.content });
+      } else {
+        // Round 63: multipart content (vision-bearing turn) round-trips
+        // back to Anthropic content blocks.
+        result.push({ role: msg.role, content: openAIPartsToAnthropicBlocks(msg.content) });
+      }
     }
   }
 

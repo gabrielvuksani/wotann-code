@@ -15,6 +15,75 @@ import { getModelContextConfig } from "../context/limits.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { toOpenAITools } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
+import type { VisionInput } from "../vision/types.js";
+
+/**
+ * Round 63 vision M2 — encode `VisionInput[]` into the OpenAI Chat
+ * Completions wire format and append the user's text prompt.
+ *
+ * OpenAI vision contract (per platform.openai.com/docs/guides/vision):
+ *   content: [
+ *     { type: "image_url", image_url: { url: "data:image/png;base64,…", detail: "auto" } },
+ *     { type: "text", text: "what's in this image?" }
+ *   ]
+ *
+ * Up to 20MB / image. `detail: "auto"` is the right default; the model
+ * picks "low" for tiles or "high" for full crops based on size. Most
+ * OpenAI-compat backends (Groq's vision models, Together, Fireworks,
+ * OpenRouter, HuggingFace's TGI) accept this exact shape unchanged.
+ *
+ * Source-handling:
+ *   - "buffer": embed as data: URL with the sniffed MIME
+ *   - "data-url": pass through (already in the right format)
+ *   - "remote": pass through as image_url.url (OpenAI fetches it server-side)
+ *   - "fileRef": OpenAI Files API ref — wire as the file's data URL via
+ *     `image_url`. (Cross-provider fileRefs from Gemini/Anthropic are
+ *     surfaced as a text annotation since they're not portable.)
+ */
+function encodeOpenAIMedia(
+  media: readonly VisionInput[],
+  textPrompt: string,
+): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [];
+  for (const m of media) {
+    if (m.kind !== "image") {
+      // v1 ships images only — surface non-image as text breadcrumb.
+      parts.push({
+        type: "text",
+        text: `[attached ${m.kind} '${m.filename ?? m.id}' not yet supported by OpenAI-compat adapter]`,
+      });
+      continue;
+    }
+    if (m.source.kind === "buffer") {
+      const dataUrl = `data:${m.mime};base64,${m.source.bytes.toString("base64")}`;
+      parts.push({
+        type: "image_url",
+        image_url: { url: dataUrl, detail: "auto" },
+      });
+    } else if (m.source.kind === "data-url") {
+      parts.push({
+        type: "image_url",
+        image_url: { url: m.source.url, detail: "auto" },
+      });
+    } else if (m.source.kind === "remote") {
+      parts.push({
+        type: "image_url",
+        image_url: { url: m.source.url, detail: "auto" },
+      });
+    } else {
+      // fileRef from a non-OpenAI provider — surface as text breadcrumb.
+      // OpenAI's Files API ref scheme uses a different SDK path (Assistants
+      // API). For Chat Completions, base64 or remote URL are the only
+      // options.
+      parts.push({
+        type: "text",
+        text: `[attached file ${m.source.providerFileId} (${m.source.provider}) — not portable to OpenAI Chat Completions; please re-attach as base64]`,
+      });
+    }
+  }
+  parts.push({ type: "text", text: textPrompt });
+  return parts;
+}
 
 interface OpenAICompatConfig {
   readonly provider: ProviderName;
@@ -139,7 +208,26 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
       }
     }
 
-    messages.push({ role: "user", content: options.prompt });
+    // Round 63 vision M2 — when media is attached, push a structured
+    // content array of [image_url ... , text]. Otherwise plain string
+    // (zero-cost path for the 99% of calls without media).
+    if (options.media && options.media.length > 0 && config.capabilities.supportsVision) {
+      messages.push({
+        role: "user",
+        content: encodeOpenAIMedia(options.media, options.prompt),
+      });
+    } else if (options.media && options.media.length > 0 && !config.capabilities.supportsVision) {
+      // Non-vision adapter received media. Default behavior is to surface
+      // a text breadcrumb so the model knows something was attached but
+      // unrenderable; v3 will route through OCR when fallbackOnNonVision
+      // is set. QB #3 honest stub — never silent drop.
+      messages.push({
+        role: "user",
+        content: `${options.prompt}\n\n[Note: ${options.media.length} media attachment(s) were sent but provider '${config.provider}' does not support vision input]`,
+      });
+    } else {
+      messages.push({ role: "user", content: options.prompt });
+    }
 
     // S1-4 + P0-4: OpenAI-compatible tool schema via the shared tool-serializer
     // (Hermes `convert_tools_to_anthropic` sibling for OpenAI). Wraps as

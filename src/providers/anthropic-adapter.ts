@@ -32,6 +32,88 @@ import {
 import { toAnthropicTools } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 import { tryRepairJson } from "./anthropic-stream-decoder.js";
+import type { VisionInput } from "../vision/types.js";
+
+/**
+ * Round 63 vision M2 — encode `VisionInput[]` into Anthropic's image
+ * content-block wire format and append the user's text prompt.
+ *
+ * Anthropic Messages API contract (per docs.anthropic.com/en/docs/build-with-claude/vision):
+ *   content: [
+ *     { type: "image",
+ *       source: { type: "base64", media_type: "image/png", data: "<b64>" } },
+ *     { type: "text", text: "what's in this image?" }
+ *   ]
+ *
+ * Up to 100 images per request, 5MB / image, 8000×8000 px max.
+ *
+ * Source-handling:
+ *   - "buffer": base64-encode the bytes inline
+ *   - "data-url": parse the existing base64 payload (reuse without re-encode)
+ *   - "remote": pass through as { type: "url", url } (Anthropic supports
+ *     URL fetches with size limits)
+ *   - "fileRef": Anthropic doesn't yet have a Files API for the Messages
+ *     endpoint; refs from other providers are surfaced as a text annotation
+ *
+ * Non-image kinds (video/audio/pdf) are out of scope for v1; Anthropic's
+ * Messages API only accepts images. PDFs route through the dedicated
+ * /v1/messages with the application/pdf MIME via the same `image` block.
+ */
+function encodeAnthropicMedia(
+  media: readonly VisionInput[],
+  textPrompt: string,
+): Anthropic.ContentBlockParam[] {
+  const blocks: Anthropic.ContentBlockParam[] = [];
+  for (const m of media) {
+    if (m.kind !== "image") {
+      // v1 ships images only — non-image media is gracefully skipped with a
+      // text breadcrumb so the model knows something was attached but
+      // unrenderable. v2 will widen this when video keyframes + audio land.
+      blocks.push({
+        type: "text",
+        text: `[attached ${m.kind} '${m.filename ?? m.id}' not yet supported by Anthropic adapter]`,
+      });
+      continue;
+    }
+    if (m.source.kind === "buffer") {
+      blocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: m.mime as "image/png" | "image/jpeg" | "image/gif" | "image/webp",
+          data: m.source.bytes.toString("base64"),
+        },
+      });
+    } else if (m.source.kind === "data-url") {
+      // Format: data:<mime>;base64,<payload>. Strip the prefix and reuse.
+      const payload = m.source.url.split(",", 2)[1];
+      if (payload) {
+        blocks.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: m.mime as "image/png" | "image/jpeg" | "image/gif" | "image/webp",
+            data: payload,
+          },
+        });
+      }
+    } else if (m.source.kind === "remote") {
+      blocks.push({
+        type: "image",
+        source: { type: "url", url: m.source.url },
+      });
+    } else {
+      // fileRef — Anthropic doesn't have a Files API on the Messages endpoint
+      // yet. Surface as a text annotation so the model knows.
+      blocks.push({
+        type: "text",
+        text: `[attached file ${m.source.providerFileId} (${m.source.provider}) — Anthropic Messages API does not yet support file refs; please re-attach as base64]`,
+      });
+    }
+  }
+  blocks.push({ type: "text", text: textPrompt });
+  return blocks;
+}
 
 /**
  * Minimum token length for a system block to be worth caching.
@@ -234,8 +316,16 @@ export function createAnthropicAdapter(
       }
     }
 
-    // Add current prompt
-    messages.push({ role: "user", content: options.prompt });
+    // Add current prompt — with optional vision attachments encoded as
+    // Anthropic image content blocks. Round 63 vision M2: when
+    // `options.media` is non-empty, emit a content array of image blocks
+    // followed by the text prompt. Otherwise keep the plain-string form
+    // (zero-cost path for the 99% of calls without media).
+    if (options.media && options.media.length > 0) {
+      messages.push({ role: "user", content: encodeAnthropicMedia(options.media, options.prompt) });
+    } else {
+      messages.push({ role: "user", content: options.prompt });
+    }
 
     // Build system prompt blocks with cache control breakpoints.
     // The system prompt (identity, tools, rules) is large and stable across turns,
