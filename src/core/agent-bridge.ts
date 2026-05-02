@@ -219,6 +219,15 @@ export class AgentBridge {
       // runtime side; this passthrough keeps the adapter layer
       // observability-aware too.
       ...(options.flow !== undefined ? { flow: options.flow } : {}),
+      // Round 63 turn-23 — vision/multimodal media. Adapters
+      // (anthropic-adapter.ts:324, openai-compat-adapter.ts:214,
+      // gemini-native-adapter.ts:289, ollama-adapter.ts:246) all
+      // consume options.media; this thread-through unblocks vision
+      // queries from the runtime's public query() API. Conditional
+      // spread mirrors the `flow` pattern above so absent media
+      // doesn't surface as a noisy `media: undefined` field on the
+      // wire.
+      ...(options.media !== undefined && options.media.length > 0 ? { media: options.media } : {}),
     };
 
     // Walk the fallback chain until one succeeds

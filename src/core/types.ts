@@ -146,6 +146,22 @@ export interface WotannQueryOptions {
    * (architect, critic, memory) override with their own tag.
    */
   readonly flow?: import("../intelligence/llm-flows.js").LLMFlowName;
+  /**
+   * Round 63 turn-23 — vision/multimodal media inputs. Threading
+   * audit finding H3: the four major adapters (anthropic / openai-
+   * compat / gemini-native / ollama) consume `options.media` from
+   * UnifiedQueryOptions, but the runtime's public `query()` was
+   * never accepting media so callers couldn't forward images at all.
+   *
+   * Each VisionInput is a pre-ingested image/video frame with a
+   * normalized base64 data URL + mime + bytes count. Build via
+   * `src/vision/ingest.ts` (fromBuffer/fromPath/fromDataUrl) before
+   * calling — `WotannQueryOptions` does NOT accept raw paths to
+   * keep this layer transport-agnostic.
+   *
+   * Honest default (QB #3): undefined → adapters operate text-only.
+   */
+  readonly media?: readonly import("../vision/types.js").VisionInput[];
 }
 
 // ── Tool Types ──────────────────────────────────────────────

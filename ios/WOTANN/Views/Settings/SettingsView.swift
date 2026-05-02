@@ -320,6 +320,20 @@ struct SettingsView: View {
                 Label("Diagnostics", systemImage: "stethoscope")
             }
 
+            // Audit H2 fix (2026-05-02): VerifierBadgeView was a zombie —
+            // mounted only inside its own `#if DEBUG #Preview`, never in
+            // production navigation. Surfaced here as a NavigationLink in
+            // the Tools section so users can inspect verifier state on the
+            // device (counterpart to desktop VerifierPanel.tsx). The view
+            // reads `connectionManager.rpcClient` via @EnvironmentObject
+            // and calls `viewModel.configure(rpcClient:)` in its own
+            // `.task`, so no extra wiring is needed at this site.
+            NavigationLink {
+                VerifierBadgeView()
+            } label: {
+                Label("Verifier", systemImage: "checkmark.shield")
+            }
+
             NavigationLink {
                 OnDeviceAIView()
             } label: {

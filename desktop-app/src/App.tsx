@@ -43,6 +43,13 @@ import { DeployPanel } from "./components/deploy/DeployPanel";
 import { OffloadPanel } from "./components/offload/OffloadPanel";
 import { RecipePanel } from "./components/recipe/RecipePanel";
 import { SOPPanel } from "./components/sop/SOPPanel";
+// Final-audit H1 — VerifierPanel was a zombie component (existed but never
+// mounted). Surfaced here as a modal sheet driven by `wotann:open-verifier`,
+// mirroring the Wave 2-M opt-in pattern. The panel exposes daemon RPC
+// verifier state (verifier.enabled / .lastVerdict / .history); producers
+// (the command palette, status bar pills, diagnostics menus) fire the
+// event to bring the sheet up. Closes QB#19 and the H1 audit finding.
+import { VerifierPanel } from "./components/verifier/VerifierPanel";
 // V9 Wave 2-M — daemon→window event bridge. `createEventBridge()` was
 // shipped in Wave 0 but never started. Mounting it once at App root
 // converts daemon notifications (creations.updated, computer.session,
@@ -125,6 +132,11 @@ export function App() {
   const [offloadOpen, setOffloadOpen] = useState(false);
   const [recipeOpen, setRecipeOpen] = useState(false);
   const [sopOpen, setSopOpen] = useState(false);
+  // Final-audit H1 — VerifierPanel modal toggle. Producers fire
+  //   window.dispatchEvent(new CustomEvent("wotann:open-verifier"))
+  // to bring the sheet up. Closing the modal does not affect the
+  // daemon's verifier state — that's owned by the engine + RPC.
+  const [verifierOpen, setVerifierOpen] = useState(false);
 
   // T14.4 keybindings — kept here so they live alongside the motif state.
   // The base keybinding map is in src/hooks/useShortcuts.ts; we layer the
@@ -227,17 +239,20 @@ export function App() {
     function onOffload() { setOffloadOpen(true); }
     function onRecipe() { setRecipeOpen(true); }
     function onSop() { setSopOpen(true); }
+    function onVerifier() { setVerifierOpen(true); }
     window.addEventListener("wotann:open-agentless", onAgentless);
     window.addEventListener("wotann:open-deploy", onDeploy);
     window.addEventListener("wotann:open-offload", onOffload);
     window.addEventListener("wotann:open-recipe", onRecipe);
     window.addEventListener("wotann:open-sop", onSop);
+    window.addEventListener("wotann:open-verifier", onVerifier);
     return () => {
       window.removeEventListener("wotann:open-agentless", onAgentless);
       window.removeEventListener("wotann:open-deploy", onDeploy);
       window.removeEventListener("wotann:open-offload", onOffload);
       window.removeEventListener("wotann:open-recipe", onRecipe);
       window.removeEventListener("wotann:open-sop", onSop);
+      window.removeEventListener("wotann:open-verifier", onVerifier);
     };
   }, []);
 
@@ -778,6 +793,53 @@ export function App() {
             }}
           >
             <SOPPanel />
+          </div>
+        </div>
+      )}
+
+      {/*
+        Final-audit H1 — VerifierPanel modal. Open via `wotann:open-verifier`
+        window event (e.g. command palette entry, diagnostics menu, status-
+        bar shield pill). The panel reads daemon RPC verifier state on mount
+        and exposes a Refresh button; per-mount state lives entirely inside
+        the panel. Closing the sheet only dismisses the modal — the daemon's
+        verifier engine is unaffected.
+      */}
+      {verifierOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Verifier"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setVerifierOpen(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setVerifierOpen(false);
+          }}
+          tabIndex={-1}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(7, 9, 15, 0.78)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: 32,
+          }}
+        >
+          <div
+            style={{
+              width: "min(720px, 100%)",
+              maxHeight: "min(720px, 100%)",
+              overflow: "auto",
+              background: "var(--surface-1)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 12,
+            }}
+          >
+            <VerifierPanel />
           </div>
         </div>
       )}
