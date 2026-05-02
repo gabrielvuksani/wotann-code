@@ -76,6 +76,56 @@ export type BrowserAction =
   | NavigateAction
   | ExtractTextAction;
 
+/**
+ * Round 63 merge from deleted src/browser/action-registry.ts: the
+ * `terminatesSequence` flag marks actions that change the page out
+ * from under a multi-step plan. Multi-tab orchestrators should abort
+ * queued steps in the same plan after a terminating action lands.
+ *
+ * Built-in policy:
+ *   - navigate: ALWAYS terminates (it loads a new document)
+ *   - submit:   USUALLY terminates (form submit triggers nav)
+ *   - others:   non-terminating by default, but callers can override
+ *               via the optional `terminatesSequence` field on any
+ *               variant when a click is known to navigate (e.g.
+ *               clicking a link).
+ */
+export function actionTerminatesSequence(action: BrowserAction): boolean {
+  if (action.type === "navigate") return true;
+  if (action.type === "submit") return true;
+  // Allow per-action override (e.g. a click that's known to cause nav).
+  const ext = action as BrowserAction & { readonly terminatesSequence?: boolean };
+  return ext.terminatesSequence === true;
+}
+
+/**
+ * Round 63 merge from deleted src/browser/action-registry.ts: optional
+ * domain glob list scoping when an action is suggested to the LLM.
+ *
+ * Returns true if `currentUrl` matches at least one glob, OR if the
+ * action declares no globs (default scope = all domains). Glob syntax
+ * is minimal: `*` matches any sequence, anchored to the URL host. So
+ * `*.github.com` matches `https://api.github.com/...` but NOT
+ * `https://example.com/`.
+ */
+export function actionAppliesToUrl(action: BrowserAction, currentUrl: string): boolean {
+  const ext = action as BrowserAction & { readonly domainGlobs?: readonly string[] };
+  if (!ext.domainGlobs || ext.domainGlobs.length === 0) return true;
+  let host: string;
+  try {
+    host = new URL(currentUrl).hostname;
+  } catch {
+    return false; // unparseable URL — refuse rather than allow
+  }
+  for (const glob of ext.domainGlobs) {
+    const re = new RegExp(
+      "^" + glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$",
+    );
+    if (re.test(host)) return true;
+  }
+  return false;
+}
+
 // ── Result shape (uniform across all variants) ───────────────────────────
 
 export interface BrowserActionOk {
