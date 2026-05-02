@@ -14,12 +14,22 @@ final class ChatViewModel: ObservableObject {
     @Published var showEnhanceSheet = false
     @Published var enhancedText = ""
     @Published var enhanceImprovements: [String] = []
-    /// Round 63 turn-24 — attached image bytes from PhotosPicker. The
-    /// Composer hands the raw `Data` here; `sendMessage()` reads + clears
-    /// it on dispatch so the next send forwards the image to the daemon's
-    /// `chat.send(images:)` overload. Vision-capable adapters encode it
-    /// via the H3 audit-closure media-threading path.
-    @Published var attachedImageData: Data?
+    /// Round 63 turn-25 (Lane C) — attached image bytes from the
+    /// composer's PhotosPicker / camera / video-keyframe pipeline.
+    /// Multi-image is now first-class: PhotosPicker uses
+    /// `maxSelectionCount: 4`, the camera contributes one image per
+    /// shutter tap, and a chosen video lands here as 1-4 JPEG-encoded
+    /// keyframes (extracted on-device by `KeyframeExtractor`). On send,
+    /// `sendMessage()` reads + clears this array so the next user turn
+    /// starts fresh. Daemon's `chat.send` already accepts `images: []`
+    /// of any length and threads them to `runtime.query({ media })` per
+    /// the H3 audit-closure media-threading path.
+    @Published var attachedImagesData: [Data] = []
+    /// Round 63 turn-25 — surface for any error the composer surfaces
+    /// from camera / keyframe extraction. ChatView renders it as an
+    /// alert; the existing `errorMessage` channel is reserved for
+    /// streaming/RPC failures so we don't conflate the two.
+    @Published var attachmentError: String?
 
     let conversationId: UUID
 
@@ -254,12 +264,14 @@ final class ChatViewModel: ObservableObject {
                     }
                 )
 
-                // Round 63 turn-24 — multimodal send. Capture and clear
-                // the attached image so the next user turn starts fresh.
-                // Daemon's chat.send validates + converts to VisionInput
-                // via fromBuffer + threads to runtime.query({media}).
-                let imagesToSend: [Data] = attachedImageData.map { [$0] } ?? []
-                attachedImageData = nil
+                // Round 63 turn-25 — multimodal send (multi-image, camera,
+                // video keyframes all funnel through `attachedImagesData`).
+                // Capture and clear so the next user turn starts fresh.
+                // Daemon's chat.send validates + converts each entry to
+                // VisionInput via fromBuffer + threads them to
+                // runtime.query({media}).
+                let imagesToSend: [Data] = attachedImagesData
+                attachedImagesData = []
                 if imagesToSend.isEmpty {
                     _ = try await connectionManager.rpcClient.sendMessage(
                         conversationId: conversationId,
