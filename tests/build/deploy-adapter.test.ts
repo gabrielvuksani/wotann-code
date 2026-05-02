@@ -21,16 +21,15 @@ import {
 } from "../../src/build/deploy-adapter.js";
 
 describe("deploy-adapter: structure", () => {
-  it("exposes exactly 6 targets in declared order", () => {
-    // V9 T12.20 added coolify + dokploy as deploy targets so the
-    // self-host VPS adapters in src/build/deploy-targets/ are reachable.
+  it("exposes exactly 4 targets in declared order", () => {
+    // Round 63 cleanup: removed coolify + dokploy after their adapters
+    // (src/build/deploy-targets/{coolify,dokploy}.ts) were deleted as
+    // orphans. The 4 remaining targets cover ~90% of deploy use cases.
     expect(listDeployTargets()).toEqual([
       "cloudflare-pages",
       "vercel",
       "fly",
       "self-host",
-      "coolify",
-      "dokploy",
     ]);
   });
 
