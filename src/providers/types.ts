@@ -59,6 +59,32 @@ export interface UnifiedQueryOptions {
    * land. QB #7: per-call state, never module-global.
    */
   readonly flow?: LLMFlowName;
+  /**
+   * Optional vision/multimodal inputs to attach to the FINAL user
+   * prompt of this query. Adapters whose `capabilities.supportsVision`
+   * is `true` MUST encode `media` into their provider's image-input
+   * wire format. Adapters whose `supportsVision` is `false` MUST either
+   * yield a `vision_unsupported` error chunk or fall back to OCR-text
+   * injection when `fallbackOnNonVision === true` — never silent drop.
+   *
+   * Round 63 v1: image only (PNG, JPEG, WebP, GIF, HEIC). Video keyframes
+   * + audio land in v2. See src/vision/ for the ingest pipeline.
+   *
+   * Additive — every existing adapter compiles unchanged because the
+   * field is optional. Vision-capable adapters consume it via per-adapter
+   * `encodeMedia()` helpers (Anthropic uses `image` source.base64 blocks,
+   * OpenAI uses `input_image` data-URL parts, Gemini uses `inlineData`,
+   * Ollama uses `images:[]` outside content).
+   */
+  readonly media?: readonly import("../vision/types.js").VisionInput[];
+  /**
+   * When true, non-vision adapters degrade to OCR-text injection of any
+   * `media` instead of erroring. Default false to keep failures loud
+   * (QB #3 honest stub). Runtime sets this `true` for surfaces where the
+   * user explicitly asked for "best effort" (e.g. CLI/TUI), and `false`
+   * for internal pipelines where loud failure is required.
+   */
+  readonly fallbackOnNonVision?: boolean;
 }
 
 export interface ToolSchema {
