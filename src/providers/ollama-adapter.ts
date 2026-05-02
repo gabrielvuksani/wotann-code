@@ -226,7 +226,14 @@ export function createOllamaAdapter(
     // Use Ollama's native /api/chat endpoint (NOT /v1/chat/completions)
     const url = `${baseUrl}/api/chat`;
 
-    const messages: Array<{ role: string; content: string }> = [];
+    // Round 63 vision M2: Ollama accepts a per-message `images: [b64...]`
+    // field OUTSIDE content. Widened the type to optional images so the
+    // existing string-content path stays unchanged.
+    const messages: Array<{
+      role: string;
+      content: string;
+      images?: string[];
+    }> = [];
 
     if (options.systemPrompt) {
       messages.push({ role: "system", content: options.systemPrompt });
@@ -236,7 +243,48 @@ export function createOllamaAdapter(
         messages.push({ role: msg.role, content: msg.content });
       }
     }
-    messages.push({ role: "user", content: options.prompt });
+    if (options.media && options.media.length > 0) {
+      // Encode any image VisionInput into Ollama's images:[] base64 array.
+      // Non-image kinds + non-buffer sources surface as text breadcrumbs
+      // rather than silent drop (QB #3 honest stub).
+      const images: string[] = [];
+      const breadcrumbs: string[] = [];
+      for (const m of options.media) {
+        if (m.kind !== "image") {
+          breadcrumbs.push(
+            `[attached ${m.kind} '${m.filename ?? m.id}' not yet supported by Ollama adapter]`,
+          );
+          continue;
+        }
+        if (m.source.kind === "buffer") {
+          images.push(m.source.bytes.toString("base64"));
+        } else if (m.source.kind === "data-url") {
+          // Strip the `data:<mime>;base64,` prefix.
+          const payload = m.source.url.split(",", 2)[1];
+          if (payload) images.push(payload);
+        } else if (m.source.kind === "remote") {
+          // Ollama doesn't fetch URLs server-side. Surface a breadcrumb
+          // so the model knows the user attached a remote image; v3 may
+          // download-and-rebase64 (rate-limited, SSRF-guarded).
+          breadcrumbs.push(
+            `[remote image ${m.source.url} — Ollama requires base64; consider downloading client-side]`,
+          );
+        } else {
+          breadcrumbs.push(
+            `[attached file ${m.source.providerFileId} (${m.source.provider}) — not portable to Ollama]`,
+          );
+        }
+      }
+      const userContent =
+        breadcrumbs.length > 0 ? `${options.prompt}\n\n${breadcrumbs.join("\n")}` : options.prompt;
+      messages.push({
+        role: "user",
+        content: userContent,
+        ...(images.length > 0 ? { images } : {}),
+      });
+    } else {
+      messages.push({ role: "user", content: options.prompt });
+    }
 
     // TurboQuant KV cache compression params (injected by runtime when available)
     const ollamaOpts: Record<string, unknown> = {
