@@ -119,6 +119,27 @@ export {
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
 
+// Round 63 wire: otel-exporter.ts was orphaned in tree (zero importers
+// despite being a 486-LOC complete OTLP/HTTP exporter for OpenTelemetry-
+// compatible sinks like Phoenix, Langfuse, Datadog). Surface via lib.ts
+// so callers can subscribe to cost-tracker entries and forward to their
+// OTel collector. Typical wiring:
+//
+//   const tracker = new CostTracker();
+//   const exporter = createOtelExporter({ endpoint: "http://otel:4318" });
+//   tracker.onCostEntry((entry) => exporter.export(toOtlpPayload([entry])));
+//
+// (`onCostEntry` lands in a follow-up — for now callers can poll
+// tracker.getEntries() and ship deltas.)
+export {
+  createOtelExporter,
+  toOtlpPayload,
+  type OtelExporterConfig,
+  type OtelFetcher,
+  type OtelExportResult,
+  type OtelExporter,
+} from "./observability/otel-exporter.js";
+
 // Round 63 wire: webhook-router.ts was orphaned in tree (zero importers)
 // despite shipping provider-specific signature verifiers (slack / telegram /
 // discord / whatsapp / teams / sms). Surface via lib.ts so callers building
