@@ -281,7 +281,47 @@ export function createGeminiNativeAdapter(
     // Convert messages → Gemini Content[], then append the current user
     // prompt. If caller already supplied messages, we honour them.
     const contents = opts.messages ? toGeminiContents(opts.messages) : [];
-    contents.push({ role: "user", parts: [{ text: opts.prompt }] });
+    // Round 63 vision M3: when caller passes structured media via
+    // UnifiedQueryOptions.media, build a parts[] array of inlineData
+    // (for buffer + data-url sources) plus the text prompt. The legacy
+    // data:URL-in-content path inside toGeminiContents() still works
+    // for backward compat with callers that haven't migrated yet.
+    if (opts.media && opts.media.length > 0) {
+      const parts: GeminiPart[] = [];
+      for (const m of opts.media) {
+        if (m.kind !== "image") {
+          parts.push({
+            text: `[attached ${m.kind} '${m.filename ?? m.id}' not yet supported by Gemini adapter]`,
+          });
+          continue;
+        }
+        if (m.source.kind === "buffer") {
+          parts.push({
+            inlineData: { mimeType: m.mime, data: m.source.bytes.toString("base64") },
+          });
+        } else if (m.source.kind === "data-url") {
+          const payload = m.source.url.split(",", 2)[1];
+          if (payload) {
+            parts.push({ inlineData: { mimeType: m.mime, data: payload } });
+          }
+        } else if (m.source.kind === "remote") {
+          // Gemini supports fileData with a fileUri (Files API), but inline
+          // remote URLs aren't part of the inlineData contract — surface
+          // a breadcrumb so the model knows.
+          parts.push({
+            text: `[remote image ${m.source.url} — use Gemini Files API for >20MB inputs]`,
+          });
+        } else {
+          parts.push({
+            text: `[file ref ${m.source.providerFileId} (${m.source.provider}) — not portable]`,
+          });
+        }
+      }
+      parts.push({ text: opts.prompt });
+      contents.push({ role: "user", parts });
+    } else {
+      contents.push({ role: "user", parts: [{ text: opts.prompt }] });
+    }
 
     // tools[]: Gemini accepts a mix of user-defined functionDeclarations
     // and first-class tools like googleSearch, codeExecution, urlContext.
