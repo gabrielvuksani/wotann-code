@@ -119,6 +119,80 @@ export {
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
 
+// Round 63 wire: webhook-router.ts was orphaned in tree (zero importers)
+// despite shipping provider-specific signature verifiers (slack / telegram /
+// discord / whatsapp / teams / sms). Surface via lib.ts so callers building
+// webhook receivers can use the typed verifier surface. Pairs with
+// src/connectors/connector-webhook-server.ts which provides the generic
+// HMAC base; webhook-router adds per-provider semantics on top.
+export {
+  createWebhookRouter,
+  slackTestSignature,
+  whatsappTestSignature,
+  type WebhookProvider,
+  type VerifiedDelivery,
+  type WebhookHandler,
+  type WebhookVerifiers,
+  type WebhookRouterSecrets,
+  type WebhookRouterOptions,
+  type WebhookRouter,
+} from "./channels/webhook-router.js";
+
+// ── Vision (round 63) ────────────────────────────────────
+// Multi-modal input pipeline. VisionInput is the canonical shape every
+// adapter consumes; ingest funnel is the sole entry point that runs
+// MIME-sniff + size-cap + SSRF guards before bytes reach providers.
+export {
+  type VisionInput,
+  type MediaKind,
+  type VisionMime,
+  type MediaSource,
+  type MediaPart,
+  type VisionErrorCode,
+  V1_IMAGE_MIMES,
+  isImageMime,
+} from "./vision/types.js";
+export {
+  fromBuffer as ingestFromBuffer,
+  fromPath as ingestFromPath,
+  fromDataUrl as ingestFromDataUrl,
+  getIngestByteCap,
+  type IngestOk,
+  type IngestErr,
+  type IngestResult,
+} from "./vision/ingest.js";
+export { sniffMime, verifyMime } from "./vision/mime-sniff.js";
+
+// ── Verifier (round 63) ──────────────────────────────────
+// Secondary AI critic loop. Public API for any caller wiring a verifier
+// into runtime / middleware / channel handlers. M1 strategies +
+// Guardian-wrapper exposed; M2 strategies (plan-action-match,
+// hallucination, four-perspective, cove) land in a follow-up.
+export {
+  createVerifierEngine,
+  createJudgeAdapter,
+  safetyStrategy,
+  faithfulnessStrategy,
+  formatStrategy,
+  guardianWrapperStrategy,
+  M1_STRATEGIES,
+  BALANCED_STRATEGIES,
+  DEFAULT_VERIFIER_CONFIG,
+  type AggregateVerdict,
+  type JudgeAdapter,
+  type StrategyVerdict,
+  type VerificationArtifact,
+  type VerifierAction,
+  type VerifierActionOnReject,
+  type VerifierCheckName,
+  type VerifierConfig,
+  type VerifierEngine,
+  type VerifierMode,
+  type VerifierRiskGate,
+  type VerifierStrategy,
+  type VerifierVerdict,
+} from "./verification/index.js";
+
 // ── Identity ─────────────────────────────────────────────
 export {
   PersonaManager,
