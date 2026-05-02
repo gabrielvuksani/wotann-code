@@ -193,21 +193,21 @@ async function audioToMarkdown(
     return fail(
       "audio",
       "Audio transcription requires a hosted Whisper API key (no local Whisper bundled).",
-      "Set DEEPGRAM_API_KEY or OPENAI_API_KEY. Anthropic does not currently expose a Whisper-compatible audio endpoint.",
+      "Set DEEPGRAM_API_KEY or OPENAI_API_KEY. Anthropic has no Whisper-compatible audio endpoint.",
     );
   }
   if (want === "openai" && !hasOA) {
     return fail(
       "audio",
       "audioProvider=openai but OPENAI_API_KEY is not set",
-      "Export OPENAI_API_KEY=... in your shell before retrying.",
+      "Export OPENAI_API_KEY=...",
     );
   }
   if (want === "deepgram" && !hasDG) {
     return fail(
       "audio",
       "audioProvider=deepgram but DEEPGRAM_API_KEY is not set",
-      "Export DEEPGRAM_API_KEY=... in your shell before retrying.",
+      "Export DEEPGRAM_API_KEY=...",
     );
   }
   return fail(

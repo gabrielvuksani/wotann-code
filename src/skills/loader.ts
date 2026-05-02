@@ -25,6 +25,7 @@ import {
 import { SkillsGuard, type SkillScanResult } from "../security/skills-guard.js";
 import type { ToolRule } from "../orchestration/tool-rules.js";
 import { parseToolRulesFrontmatter } from "./tool-rules-parser.js";
+import { sanitizeSkillInput } from "./input-sanitizer.js";
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -755,7 +756,7 @@ function resolveSkillEntry(entryPath: string): ResolvedSkill | null {
   const source = resolveSkillSource(entryPath);
   if (!source) return null;
 
-  const content = readFileSync(source.skillFilePath, "utf-8");
+  const content = sanitizeSkillInput(readFileSync(source.skillFilePath, "utf-8"));
   const metadata = parseSkillFrontmatter(content);
   if (!metadata) return null;
 

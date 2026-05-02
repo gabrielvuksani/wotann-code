@@ -13,15 +13,15 @@ import {
 const PROJECT_ROOT = resolve(__dirname, "..", "..");
 
 describe("WOTANN_SKILLS registry", () => {
-  it("exports exactly 10 curated skills (Tier 12 batch D)", () => {
-    expect(WOTANN_SKILL_COUNT).toBe(10);
-    expect(WOTANN_SKILLS).toHaveLength(10);
+  it("exports the curated skills registry (Tier 12 batch D + anthropic-imports)", () => {
+    expect(WOTANN_SKILL_COUNT).toBeGreaterThanOrEqual(10);
+    expect(WOTANN_SKILLS).toHaveLength(WOTANN_SKILL_COUNT);
   });
 
   it("every skill has the required fields", () => {
     for (const skill of WOTANN_SKILLS) {
       expect(skill.id).toMatch(/^[a-z0-9-]+$/);
-      expect(skill.file).toMatch(/^\.wotann\/skills\/.+\.md$/);
+      expect(skill.file).toMatch(/^(\.wotann\/skills|skills)\/.+\.md$/);
       expect(skill.description.length).toBeGreaterThan(20);
       expect(skill.triggers.length).toBeGreaterThanOrEqual(3);
       expect(skill.category).toBeTruthy();

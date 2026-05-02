@@ -143,10 +143,25 @@ export type DeferResolverHandler = (
   deferResult: HookResult,
 ) => Promise<HookResult> | HookResult;
 
+export interface HookFireRecord {
+  readonly sessionId: string;
+  readonly hookName: string;
+  readonly event: string;
+  readonly timestamp: number;
+  readonly contextPrefixLength: number;
+  readonly error?: string;
+}
+
+export interface HookBrowserHooks {
+  readonly getEnablement: () => Promise<Readonly<Record<string, boolean>>>;
+  readonly record: (record: HookFireRecord) => Promise<void>;
+}
+
 export class HookEngine {
   private readonly hooks: Map<HookEvent, HookHandler[]> = new Map();
   private activeProfile: HookProfile;
   private readonly stats: Map<string, HookStats> = new Map();
+  private readonly browserHooks?: HookBrowserHooks;
   /**
    * V9 T14.1 — registry of resolvers for `defer` HookResults. Empty by
    * default; real handlers are registered by the runtime via
@@ -156,8 +171,18 @@ export class HookEngine {
   private readonly deferResolvers: Map<DeferResolver, DeferResolverHandler> = new Map();
   private paused = false;
 
-  constructor(profile: HookProfile = "standard") {
+  constructor(profile: HookProfile = "standard", browserHooks?: HookBrowserHooks) {
     this.activeProfile = profile;
+    this.browserHooks = browserHooks;
+  }
+
+  private async safeRecord(record: HookFireRecord): Promise<void> {
+    if (!this.browserHooks) return;
+    try {
+      await this.browserHooks.record(record);
+    } catch {
+      // QB#3 honest stub: a failing recorder must never break a hook fire.
+    }
   }
 
   register(hook: HookHandler): void {
@@ -255,7 +280,18 @@ export class HookEngine {
     const originalContent = payload.content;
     let anyModified = false;
 
+    let enablement: Readonly<Record<string, boolean>> = {};
+    if (this.browserHooks) {
+      try {
+        enablement = await this.browserHooks.getEnablement();
+      } catch {
+        enablement = {};
+      }
+    }
+    const sessionId = payload.sessionId ?? "";
+
     for (const handler of activeHandlers) {
+      if (enablement[handler.name] === false) continue;
       // C14: Evaluate `if` predicate BEFORE counting a fire. A handler
       // gated out by its predicate is semantically "not this event" rather
       // than "fired and allowed" — keeping stats clean lets dashboards
@@ -297,6 +333,14 @@ export class HookEngine {
           stats.avgDurationMs = 0.3 * duration + 0.7 * stats.avgDurationMs;
         }
 
+        await this.safeRecord({
+          sessionId,
+          hookName: handler.name,
+          event: payload.event,
+          timestamp: Date.now(),
+          contextPrefixLength: result.contextPrefix?.length ?? 0,
+        });
+
         if (result.action === "block") {
           if (stats) stats.blocks++;
           return { ...result, hookName: handler.name };
@@ -335,6 +379,14 @@ export class HookEngine {
         }
       } catch (error) {
         if (stats) stats.errors++;
+        await this.safeRecord({
+          sessionId,
+          hookName: handler.name,
+          event: payload.event,
+          timestamp: Date.now(),
+          contextPrefixLength: 0,
+          error: error instanceof Error ? error.message : "unknown",
+        });
         // Hook errors should never crash the agent — log and continue
         warnings.push(
           `Hook ${handler.name} error: ${error instanceof Error ? error.message : "unknown"}`,
