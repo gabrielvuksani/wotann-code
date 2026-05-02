@@ -485,6 +485,25 @@ export interface RuntimeConfig {
    */
   readonly enableGuardian?: boolean;
   /**
+   * Round 63 — secondary AI VerifierEngine that audits primary responses
+   * via a strategy plugin set (safety / faithfulness / format /
+   * plan-action-match / hallucination / guardian-wrapper /
+   * four-perspective-wrapper / cove-wrapper). Defaults to
+   * `process.env.WOTANN_VERIFIER === "1"` (opt-in).
+   *
+   * When undefined, the engine is NOT instantiated. The legacy
+   * Guardian / CoVe blocks (gated by WOTANN_GUARDIAN / WOTANN_COVE)
+   * remain unchanged for backward compatibility — they coexist with
+   * the new engine path. Future rounds can fold them into wrapper
+   * strategies and remove the legacy code.
+   */
+  readonly enableVerifier?: boolean;
+  /**
+   * Round 63 — verifier engine config. Optional; defaults to "fast"
+   * mode + samplingRate 0.3 + riskGate "high-only" when enabled.
+   */
+  readonly verifierConfig?: import("../verification/types.js").VerifierConfig;
+  /**
    * Phase H — emit honest "I don't know" on low-confidence retrievals
    * instead of fabricating an answer from weak hits. Defaults to true.
    */
@@ -962,6 +981,11 @@ export class WotannRuntime {
   private readonly guardianEnabled: boolean;
   private readonly contextualAbstentionEnabled: boolean;
   private readonly progressiveTier: ContextTier;
+  // Round 63: secondary VerifierEngine (lazy — instantiated on first
+  // post-response turn that has non-empty content). Null when verifier
+  // is disabled OR when instantiation hasn't happened yet.
+  private verifierEngine: import("../verification/types.js").VerifierEngine | null = null;
+  private readonly verifierEnabled: boolean;
 
   // ── Session-13: Serena-parity LSP agent tools + registry ──
   private lspRegistry: LanguageServerRegistry | null = null;
@@ -1047,6 +1071,10 @@ export class WotannRuntime {
 
     // Phase H config flags (per-session state; never module-global caches).
     this.guardianEnabled = config.enableGuardian ?? process.env["WOTANN_GUARDIAN"] === "1";
+    // Round 63: VerifierEngine opt-in. The legacy Guardian + CoVe blocks
+    // remain unchanged for backward compat — the new engine path runs
+    // alongside when enabled.
+    this.verifierEnabled = config.enableVerifier ?? process.env["WOTANN_VERIFIER"] === "1";
 
     // Dual-terminal steering: opt-in via WOTANN_STEERING=1 or
     // `config.enableSteering`. Binds to `.wotann/steering/` and starts a
@@ -4121,6 +4149,78 @@ export class WotannRuntime {
           }
         } catch (err) {
           console.warn(`[WOTANN] guardian review failed: ${(err as Error).message}`);
+        }
+      }
+
+      // ── Round 63: VerifierEngine — unified critic-loop dispatch ──
+      // Runs in addition to (not instead of) the legacy Guardian/CoVe
+      // blocks above. Opt-in via `enableVerifier` config or
+      // WOTANN_VERIFIER=1 env var. Lazily instantiates the engine on
+      // first use; the existing Guardian / CoVe / 4-perspective code
+      // remains the source of truth for those individual checks, while
+      // the engine adds: safety, faithfulness, format,
+      // plan-action-match, hallucination strategies + a unified
+      // surface/revise/block action policy.
+      //
+      // Honest stub (QB#3): engine errors surface as a warn() and never
+      // mutate the stream. Sampler decisions (bypass) are silent no-ops.
+      if (this.verifierEnabled && this.infra && fullContent.length > 0) {
+        try {
+          if (this.verifierEngine === null) {
+            const { createVerifierEngine } = await import("../verification/verifier-engine.js");
+            const { createJudgeAdapter } = await import("../verification/judge-adapter.js");
+            const { BALANCED_STRATEGIES, DEFAULT_VERIFIER_CONFIG } =
+              await import("../verification/index.js");
+            const responseAdapter = this.infra.adapters.get(responseProvider);
+            if (responseAdapter) {
+              const judge = createJudgeAdapter(responseAdapter, { model: responseModel });
+              const cfg = this.config.verifierConfig ?? {
+                ...DEFAULT_VERIFIER_CONFIG,
+                enabled: true,
+              };
+              this.verifierEngine = createVerifierEngine({
+                config: cfg,
+                judge,
+                strategies: BALANCED_STRATEGIES,
+              });
+            }
+          }
+          if (this.verifierEngine !== null) {
+            const verdict = await this.verifierEngine.judge({
+              userTask: options.prompt,
+              primaryResponse: fullContent,
+              sessionId: this.session.id,
+              turnId: this.session.id,
+            });
+            if (!verdict.bypassed) {
+              const action = this.verifierEngine.decide(verdict);
+              if (action.kind === "surface") {
+                yield {
+                  type: "text" as const,
+                  content: `\n[Verifier] ${action.warningText}\n`,
+                  provider: responseProvider,
+                  model: responseModel,
+                };
+              } else if (action.kind === "revise-once") {
+                yield {
+                  type: "text" as const,
+                  content: `\n[Verifier suggests revision] ${action.correctionPrompt}\n`,
+                  provider: responseProvider,
+                  model: responseModel,
+                };
+              } else if (action.kind === "block") {
+                yield {
+                  type: "text" as const,
+                  content: `\n[Verifier blocked] ${action.reason}\n`,
+                  provider: responseProvider,
+                  model: responseModel,
+                };
+              }
+              // action.kind === "noop" → no chunk emitted
+            }
+          }
+        } catch (err) {
+          console.warn(`[WOTANN] verifier engine failed: ${(err as Error).message}`);
         }
       }
 
