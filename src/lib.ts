@@ -1665,3 +1665,13 @@ export {
   type TaskStatus as TaskToolStatus,
   type TaskPriority as TaskToolPriority,
 } from "./tools/task-tool.js";
+
+// ── Round 63 — CLI-Anything scaffold-only port (HKUDS/CLI-Anything) ──
+export {
+  analyzeProject,
+  emitScaffoldedCli,
+  writeScaffold,
+  type ScaffoldInput,
+  type ProjectAnalysis,
+  type ScaffoldResult,
+} from "./skills/cli-anything.js";

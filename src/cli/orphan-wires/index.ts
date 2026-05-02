@@ -30,6 +30,7 @@ import { registerMarkitdownWire } from "./markitdown-cmd.js";
 import { registerRedteamWire } from "./redteam-cmd.js";
 import { registerArchonWire } from "./archon-cmd.js";
 import { registerN8nTemplateWire } from "./n8n-template-cmd.js";
+import { registerCliAnythingWire } from "./cli-anything-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -58,4 +59,5 @@ export function registerOrphanWires(program: Command): void {
   registerRedteamWire(ow);
   registerArchonWire(ow);
   registerN8nTemplateWire(ow);
+  registerCliAnythingWire(ow);
 }
