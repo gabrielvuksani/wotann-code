@@ -278,11 +278,24 @@ export function assembleSystemPromptParts(options: PromptAssemblyOptions): Promp
   //     `.cursorrules` and copilot's nested path keep exact-match
   //     semantics (their conventions encode the casing).
   //
+  //     2026-05-02 personality-triad ordering: WOTANN.md is the canonical
+  //     project file for OUR brand and is now loaded FIRST. CLAUDE.md /
+  //     AGENTS.md are kept for cross-tool interop but yield to WOTANN's own
+  //     codebook. identity.md and soul.md complete the personality triad —
+  //     they live at workspace root (not .wotann/) so they're visible
+  //     to every cross-tool agent that may read this repo.
+  //
   //     H-18 (Wave 6.5-XX): the entire 1b/1c block is gated on
   //     `workspaceTrusted` so untrusted workspaces never inject these
   //     files into the system prompt. The block also continues to early-out
   //     so we don't pay the readdir cost for untrusted workspaces.
-  const ROOT_CASE_INSENSITIVE_FILES: readonly string[] = ["CLAUDE.md", "AGENTS.md", "WOTANN.md"];
+  const ROOT_CASE_INSENSITIVE_FILES: readonly string[] = [
+    "WOTANN.md",
+    "identity.md",
+    "soul.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+  ];
   const ROOT_EXACT_FILES: readonly string[] = [".cursorrules", ".github/copilot-instructions.md"];
 
   // H-18: gate the entire workspace-instruction load region on

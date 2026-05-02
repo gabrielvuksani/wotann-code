@@ -11,11 +11,11 @@ One install. Every model. Every channel. Full autonomy.
   <a href="https://github.com/gabrielvuksani/wotann/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/node-%E2%89%A520-43853d.svg?logo=node.js&logoColor=white" alt="Node 20+"></a>
   <a href="#platforms"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20iOS-supported-555.svg" alt="Platforms"></a>
-  <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-19-0A84FF.svg" alt="19 providers"></a>
+  <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-22-0A84FF.svg" alt="22 providers"></a>
   <a href="#headline-capabilities"><img src="https://img.shields.io/badge/channels-25%2B-0A84FF.svg" alt="25+ channels"></a>
-  <a href="#tests"><img src="https://img.shields.io/badge/tests-9512%20passing-green.svg" alt="9512 passing tests"></a>
+  <a href="#by-the-numbers"><img src="https://img.shields.io/badge/tests-11603%20passing-green.svg" alt="11603 passing tests"></a>
   <a href="https://wotann.com"><img src="https://img.shields.io/badge/wotann.com-Norse%20themed-8B5CF6.svg" alt="wotann.com"></a>
-  <a href="https://www.linuxfoundation.org/press/linux-foundation-announces-formation-of-agentic-ai-foundation"><img src="https://img.shields.io/badge/AAIF-Agentic%20AI%20Foundation-0094FF.svg" alt="AAIF aligned"></a>
+  <a href="https://aaif.io/"><img src="https://img.shields.io/badge/AAIF-Agentic%20AI%20Foundation-0094FF.svg" alt="AAIF aligned"></a>
 </p>
 
 <br/>
@@ -42,7 +42,7 @@ Most agent frameworks lock you to a vendor, degrade quietly when a model can't t
 
 |   | Most agents | **WOTANN** |
 |---|---|---|
-| **Provider** | Locked to one vendor | **19 providers** via openai-compat router; Anthropic + OpenAI subscriptions OR API keys |
+| **Provider** | Locked to one vendor | **22 providers** via openai-compat router; Anthropic + OpenAI subscriptions OR API keys |
 | **Capabilities** | Tool-calling, vision, thinking gated by model support | **Capability augmentation injects all three** for any model — even a 3B local Gemma |
 | **Free tier** | An afterthought | **First-class**: Ollama + Groq + Gemini 2.5 Flash free tier give the full experience |
 | **Memory** | Short-lived prompt context | **8-layer persistent**: SQLite + FTS5 + vector + graph-RAG + episodic + temporal + provenance |
@@ -94,7 +94,7 @@ $ wotann autonomous "fix the failing tests in src/memory"
   [1/8] verification: 3 failing tests detected
   [2/8] strategy: minimal-change (preferred — tests are green-adjacent)
   [3/8] patch: memory/store.ts:441 null-check added, memory/hybrid.ts:88 guard
-  [4/8] verification: 583/583 files · 9512/9512 tests · 0 failed · 46.01s
+  [4/8] verification: 799/799 files · 11603/11603 tests · 0 failed · 46.01s
   [5/8] proof bundle: artifacts/proof-2026-04-20-133801.tar.gz
   [6/8] crystallize: skill saved as skills/fix-null-check-memory-store.md
   SUCCESS in 3 cycles · $0.42 · 47,000 tokens
@@ -116,7 +116,7 @@ $ wotann link
 
 ### Provider freedom (the moat)
 
-19 providers via one router with automatic fallback chaining: `preferred → other paid → Gemini → Ollama → free`. **The model is never silently degraded** — if your chosen Opus is rate-limited, WOTANN tries Opus via another provider first; only when all paid paths exhaust does it fall back to Gemini/local.
+22 providers via one router with automatic fallback chaining: `preferred → other paid → Gemini → Ollama → free`. **The model is never silently degraded** — if your chosen Opus is rate-limited, WOTANN tries Opus via another provider first; only when all paid paths exhaust does it fall back to Gemini/local.
 
 ```
 Anthropic API    Anthropic Subscription   OpenAI    Codex (ChatGPT OAuth)
@@ -128,7 +128,7 @@ Fireworks        SambaNova                Groq      Cerebras
 
 ### The harness amplifies — even on a 3B local model
 
-`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking ("step by step" prompts) into providers that lack native support. Combined with hash-anchored editing, line-bucketed loop detection, and 34 forced-verification middleware layers in the PIPELINE, a **Qwen2.5-Coder:7B running locally gets the same forced verification, frustration detection, doom-loop guards, and memory system as Claude Opus**.
+`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking ("step by step" prompts) into providers that lack native support. Combined with hash-anchored editing, line-bucketed loop detection, and 37 forced-verification middleware layers in the PIPELINE, a **Qwen2.5-Coder:7B running locally gets the same forced verification, frustration detection, doom-loop guards, and memory system as Claude Opus**.
 
 ### Multi-surface, one agent, one memory
 
@@ -182,11 +182,11 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
 ┌─────────────────────────────────────────────────────────────────────┐
 │  WotannRuntime (composition root)                                   │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
-│  │ 34-layer    │ │ 63 intel    │ │ 10 orch    │ │ 21-event hooks │  │
+│  │ 37-layer    │ │ 63 intel    │ │ 10 orch    │ │ 21-event hooks │  │
 │  │ middleware  │ │ modules     │ │ patterns   │ │ + DoomLoop     │  │
 │  └─────────────┘ └─────────────┘ └────────────┘ └────────────────┘  │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
-│  │ 8-layer     │ │ 4-layer     │ │ 19 prov    │ │ Skill registry │  │
+│  │ 8-layer     │ │ 4-layer     │ │ 22 prov    │ │ Skill registry │  │
 │  │ memory      │ │ Computer Use│ │ + fallback │ │ + MCP registry │  │
 │  └─────────────┘ └─────────────┘ └────────────┘ └────────────────┘  │
 └──────────────────┬──────────────────────────────────────────────────┘
@@ -195,7 +195,7 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
          Inference call (the only thing the LLM does)
 ```
 
-See [`docs/SURFACE_PARITY_REPORT.md`](docs/SURFACE_PARITY_REPORT.md) for the full surface-by-surface capability matrix and [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.md) for how the harness equalizes capabilities across model tiers.
+See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.md) for how the harness equalizes capabilities across model tiers.
 
 ---
 
@@ -222,7 +222,7 @@ See [`docs/SURFACE_PARITY_REPORT.md`](docs/SURFACE_PARITY_REPORT.md) for the ful
 src/
 ├── core/             Composition root (WotannRuntime) · agent bridge · types
 ├── providers/        19 adapters · router · rate limiter · format translator
-├── middleware/       34-layer PIPELINE in `pipeline.ts` + TTSR streaming
+├── middleware/       37-layer PIPELINE in `pipeline.ts` + TTSR streaming
 ├── intelligence/     63 modules that meaningfully affect model behavior
 ├── orchestration/    10 multi-step patterns (coordinator · waves · PWR · Ralph · council · ...)
 ├── memory/           SQLite + FTS5 · 8 layers · vector · graph-RAG · episodic
@@ -330,13 +330,15 @@ The daemon enforces session-token auth on every RPC call. Local clients (CLI, de
 
 | Doc | What's inside |
 |---|---|
+| [`WOTANN.md`](WOTANN.md) | Project codebook — architecture, conventions, naming, structure |
+| [`identity.md`](identity.md) | Agent persona — voice, tone, character |
+| [`soul.md`](soul.md) | Guiding principles — values, ethics, what the agent will/won't do |
 | [`docs/AUTH.md`](docs/AUTH.md) | Daemon RPC authentication convention |
-| [`docs/SURFACE_PARITY_REPORT.md`](docs/SURFACE_PARITY_REPORT.md) | Per-surface capability matrix |
 | [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.md) | How tool-calling / vision / thinking are synthesized on weaker models |
-| [`docs/UI_DESIGN_SPEC_2026-04-16.md`](docs/UI_DESIGN_SPEC_2026-04-16.md) | Obsidian Precision theme — tokens, motion, component contracts |
 | [`docs/SEA_BUILD_ENVIRONMENTAL_GATE.md`](docs/SEA_BUILD_ENVIRONMENTAL_GATE.md) | Single-executable (SEA) build environment requirements |
 | [`docs/SELF_HOSTED_RUNNER_SETUP.md`](docs/SELF_HOSTED_RUNNER_SETUP.md) | Self-hosted GitHub Actions runner for SEA + iOS jobs |
 | [`CHANGELOG.md`](CHANGELOG.md) | Version history |
+| [`AGENTS.md`](AGENTS.md) | AAIF AGENTS.md standard compliance file |
 
 ---
 
@@ -344,7 +346,7 @@ The daemon enforces session-token auth on every RPC call. Local clients (CLI, de
 
 Pull requests welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the development workflow, coding conventions (TypeScript strict, no `any`, immutable data, 200–400 LOC files), and how the `planner → test-engineer → code-reviewer → verifier` agent dispatch works.
 
-The short version: fork, branch, TDD, open a PR. The CI matrix runs typecheck, lint, build, and 2-shard test on every push.
+The short version: fork, branch, TDD, open a PR. CI runs typecheck, lint, build, the full vitest suite, plus a dedicated iOS Simulator build job on every push.
 
 ---
 
