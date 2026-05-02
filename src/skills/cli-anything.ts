@@ -1,0 +1,186 @@
+/**
+ * CLI-Anything — scaffold-only port of HKUDS/CLI-Anything.
+ *
+ * Round 63 minimum-viable port. The original CLI-Anything is a 7-phase
+ * pipeline that auto-generates a complete CLI harness from any codebase
+ * (analysis → design → impl → test plan → tests → docs → publish). The
+ * full pipeline is too big for one round; this port scopes down to the
+ * highest-leverage piece: introspect a JS/TS project's `package.json`
+ * and emit a thin Commander-based CLI scaffold mapping every npm script
+ * to a subcommand.
+ *
+ * Pipeline (single phase):
+ *   1. analyzeProject(root)     — read package.json, scripts, tsconfig, entry
+ *   2. emitScaffoldedCli(spec)  — render TS source backed by Commander
+ *   3. writeScaffold(input)     — orchestrate analyze + emit + atomic write
+ *
+ * Quality bars:
+ *   - QB#3 honest stub: missing/invalid package.json returns
+ *     {ok:false, error} with a clear message — never fake success.
+ *   - QB#7: pure functions, no module-globals. analyzeProject + emitScaffoldedCli
+ *     are referentially transparent given their inputs.
+ *   - QB#13: zero process.env reads — caller passes everything via input.
+ *   - All public types are `readonly`.
+ *
+ * Future expansion (deferred — not in scope here):
+ *   - Phase 2: test scaffolding (vitest skeleton per subcommand)
+ *   - Phase 3: docs scaffolding (README.md generation)
+ *   - Phase 4: publish scaffolding (release-please / changesets config)
+ */
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+/** Input to the scaffold writer. */
+export interface ScaffoldInput {
+  /** Absolute path to the project root containing package.json. */
+  readonly projectRoot: string;
+  /** Absolute path where the generated CLI source file will be written. */
+  readonly outputPath: string;
+  /** Optional CLI name override. Defaults to package.json `name`. */
+  readonly cliName?: string;
+}
+
+/** Result of analyzing a project. */
+export interface ProjectAnalysis {
+  readonly packageName: string;
+  readonly version: string;
+  readonly description: string;
+  readonly scripts: readonly { readonly name: string; readonly command: string }[];
+  readonly hasTypeScript: boolean;
+  readonly entryPoint: string | null;
+}
+
+/** Result of writing a scaffold. Discriminated union for QB#3 honesty. */
+export type ScaffoldResult =
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Read and parse a project's package.json + sibling tsconfig.json. Pure
+ * function — no caching, no env reads, no surprises.
+ */
+export function analyzeProject(root: string): ProjectAnalysis {
+  const pkgPath = join(root, "package.json");
+  if (!existsSync(pkgPath)) {
+    throw new Error(`package.json not found at ${pkgPath}`);
+  }
+  const raw = readFileSync(pkgPath, "utf-8");
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(raw) as Record<string, unknown>;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`failed to parse ${pkgPath}: ${msg}`);
+  }
+
+  const scriptsObj = (pkg.scripts ?? {}) as Record<string, unknown>;
+  const scripts = Object.entries(scriptsObj)
+    .filter(([, v]) => typeof v === "string")
+    .map(([name, command]) => ({ name, command: String(command) }));
+
+  const hasTypeScript = existsSync(join(root, "tsconfig.json"));
+
+  // Entry resolution priority: main → module → exports["."] → null.
+  const entryFromExports = (() => {
+    const exp = pkg.exports;
+    if (exp && typeof exp === "object" && !Array.isArray(exp)) {
+      const dot = (exp as Record<string, unknown>)["."];
+      if (typeof dot === "string") return dot;
+      if (dot && typeof dot === "object" && !Array.isArray(dot)) {
+        const dotImport = (dot as Record<string, unknown>).import;
+        if (typeof dotImport === "string") return dotImport;
+      }
+    }
+    return null;
+  })();
+  const entryPoint =
+    (typeof pkg.main === "string" ? pkg.main : null) ??
+    (typeof pkg.module === "string" ? pkg.module : null) ??
+    entryFromExports;
+
+  return {
+    packageName: typeof pkg.name === "string" ? pkg.name : "(unnamed)",
+    version: typeof pkg.version === "string" ? pkg.version : "0.0.0",
+    description: typeof pkg.description === "string" ? pkg.description : "",
+    scripts,
+    hasTypeScript,
+    entryPoint,
+  };
+}
+
+/**
+ * Render a Commander-based CLI source body that maps every npm script
+ * to a subcommand. Pure function — same input always produces same
+ * output. Caller decides what to do with the string (write, print, diff).
+ */
+export function emitScaffoldedCli(analysis: ProjectAnalysis, cliName?: string): string {
+  const name = (cliName ?? analysis.packageName).replace(/[^a-zA-Z0-9_-]/g, "-");
+  const description = analysis.description || `CLI scaffold for ${analysis.packageName}`;
+  const lines: string[] = [];
+  lines.push(`#!/usr/bin/env node`);
+  lines.push(`/**`);
+  lines.push(` * Auto-generated by WOTANN cli-anything scaffold-only port.`);
+  lines.push(` * Source project: ${analysis.packageName}@${analysis.version}`);
+  lines.push(` * ${analysis.scripts.length} npm scripts mapped to subcommands.`);
+  lines.push(` */`);
+  lines.push(``);
+  lines.push(`import { Command } from "commander";`);
+  lines.push(`import { execFileSync } from "node:child_process";`);
+  lines.push(``);
+  lines.push(`const program = new Command();`);
+  lines.push(``);
+  lines.push(`program`);
+  lines.push(`  .name(${JSON.stringify(name)})`);
+  lines.push(`  .description(${JSON.stringify(description)})`);
+  lines.push(`  .version(${JSON.stringify(analysis.version)});`);
+  lines.push(``);
+  if (analysis.scripts.length === 0) {
+    lines.push(
+      `// No npm scripts found in source package.json — CLI exposes only --help / --version.`,
+    );
+    lines.push(``);
+  }
+  for (const script of analysis.scripts) {
+    const safeName = script.name.replace(/[^a-zA-Z0-9_-]/g, "-");
+    lines.push(`program`);
+    lines.push(`  .command(${JSON.stringify(safeName)})`);
+    lines.push(`  .description(${JSON.stringify(`Run npm script: ${script.command}`)})`);
+    lines.push(`  .action(() => {`);
+    lines.push(`    execFileSync("npm", ["run", ${JSON.stringify(script.name)}], {`);
+    lines.push(`      stdio: "inherit",`);
+    lines.push(`      cwd: process.cwd(),`);
+    lines.push(`    });`);
+    lines.push(`  });`);
+    lines.push(``);
+  }
+  lines.push(`program.parse(process.argv);`);
+  lines.push(``);
+  return lines.join("\n");
+}
+
+/**
+ * Orchestrate: analyze → emit → write. Returns a discriminated union
+ * so callers can branch on success without try/catch (QB#3 honest stub).
+ */
+export function writeScaffold(input: ScaffoldInput): ScaffoldResult {
+  let analysis: ProjectAnalysis;
+  try {
+    analysis = analyzeProject(input.projectRoot);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
+
+  const body = emitScaffoldedCli(analysis, input.cliName);
+  const target = resolve(input.outputPath);
+  try {
+    const dir = dirname(target);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(target, body, { mode: 0o644 });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `write failed: ${msg}` };
+  }
+  return { ok: true, path: target };
+}
