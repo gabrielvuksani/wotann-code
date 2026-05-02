@@ -36,7 +36,6 @@ import {
   type CondensedResult,
   type GrepSubagentOptions,
   type GrepSubagentReport,
-  type LlmQuery,
   type Relevance,
 } from "./grep-subagent.js";
 

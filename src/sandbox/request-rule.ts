@@ -27,7 +27,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { join, dirname } from "node:path";
+import { dirname } from "node:path";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type {

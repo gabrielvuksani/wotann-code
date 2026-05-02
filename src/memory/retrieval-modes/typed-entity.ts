@@ -10,12 +10,7 @@
  * query for entity keywords ("who", "where", "when", "file ", etc.)
  * and guesses. Guessing is heuristic → isHeuristic=true.
  */
-import type {
-  RetrievalContext,
-  RetrievalMode,
-  RetrievalHit,
-  RetrievalModeOptions,
-} from "./types.js";
+import type { RetrievalMode, RetrievalHit, RetrievalModeOptions } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 const ENTITY_TYPES = [

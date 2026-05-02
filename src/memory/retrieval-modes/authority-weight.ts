@@ -12,7 +12,7 @@
  * Unverified content still surfaces — it's just deprioritized. That
  * keeps recall high even when only 1-2 facts carry verification.
  */
-import type { RetrievalContext, RetrievalMode, RetrievalHit } from "./types.js";
+import type { RetrievalMode, RetrievalHit } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 export const authorityWeight: RetrievalMode = {

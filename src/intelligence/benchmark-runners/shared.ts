@@ -18,7 +18,7 @@
  */
 
 import { mkdirSync, existsSync, appendFileSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { dirname } from "node:path";
 import { resolveWotannHomeSubdir } from "../../utils/wotann-home.js";
 
 // ── Blocked-corpus signal ─────────────────────────────

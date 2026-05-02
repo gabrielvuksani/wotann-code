@@ -11,12 +11,7 @@
  * When the graph is empty or the two nodes aren't connected, the
  * mode returns an empty result with scoring.notes explaining why.
  */
-import type {
-  RetrievalContext,
-  RetrievalMode,
-  RetrievalHit,
-  RetrievalModeOptions,
-} from "./types.js";
+import type { RetrievalMode, RetrievalHit, RetrievalModeOptions } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 interface PathParams {

@@ -32,7 +32,6 @@ import {
 const ANTHROPIC_DEFAULTS = PROVIDER_DEFAULTS["anthropic"]!;
 const OPENAI_DEFAULTS = PROVIDER_DEFAULTS["openai"]!;
 const GEMINI_DEFAULTS = PROVIDER_DEFAULTS["gemini"]!;
-const VERTEX_DEFAULTS = PROVIDER_DEFAULTS["vertex"]!;
 // Bug 3 (model-router tiers): openrouter + huggingface are 2 of the 8
 // first-class providers (types.ts:27-35). Without entries in the routing
 // tables, a user authenticated only with these falls through to

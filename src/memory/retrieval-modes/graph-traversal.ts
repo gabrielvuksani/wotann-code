@@ -11,7 +11,7 @@
  *     injected from store.queryValidAt() / direct DB read.
  *   - Pure in-memory edge lists in unit tests.
  */
-import type { RetrievalContext, RetrievalMode, RetrievalHit } from "./types.js";
+import type { RetrievalMode, RetrievalHit } from "./types.js";
 import { ftsToSearchable } from "./types.js";
 
 export const graphTraversal: RetrievalMode = {

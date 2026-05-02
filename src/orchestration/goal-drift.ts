@@ -213,7 +213,7 @@ export class GoalDriftDetector {
     try {
       const raw = await withTimeout(this.llm(prompt), this.llmTimeoutMs, "goal-drift llm timeout");
       return parseLlmVerdict(raw);
-    } catch (_err) {
+    } catch {
       // Surface failure but don't throw — caller sees `method: heuristic` fallback.
       return null;
     }
