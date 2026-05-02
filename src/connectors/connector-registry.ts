@@ -4,6 +4,13 @@
  * Feeds into the knowledge fabric for RAG retrieval.
  */
 
+import { LinearConnector } from "./linear.js";
+import { NotionConnector } from "./notion.js";
+import { JiraConnector } from "./jira.js";
+import { SlackConnector } from "./slack.js";
+import { ConfluenceConnector } from "./confluence.js";
+import { GoogleDriveConnector } from "./google-drive.js";
+
 // ── Types ────────────────────────────────────────────────
 
 export interface ConnectorConfig {
@@ -67,7 +74,9 @@ export class GitHubConnector implements Connector {
   private connected = false;
   private documents: ConnectorDocument[] = [];
 
-  configure(config: ConnectorConfig): void { this.config = config; }
+  configure(config: ConnectorConfig): void {
+    this.config = config;
+  }
 
   async connect(): Promise<boolean> {
     if (!this.config?.credentials["token"]) return false;
@@ -75,7 +84,9 @@ export class GitHubConnector implements Connector {
     return true;
   }
 
-  async disconnect(): Promise<void> { this.connected = false; }
+  async disconnect(): Promise<void> {
+    this.connected = false;
+  }
 
   async discover(): Promise<readonly ConnectorDocument[]> {
     return this.documents;
@@ -88,7 +99,9 @@ export class GitHubConnector implements Connector {
   async search(query: string, limit = 10): Promise<readonly ConnectorDocument[]> {
     const lower = query.toLowerCase();
     return this.documents
-      .filter((d) => d.title.toLowerCase().includes(lower) || d.content.toLowerCase().includes(lower))
+      .filter(
+        (d) => d.title.toLowerCase().includes(lower) || d.content.toLowerCase().includes(lower),
+      )
       .slice(0, limit);
   }
 
@@ -106,6 +119,36 @@ export class GitHubConnector implements Connector {
   }
 }
 
+// ── Built-in Connector Factory ───────────────────────────
+//
+// Maps each ConnectorType to a zero-arg factory that produces a fresh
+// instance. Closes orphan-triage round-63 finding: github was the only
+// inline class even though 6 sibling Connector classes (linear, notion,
+// jira, slack, confluence, google-drive) each implement the same
+// interface. They all live in src/connectors/ and were never imported
+// by the registry — making the connector feature half-orphaned.
+//
+// `registerByType()` below uses this map so callers don't need to know
+// which class implements which type. New connectors register here.
+const BUILT_IN_CONNECTORS: Readonly<Partial<Record<ConnectorType, () => Connector>>> = {
+  github: () => new GitHubConnector(),
+  linear: () => new LinearConnector(),
+  notion: () => new NotionConnector(),
+  jira: () => new JiraConnector(),
+  slack: () => new SlackConnector(),
+  confluence: () => new ConfluenceConnector(),
+  "google-drive": () => new GoogleDriveConnector(),
+};
+
+/**
+ * The list of ConnectorTypes the registry can register zero-config
+ * (just by type). Anything outside this list still works via the
+ * lower-level `register(id, connector, config)` API.
+ */
+export const BUILT_IN_CONNECTOR_TYPES: readonly ConnectorType[] = Object.keys(
+  BUILT_IN_CONNECTORS,
+) as readonly ConnectorType[];
+
 // ── Registry ─────────────────────────────────────────────
 
 export class ConnectorRegistry {
@@ -119,6 +162,20 @@ export class ConnectorRegistry {
     connector.configure(config);
     this.connectors.set(id, connector);
     this.configs.set(id, config);
+  }
+
+  /**
+   * Register a built-in connector by type — looks up the factory in
+   * BUILT_IN_CONNECTORS, instantiates, and registers under the given
+   * id. Returns false if the type has no built-in factory (caller
+   * should fall back to the lower-level `register(...)` for custom
+   * connectors).
+   */
+  registerByType(id: string, type: ConnectorType, config: ConnectorConfig): boolean {
+    const factory = BUILT_IN_CONNECTORS[type];
+    if (!factory) return false;
+    this.register(id, factory(), config);
+    return true;
   }
 
   /**
@@ -154,7 +211,9 @@ export class ConnectorRegistry {
   /**
    * Sync all connectors.
    */
-  async syncAll(): Promise<Readonly<Record<string, { added: number; updated: number; removed: number }>>> {
+  async syncAll(): Promise<
+    Readonly<Record<string, { added: number; updated: number; removed: number }>>
+  > {
     const results: Record<string, { added: number; updated: number; removed: number }> = {};
     for (const [id, connector] of this.connectors) {
       const status = connector.getStatus();
