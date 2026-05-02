@@ -16,6 +16,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createFlyIoSandbox } from "./flyio-backend.js";
+import { CompositeBackend } from "./composite-backend.js";
 import type { CloudSandboxBackend, CloudSandboxConfig } from "./cloud-sandbox-types.js";
 
 const execFileAsync = promisify(execFile);
@@ -421,6 +422,36 @@ export function createBackend(
     default:
       throw new BackendError(`Unknown backend type: ${type as string}`);
   }
+}
+
+/**
+ * Build a {@link CompositeBackend} chain from an ordered list of types.
+ *
+ * QB #1 vendor neutrality: this factory is generic — any combination of
+ * registered backends is allowed. There's no built-in preference for one
+ * provider over another. Callers must pass the order they want.
+ *
+ * QB #3 honest stub: missing-dependency failures (Docker not installed,
+ * SSH host unreachable) surface during the child's `connect()`; the
+ * composite skips that child WITHOUT claiming success and falls through
+ * to the next child. Only when EVERY child fails does the composite raise.
+ *
+ * QB #7 per-call state: returns a fresh {@link CompositeBackend} every
+ * call; child instances are also fresh. No module-global cache.
+ *
+ * @param types  Ordered backend types — first match wins, sticky-routed.
+ * @param config Shared config snapshot threaded into every child ctor.
+ * @throws {BackendError} when `types` is empty.
+ */
+export function createBackendChain(
+  types: ReadonlyArray<BackendType>,
+  config: Record<string, unknown> = {},
+): CompositeBackend {
+  if (types.length === 0) {
+    throw new BackendError("createBackendChain requires at least one backend type");
+  }
+  const children: TerminalBackend[] = types.map((t) => createBackend(t, config));
+  return new CompositeBackend(children);
 }
 
 // ── Daytona Backend (SSH-based) ───────────────────────

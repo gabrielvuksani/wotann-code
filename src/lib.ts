@@ -1117,12 +1117,14 @@ export {
   DockerTerminalBackend,
   SSHBackend,
   createBackend,
+  createBackendChain,
   BackendError,
   type BackendType,
   type TerminalBackend,
   type BackendConfig,
   type ExecResult as BackendExecResult,
 } from "./sandbox/terminal-backends.js";
+export { CompositeBackend } from "./sandbox/composite-backend.js";
 
 // ── Phase D — BugBot Autofix Pipeline ──────────────────
 export {

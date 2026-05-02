@@ -6921,6 +6921,95 @@ sandboxCmd
     console.log();
   });
 
+// ── wotann sandbox exec ─────────────────────────────────────
+//
+// **Wire site for `CompositeBackend` (Round 12 closure).**
+//
+// Round 12 shipped CompositeBackend as a priority-fallback chain over
+// N TerminalBackends but never threaded it into a runtime path. This
+// command is that path: the user passes a comma-separated chain (e.g.
+// `--chain=docker,flyio,local`) and a command, and the composite tries
+// each backend in order, sticky-routing once a child succeeds.
+//
+// QB #1: chain is user-supplied, not vendor-biased — no built-in
+//        preference. Default chain ("docker,local") is the most-isolated
+//        first, then local fallback.
+// QB #3: missing-backend (Docker not installed, etc.) surfaces via the
+//        composite skipping that child WITHOUT claiming success.
+// QB #7: a fresh CompositeBackend is constructed for each invocation.
+sandboxCmd
+  .command("exec <command...>")
+  .description("Run a command through a CompositeBackend fallback chain (Round 12)")
+  .option("--chain <types>", "Comma-separated backend chain (priority order)", "docker,local")
+  .option("--cwd <dir>", "Working directory inside the backend")
+  .option("--timeout <ms>", "Per-call timeout (default 30000)", (v) => Number(v))
+  .option("--json", "Emit JSON envelope instead of stdout/stderr passthrough", false)
+  .action(
+    async (
+      commandWords: string[],
+      opts: { chain?: string; cwd?: string; timeout?: number; json?: boolean },
+    ) => {
+      const command = (commandWords ?? []).join(" ").trim();
+      if (command.length === 0) {
+        process.stderr.write(chalk.red("error: command is required\n"));
+        process.exit(2);
+      }
+      const { createBackendChain } = await import("./sandbox/terminal-backends.js");
+      const chainRaw = (opts.chain ?? "docker,local")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const valid = new Set(["local", "docker", "ssh", "daytona", "modal", "flyio"]);
+      const invalid = chainRaw.filter((t) => !valid.has(t));
+      if (invalid.length > 0) {
+        process.stderr.write(chalk.red(`error: unknown backend types: ${invalid.join(", ")}\n`));
+        process.exit(2);
+      }
+      // Cast is safe — every entry validated against the BackendType union above.
+      const types = chainRaw as ReadonlyArray<
+        "local" | "docker" | "ssh" | "daytona" | "modal" | "flyio"
+      >;
+      const composite = createBackendChain(types, {});
+      try {
+        await composite.connect();
+        const execOpts: { cwd?: string; timeoutMs?: number } = {};
+        if (opts.cwd !== undefined) execOpts.cwd = opts.cwd;
+        if (typeof opts.timeout === "number" && opts.timeout > 0) execOpts.timeoutMs = opts.timeout;
+        const result = await composite.execute(command, execOpts);
+        if (opts.json) {
+          process.stdout.write(
+            `${JSON.stringify(
+              {
+                stdout: result.stdout,
+                stderr: result.stderr,
+                exitCode: result.exitCode,
+                durationMs: result.durationMs,
+                routedTo: composite.currentChildName(),
+                chain: chainRaw,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else {
+          if (result.stdout) process.stdout.write(result.stdout);
+          if (result.stderr) process.stderr.write(result.stderr);
+          if (composite.currentChildName()) {
+            process.stderr.write(chalk.dim(`\n[routed to ${composite.currentChildName()}]\n`));
+          }
+        }
+        process.exit(result.exitCode);
+      } catch (err) {
+        process.stderr.write(
+          chalk.red(`sandbox exec failed: ${err instanceof Error ? err.message : String(err)}\n`),
+        );
+        process.exit(1);
+      } finally {
+        await composite.disconnect();
+      }
+    },
+  );
+
 // ── wotann loop ─────────────────────────────────────────────
 // Session-13 Claude Code parity: `wotann loop <interval> <command>`
 // runs the command on a recurring schedule via LoopManager. Honours
