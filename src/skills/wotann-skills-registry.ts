@@ -328,6 +328,122 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     ],
     category: "testing",
   },
+  // ── User-facing skill catalog ports (Port: skill catalog) ─────────
+  // Eight new skills inspired by curated 3rd-party agent-skill catalogs.
+  // Each is a real SKILL.md under skills/ — markdown only, no code.
+  // Categories reuse the existing WotannSkillCategory union.
+  {
+    id: "scientific-method",
+    file: "skills/scientific-method.md",
+    description:
+      "Hypothesis-driven debugging with an evidence ledger and falsification-first investigation",
+    triggers: [
+      "use the scientific method",
+      "hypothesis driven",
+      "falsify the hypothesis",
+      "evidence ledger",
+      "scientific debugging",
+    ],
+    category: "debugging",
+  },
+  {
+    id: "typescript-deep",
+    file: "skills/typescript-deep.md",
+    description:
+      "Pocock-style deep TypeScript: branded types, discriminated unions, exhaustiveness checks",
+    triggers: [
+      "branded types",
+      "discriminated union",
+      "type-level programming",
+      "make invalid states unrepresentable",
+      "advanced typescript",
+    ],
+    category: "quality",
+  },
+  {
+    id: "system-design-interview",
+    file: "skills/system-design-interview.md",
+    description:
+      "System-design interview walkthrough with strict step order: clarify, estimate, contract, model, scale",
+    triggers: [
+      "system design interview",
+      "design at scale",
+      "url shortener design",
+      "twitter feed design",
+      "ride share dispatch",
+    ],
+    category: "architecture",
+  },
+  {
+    id: "code-review-deep",
+    file: "skills/code-review-deep.md",
+    description:
+      "Six-dimension code review pass: correctness, security, performance, readability, testing, ops risk",
+    triggers: [
+      "deep code review",
+      "thorough review",
+      "comprehensive review",
+      "high stakes review",
+      "review checklist",
+    ],
+    category: "quality",
+  },
+  {
+    id: "refactor-safely",
+    file: "skills/refactor-safely.md",
+    description:
+      "Refactor with tests-first safety net, one-transformation commits, and verification chain after each step",
+    triggers: [
+      "refactor safely",
+      "safe refactor",
+      "tests first refactor",
+      "step sized refactor",
+      "reversible refactor",
+    ],
+    category: "quality",
+  },
+  {
+    id: "incident-postmortem",
+    file: "skills/incident-postmortem.md",
+    description:
+      "Blameless postmortem template with timeline, impact, root cause, contributing factors, action items",
+    triggers: [
+      "write a postmortem",
+      "blameless postmortem",
+      "incident retrospective",
+      "post incident review",
+      "rca writeup",
+    ],
+    category: "operations",
+  },
+  {
+    id: "api-design-rest",
+    file: "skills/api-design-rest.md",
+    description:
+      "REST API design checklist: resources, status codes, pagination, versioning, idempotency, rate limits",
+    triggers: [
+      "design a rest api",
+      "rest endpoint design",
+      "rest pagination",
+      "rest versioning",
+      "rest idempotency",
+    ],
+    category: "architecture",
+  },
+  {
+    id: "generator-critic-loop",
+    file: "skills/generator-critic-loop.md",
+    description:
+      "Two-role generator-critic iteration with rubric scoring and budgeted refinement for high-stakes outputs",
+    triggers: [
+      "generator critic loop",
+      "rubric scoring",
+      "iterative refinement",
+      "draft and critique",
+      "high stakes output",
+    ],
+    category: "research",
+  },
 ];
 
 /**

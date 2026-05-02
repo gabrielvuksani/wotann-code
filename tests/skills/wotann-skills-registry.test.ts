@@ -87,7 +87,14 @@ describe("skillsByCategory", () => {
   it("returns all skills in the given category", () => {
     const quality = skillsByCategory("quality");
     const ids = quality.map((s) => s.id).sort();
-    expect(ids).toEqual(["code-review", "refactor-safe"]);
+    // The original Tier 12 batch D shipped two quality skills; later ports
+    // (skill catalog port) appended more. Assert that the originals are
+    // still present and that every returned entry is in fact `quality`.
+    expect(ids).toContain("code-review");
+    expect(ids).toContain("refactor-safe");
+    for (const s of quality) {
+      expect(s.category).toBe("quality");
+    }
   });
 
   it("returns an empty array for an empty category", () => {
