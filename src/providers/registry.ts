@@ -155,6 +155,41 @@ export function createProviderInfrastructure(
           }),
         );
         break;
+      case "public":
+        // Free public tier (Pollinations.ai anonymous endpoint).
+        //
+        // Wired through the OpenAI-compat adapter against
+        // text.pollinations.ai/openai with `apiKey: ""`. The adapter
+        // detects the empty token and skips the Authorization header
+        // entirely (Pollinations rejects malformed auth). Default
+        // model is "openai" — the only alias resolvable on the
+        // anonymous tier (resolves server-side to openai-fast,
+        // GPT-OSS 20B Reasoning LLM on OVH per
+        // https://text.pollinations.ai/models).
+        //
+        // Capabilities are conservative: tool calling is reported as
+        // available because Pollinations advertises tools:true on
+        // openai-fast, but vision/thinking are off. Context window
+        // sized to the documented 128k that GPT-OSS 20B supports.
+        adapters.set(
+          "public",
+          createOpenAICompatAdapter({
+            provider: "public",
+            baseUrl: "https://text.pollinations.ai/openai",
+            apiKey: "",
+            defaultModel: PROVIDER_DEFAULTS["public"]!.defaultModel,
+            models: auth.models.length > 0 ? auth.models : ["openai"],
+            capabilities: {
+              supportsComputerUse: false,
+              supportsToolCalling: true,
+              supportsVision: false,
+              supportsStreaming: true,
+              supportsThinking: false,
+              maxContextWindow: 128_000,
+            },
+          }),
+        );
+        break;
       case "openrouter":
         // OpenRouter cross-surface gap (independent v9 audit Gap-1):
         // OpenRouter was offered to users in iOS PairingProviderConfig,

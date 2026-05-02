@@ -203,6 +203,21 @@ const PRESETS: readonly ProviderPreset[] = [
     modelsEndpoint: "https://api.sambanova.ai/v1/models",
     envKeys: ["SAMBANOVA_API_KEY"],
   },
+  // Free public tier — Pollinations.ai anonymous OpenAI-compatible
+  // endpoint. No API key, no signup. Always-on so wotann's first run
+  // works out of the box; users move off it once they have a real
+  // provider configured. authMethod "none" mirrors Ollama (also
+  // credential-free); empty envKeys signals "no detection — always
+  // available".
+  {
+    name: "public",
+    label: "Public free tier (no signup)",
+    baseUrl: "https://text.pollinations.ai/openai",
+    authMethod: "none",
+    defaultModel: "openai",
+    modelsEndpoint: "https://text.pollinations.ai/models",
+    envKeys: [],
+  },
 ];
 
 // Sanity-check at load time: no duplicate names. Throwing here is OK

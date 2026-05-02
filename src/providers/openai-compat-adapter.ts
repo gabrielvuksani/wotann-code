@@ -171,15 +171,52 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
     rotationLoop: while (true) {
       attempt++;
       try {
+        // No-auth providers (e.g. Pollinations.ai's anonymous tier at
+        // text.pollinations.ai/openai) pass `apiKey: ""` deliberately.
+        // Sending `Authorization: Bearer ` to those endpoints would
+        // either be rejected outright or interpreted as a malformed
+        // credential — so we omit the header entirely when there's no
+        // token. Any provider that needs auth still gets the bearer.
+        const baseHeaders: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...config.headers,
+        };
+        if (currentToken) {
+          baseHeaders["Authorization"] = `Bearer ${currentToken}`;
+        }
         const response = await fetch(url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${currentToken}`,
-            ...config.headers,
-          },
+          headers: baseHeaders,
           body: JSON.stringify(body),
         });
+
+        // Free public tier rate-limit surface. Pollinations.ai's
+        // anonymous endpoint returns 429 with a JSON body containing
+        // "Queue full for IP" when the per-IP burst limit is hit. We
+        // surface a clear, actionable message rather than the raw
+        // upstream error so users know the path forward (configure a
+        // real provider for higher limits).
+        if (response.status === 429) {
+          let upstreamBody = "";
+          try {
+            upstreamBody = await response.text();
+          } catch {
+            /* socket already closed */
+          }
+          const message =
+            config.provider === "public"
+              ? "Free public tier rate-limit hit (429). Set ANTHROPIC_API_KEY, GROQ_API_KEY, or install Ollama for higher limits — see `wotann doctor`."
+              : `${config.provider} rate limit (429): ${upstreamBody.slice(0, 200)}`;
+          yield {
+            type: "error",
+            content: message,
+            code: "rate_limited",
+            model,
+            provider: config.provider,
+            stopReason: "error",
+          };
+          return;
+        }
 
         if (response.status === 401) {
           // V9 Wave 6-MM — mid-flight auth failure (key rotated /

@@ -145,6 +145,7 @@ import {
 // Source of truth lives in companion-server.ts so additions or renames stay
 // in lockstep across every emit site (CLI socket, desktop bridge, iOS WS).
 import { streamMethodForChunkType, type StreamMethodName } from "../desktop/companion-server.js";
+import { registerSandboxHandlers } from "./rpc-handlers/sandbox-rpc.js";
 
 // ── Voice pipeline singleton + streaming bookkeeping ──────
 //
@@ -2028,6 +2029,12 @@ export class KairosRPCHandler {
   // ── Built-in Method Registration ──────────────────────────
 
   private registerBuiltinMethods(): void {
+    // Round 32 cross-surface parity: register sandbox.* handlers so
+    // Desktop + iOS can drive `sandbox.list` / `sandbox.exec` through
+    // the daemon. CLI calls into the same handlers via
+    // src/cli/commands/sandbox.ts so divergence is structurally impossible.
+    registerSandboxHandlers(this.handlers);
+
     // Status — returns real RuntimeStatus from the hosted runtime
     this.handlers.set("status", async () => {
       if (!this.runtime) return { status: "stopped" };

@@ -55,7 +55,14 @@ import type { FirstRunQueryRunner } from "./first-run-success.js";
 async function buildAvailabilityFromDiscovery(): Promise<ProviderAvailability> {
   const detected = await discoverProviders();
   // discoverProviders() returns ONLY providers it could verify
-  // credentials for, so presence in the array = available.
+  // credentials for, so presence in the array = available. The
+  // always-on "public" entry returned by discoverProviders is
+  // intentionally NOT mapped onto a curated ladder rung — it lives
+  // outside the 12-rung ladder so the welcome banner ("no API keys
+  // detected — using free public tier") only fires when no real
+  // provider is configured. The wizard's `hasRealProvider` derivation
+  // also reads ladder probes only, so the public tier never trips
+  // that flag falsely.
   const detectedIds = new Set(detected.map((p) => p.provider));
   const map: Record<string, boolean> = {};
   for (const rung of PROVIDER_LADDER) {

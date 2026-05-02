@@ -8,9 +8,11 @@
  * Loads on construct, saves after every mutation.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+
+import { writeFileAtomicSync } from "../utils/atomic-io.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -69,7 +71,12 @@ function loadStore(filePath: string): TaskStore {
   try {
     const raw = readFileSync(filePath, "utf-8");
     const parsed: unknown = JSON.parse(raw);
-    if (parsed !== null && typeof parsed === "object" && "tasks" in parsed && Array.isArray((parsed as TaskStore).tasks)) {
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "tasks" in parsed &&
+      Array.isArray((parsed as TaskStore).tasks)
+    ) {
       return parsed as TaskStore;
     }
     return { tasks: [] };
@@ -83,7 +90,11 @@ function saveStore(filePath: string, store: TaskStore): void {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
-  writeFileSync(filePath, JSON.stringify(store, null, 2), "utf-8");
+  // Round 32 atomic-io migration: tasks.json is rewritten after every
+  // mutation (create/update/delete). A crash mid-write would corrupt
+  // every task in the store. Atomic temp+fsync+rename keeps the prior
+  // snapshot intact until the new bytes are durable on disk.
+  writeFileAtomicSync(filePath, JSON.stringify(store, null, 2));
 }
 
 // ── Tool Definitions for Agent Bridge ────────────────────
@@ -91,14 +102,19 @@ function saveStore(filePath: string, store: TaskStore): void {
 const TOOL_DEFINITIONS: readonly TaskToolDefinition[] = [
   {
     name: "task_create",
-    description: "Create a new task with a title and optional description, priority, tags, and parent ID.",
+    description:
+      "Create a new task with a title and optional description, priority, tags, and parent ID.",
     parameters: {
       type: "object",
       required: ["title"],
       properties: {
         title: { type: "string", description: "Task title" },
         description: { type: "string", description: "Detailed description" },
-        priority: { type: "string", enum: VALID_PRIORITIES, description: "Task priority (default: medium)" },
+        priority: {
+          type: "string",
+          enum: VALID_PRIORITIES,
+          description: "Task priority (default: medium)",
+        },
         tags: { type: "array", items: { type: "string" }, description: "Tags for categorization" },
         parentId: { type: "string", description: "Parent task ID for subtasks" },
       },
@@ -180,9 +196,7 @@ export class TaskTool {
     },
   ): TaskItem {
     const now = Date.now();
-    const priority: TaskPriority = isValidPriority(options?.priority)
-      ? options.priority
-      : "medium";
+    const priority: TaskPriority = isValidPriority(options?.priority) ? options.priority : "medium";
 
     const task: TaskItem = {
       id: randomUUID(),
@@ -218,11 +232,7 @@ export class TaskTool {
       updatedAt: Date.now(),
     };
 
-    this.tasks = [
-      ...this.tasks.slice(0, index),
-      updated,
-      ...this.tasks.slice(index + 1),
-    ];
+    this.tasks = [...this.tasks.slice(0, index), updated, ...this.tasks.slice(index + 1)];
     this.persist();
     return updated;
   }
@@ -282,7 +292,12 @@ export class TaskTool {
         case "task_create": {
           const title = args["title"];
           if (typeof title !== "string" || title.trim() === "") {
-            return { success: false, action: toolName, data: null, error: "title is required and must be a non-empty string" };
+            return {
+              success: false,
+              action: toolName,
+              data: null,
+              error: "title is required and must be a non-empty string",
+            };
           }
           const task = this.create(title, {
             description: typeof args["description"] === "string" ? args["description"] : undefined,
@@ -300,7 +315,12 @@ export class TaskTool {
             return { success: false, action: toolName, data: null, error: "id is required" };
           }
           if (!isValidStatus(status)) {
-            return { success: false, action: toolName, data: null, error: `Invalid status. Must be one of: ${VALID_STATUSES.join(", ")}` };
+            return {
+              success: false,
+              action: toolName,
+              data: null,
+              error: `Invalid status. Must be one of: ${VALID_STATUSES.join(", ")}`,
+            };
           }
           const updated = this.updateStatus(id, status);
           if (!updated) {
@@ -343,7 +363,12 @@ export class TaskTool {
         }
 
         default:
-          return { success: false, action: toolName, data: null, error: `Unknown tool: ${toolName}` };
+          return {
+            success: false,
+            action: toolName,
+            data: null,
+            error: `Unknown tool: ${toolName}`,
+          };
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);

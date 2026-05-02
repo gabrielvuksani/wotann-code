@@ -598,6 +598,44 @@ export async function discoverProviders(
   // through OpenRouter (`<vendor>/<model>` slugs) — see the
   // OpenRouter block below.
 
+  // PUBLIC FREE TIER (Pollinations.ai anonymous endpoint).
+  //
+  // Always appended last so users with no API keys still have a
+  // working chat path on first run. Pollinations.ai's
+  // text.pollinations.ai/openai endpoint serves OpenAI-compatible
+  // requests anonymously — verified 2026-05-01 against
+  // https://text.pollinations.ai/models which lists `openai-fast`
+  // (GPT-OSS 20B Reasoning LLM, OVH) under tier:"anonymous". The
+  // service explicitly states "Anonymous requests to
+  // text.pollinations.ai are NOT affected" by the legacy-API
+  // deprecation. No signup, no env var, no credit card.
+  //
+  // Rate limits: ~1 request/IP queued at a time on the legacy
+  // endpoint. 429s surface to the user via the openai-compat
+  // adapter's standard error path. When that happens we point them
+  // at Anthropic / Groq / Ollama for higher ceilings.
+  //
+  // Skip via WOTANN_DISABLE_PUBLIC=1 for offline / sandbox / test
+  // environments where the public endpoint is undesired.
+  if (process.env["WOTANN_DISABLE_PUBLIC"] !== "1") {
+    providers.push({
+      provider: "public",
+      method: "local",
+      // No bearer token. The openai-compat adapter detects an empty
+      // string and skips the Authorization header entirely.
+      token: "",
+      billing: "free",
+      label: "Public free tier (no signup)",
+      transport: "chat_completions",
+      // The "openai" model alias resolves to openai-fast on OVH at the
+      // anonymous tier. Other listed models (claude, mistral, gemini)
+      // require an API key, so we surface only the anonymous-eligible
+      // identifier here. Users override per-call via --model if they
+      // bring an enter.pollinations.ai key.
+      models: ["openai"],
+    });
+  }
+
   return providers;
 }
 
@@ -616,9 +654,11 @@ export function formatProviderStatus(
   }));
 }
 
-// ALL_PROVIDERS = the eight first-class entries (mirrors the
+// ALL_PROVIDERS = the nine first-class entries (mirrors the
 // ProviderName union in src/core/types.ts). The picker, install
-// detection, and `wotann doctor` enumerate this list.
+// detection, and `wotann doctor` enumerate this list. The "public"
+// entry is the always-available Pollinations.ai anonymous tier so a
+// fresh install with no keys still reports a working chat path.
 const ALL_PROVIDERS: readonly ProviderName[] = [
   "anthropic",
   "openai",
@@ -628,6 +668,7 @@ const ALL_PROVIDERS: readonly ProviderName[] = [
   "gemini",
   "huggingface",
   "openrouter",
+  "public",
 ];
 
 export function formatFullStatus(detected: readonly ProviderAuth[]): readonly ProviderStatus[] {

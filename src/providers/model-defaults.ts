@@ -228,6 +228,25 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["OPENROUTER_API_KEY"],
     label: "OpenRouter",
   },
+  // Free public tier (no signup, no API key). Backed by Pollinations.ai's
+  // anonymous-tier OpenAI-compatible endpoint at text.pollinations.ai/openai.
+  // Verified 2026-05-01 — anonymous requests are explicitly preserved per
+  // their own deprecation notice ("Anonymous requests to text.pollinations.ai
+  // are NOT affected"). The "openai" alias resolves to openai-fast (GPT-OSS
+  // 20B Reasoning LLM) on OVH; "claude" / "mistral" / "gemini" are listed
+  // upstream but require auth. We default to the anonymous-tier alias only.
+  // This entry exists so a fresh install with no env keys still has a
+  // working chat path on first run; users get pushed toward Anthropic /
+  // Groq / Ollama once they're ready for higher rate limits.
+  // envKeys: [] = always-on; placed last in PROVIDER_DEFAULTS so any real
+  // configured provider beats it in detection order.
+  public: {
+    defaultModel: "openai",
+    workerModel: "openai",
+    oracleModel: "openai",
+    envKeys: [],
+    label: "Public free tier (no signup)",
+  },
 } as const;
 
 /**

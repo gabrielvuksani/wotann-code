@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveWotannHome } from "../utils/wotann-home.js";
+import { writeFileAtomicSync } from "../utils/atomic-io.js";
 import {
   classifyFeedback,
   loadGotchas,
@@ -221,7 +222,7 @@ export function runWorkspaceDream(
       // QB #6 — honest fallback. Log on stderr so operators can trace
       // failures, but do NOT block the dream cycle from returning the
       // (genuine) instinct + gotcha consolidation results.
-       
+
       console.error(
         `[dream-runner] SelfEvolutionEngine.updateUserProfile failed: ${
           error instanceof Error ? error.message : String(error)
@@ -364,11 +365,18 @@ function persistInstincts(path: string, instincts: readonly Instinct[]): void {
     decayRate: instinct.decayRate,
   }));
 
-  writeFileSync(path, JSON.stringify(payload, null, 2));
+  // Round 32 atomic-io migration: instincts.json drives every cron tick
+  // of the doom-loop detector and the autodream cycle. A truncated/
+  // half-written instincts file would silently disable the safety net
+  // for the next session.
+  writeFileAtomicSync(path, JSON.stringify(payload, null, 2));
 }
 
 function persistDreamMetadata(path: string, metadata: StoredDreamMetadata): void {
-  writeFileSync(path, JSON.stringify(metadata, null, 2));
+  // Round 32 atomic-io migration: last-dream.json gates whether the
+  // next dream cycle runs. A corrupt file blocks all future
+  // consolidation passes until manually deleted.
+  writeFileAtomicSync(path, JSON.stringify(metadata, null, 2));
 }
 
 function readLastDreamAgeHours(path: string): number {

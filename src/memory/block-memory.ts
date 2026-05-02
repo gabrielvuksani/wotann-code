@@ -29,10 +29,11 @@
  * `truncated_at: ISO8601` marker is recorded so the agent can detect it).
  */
 
-import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { writeFileAtomicSync } from "../utils/atomic-io.js";
 
 export type BlockKind =
   | "persona"
@@ -136,7 +137,12 @@ export function writeBlock(kind: BlockKind, content: string): MemoryBlock {
     updatedAt: new Date().toISOString(),
     truncatedAt: exceeded ? new Date().toISOString() : undefined,
   };
-  writeFileSync(blockPath(kind), JSON.stringify(block, null, 2), { encoding: "utf8", mode: 0o600 });
+  // Crash-safe atomic write (Round 32 atomic-io migration). Block files
+  // live at ~/.wotann/blocks/<kind>.json and are read on every turn via
+  // GuidanceWhisper; a half-written file from a crash mid-write would
+  // poison every following session. Atomic temp+fsync+rename eliminates
+  // that risk.
+  writeFileAtomicSync(blockPath(kind), JSON.stringify(block, null, 2), { mode: 0o600 });
   return block;
 }
 
