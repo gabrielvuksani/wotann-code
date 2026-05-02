@@ -119,6 +119,21 @@ export {
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
 
+// Round 63 wire: schema-migration.ts (422 LOC, was orphan). The
+// storage layer's `better-sqlite3` backend should consult planMigration()
+// at bootstrap so schemas don't silently drift across WOTANN versions.
+// Surfaced here so the storage backend (or any caller writing custom
+// migrations) can import the planner + step types.
+export {
+  planMigration,
+  executeMigration,
+  compareVersions,
+  CURRENT_SCHEMA_VERSION,
+  type MigrationStep,
+  type MigrationResult,
+  type MigrationPlan,
+} from "./core/schema-migration.js";
+
 // Round 63 wire: otel-exporter.ts was orphaned in tree (zero importers
 // despite being a 486-LOC complete OTLP/HTTP exporter for OpenTelemetry-
 // compatible sinks like Phoenix, Langfuse, Datadog). Surface via lib.ts

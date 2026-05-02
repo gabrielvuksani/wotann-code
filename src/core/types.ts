@@ -207,7 +207,14 @@ export type HookEvent =
   | "TaskCompleted" // advisory — no producer
   | "ConfigChange" // advisory — no producer
   | "WorktreeCreate" // advisory — no producer
-  | "WorktreeRemove"; // advisory — no producer
+  | "WorktreeRemove" // advisory — no producer
+  // Round 63 — VerifierEngine surface. Producer wire lives in
+  // src/core/runtime.ts at the post-stream block when WOTANN_VERIFIER=1
+  // is set OR config.enableVerifier is true. Plugins subscribing to
+  // this event receive the AggregateVerdict + decided VerifierAction
+  // and can emit additional warnings/blocks/notifications. Currently
+  // advisory until producer wire lands in M4.
+  | "VerifierGate"; // advisory — producer queued for M4 polish
 
 export type HookProfile = "minimal" | "standard" | "strict";
 
