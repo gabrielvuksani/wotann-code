@@ -33,33 +33,77 @@ export { safetyStrategy } from "./strategies/safety.js";
 export { faithfulnessStrategy } from "./strategies/faithfulness.js";
 export { formatStrategy } from "./strategies/format.js";
 export { guardianWrapperStrategy } from "./strategies/guardian-wrapper.js";
+export { planActionMatchStrategy } from "./strategies/plan-action-match.js";
+export { hallucinationStrategy, looksHallucinatoryText } from "./strategies/hallucination.js";
+export { coveWrapperStrategy } from "./strategies/cove-wrapper.js";
+export { fourPerspectiveWrapperStrategy } from "./strategies/four-perspective-wrapper.js";
 
 import { safetyStrategy } from "./strategies/safety.js";
 import { faithfulnessStrategy } from "./strategies/faithfulness.js";
 import { formatStrategy } from "./strategies/format.js";
 import { guardianWrapperStrategy } from "./strategies/guardian-wrapper.js";
+import { planActionMatchStrategy } from "./strategies/plan-action-match.js";
+import { hallucinationStrategy } from "./strategies/hallucination.js";
+import { coveWrapperStrategy } from "./strategies/cove-wrapper.js";
+import { fourPerspectiveWrapperStrategy } from "./strategies/four-perspective-wrapper.js";
 
 /**
- * Convenience: the M1 strategy set (safety + faithfulness + format).
- * Pass to createVerifierEngine when you want the cheapest 3-strategy
- * mix without manually importing each.
- *
- * M2 will add: plan-action-match, hallucination, four-perspective-wrapper,
- * cove-wrapper. The guardian-wrapper is already available in M1.5
- * (BALANCED_STRATEGIES below) — it activates the existing battle-tested
- * Guardian module via the new engine.
+ * Cheapest 3-strategy mix: safety + faithfulness + format. The
+ * "fast" mode default. ~3 LLM calls per turn (one per strategy)
+ * via parallel dispatch, all single-prompt.
  */
 export const M1_STRATEGIES = [safetyStrategy, faithfulnessStrategy, formatStrategy] as const;
 
 /**
- * Balanced strategy set adding the Guardian wrapper. Recommended when
- * the runtime already had Guardian wired (WOTANN_GUARDIAN=1) and you
- * want to keep its review power while gaining the unified engine
- * surface.
+ * Balanced 4-strategy set: M1 + Guardian wrapper. Recommended when
+ * the runtime already had Guardian wired (WOTANN_GUARDIAN=1) — the
+ * wrapper reuses Guardian's battle-tested prompt + parser.
  */
 export const BALANCED_STRATEGIES = [
   safetyStrategy,
   faithfulnessStrategy,
   formatStrategy,
   guardianWrapperStrategy,
+] as const;
+
+/**
+ * Full 8-strategy set — every available check including the wrappers
+ * for existing critics. Use for "deep" verification mode where the
+ * runtime accepts higher latency / cost in exchange for the most
+ * thorough review.
+ *
+ * Cost note: with parallel dispatch all 8 strategies run concurrently,
+ * so the wall-clock latency is `max(per-strategy time)` — typically
+ * ~2-4 seconds on a small judge model. The TOKEN cost is the sum
+ * across strategies (~8x a single call).
+ */
+export const FULL_STRATEGIES = [
+  safetyStrategy,
+  faithfulnessStrategy,
+  formatStrategy,
+  planActionMatchStrategy,
+  hallucinationStrategy,
+  guardianWrapperStrategy,
+  fourPerspectiveWrapperStrategy,
+  coveWrapperStrategy,
+] as const;
+
+/**
+ * "Factual" mode preset — emphasises hallucination + faithfulness +
+ * CoVe (the three strategies that catch confidently-wrong claims).
+ */
+export const FACTUAL_STRATEGIES = [
+  faithfulnessStrategy,
+  hallucinationStrategy,
+  coveWrapperStrategy,
+] as const;
+
+/**
+ * "Tool-call" mode preset — emphasises plan-action-match + safety +
+ * format (the three that govern whether a tool call should fire).
+ */
+export const TOOL_CALL_STRATEGIES = [
+  planActionMatchStrategy,
+  safetyStrategy,
+  formatStrategy,
 ] as const;
