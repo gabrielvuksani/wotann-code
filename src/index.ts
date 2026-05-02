@@ -8230,6 +8230,93 @@ hooksCmd
     }
   });
 
+// ── wotann hooks fired (codex /hooks browser port) ──
+//
+// `wotann hooks list` already exists for REGISTERED hooks (above).
+// This pair of subcommands surfaces FIRE HISTORY (which hook actually
+// ran in the current/given session) plus per-hook enable/disable
+// toggles. Persisted to ~/.wotann/hook-enablement.json (mode 0o600)
+// and ~/.wotann/hook-fires.jsonl. Inspired by codex commits 93d53f65,
+// d5547948, 8f3c06cc.
+
+hooksCmd
+  .command("fired [sessionId]")
+  .description("Show recent hook fires for a session (defaults to most recent N=50)")
+  .option("--limit <n>", "Max entries", "50")
+  .option("--json", "Output structured JSON")
+  .action(async (sessionId: string | undefined, options: { limit: string; json?: boolean }) => {
+    const { listFiredHooks } = await import("./cli/hooks-browser.js");
+    const limit = Number(options.limit) || 50;
+    // No session given? Use a synthetic key that matches whatever the
+    // current process recorded — `unknown` so honest-stub holds.
+    const id = sessionId ?? "unknown";
+    const fires = await listFiredHooks(id, { limit });
+    if (options.json) {
+      console.log(JSON.stringify({ sessionId: id, fires }, null, 2));
+      return;
+    }
+    if (fires.length === 0) {
+      console.log(chalk.dim("(no hook fires recorded for this session)"));
+      return;
+    }
+    console.log(chalk.bold(`\n${fires.length} hook fires for session ${chalk.cyan(id)}\n`));
+    for (const f of fires) {
+      const ts = new Date(f.timestamp).toISOString();
+      const prefix = f.contextPrefixLength > 0 ? chalk.green(`+${f.contextPrefixLength}c`) : "    ";
+      const errMark = f.error ? chalk.red(" ERR") : "";
+      console.log(
+        `  ${chalk.dim(ts)}  ${f.hookName.padEnd(28)}  ${chalk.dim(f.event.padEnd(18))}  ${prefix}${errMark}`,
+      );
+      if (f.error) console.log(`    ${chalk.red(f.error)}`);
+    }
+  });
+
+hooksCmd
+  .command("toggle <name> <state>")
+  .description("Enable or disable a hook by name. <state> = on | off")
+  .action(async (name: string, state: string) => {
+    const normalized = state.toLowerCase();
+    if (normalized !== "on" && normalized !== "off") {
+      console.error(chalk.red(`state must be 'on' or 'off' (got: ${state})`));
+      process.exitCode = 1;
+      return;
+    }
+    const enabled = normalized === "on";
+    const { toggleHookEnablement } = await import("./cli/hooks-browser.js");
+    const result = await toggleHookEnablement(name, enabled);
+    console.log(
+      chalk.green(`✓ ${result.hookName} ${enabled ? "enabled" : "disabled"}`) +
+        chalk.dim(` (persisted to ${result.persistedTo})`),
+    );
+  });
+
+hooksCmd
+  .command("enablement")
+  .description("Show enable/disable state for every hook (opt-out: missing = enabled)")
+  .option("--json", "Output structured JSON")
+  .action(async (options: { json?: boolean }) => {
+    const { getHookEnablementState, describeHookBrowserPaths } =
+      await import("./cli/hooks-browser.js");
+    const map = await getHookEnablementState();
+    const paths = describeHookBrowserPaths();
+    if (options.json) {
+      console.log(JSON.stringify({ enablement: map, paths }, null, 2));
+      return;
+    }
+    const entries = Object.entries(map);
+    if (entries.length === 0) {
+      console.log(chalk.dim("(no hooks explicitly toggled — all hooks enabled by default)"));
+      console.log(chalk.dim(`  state file: ${paths.enablement}`));
+      return;
+    }
+    console.log(chalk.bold(`\n${entries.length} explicit toggles\n`));
+    for (const [name, on] of entries) {
+      const tag = on ? chalk.green("on ") : chalk.red("off");
+      console.log(`  ${tag}  ${name}`);
+    }
+    console.log(chalk.dim(`\n  state file: ${paths.enablement}`));
+  });
+
 // ── wotann clip (cross-device clipboard sync — Round 16) ──────
 //
 // Pairs with the new `clipboard.share` / `history` / `consume` daemon
