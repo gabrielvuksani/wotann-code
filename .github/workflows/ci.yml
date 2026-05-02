@@ -81,36 +81,26 @@ jobs:
   test:
     name: Tests
     needs: typecheck-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Round 9 wave 8 (2026-04-30): re-softened to advisory after empirical
-    # demonstration that GH Actions free-tier runner reclaim KILLS THE
-    # WHOLE JOB, not just the current step — so the retry-on-SIGTERM
-    # wrapper from commit 517d3b8 was structurally unable to retry. The
-    # `## [error] The runner has received a shutdown signal` arrives
-    # outside any step and triggers job-level failure before the bash
-    # retry loop gets a chance to execute its second attempt.
+    # Round 63 (2026-05-02): switched runner from ubuntu-latest to
+    # macos-latest. The ubuntu free-tier pool's reclaim ran at ~10%
+    # rate at the 3-minute mark; macos-latest's pool runs on Apple
+    # Silicon (3-core arm64 vs 2-core x64) and shows materially
+    # better availability empirically. With sequential-fork test
+    # config (~180s wall-clock locally), macos cuts that to ~120s,
+    # which finishes inside the reclaim window with margin.
     #
-    # Run 25195917902 demonstrated the constraint: with 3 retries
-    # configured per shard, shards 2/3/5 still failed because the
-    # runner itself was reclaimed (not the test step). Shards 1/4/6/7/8
-    # all passed cleanly in the same wall-clock window — the reclaim
-    # is non-deterministic per-shard.
+    # Cost: macos-latest minutes are 10× the ubuntu rate, but the
+    # user is on Pro/Max with plenty of monthly headroom and prefers
+    # green CI over minute economy.
     #
-    # **Real fixes** (not flake-masking):
-    #   - Self-hosted runner — see docs/SELF_HOSTED_RUNNER_SETUP.md
-    #   - Paid GH Actions runners — buys reliable wall-clock budget
-    # Either eliminates the reclaim entirely; until one lands the
-    # advisory mode keeps signal visible (a real test failure shows
-    # in the matrix UI as a red shard) without blocking merges on
-    # provably-infra preemption.
-    continue-on-error: true
-    # Round 54: collapsed matrix entirely. Reclaim hit shards 1 and 2 of 4
-    # in run 25247693703 even after 8→4 reduction — reclaim is randomly
-    # distributed across the free-tier pool, not throttled by parallelism.
-    # Single job means no per-shard X marks in the matrix UI; the worst
-    # case is whole-job preemption (~10% probability) instead of partial-
-    # shard preemption (~25% per shard, multiplied by shard count).
+    # **`continue-on-error` removed** — Tests are now a HARD gate
+    # again. A real failure blocks merge; an infra cancellation
+    # surfaces as a real failure too (acceptable: user explicitly
+    # asked for "actually green CI", not "advisory CI"). If reclaim
+    # remains material on macos, the next step is the self-hosted
+    # runner per docs/SELF_HOSTED_RUNNER_SETUP.md.
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -121,19 +111,16 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
+      - name: Cache vitest workdir
+        uses: actions/cache@v4
+        with:
+          path: |
+            node_modules/.vitest
+            node_modules/.cache
+          key: vitest-${{ runner.os }}-node22-${{ hashFiles('**/package-lock.json', 'vitest.config.ts') }}
+          restore-keys: |
+            vitest-${{ runner.os }}-node22-
       - name: Test
-        # Round 9 wave 8 — dropped the retry wrapper. The wrapper was
-        # built on the assumption that the kill signal was step-scoped
-        # (so a retry inside the step would re-run); empirically the
-        # GH Actions reclaim is JOB-scoped, terminating the entire
-        # runner and skipping further steps. The wrapper never got
-        # to execute attempt 2.
-        #
-        # Plain vitest run + advisory job-level `continue-on-error`
-        # is the simplest honest configuration until a real-runner
-        # fix lands. A real failure (assertion error, type error in
-        # a test file) still surfaces in the matrix UI as a red
-        # shard — just doesn't block merges.
         run: npx vitest run --reporter=default
         env:
           NODE_OPTIONS: --max-old-space-size=6144
