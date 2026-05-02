@@ -139,6 +139,30 @@ struct MainShell: View {
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
+            // CRIT-3 (audit 2026-05-01) — LoginView route. The view existed
+            // and was registered in pbxproj but no entry surface mounted it,
+            // so users had no way to sign into Anthropic / Codex from iOS.
+            // Surfaced as a sheet keyed off `deepLinkDestination == "login"`
+            // so Settings can route into it AND deep links / shortcuts can
+            // present it without entering the Settings hierarchy first.
+            .sheet(isPresented: loginSheetBinding) {
+                LoginView()
+                    .environmentObject(connectionManager)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+            // CRIT-4 (audit 2026-05-01) — SelfImproveView route. Same gap as
+            // LoginView: view existed, was registered, was unmounted. Surfaced
+            // as a sheet keyed off `deepLinkDestination == "selfimprove"` so
+            // Intelligence callers can request a self-improvement scan from
+            // any tab.
+            .sheet(isPresented: selfImproveSheetBinding) {
+                SelfImproveView()
+                    .environmentObject(connectionManager)
+                    .environmentObject(appState)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
 
             // V9 T5.11 (F14) — Handoff banner. Top-pinned, only visible
             // when the desktop advertises a candidate. The HandoffView's
@@ -205,6 +229,34 @@ struct MainShell: View {
             get: { appState.deepLinkDestination == "approvals" },
             set: { newValue in
                 if !newValue && appState.deepLinkDestination == "approvals" {
+                    appState.deepLinkDestination = nil
+                }
+            }
+        )
+    }
+
+    /// CRIT-3 (audit 2026-05-01) — sheet binding for LoginView. Setting
+    /// `appState.deepLinkDestination = "login"` from any caller (Settings,
+    /// deep link, push handler) presents the LoginView modal.
+    private var loginSheetBinding: Binding<Bool> {
+        Binding(
+            get: { appState.deepLinkDestination == "login" },
+            set: { newValue in
+                if !newValue && appState.deepLinkDestination == "login" {
+                    appState.deepLinkDestination = nil
+                }
+            }
+        )
+    }
+
+    /// CRIT-4 (audit 2026-05-01) — sheet binding for SelfImproveView.
+    /// Setting `appState.deepLinkDestination = "selfimprove"` presents the
+    /// SelfImproveView modal regardless of which tab is active.
+    private var selfImproveSheetBinding: Binding<Bool> {
+        Binding(
+            get: { appState.deepLinkDestination == "selfimprove" },
+            set: { newValue in
+                if !newValue && appState.deepLinkDestination == "selfimprove" {
                     appState.deepLinkDestination = nil
                 }
             }

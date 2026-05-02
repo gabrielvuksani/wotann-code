@@ -7529,8 +7529,11 @@ sandboxCmd
   .description("List every available sandbox backend + its availability")
   .option("--json", "Emit JSON instead of table", false)
   .action(async (opts: { json?: boolean }) => {
-    const { listAvailableBackends } = await import("./sandbox/execution-environments.js");
-    const backends = listAvailableBackends();
+    // CRIT-2 (audit 2026-05-01): route through the shared CLI wrapper so the
+    // CLI, Desktop, and iOS surfaces all hit the same daemon RPC handler.
+    // No more divergence between `wotann sandbox list` and `sandbox.list` RPC.
+    const { runSandboxList } = await import("./cli/commands/sandbox.js");
+    const backends = await runSandboxList();
     if (opts.json) {
       process.stdout.write(`${JSON.stringify(backends, null, 2)}\n`);
       return;
@@ -7574,33 +7577,27 @@ sandboxCmd
       commandWords: string[],
       opts: { chain?: string; cwd?: string; timeout?: number; json?: boolean },
     ) => {
+      // CRIT-2 (audit 2026-05-01): route through the shared CLI wrapper so the
+      // CLI, Desktop, and iOS surfaces all share the sandbox RPC implementation.
+      // The Commander option signature is preserved (--chain still threads the
+      // priority list); the wrapper accepts the same comma-separated form.
       const command = (commandWords ?? []).join(" ").trim();
       if (command.length === 0) {
         process.stderr.write(chalk.red("error: command is required\n"));
         process.exit(2);
       }
-      const { createBackendChain } = await import("./sandbox/terminal-backends.js");
-      const chainRaw = (opts.chain ?? "docker,local")
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0);
-      const valid = new Set(["local", "docker", "ssh", "daytona", "modal", "flyio"]);
-      const invalid = chainRaw.filter((t) => !valid.has(t));
-      if (invalid.length > 0) {
-        process.stderr.write(chalk.red(`error: unknown backend types: ${invalid.join(", ")}\n`));
-        process.exit(2);
-      }
-      // Cast is safe — every entry validated against the BackendType union above.
-      const types = chainRaw as ReadonlyArray<
-        "local" | "docker" | "ssh" | "daytona" | "modal" | "flyio"
-      >;
-      const composite = createBackendChain(types, {});
+      const { runSandboxExec } = await import("./cli/commands/sandbox.js");
+      const execOpts: {
+        command: string;
+        backend?: string;
+        workingDir?: string;
+        timeoutMs?: number;
+      } = { command };
+      if (opts.chain !== undefined) execOpts.backend = opts.chain;
+      if (opts.cwd !== undefined) execOpts.workingDir = opts.cwd;
+      if (typeof opts.timeout === "number" && opts.timeout > 0) execOpts.timeoutMs = opts.timeout;
       try {
-        await composite.connect();
-        const execOpts: { cwd?: string; timeoutMs?: number } = {};
-        if (opts.cwd !== undefined) execOpts.cwd = opts.cwd;
-        if (typeof opts.timeout === "number" && opts.timeout > 0) execOpts.timeoutMs = opts.timeout;
-        const result = await composite.execute(command, execOpts);
+        const result = await runSandboxExec(execOpts);
         if (opts.json) {
           process.stdout.write(
             `${JSON.stringify(
@@ -7609,8 +7606,8 @@ sandboxCmd
                 stderr: result.stderr,
                 exitCode: result.exitCode,
                 durationMs: result.durationMs,
-                routedTo: composite.currentChildName(),
-                chain: chainRaw,
+                routedTo: result.routedTo,
+                chain: result.chain,
               },
               null,
               2,
@@ -7619,8 +7616,8 @@ sandboxCmd
         } else {
           if (result.stdout) process.stdout.write(result.stdout);
           if (result.stderr) process.stderr.write(result.stderr);
-          if (composite.currentChildName()) {
-            process.stderr.write(chalk.dim(`\n[routed to ${composite.currentChildName()}]\n`));
+          if (result.routedTo) {
+            process.stderr.write(chalk.dim(`\n[routed to ${result.routedTo}]\n`));
           }
         }
         process.exit(result.exitCode);
@@ -7629,8 +7626,6 @@ sandboxCmd
           chalk.red(`sandbox exec failed: ${err instanceof Error ? err.message : String(err)}\n`),
         );
         process.exit(1);
-      } finally {
-        await composite.disconnect();
       }
     },
   );

@@ -5100,6 +5100,45 @@ export class KairosRPCHandler {
       }
     });
 
+    // self.improve — run a one-shot self-improvement analysis pass.
+    // Drives `SelfImprovementEngine.analyze()` (src/cli/self-improve.ts)
+    // so the desktop SelfImproveView and iOS SelfImproveView can request
+    // a scan without spawning a CLI subprocess. Returns the structured
+    // report; callers render the suggestions list themselves.
+    //
+    // CRIT-1 wiring (audit 2026-05-01): the desktop UI was calling this
+    // method via the daemon socket but the handler was unregistered, so
+    // every click bubbled "method not found" through the KAIROS dispatcher.
+    this.handlers.set("self.improve", async (params) => {
+      const p = (params ?? {}) as Record<string, unknown>;
+      const projectRoot =
+        typeof p["projectRoot"] === "string" && p["projectRoot"].length > 0
+          ? (p["projectRoot"] as string)
+          : process.cwd();
+      const maxItems =
+        typeof p["maxItems"] === "number" && Number.isFinite(p["maxItems"])
+          ? Math.min(Math.max(Math.floor(p["maxItems"] as number), 1), 50)
+          : 5;
+      try {
+        const { SelfImprovementEngine } = await import("../cli/self-improve.js");
+        const engine = new SelfImprovementEngine(projectRoot);
+        const report = await engine.analyze();
+        const plan = engine.generatePlan(report, maxItems);
+        const runId = `selfimprove-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        return {
+          ok: true,
+          runId,
+          report,
+          plan,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
     // skills.forge.triggers — list pending skill-forge triggers. Daemon
     // SkillMerger surfaces a getPendingTriggers-like call when active;
     // when absent (e.g. forge engine not booted), return empty list rather

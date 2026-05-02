@@ -118,6 +118,16 @@ const ComputerUsePanel = lazy(() => import("../computer-use/ComputerUsePanel").t
 const CouncilView = lazy(() => import("../council/CouncilView").then((m) => ({ default: m.CouncilView })));
 const TrainingReview = lazy(() => import("../intelligence/TrainingReview").then((m) => ({ default: m.TrainingReview })));
 const TrustView = lazy(() => import("../trust/TrustView").then((m) => ({ default: m.TrustView })));
+// HIGH-1 (audit 2026-05-01) — three previously-orphaned panels. The
+// components shipped + were registered in pbxproj-equivalent imports
+// but no view-switch case mounted them. Adding lazy imports + cases
+// below makes them reachable via setView() and the command palette.
+//
+// MermaidRenderer is intentionally NOT lazy-imported here — it is a
+// renderer, not a panel. Surface integration is a follow-up: inject
+// into ChatView's markdown renderer for ```mermaid blocks.
+const TabGroupsPanel = lazy(() => import("../atlas/TabGroupsPanel").then((m) => ({ default: m.TabGroupsPanel })));
+const TwoStateSpecEditor = lazy(() => import("../spec/TwoStateSpecEditor").then((m) => ({ default: m.TwoStateSpecEditor })));
 const IntegrationsView = lazy(() => import("../integrations/IntegrationsView").then((m) => ({ default: m.IntegrationsView })));
 // V9 T10.3 — agentic Browse tab (was ZERO callers per audit).
 const BrowsePanel = lazy(() => import("../browse/BrowsePanel").then((m) => ({ default: m.BrowsePanel })));
@@ -376,6 +386,15 @@ function WorkspaceContent({
     case "multi-provider":
       // Task 7 — multi-provider chat fan-out via `council` RPC.
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><MultiProviderChat /></Suspense></ErrorBoundary>;
+    case "tab-groups":
+      // HIGH-1 (audit 2026-05-01) — Atlas tab-groups panel. Calls
+      // daemon `tabs.list` / `tabs.group` RPCs.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><TabGroupsPanel /></Suspense></ErrorBoundary>;
+    case "spec-editor":
+      // HIGH-1 (audit 2026-05-01) — TwoStateSpec markdown editor over
+      // src/orchestration/two-state-spec.ts. Three-column layout:
+      // current state, desired state, deltas (read-only).
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><TwoStateSpecEditor /></Suspense></ErrorBoundary>;
     default:
       return <ErrorBoundary><ChatView /></ErrorBoundary>;
   }
