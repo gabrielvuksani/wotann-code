@@ -77,6 +77,7 @@ import { TitleMiddleware, createTitleMiddleware } from "./title.js";
 import {
   DeferredToolFilterMiddleware,
   createDeferredToolFilterMiddleware,
+  buildDefaultDeferredToolEntries,
 } from "./deferred-tool-filter.js";
 import { createTrifectaGuardMiddleware } from "./layers.js";
 import type { TrifectaContext } from "./trifecta-guard.js";
@@ -133,7 +134,13 @@ function getDefaultAuditTrail(): AuditTrail | undefined {
   }
 }
 const defaultTitleInstance = new TitleMiddleware();
-const defaultDeferredToolFilterInstance = new DeferredToolFilterMiddleware();
+// Seed the deferred-tool registry with the WOTANN default surface (CORE
+// always-active + evolution.* / benchmark.* / training.* / mcp.* deferred
+// families with keyword triggers). Callers can swap registries per-session
+// via `setRegistry()` without touching the module-default.
+const defaultDeferredToolFilterInstance = new DeferredToolFilterMiddleware({
+  initialEntries: buildDefaultDeferredToolEntries(),
+});
 // Wave A3.2 — resurrect tool-rules end-to-end. The default
 // SkillRulesProvider is a fresh per-pipeline instance; callers
 // register rules per-session via `addRulesFromSkill`. With no
@@ -327,7 +334,9 @@ export function createPipelineWithInstances(
   const llmErrorHandling = new LLMErrorHandlingMiddleware();
   const sandboxAudit = new SandboxAuditMiddleware();
   const title = new TitleMiddleware();
-  const deferredToolFilter = new DeferredToolFilterMiddleware();
+  const deferredToolFilter = new DeferredToolFilterMiddleware({
+    initialEntries: buildDefaultDeferredToolEntries(),
+  });
   const skillRulesProvider = new SkillRulesProvider();
 
   const layers: readonly Middleware[] = [

@@ -265,6 +265,110 @@ declare module "./types.js" {
   }
 }
 
+// -- Default registry seed ------------------------------------------------
+
+/**
+ * Default deferred-tool registry seed used by the pipeline when no
+ * caller supplies a custom registry. Three rules govern this list:
+ *
+ *  1. CORE tools (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`) are
+ *     marked `alwaysActive` so they bypass filtering entirely. These
+ *     are the universal scaffold every WOTANN session needs and must
+ *     never be hidden from the model.
+ *  2. DEFERRED families (`evolution.*`, `benchmark.*`, `training.*`,
+ *     `mcp.*`) start hidden. They are registered so the registry knows
+ *     them; they only flow into the bound tool list once enabled, either
+ *     by keyword in the user message or by an explicit
+ *     {@link DeferredToolFilterMiddleware.enable | enable()} call.
+ *  3. Keyword triggers map natural-language phrases ("evolve",
+ *     "benchmark", "train") onto the matching family so a user can
+ *     opt-in transparently — QB#3, no silent black-box behaviour.
+ *
+ * The list deliberately covers the WOTANN feature surfaces that are
+ * progressive-disclosure candidates today. Callers wanting different
+ * defaults pass their own `initialEntries` to the constructor.
+ */
+export function buildDefaultDeferredToolEntries(): readonly DeferredToolEntry[] {
+  return [
+    // CORE — always-active universal scaffold (never filtered).
+    { name: "Bash", alwaysActive: true },
+    { name: "Read", alwaysActive: true },
+    { name: "Edit", alwaysActive: true },
+    { name: "Write", alwaysActive: true },
+    { name: "Grep", alwaysActive: true },
+    { name: "Glob", alwaysActive: true },
+
+    // EVOLUTION family — opt-in when user is doing self-evolution work.
+    // Backed by `evolution.*` RPC handlers in src/daemon/kairos-rpc.ts.
+    {
+      name: "evolution.propose",
+      keywords: ["evolve", "evolution", "self-improve", "self improve"],
+    },
+    {
+      name: "evolution.pending",
+      keywords: ["evolve", "evolution", "self-improve", "self improve"],
+    },
+    {
+      name: "evolution.approve",
+      keywords: ["evolve", "evolution", "self-improve", "self improve"],
+    },
+    {
+      name: "evolution.reject",
+      keywords: ["evolve", "evolution", "self-improve", "self improve"],
+    },
+
+    // BENCHMARK family — opt-in for benchmarking flows.
+    // Backed by `benchmark.*` RPC handlers in src/daemon/kairos-rpc.ts.
+    {
+      name: "benchmark.run",
+      keywords: ["benchmark", "benchmarking", "terminalbench", "swe-bench"],
+    },
+    {
+      name: "benchmark.history",
+      keywords: ["benchmark", "benchmarking", "terminalbench", "swe-bench"],
+    },
+    {
+      name: "benchmark.best",
+      keywords: ["benchmark", "benchmarking", "terminalbench", "swe-bench"],
+    },
+
+    // TRAINING family — opt-in when user is collecting feedback / fine-
+    // tuning. Backed by `training.*` RPC handlers in src/daemon/kairos-rpc.ts.
+    {
+      name: "training.extract",
+      keywords: ["train", "training", "fine-tune", "fine tune", "rlhf", "dpo"],
+    },
+
+    // MCP family — opt-in when MCP servers are configured / referenced.
+    // Pre-registers the WOTANN-native MCP surface so a user mentioning
+    // "mcp" or "tool server" gets the schemas in-band on the next turn.
+    {
+      name: "mcp__wotann__memory_search",
+      keywords: ["mcp", "model context protocol", "tool server"],
+    },
+    {
+      name: "mcp__wotann__skill_load",
+      keywords: ["mcp", "model context protocol", "tool server"],
+    },
+    {
+      name: "mcp__wotann__shadow_git_status",
+      keywords: ["mcp", "model context protocol", "tool server"],
+    },
+    {
+      name: "mcp__wotann__exploit_lane",
+      keywords: ["mcp", "model context protocol", "tool server", "exploit"],
+    },
+    {
+      name: "mcp__wotann__arena_run",
+      keywords: ["mcp", "model context protocol", "tool server", "arena"],
+    },
+    {
+      name: "mcp__wotann__council_vote",
+      keywords: ["mcp", "model context protocol", "tool server", "council"],
+    },
+  ];
+}
+
 // -- Pipeline adapter -----------------------------------------------------
 
 export function createDeferredToolFilterMiddleware(

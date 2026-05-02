@@ -294,4 +294,12 @@ export interface SessionState {
   readonly messages: readonly AgentMessage[];
   /** When true, conversation is not saved to history, memory is not captured, and learning is skipped */
   readonly incognito: boolean;
+  /**
+   * Auto-generated conversation title, stamped by TitleMiddleware once the
+   * conversation has enough signal. Read by `wotann session list` and the
+   * Desktop conversations panel — empty/undefined sessions render their
+   * truncated id instead. Persisted by saveSession alongside the rest of
+   * the session state.
+   */
+  readonly title?: string;
 }
