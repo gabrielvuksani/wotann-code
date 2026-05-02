@@ -138,6 +138,23 @@ export {
   type GetTypeInfoInput,
 } from "./lsp/lsp-tools.js";
 
+// Round 63 port: durable workflow execution (Conductor pattern).
+// Wraps a sequence of async steps so each step's input + output is
+// journaled to ~/.wotann/runs/<run_id>/step_<n>.json BEFORE the next
+// step runs. On crash/restart, replays from the last completed step.
+//
+// Use case: long-running agent workflows where mid-run failure shouldn't
+// re-run expensive upstream steps. Pair with worktree-manager.ts for
+// per-run isolation.
+export {
+  runDurable,
+  inspectRun,
+  type DurableStep,
+  type DurableRunOptions,
+  type DurableRunResult,
+  type JournalEntry,
+} from "./orchestration/durable-execution.js";
+
 // Round 63 wire: schema-migration.ts (422 LOC, was orphan). The
 // storage layer's `better-sqlite3` backend should consult planMigration()
 // at bootstrap so schemas don't silently drift across WOTANN versions.
