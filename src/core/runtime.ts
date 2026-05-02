@@ -91,6 +91,7 @@ import {
   createSession,
   addMessage,
   saveSession,
+  setTitle,
   updateModel,
   formatSessionStats,
 } from "./session.js";
@@ -2545,6 +2546,23 @@ export class WotannRuntime {
           workingDir: this.config.workingDir,
           recentHistory: [...this.session.messages],
         });
+
+        // ── TitleMiddleware consumer ──
+        // TitleMiddleware (layer 17.5) stamps `ctx.title` after the
+        // conversation has enough signal (default: ≥3 turns, ≥1 user +
+        // ≥1 assistant). Persist it onto the immutable SessionState so
+        // `wotann session list`, `formatSessionLabel()`, and the
+        // Desktop conversations panel render meaningful labels instead
+        // of raw session ids. setTitle() is a no-op when the existing
+        // title is unchanged, so this stays cheap on every turn after
+        // the first stamp.
+        if (
+          !this.session.incognito &&
+          typeof middlewareCtx.title === "string" &&
+          middlewareCtx.title.length > 0
+        ) {
+          this.session = setTitle(this.session, middlewareCtx.title);
+        }
       }
 
       // Reset TTSR fire counts for new query

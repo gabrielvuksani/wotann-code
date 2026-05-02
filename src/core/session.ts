@@ -27,6 +27,36 @@ export function createSession(
   };
 }
 
+/**
+ * Stamp / refresh the auto-generated session title. Returns a new session
+ * (immutability — never mutates the input). Empty / whitespace-only titles
+ * are ignored so a failed generator doesn't overwrite a valid title.
+ *
+ * Wired from {@link WotannRuntime.query} after `pipeline.processBefore`
+ * sees the TitleMiddleware emit a `ctx.title`. Callers `setTitle(session,
+ * ctx.title)` and persist the resulting session via saveSession so
+ * `wotann session list` renders meaningful labels.
+ */
+export function setTitle(session: SessionState, title: string | undefined): SessionState {
+  if (!title) return session;
+  const trimmed = title.trim();
+  if (trimmed.length === 0) return session;
+  if (session.title === trimmed) return session;
+  return { ...session, title: trimmed };
+}
+
+/**
+ * Render a human-friendly label for a session. Used by `wotann session
+ * list` and the Desktop conversations panel: prefer the auto-title if
+ * present, otherwise fall back to a short prefix of the session id so
+ * the row is never empty.
+ */
+export function formatSessionLabel(session: SessionState): string {
+  const title = session.title?.trim();
+  if (title && title.length > 0) return title;
+  return `session-${session.id.slice(0, 8)}`;
+}
+
 export function addMessage(session: SessionState, message: AgentMessage): SessionState {
   return {
     ...session,
@@ -74,6 +104,8 @@ interface SerializedSession {
   readonly messages: readonly AgentMessage[];
   readonly savedAt: string;
   readonly cwd: string;
+  /** Optional — present once TitleMiddleware has stamped a title. */
+  readonly title?: string;
 }
 
 /**
@@ -95,6 +127,7 @@ export function saveSession(session: SessionState, sessionDir: string): string {
     messages: session.messages,
     savedAt: new Date().toISOString(),
     cwd: process.cwd(),
+    ...(session.title ? { title: session.title } : {}),
   };
 
   const filePath = join(sessionDir, `${session.id}.json`);
@@ -123,6 +156,7 @@ export function restoreSession(filePath: string): SessionState | null {
       toolCalls: data.toolCalls,
       messages: data.messages,
       incognito: false,
+      ...(data.title ? { title: data.title } : {}),
     };
   } catch {
     return null;
