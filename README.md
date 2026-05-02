@@ -13,7 +13,7 @@ One install. Every model. Every channel. Full autonomy.
   <a href="#platforms"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20iOS-supported-555.svg" alt="Platforms"></a>
   <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-22-0A84FF.svg" alt="22 providers"></a>
   <a href="#headline-capabilities"><img src="https://img.shields.io/badge/channels-25%2B-0A84FF.svg" alt="25+ channels"></a>
-  <a href="#by-the-numbers"><img src="https://img.shields.io/badge/tests-11603%20passing-green.svg" alt="11603 passing tests"></a>
+  <a href="#by-the-numbers"><img src="https://img.shields.io/badge/tests-passing-green.svg" alt="tests passing"></a>
   <a href="https://wotann.com"><img src="https://img.shields.io/badge/wotann.com-Norse%20themed-8B5CF6.svg" alt="wotann.com"></a>
   <a href="https://aaif.io/"><img src="https://img.shields.io/badge/AAIF-Agentic%20AI%20Foundation-0094FF.svg" alt="AAIF aligned"></a>
 </p>
@@ -94,7 +94,7 @@ $ wotann autonomous "fix the failing tests in src/memory"
   [1/8] verification: 3 failing tests detected
   [2/8] strategy: minimal-change (preferred — tests are green-adjacent)
   [3/8] patch: memory/store.ts:441 null-check added, memory/hybrid.ts:88 guard
-  [4/8] verification: 799/799 files · 11603/11603 tests · 0 failed · 46.01s
+  [4/8] verification: tests + lint + typecheck all green · 46.01s
   [5/8] proof bundle: artifacts/proof-2026-04-20-133801.tar.gz
   [6/8] crystallize: skill saved as skills/fix-null-check-memory-store.md
   SUCCESS in 3 cycles · $0.42 · 47,000 tokens
