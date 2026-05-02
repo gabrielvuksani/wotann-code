@@ -121,7 +121,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
-      - name: Test (shard ${{ matrix.shard }}/8)
+      - name: Test (shard ${{ matrix.shard }}/4)
         # Round 9 wave 8 — dropped the retry wrapper. The wrapper was
         # built on the assumption that the kill signal was step-scoped
         # (so a retry inside the step would re-run); empirically the
@@ -134,7 +134,7 @@ jobs:
         # fix lands. A real failure (assertion error, type error in
         # a test file) still surfaces in the matrix UI as a red
         # shard — just doesn't block merges.
-        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/8
+        run: npx vitest run --reporter=default --shard=${{ matrix.shard }}/4
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
