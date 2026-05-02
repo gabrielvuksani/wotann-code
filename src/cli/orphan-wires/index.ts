@@ -1,0 +1,51 @@
+/**
+ * Orphan-wires registrar — exposes 12 library modules through `wotann ow <verb>`.
+ *
+ * Each subcommand is a thin Commander wrapper around a previously-orphaned
+ * library module. Wires live in sibling files (one per command, ≤80 LOC)
+ * and are mounted under a single `ow` parent group so `src/index.ts` adds
+ * just ONE `registerOrphanWires(program)` call.
+ *
+ * Naming choice: `ow` (orphan-wires) avoids collision with existing
+ * top-level verbs (`onboard`, `outline`, `markitdown`) that already mount
+ * different modules.
+ */
+
+import type { Command } from "commander";
+
+import { registerOnboardWire } from "./onboard-cmd.js";
+import { registerOutlineWire } from "./outline-cmd.js";
+import { registerMultitaskWire } from "./multitask-cmd.js";
+import { registerPrivateModeWire } from "./private-mode-cmd.js";
+import { registerEffortModeWire } from "./effort-mode-cmd.js";
+import { registerDevSearchWire } from "./dev-search-cmd.js";
+import { registerPromptCorpusWire } from "./prompt-corpus-cmd.js";
+import { registerPromptFilesWire } from "./prompt-files-cmd.js";
+import { registerHandoffWire } from "./handoff-cmd.js";
+import { registerFlowWire } from "./flow-cmd.js";
+import { registerMarkitdownWire } from "./markitdown-cmd.js";
+import { registerRedteamWire } from "./redteam-cmd.js";
+
+/**
+ * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
+ * via Commander's command registry — calling twice would throw, so callers
+ * must invoke exactly once during program boot.
+ */
+export function registerOrphanWires(program: Command): void {
+  const ow = program
+    .command("ow")
+    .description("Orphan-wires: thin CLI surface for previously-unwired library modules");
+
+  registerOnboardWire(ow);
+  registerOutlineWire(ow);
+  registerMultitaskWire(ow);
+  registerPrivateModeWire(ow);
+  registerEffortModeWire(ow);
+  registerDevSearchWire(ow);
+  registerPromptCorpusWire(ow);
+  registerPromptFilesWire(ow);
+  registerHandoffWire(ow);
+  registerFlowWire(ow);
+  registerMarkitdownWire(ow);
+  registerRedteamWire(ow);
+}

@@ -125,7 +125,12 @@ export type AppView =
   // so it is intentionally NOT a route — injecting into ChatView's
   // markdown renderer is a follow-up.
   | "tab-groups"
-  | "spec-editor";
+  | "spec-editor"
+  // Intelligence wiring round (2026-05-01) — surfaces over the daemon's
+  // intelligence.outlineCode and intelligence.extractActionItems RPCs.
+  // Mounted in AppShell.tsx; reachable via setView()/command palette.
+  | "code-outline"
+  | "action-items";
 
 /** Legacy view aliases for backward compatibility during migration. */
 export type LegacyView = "arena" | "agents" | "pairing" | "playground" | "dispatch" | "tasks" | "connectors" | "remote" | "approvals" | "scheduled" | "plugins" | "projects" | "arbitrage" | "canvas";
