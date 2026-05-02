@@ -351,6 +351,8 @@ docs/superpowers/
 # Explicit keep-list for public docs (alphabetized; negated to survive
 # broader ignore patterns and to document the *intentional* public surface).
 # Every entry below MUST correspond to an existing tracked file.
+# Internal docs (SURFACE_PARITY_REPORT, UI_DESIGN_SPEC_*) intentionally
+# excluded from the keep-list so they remain on disk but never re-enter git.
 !docs/ANDROID_NATIVE.md
 !docs/ANDROID_TAURI.md
 !docs/ANDROID_TERMUX.md
@@ -363,8 +365,12 @@ docs/superpowers/
 !docs/RELEASE_INFRA.md
 !docs/SEA_BUILD_ENVIRONMENTAL_GATE.md
 !docs/SELF_HOSTED_RUNNER_SETUP.md
-!docs/SURFACE_PARITY_REPORT.md
-!docs/UI_DESIGN_SPEC_*.md
+
+# Belt-and-suspenders: keep these internal docs out of git
+docs/SURFACE_PARITY_REPORT.md
+docs/UI_DESIGN_SPEC_*.md
+docs/EXECUTION_*.md
+docs/SYNTHESIZED_*.md
 
 # =============================================================================
 # Round 19 — internal docs not published
