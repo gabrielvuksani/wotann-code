@@ -236,12 +236,36 @@ const PRESETS: readonly ProviderPreset[] = [
     modelsEndpoint: "https://text.pollinations.ai/models",
     envKeys: [],
   },
+  // Source: src/providers/public-tier/llm7.ts (cites docs.llm7.io/limits,
+  // api.llm7.io/v1/models verified 2026-05-02). 30 RPM anon, 120 RPM
+  // with optional free token. Adds vision (GLM-4.6V) + Codestral.
+  {
+    name: "public-llm7",
+    label: "Public · LLM7.io (anonymous, 30 RPM + vision)",
+    baseUrl: "https://api.llm7.io/v1",
+    authMethod: "none",
+    defaultModel: "gpt-oss-20b",
+    modelsEndpoint: "https://api.llm7.io/v1/models",
+    envKeys: ["WOTANN_LLM7_TOKEN"],
+  },
+  // Source: src/providers/public-tier/ovhcloud.ts (cites OVHcloud
+  // KB0065403 verified 2026-05-02). Anonymous 2 RPM/IP/model. First
+  // WOTANN free-tier with Llama 3.3 70B + Qwen2.5-VL 72B vision +
+  // Qwen3-Coder 256K context. EU-hosted.
+  {
+    name: "public-ovhcloud",
+    label: "Public · OVHcloud (anonymous, 70B chat + vision)",
+    baseUrl: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+    authMethod: "none",
+    defaultModel: "Meta-Llama-3.3-70B-Instruct",
+    envKeys: [],
+  },
   // Source: src/providers/public-tier/horde.ts (cites
   // https://stablehorde.net/ + https://oai.aihorde.net/ — anonymous
-  // key 0000000000 verified 2026-05-01).
+  // key 0000000000 verified 2026-05-01). Uncensored fallback.
   {
     name: "public-horde",
-    label: "Public · AI Horde (anonymous, slow fallback)",
+    label: "Public · AI Horde (anonymous, uncensored fallback)",
     baseUrl: "https://oai.aihorde.net/v1",
     authMethod: "none",
     defaultModel: "koboldcpp/Llama-3.1-8B-Instruct",
