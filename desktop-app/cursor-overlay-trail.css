@@ -1,0 +1,92 @@
+/*
+  cursor-overlay-trail.css — fade-trail styling for the companion
+  cursor-overlay-trail.html. Mirrors the variable scheme of
+  cursor-overlay.html so the trail color can be themed by a single
+  CSS custom property. Read-only relationship to that file: this
+  overlay does NOT modify the existing cursor-overlay.html state,
+  it lives in its own window.
+
+  INSPIRATION
+    Anthropic Computer Use's reference impl renders a soft trail
+    behind clicks so users can audit agent motion:
+    https://platform.claude.com/docs/en/docs/build-with-claude/computer-use
+    macOS Universal Access "Show pointer when shaken" — pulses a
+    halo trail behind the cursor.
+*/
+
+/* Reset + transparent root so the trail composites over the user's
+   real desktop without a window chrome. */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none; /* Click-through */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Theme variables — purple to match the live cursor's default state
+   in cursor-overlay.html (--cursor-color: #8b5cf6). */
+body {
+  --trail-color: #8b5cf6;
+  --trail-glow: rgba(139, 92, 246, 0.45);
+}
+
+/* Action-state recolor matches the live cursor file. The Rust side
+   emits the same `data-action` attribute on this body when an action
+   is in progress so trails flash green for click, amber for scroll. */
+body[data-action="click"] {
+  --trail-color: #10b981;
+  --trail-glow: rgba(16, 185, 129, 0.5);
+}
+body[data-action="scroll"] {
+  --trail-color: #f59e0b;
+  --trail-glow: rgba(245, 158, 11, 0.45);
+}
+
+/* SVG canvas — full window in normalized 0..1 viewBox so JS can
+   place trail dots in window-relative coords without measuring px. */
+.trail {
+  width: 100vw;
+  height: 100vh;
+  position: fixed;
+  inset: 0;
+  /* No filter on the root SVG — we apply a soft drop-shadow per-dot
+     via a CSS filter so each dot has its own glow falloff. */
+}
+
+.trail-dot {
+  fill: var(--trail-color);
+  filter: drop-shadow(0 0 4px var(--trail-glow));
+  /* 250ms transition so when JS rewrites the cx/cy/r/opacity
+     attributes the change interpolates smoothly. */
+  transition:
+    cx 0.25s ease-out,
+    cy 0.25s ease-out,
+    r 0.18s ease-out,
+    opacity 0.4s ease-out;
+}
+
+/* Fade-out animation when no event has arrived in 1s — keeps the
+   overlay from accumulating stale trails on long idle. JS does not
+   need to drive this; the CSS handles it via animation-fill. */
+@keyframes trail-idle-fade {
+  0% {
+    opacity: var(--last-opacity, 0.7);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+body[data-idle="true"] .trail-dot {
+  animation: trail-idle-fade 1.5s ease-out forwards;
+}
