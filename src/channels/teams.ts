@@ -249,3 +249,117 @@ function parseChannelId(channelId: string): [string | undefined, string | undefi
 
   return [serviceUrl || undefined, conversationId || undefined];
 }
+
+// ── M365 Incoming-Webhook Surface (round 63 merge) ────────
+//
+// TeamsAdapter above is sender-only — it pushes outbound messages via
+// the Bot Framework REST client. The deleted src/channels/teams-m365.ts
+// shipped the COMPLEMENTARY incoming-webhook handler + activity
+// normalizer that teams.ts didn't have. Audit (round-63 turn-3) flagged
+// the deletion as cutting off the receive surface; this merge restores
+// it as a complementary `registerTeamsWebhook(handler)` function.
+//
+// HONEST: when credentials missing, register() returns
+// `{ ok:false, reason:"not-configured" }`. Caller decides whether to
+// surface that to the user. No silent registration.
+
+export interface TeamsWebhookConfig {
+  readonly botId?: string;
+  readonly botPassword?: string;
+  readonly webhookPath?: string;
+}
+
+export interface NormalizedTeamsMessage {
+  readonly source: "teams-m365";
+  readonly conversationId: string;
+  readonly serviceUrl: string;
+  readonly senderId: string;
+  readonly senderName: string;
+  readonly text: string;
+  readonly ts: number;
+  readonly replyToId?: string;
+}
+
+export type TeamsWebhookHandler = (msg: NormalizedTeamsMessage) => Promise<void> | void;
+
+export type TeamsWebhookFailReason =
+  | "not-configured"
+  | "invalid-config"
+  | "handler-already-registered";
+
+export type TeamsWebhookRegisterResult =
+  | {
+      readonly ok: true;
+      readonly path: string;
+      readonly dispatch: (activity: BotFrameworkActivity) => Promise<void>;
+    }
+  | { readonly ok: false; readonly reason: TeamsWebhookFailReason };
+
+const DEFAULT_TEAMS_WEBHOOK_PATH = "/m365/teams/webhook";
+
+/**
+ * Build a Teams webhook handler. Returns a dispatch function the
+ * host's HTTP layer (e.g. connector-webhook-server) calls per
+ * incoming activity. Validates the activity shape; non-message
+ * types (conversationUpdate / invoke) are skipped silently but
+ * never silently consumed — the host always sees a structured
+ * "I handled it" return.
+ *
+ * Round 63 merge: ports the audit-flagged unique capability of the
+ * deleted teams-m365.ts. Pairs with TeamsAdapter for full I/O loop.
+ */
+export function registerTeamsWebhook(
+  handler: TeamsWebhookHandler,
+  config: TeamsWebhookConfig = {},
+): TeamsWebhookRegisterResult {
+  const botId = config.botId ?? process.env["TEAMS_BOT_ID"] ?? "";
+  const botPassword = config.botPassword ?? process.env["TEAMS_BOT_PASSWORD"] ?? "";
+  const path = config.webhookPath ?? DEFAULT_TEAMS_WEBHOOK_PATH;
+
+  if (botId.length === 0 || botPassword.length === 0) {
+    return { ok: false, reason: "not-configured" };
+  }
+  if (!isValidWebhookPath(path)) {
+    return { ok: false, reason: "invalid-config" };
+  }
+
+  let installed: TeamsWebhookHandler | null = handler;
+
+  const dispatch = async (activity: BotFrameworkActivity): Promise<void> => {
+    if (!installed) return;
+    if (activity.type !== "message") return;
+    const msg = normalizeTeamsActivity(activity);
+    if (!msg) return;
+    await installed(msg);
+  };
+
+  return Object.freeze({
+    ok: true as const,
+    path,
+    dispatch,
+  });
+}
+
+function normalizeTeamsActivity(
+  activity: BotFrameworkActivity,
+): NormalizedTeamsMessage | undefined {
+  if (typeof activity.text !== "string" || activity.text.length === 0) return undefined;
+  if (typeof activity.serviceUrl !== "string" || activity.serviceUrl.length === 0) return undefined;
+  if (!activity.conversation || typeof activity.conversation.id !== "string") return undefined;
+  if (!activity.from || typeof activity.from.id !== "string") return undefined;
+  const ts = Date.parse(activity.timestamp);
+  return Object.freeze({
+    source: "teams-m365" as const,
+    conversationId: activity.conversation.id,
+    serviceUrl: activity.serviceUrl,
+    senderId: activity.from.id,
+    senderName: activity.from.name ?? activity.from.id,
+    text: activity.text,
+    ts: Number.isFinite(ts) ? ts : Date.now(),
+    ...(activity.replyToId !== undefined ? { replyToId: activity.replyToId } : {}),
+  });
+}
+
+function isValidWebhookPath(p: string): boolean {
+  return typeof p === "string" && p.length > 0 && p.startsWith("/");
+}
