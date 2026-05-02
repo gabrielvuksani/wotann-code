@@ -119,6 +119,21 @@ export {
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
 
+// Round 63 audit-driven wire: rtk-compressor.ts (262 LOC) — selective
+// shell-output compression with per-command rules (git status, git
+// log, npm test, ls listings, docker/kubectl tables, npm install,
+// find). Caller-extensible via withExtraRules. The deep audit (turn-19)
+// surfaced this as orphan in tree — public API now reachable so
+// external callers can wrap their shell-tool layer without reaching
+// into src/.
+export {
+  compressShellOutput,
+  withExtraRules,
+  getBuiltInRules,
+  type CompressionRule,
+  type CompressionResult,
+} from "./tools/rtk-compressor.js";
+
 // Round 63 wire: lsp-tools.ts (363 LOC, was orphan). The agent-tools
 // re-exports here are already wired through runtime.ts; the unique
 // value is `dispatchLspTool` which programmatic consumers (custom
