@@ -5,7 +5,12 @@ export default defineConfig({
     globals: true,
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
     exclude: ["node_modules", "dist"],
-    testTimeout: 10_000,
+    // 20s baseline. Round 63 found that macos-latest CI runs cold-start
+    // some integration tests close to 10s; the previous 10s ceiling
+    // caused pipeline-flow.test.ts:79 to time out under CI cold caches
+    // even though it runs in <1s locally. 20s gives headroom without
+    // masking truly hung tests (vitest still prints long-running files).
+    testTimeout: 20_000,
     // After exhausting forks (vitest 4 IPC stall in CI), threads
     // (process.chdir/exit incompat), and vmThreads (env pollution
     // from tests that mutate process.env without cleanup): forks

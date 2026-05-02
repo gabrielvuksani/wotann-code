@@ -50,6 +50,12 @@ function runCLI(args: string[], cwd: string): string {
         OLLAMA_URL: "http://localhost:99999",
         GEMINI_API_KEY: "",
         WOTANN_SKIP_CLI_CHECK: "1",
+        // Round 63: opt out of the always-on public free tier so the
+        // "no configured providers" assertions test the truly empty
+        // path (these tests pre-date the public tier). Without this,
+        // discovery returns the public adapter and several assertions
+        // about "0 of N" / "No providers configured" break.
+        WOTANN_DISABLE_PUBLIC: "1",
       },
     });
   } catch (error) {
