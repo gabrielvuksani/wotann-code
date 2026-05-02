@@ -40,6 +40,95 @@ export interface CanonicalFlow {
   }>;
 }
 
+// ── Visual Builder Registry (round-63 merge) ─────────────
+//
+// Closes the audit's "visual-builders catalog → canonical-schema.ts"
+// finding from round 63: the deleted curated-catalog had a registry
+// that the schema importer needed for `meta.sourceBuilder` validation
+// + a "supported builders" listing for `wotann import-flow --list`.
+//
+// Registry merged inline so the canonical-schema module is the single
+// source of truth: when a new fromX/toX pair is added, register the
+// builder here so imports can validate its sourceBuilder slug.
+
+export type VisualBuilderRuntime = "self-hosted" | "cloud" | "embedded";
+
+export interface VisualBuilderEntry {
+  readonly id: string;
+  readonly repoUrl: string;
+  readonly runtime: VisualBuilderRuntime;
+  readonly schemaSlug: string;
+  readonly licenseSpdx: string;
+}
+
+export const VISUAL_BUILDERS: readonly VisualBuilderEntry[] = Object.freeze([
+  {
+    id: "conductor",
+    repoUrl: "https://github.com/conductor-oss/conductor",
+    runtime: "self-hosted" as const,
+    schemaSlug: "conductor-workflow-dsl",
+    licenseSpdx: "Apache-2.0",
+  },
+  {
+    id: "coze-flow",
+    repoUrl: "https://github.com/coze-dev/coze-loop",
+    runtime: "cloud" as const,
+    schemaSlug: "coze-flow-canvas",
+    licenseSpdx: "Apache-2.0",
+  },
+  {
+    id: "dify",
+    repoUrl: "https://github.com/langgenius/dify",
+    runtime: "self-hosted" as const,
+    schemaSlug: "dify-workflow",
+    licenseSpdx: "Apache-2.0",
+  },
+  {
+    id: "flowise",
+    repoUrl: "https://github.com/FlowiseAI/Flowise",
+    runtime: "self-hosted" as const,
+    schemaSlug: "flowise-canvas",
+    licenseSpdx: "Apache-2.0",
+  },
+  {
+    id: "n8n",
+    repoUrl: "https://github.com/n8n-io/n8n",
+    runtime: "self-hosted" as const,
+    schemaSlug: "n8n-workflow",
+    licenseSpdx: "Sustainable-Use-1.0",
+  },
+  {
+    id: "sim",
+    repoUrl: "https://github.com/simstudioai/sim",
+    runtime: "self-hosted" as const,
+    schemaSlug: "sim-graph",
+    licenseSpdx: "Apache-2.0",
+  },
+]);
+
+export const VISUAL_BUILDER_IDS: readonly string[] = Object.freeze(
+  VISUAL_BUILDERS.map((b) => b.id),
+);
+
+/** Look up a builder by id; returns null when the id isn't registered. */
+export function findVisualBuilder(id: string): VisualBuilderEntry | null {
+  for (const b of VISUAL_BUILDERS) if (b.id === id) return b;
+  return null;
+}
+
+/** True when `id` is a registered builder slug — used for sourceBuilder
+ *  validation when ingesting an external CanonicalFlow. */
+export function isRegisteredVisualBuilder(id: string): boolean {
+  return findVisualBuilder(id) !== null;
+}
+
+/** All builders matching a runtime. Useful for `--list-builders --runtime=self-hosted`. */
+export function buildersByRuntime(runtime: VisualBuilderRuntime): readonly VisualBuilderEntry[] {
+  const out: VisualBuilderEntry[] = [];
+  for (const b of VISUAL_BUILDERS) if (b.runtime === runtime) out.push(b);
+  return out;
+}
+
 // ── Sim ────────────────────────────────────────────────────
 
 export interface SimGraph {

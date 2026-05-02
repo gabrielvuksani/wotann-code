@@ -204,6 +204,21 @@ export {
   type ResizeResult,
 } from "./vision/resize.js";
 
+// Round 63 merge: visual-builders registry was a curated catalog
+// deleted as orphan, but its data IS the discovery surface for the
+// canonical-schema importer (sourceBuilder validation + listing).
+// Re-exposed inline in canonical-schema.ts; surface here so consumers
+// can build "supported builder" UIs.
+export {
+  VISUAL_BUILDERS,
+  VISUAL_BUILDER_IDS,
+  findVisualBuilder,
+  isRegisteredVisualBuilder,
+  buildersByRuntime,
+  type VisualBuilderEntry,
+  type VisualBuilderRuntime,
+} from "./orchestration/visual-builders/canonical-schema.js";
+
 // ── Verifier (round 63) ──────────────────────────────────
 // Secondary AI critic loop. Public API for any caller wiring a verifier
 // into runtime / middleware / channel handlers. M1 strategies +
