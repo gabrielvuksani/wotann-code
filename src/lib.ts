@@ -138,6 +138,20 @@ export {
   type GetTypeInfoInput,
 } from "./lsp/lsp-tools.js";
 
+// Round 63 competitor port (#3): webhook-trigger-bridge — wires
+// connector-webhook-server.ts to a pluggable AgentRunner. Hosts call
+// createWebhookTriggerBridge(runner) and pass the result as the
+// EventDispatcher to createConnectorWebhookServer. Closes the
+// "webhook→agent pipeline" gap from the round-63 competitor RE.
+export {
+  createWebhookTriggerBridge,
+  withAuditLog,
+  type AgentTrigger,
+  type AgentRunner,
+  type AgentRunResult,
+  type BridgeOptions,
+} from "./orchestration/webhook-trigger-bridge.js";
+
 // Round 63 port: durable workflow execution (Conductor pattern).
 // Wraps a sequence of async steps so each step's input + output is
 // journaled to ~/.wotann/runs/<run_id>/step_<n>.json BEFORE the next
