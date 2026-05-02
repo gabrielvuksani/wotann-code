@@ -218,6 +218,12 @@ export {
   type ResizeRequest,
   type ResizeResult,
 } from "./vision/resize.js";
+export {
+  extractKeyframes,
+  isFfmpegAvailable,
+  type KeyframeRequest,
+  type KeyframeResult,
+} from "./vision/keyframes.js";
 
 // Round 63 merge: visual-builders registry was a curated catalog
 // deleted as orphan, but its data IS the discovery surface for the
