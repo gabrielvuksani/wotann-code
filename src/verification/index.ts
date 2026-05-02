@@ -32,17 +32,34 @@ export { createVerifierEngine } from "./verifier-engine.js";
 export { safetyStrategy } from "./strategies/safety.js";
 export { faithfulnessStrategy } from "./strategies/faithfulness.js";
 export { formatStrategy } from "./strategies/format.js";
+export { guardianWrapperStrategy } from "./strategies/guardian-wrapper.js";
 
 import { safetyStrategy } from "./strategies/safety.js";
 import { faithfulnessStrategy } from "./strategies/faithfulness.js";
 import { formatStrategy } from "./strategies/format.js";
+import { guardianWrapperStrategy } from "./strategies/guardian-wrapper.js";
 
 /**
  * Convenience: the M1 strategy set (safety + faithfulness + format).
  * Pass to createVerifierEngine when you want the cheapest 3-strategy
  * mix without manually importing each.
  *
- * M2 will add: plan-action-match, hallucination, guardian-wrapper,
- * four-perspective-wrapper, cove-wrapper.
+ * M2 will add: plan-action-match, hallucination, four-perspective-wrapper,
+ * cove-wrapper. The guardian-wrapper is already available in M1.5
+ * (BALANCED_STRATEGIES below) — it activates the existing battle-tested
+ * Guardian module via the new engine.
  */
 export const M1_STRATEGIES = [safetyStrategy, faithfulnessStrategy, formatStrategy] as const;
+
+/**
+ * Balanced strategy set adding the Guardian wrapper. Recommended when
+ * the runtime already had Guardian wired (WOTANN_GUARDIAN=1) and you
+ * want to keep its review power while gaining the unified engine
+ * surface.
+ */
+export const BALANCED_STRATEGIES = [
+  safetyStrategy,
+  faithfulnessStrategy,
+  formatStrategy,
+  guardianWrapperStrategy,
+] as const;
