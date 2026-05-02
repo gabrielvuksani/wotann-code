@@ -185,8 +185,14 @@ describe("Free public tier — adapter wire format", () => {
     }
     expect(out.join("")).toBe("hi");
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [calledUrl, init] = fetchSpy.mock.calls[0]!;
+    // Round 60: pollinations adapter now probes /models for default-model
+    // resolution before the chat call. Find the chat-completions call from
+    // among the calls (rather than asserting exactly 1 — there's a probe).
+    const chatCall = fetchSpy.mock.calls.find((c) =>
+      String(c[0]).includes("/openai/chat/completions"),
+    );
+    expect(chatCall).toBeDefined();
+    const [calledUrl, init] = chatCall!;
     expect(String(calledUrl)).toBe(
       "https://text.pollinations.ai/openai/chat/completions",
     );

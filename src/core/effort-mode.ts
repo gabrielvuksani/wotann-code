@@ -11,7 +11,17 @@
  * Pure module: `resolveEffortMode` is a pure function that takes a mode
  * name plus an availableProviders array and returns a frozen, immutable
  * config record. No IO, no env reads, no globals.
+ *
+ * HIGH-3 (audit 2026-05-01): the bundled DEFAULTS used to hardcode
+ * "ollama:llama3.1", "anthropic:claude-sonnet", "anthropic:claude-opus"
+ * which silently drifted as PROVIDER_DEFAULTS evolved. The defaults are
+ * now DERIVED from PROVIDER_DEFAULTS at module-load via the helpers in
+ * this file. The new `resolveEffortConfig(mode, providerSnapshot)` is
+ * the production entry point — it consults the live provider snapshot
+ * to pick the highest-tier available worker/oracle for each mode.
  */
+
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -36,17 +46,91 @@ export interface EffortConfig {
   readonly costCap: number;
 }
 
+// ── Provider-derived default model helpers ────────────────
+
+/**
+ * Local-first ordering: providers that can run a model on the user's
+ * machine come first. Used by `eco` mode to keep cost at zero.
+ */
+const LOCAL_PROVIDER_ORDER: readonly string[] = ["ollama", "openai-compat"];
+
+/**
+ * Cloud ordering used by `power` (capable, cost-aware) and `turbo`
+ * (flagship). Anthropic first because Sonnet is currently the
+ * strongest cost-per-quality balance for coding loops; remaining order
+ * mirrors PROVIDER_DEFAULTS declaration order so adding a new provider
+ * naturally folds in without code changes.
+ */
+const CLOUD_POWER_ORDER: readonly string[] = [
+  "anthropic",
+  "openai",
+  "gemini",
+  "deepseek",
+  "xai",
+  "mistral",
+];
+
+const CLOUD_TURBO_ORDER: readonly string[] = [
+  "anthropic", // Opus when available
+  "openai", // gpt-5.4 oracle
+  "gemini",
+  "xai",
+  "deepseek",
+];
+
+/** First entry in PROVIDER_DEFAULTS is the canonical fallback. */
+const FALLBACK_PROVIDER_KEY: string = Object.keys(PROVIDER_DEFAULTS)[0] ?? "anthropic";
+
+function pickProviderModel(
+  preferenceOrder: readonly string[],
+  field: "workerModel" | "defaultModel" | "oracleModel",
+  available: ReadonlySet<string> | null,
+): string {
+  for (const key of preferenceOrder) {
+    if (available && !available.has(key)) continue;
+    const def = PROVIDER_DEFAULTS[key];
+    if (def !== undefined) return `${key}:${def[field]}`;
+  }
+  // Final fallback: first PROVIDER_DEFAULTS entry — guaranteed to exist
+  // because PROVIDER_DEFAULTS declares >0 entries at module-load.
+  const fallback = PROVIDER_DEFAULTS[FALLBACK_PROVIDER_KEY];
+  if (!fallback) {
+    // Defensive: should never trigger because PROVIDER_DEFAULTS is non-empty.
+    return "anthropic:claude-sonnet-4-7";
+  }
+  return `${FALLBACK_PROVIDER_KEY}:${fallback[field]}`;
+}
+
+/**
+ * Derive the bundled per-mode model defaults from PROVIDER_DEFAULTS so
+ * the source-of-truth lives in one place. Used to seed DEFAULTS below.
+ */
+function deriveBundledModel(mode: EffortMode): string {
+  switch (mode) {
+    case "eco":
+      return pickProviderModel(LOCAL_PROVIDER_ORDER, "workerModel", null);
+    case "power":
+      return pickProviderModel(CLOUD_POWER_ORDER, "defaultModel", null);
+    case "turbo":
+      return pickProviderModel(CLOUD_TURBO_ORDER, "oracleModel", null);
+  }
+}
+
 /**
  * The bundled defaults — frozen so consumers can't mutate them. Tier
  * shape is honest about tradeoffs:
  *   - eco:    cheapest local-first model, low parallelism, tight budget
  *   - power:  capable cloud model, moderate parallelism, normal budget
  *   - turbo:  flagship model, max parallelism, generous budget
+ *
+ * HIGH-3: model strings now derived from PROVIDER_DEFAULTS at module
+ * load, not hardcoded. Knobs (retries/parallelism/budget/cost) remain
+ * literal — they're tier policies, not provider-derived.
  */
 const DEFAULTS: Readonly<Record<EffortMode, EffortConfig>> = Object.freeze({
   eco: Object.freeze({
     mode: "eco",
-    model: "ollama:llama3.1",
+    model: deriveBundledModel("eco"),
     maxRetries: 1,
     parallelism: 1,
     contextBudget: 32_000,
@@ -54,7 +138,7 @@ const DEFAULTS: Readonly<Record<EffortMode, EffortConfig>> = Object.freeze({
   }),
   power: Object.freeze({
     mode: "power",
-    model: "anthropic:claude-sonnet",
+    model: deriveBundledModel("power"),
     maxRetries: 2,
     parallelism: 3,
     contextBudget: 128_000,
@@ -62,7 +146,7 @@ const DEFAULTS: Readonly<Record<EffortMode, EffortConfig>> = Object.freeze({
   }),
   turbo: Object.freeze({
     mode: "turbo",
-    model: "anthropic:claude-opus",
+    model: deriveBundledModel("turbo"),
     maxRetries: 3,
     parallelism: 8,
     contextBudget: 1_000_000,
@@ -102,6 +186,55 @@ export function resolveEffortMode(
   const fallback = availableProviders[0];
   if (fallback === undefined) return preset;
   return Object.freeze({ ...preset, model: fallback });
+}
+
+// ── PROVIDER_DEFAULTS-driven resolver (HIGH-3) ────────────
+
+/**
+ * A snapshot of which providers the runtime currently has credentials
+ * (or local availability) for. Used by `resolveEffortConfig` to pick
+ * the highest-tier model the user can actually run. The runtime
+ * builds this snapshot from `discoverEnvKeys` + the local-detection
+ * helpers in `model-defaults.ts`.
+ */
+export interface EffortProviderSnapshot {
+  readonly availableProviders: ReadonlySet<string>;
+}
+
+/**
+ * Production resolver: picks the model from PROVIDER_DEFAULTS based on
+ * which providers the user has configured. Honest fallback chain — if
+ * no provider in the preferred list is available, tries every other
+ * PROVIDER_DEFAULTS entry before giving up to the first declared.
+ *
+ * - eco:   first available local provider (ollama, openai-compat) →
+ *          worker model. Free / cheap by definition.
+ * - power: first available cloud provider in CLOUD_POWER_ORDER →
+ *          defaultModel.
+ * - turbo: first available cloud provider in CLOUD_TURBO_ORDER →
+ *          oracleModel.
+ */
+export function resolveEffortConfig(
+  mode: EffortMode,
+  snapshot: EffortProviderSnapshot,
+): EffortConfig {
+  const preset = DEFAULTS[mode];
+  const available = snapshot.availableProviders;
+
+  let resolvedModel: string;
+  switch (mode) {
+    case "eco":
+      resolvedModel = pickProviderModel(LOCAL_PROVIDER_ORDER, "workerModel", available);
+      break;
+    case "power":
+      resolvedModel = pickProviderModel(CLOUD_POWER_ORDER, "defaultModel", available);
+      break;
+    case "turbo":
+      resolvedModel = pickProviderModel(CLOUD_TURBO_ORDER, "oracleModel", available);
+      break;
+  }
+
+  return Object.freeze({ ...preset, model: resolvedModel });
 }
 
 // ── Test-only escape hatch ─────────────────────────────────

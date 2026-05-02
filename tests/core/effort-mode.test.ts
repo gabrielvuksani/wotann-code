@@ -10,24 +10,26 @@ describe("effort-mode", () => {
   it("returns the bundled preset when providers list is empty", () => {
     const cfg = resolveEffortMode("eco", []);
     expect(cfg.mode).toBe("eco");
-    expect(cfg.model).toBe("ollama:llama3.1");
+    // Round 60: model derived from PROVIDER_DEFAULTS, not hardcoded.
+    expect(cfg.model).toBe(_defaultsForTesting().eco.model);
     expect(cfg.maxRetries).toBe(1);
     expect(cfg.parallelism).toBe(1);
   });
 
   it("returns the bundled preset when the preferred model is available", () => {
-    const cfg = resolveEffortMode("power", ["anthropic:claude-sonnet", "openai:gpt-4o"]);
-    expect(cfg.model).toBe("anthropic:claude-sonnet");
+    const ecoFamily = _defaultsForTesting().power.model.split(":")[0]!;
+    const preferred = _defaultsForTesting().power.model;
+    const cfg = resolveEffortMode("power", [preferred, `${ecoFamily}:other`]);
+    expect(cfg.model).toBe(preferred);
     expect(cfg.parallelism).toBe(3);
     expect(cfg.contextBudget).toBe(128_000);
   });
 
   it("falls back to family prefix match when preferred model is missing", () => {
-    const cfg = resolveEffortMode("turbo", ["anthropic:claude-sonnet-old"]);
-    // Preferred is anthropic:claude-opus; not present, but the
-    // anthropic family is — so we should match by prefix.
-    expect(cfg.model).toBe("anthropic:claude-sonnet-old");
-    // The OTHER knobs (parallelism, costCap) stay from the turbo preset.
+    const turboFamily = _defaultsForTesting().turbo.model.split(":")[0]!;
+    const oldVariant = `${turboFamily}:claude-sonnet-old`;
+    const cfg = resolveEffortMode("turbo", [oldVariant]);
+    expect(cfg.model).toBe(oldVariant);
     expect(cfg.parallelism).toBe(8);
     expect(cfg.costCap).toBe(-1);
   });

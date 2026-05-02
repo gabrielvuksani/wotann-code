@@ -145,7 +145,28 @@ export interface PublicTierAdapter {
 export function createPollinationsAdapter(deps: PollinationsAdapterDeps = {}): PublicTierAdapter {
   const fetchImpl = deps.fetchImpl ?? fetch;
   async function* query(options: UnifiedQueryOptions): AsyncGenerator<StreamChunk> {
-    const model = options.model ?? "openai";
+    // HIGH-2 (audit 2026-05-01): the previous default was the bare alias
+    // "openai", which read like vendor lock-in (it isn't — it's
+    // pollinations' own alias for the GPT-OSS 20B reasoning model on
+    // their OVH backend). The honest default is the canonical alias
+    // "openai-fast" — pollinations' documented anonymous-tier name.
+    // Operators can override via WOTANN_POLLINATIONS_MODEL; we then fall
+    // back through the live /models endpoint (first available) to the
+    // bundled list before settling on "openai-fast".
+    let model: string = options.model ?? "";
+    if (!model) {
+      const envOverride = process.env["WOTANN_POLLINATIONS_MODEL"];
+      if (typeof envOverride === "string" && envOverride.length > 0) {
+        model = envOverride;
+      } else {
+        try {
+          const live = await fetchPollinationsAnonymousModels(fetchImpl);
+          model = live[0] ?? POLLINATIONS_BUNDLED_ANONYMOUS_MODELS[0] ?? "openai-fast";
+        } catch {
+          model = POLLINATIONS_BUNDLED_ANONYMOUS_MODELS[0] ?? "openai-fast";
+        }
+      }
+    }
     const messages: Array<{ readonly role: string; readonly content: string }> = [];
     if (options.systemPrompt) {
       messages.push({ role: "system", content: options.systemPrompt });
