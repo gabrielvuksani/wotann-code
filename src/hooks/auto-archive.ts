@@ -11,10 +11,11 @@
  */
 
 import { existsSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { atomicWriteJson } from "../utils/atomic-write.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -90,7 +91,11 @@ export class AutoArchiveHook {
     // Archive session to disk
     if (this.config.archiveSessions && session) {
       const archiveResult = await this.archiveSession(session);
-      result = { ...result, sessionArchived: archiveResult.success, archivePath: archiveResult.path };
+      result = {
+        ...result,
+        sessionArchived: archiveResult.success,
+        archivePath: archiveResult.path,
+      };
     }
 
     // Remove associated git worktree
@@ -134,7 +139,8 @@ export class AutoArchiveHook {
         archivedAt: new Date().toISOString(),
       };
 
-      await writeFile(archivePath, JSON.stringify(archiveData, null, 2), "utf-8");
+      // atomicWriteJson: temp+fsync+rename — crash-safe archive snapshot.
+      await atomicWriteJson(archivePath, archiveData);
       return { success: true, path: archivePath };
     } catch {
       return { success: false };

@@ -146,6 +146,8 @@ import {
 // in lockstep across every emit site (CLI socket, desktop bridge, iOS WS).
 import { streamMethodForChunkType, type StreamMethodName } from "../desktop/companion-server.js";
 import { registerSandboxHandlers } from "./rpc-handlers/sandbox-rpc.js";
+import { registerOrchestrationHandlers } from "./rpc-handlers/orchestration-rpc.js";
+import { registerIntelligenceHandlers } from "./rpc-handlers/intelligence-rpc.js";
 
 // ── Voice pipeline singleton + streaming bookkeeping ──────
 //
@@ -2034,6 +2036,19 @@ export class KairosRPCHandler {
     // the daemon. CLI calls into the same handlers via
     // src/cli/commands/sandbox.ts so divergence is structurally impossible.
     registerSandboxHandlers(this.handlers);
+
+    // Round 33 cross-surface parity: register orchestration primitives
+    // (handoffs, flow, persistence, paused, replan, spec, crew, dag).
+    // These were dead-instantiated library code (QB #19) until this
+    // wiring — every surface now has them.
+    registerOrchestrationHandlers(this.handlers);
+
+    // Intelligence + supplementary memory handlers wrap the
+    // code-outline / action-item / dev-search / follow-up-chips /
+    // multi-tier / web-history / note-ingest / multimodal-extract
+    // surfaces into JSON-RPC. Single registration site so kairos-rpc.ts
+    // stays a thin importer (file-ownership rule).
+    registerIntelligenceHandlers(this.handlers, { getRuntime: () => this.runtime });
 
     // Status — returns real RuntimeStatus from the hosted runtime
     this.handlers.set("status", async () => {

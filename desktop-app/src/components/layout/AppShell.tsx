@@ -165,6 +165,12 @@ const ProviderPresetSwitcher = lazy(() => import("../settings/ProviderPresetSwit
 const PlanActDualPane = lazy(() => import("../chat/PlanActDualPane").then((m) => ({ default: m.PlanActDualPane })));
 // Multi-provider chat — submit one prompt to N providers via `council` RPC.
 const MultiProviderChat = lazy(() => import("../chat/MultiProviderChat").then((m) => ({ default: m.MultiProviderChat })));
+// Intelligence wiring round (2026-05-01) — desktop surfaces over the
+// daemon's `intelligence.outlineCode` and `intelligence.extractActionItems`
+// RPCs. Both fall back to honest stub messaging when the daemon hasn't
+// registered the methods yet (mirrors SelfImprovePanel's pattern).
+const CodeOutlinePanel = lazy(() => import("../intelligence/CodeOutlinePanel").then((m) => ({ default: m.CodeOutlinePanel })));
+const ActionItemsPanel = lazy(() => import("../intelligence/ActionItemsPanel").then((m) => ({ default: m.ActionItemsPanel })));
 
 // ── Resizable Panel Hook ───────────────────────────────────────────
 
@@ -395,6 +401,12 @@ function WorkspaceContent({
       // src/orchestration/two-state-spec.ts. Three-column layout:
       // current state, desired state, deltas (read-only).
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><TwoStateSpecEditor /></Suspense></ErrorBoundary>;
+    case "code-outline":
+      // Intelligence wiring round — calls intelligence.outlineCode RPC.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><CodeOutlinePanel /></Suspense></ErrorBoundary>;
+    case "action-items":
+      // Intelligence wiring round — calls intelligence.extractActionItems RPC.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ActionItemsPanel /></Suspense></ErrorBoundary>;
     default:
       return <ErrorBoundary><ChatView /></ErrorBoundary>;
   }

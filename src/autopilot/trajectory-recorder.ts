@@ -17,8 +17,9 @@
  * real-time pacing or run as fast as possible.
  */
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { atomicWriteJson } from "../utils/atomic-write.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -103,8 +104,8 @@ export class TrajectoryRecorder {
 
 export async function saveTrajectory(path: string, trajectory: Trajectory): Promise<void> {
   const abs = resolve(path);
-  await mkdir(dirname(abs), { recursive: true });
-  await writeFile(abs, JSON.stringify(trajectory, null, 2), "utf-8");
+  // atomicWriteJson handles ensureDir + temp+fsync+rename for crash safety.
+  await atomicWriteJson(abs, trajectory);
 }
 
 export async function loadTrajectory(path: string): Promise<Trajectory> {

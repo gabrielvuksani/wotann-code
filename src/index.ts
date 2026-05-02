@@ -4053,10 +4053,10 @@ const loadIssueGraph = async (): Promise<{
     graph = new IssueGraph();
   }
   const saveSnapshot = async (): Promise<void> => {
-    const dir = path.dirname(persistPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const { atomicWriteJson } = await import("./utils/atomic-write.js");
     const snap = graph.persist();
-    fs.writeFileSync(persistPath, JSON.stringify(snap, null, 2));
+    // atomicWriteJson handles ensureDir + temp+fsync+rename for crash safety.
+    await atomicWriteJson(persistPath, snap);
   };
   return { graph, persistPath, saveSnapshot };
 };
@@ -4328,11 +4328,9 @@ const loadSkillSourceConfig = async (): Promise<{
 };
 
 const writeSkillSourceConfig = async (config: SkillSourceConfig, path: string): Promise<void> => {
-  const fs = await import("node:fs");
-  const pathMod = await import("node:path");
-  const dir = pathMod.dirname(path);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path, JSON.stringify(config, null, 2));
+  const { atomicWriteJson } = await import("./utils/atomic-write.js");
+  // atomicWriteJson handles ensureDir + temp+fsync+rename for crash safety.
+  await atomicWriteJson(path, config);
 };
 
 skillSourceCmd
@@ -5170,9 +5168,10 @@ program
           },
           saveCheckpoint: async (snapshot) => {
             try {
-              mkdirSync(checkpointDir, { recursive: true });
+              const { atomicWriteJson } = await import("./utils/atomic-write.js");
               const path = join(checkpointDir, `phase-${snapshot.currentPhaseIndex}.json`);
-              writeFileSync(path, JSON.stringify(snapshot, null, 2));
+              // atomicWriteJson: temp+fsync+rename — crash-safe phase checkpoint.
+              await atomicWriteJson(path, snapshot);
             } catch {
               // Best-effort.
             }
@@ -10959,6 +10958,15 @@ toolsCmd
       if (!result.markdown.endsWith("\n")) process.stdout.write("\n");
     },
   );
+
+// ── Orphan-wires registrar (V9 follow-up) ─────────────────────
+// Mounts 12 previously-orphaned library modules under `wotann ow <verb>`
+// via a single `registerOrphanWires(program)` call. Each subcommand is a
+// thin Commander wrapper (≤80 LOC) that lives in src/cli/orphan-wires/.
+{
+  const { registerOrphanWires } = await import("./cli/orphan-wires/index.js");
+  registerOrphanWires(program);
+}
 
 // "unknown command" instead of "too many arguments for 'start'".
 const argvAfterNode = process.argv.slice(2);
