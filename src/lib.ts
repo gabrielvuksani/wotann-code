@@ -461,6 +461,26 @@ export {
   type ToolRunner as CodeModeToolRunner,
   type ExecuteOptions as CodeModeExecuteOptions,
 } from "./orchestration/code-mode.js";
+// Meta-Harness — pure compute-strategy selector (local | cloud-offload | hybrid)
+// keyed off complexity + budget + provider availability. Surfaced here so
+// external integrators (planner agents, daemon dispatch, runtime owners)
+// can call it without reaching into the orchestration internals.
+export {
+  createMetaHarness,
+  decide as decideMetaHarnessStrategy,
+  type MetaHarness,
+  type MetaHarnessStrategy,
+  type MetaHarnessInputs,
+  type MetaHarnessDecision,
+  type MetaHarnessSuccess,
+  type MetaHarnessFailure,
+  type MetaHarnessOverrides,
+  type MetaHarnessPreferences,
+  type ComplexitySignals as MetaHarnessComplexitySignals,
+  type BudgetSnapshot as MetaHarnessBudgetSnapshot,
+  type ProviderAvailability as MetaHarnessProviderAvailability,
+  type TaskComplexity as MetaHarnessTaskComplexity,
+} from "./orchestration/meta-harness.js";
 
 // ── Tools ────────────────────────────────────────────────
 export {
@@ -473,6 +493,28 @@ export {
   type HashEditOperation,
   type HashEditResult,
 } from "./tools/hashline-edit.js";
+
+// Round 63 wire: hashline-edits.ts (745 LOC, was orphan). The text-format
+// sibling of hashline-edit.ts and hash-anchored-edit.ts. Parses the
+// oh-my-pi `# path:line / -old / +new` block format that mid-tier models
+// emit inline (Grok Code Fast 1: 6.7% → 68.3% edit success per oh-my-pi
+// benchmark). Public-API surface so external callers (eval harnesses,
+// custom tool registries, model-side patch appliers) can parse + apply
+// without reaching into src/. The runtime's prompt-injection catalog
+// (src/prompt/modules/tools.ts) already advertises `HashlineEdits` as a
+// core tool; this export makes the implementation reachable.
+export {
+  parseHashlines,
+  applyHashlineEdits,
+  HASHLINE_EDITS_TOOL_SCHEMA,
+  type HashlineEdit,
+  type HashlineLocator,
+  type HashlineApplyOutcome,
+  type HashlineBatchResult,
+  type HashlineParseError,
+  type HashlineParseResult,
+} from "./tools/hashline-edits.js";
+
 export { ShadowGit } from "./utils/shadow-git.js";
 
 // ── Plugins ──────────────────────────────────────────────
@@ -541,6 +583,13 @@ export {
   type DOMElement,
   type ChromeTab,
 } from "./browser/chrome-bridge.js";
+export {
+  AnnotationSession,
+  createAnnotationSession,
+  formatAnnotationsForAgent,
+  type AnnotationTarget,
+  type BrowserAnnotation,
+} from "./browser/annotation-bridge.js";
 
 // ── LSP ──────────────────────────────────────────────────
 export {
