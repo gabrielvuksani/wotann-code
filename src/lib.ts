@@ -119,6 +119,25 @@ export {
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
 
+// Round 63 wire: lsp-tools.ts (363 LOC, was orphan). The agent-tools
+// re-exports here are already wired through runtime.ts; the unique
+// value is `dispatchLspTool` which programmatic consumers (custom
+// pipelines, eval harnesses, embedded LSP queries) can call without
+// going through the full runtime. Surface via lib.ts so that public
+// API.
+export {
+  LSP_TOOLS,
+  LSP_TOOL_NAMES,
+  dispatchLspTool,
+  type ToolCallResult as LspToolCallResult,
+  type LspToolDefinition,
+  type LspParameterDefinition,
+  type FindSymbolInput,
+  type FindReferencesInput,
+  type GetDocumentSymbolsInput,
+  type GetTypeInfoInput,
+} from "./lsp/lsp-tools.js";
+
 // Round 63 wire: schema-migration.ts (422 LOC, was orphan). The
 // storage layer's `better-sqlite3` backend should consult planMigration()
 // at bootstrap so schemas don't silently drift across WOTANN versions.
