@@ -986,6 +986,12 @@ export class WotannRuntime {
   // is disabled OR when instantiation hasn't happened yet.
   private verifierEngine: import("../verification/types.js").VerifierEngine | null = null;
   private readonly verifierEnabled: boolean;
+  // Ring buffer of recent verdicts so the daemon RPC surface
+  // (verifier.history / verifier.lastVerdict) can answer "what did the
+  // verifier say on the last N turns?" Capped at VERIFIER_HISTORY_CAP;
+  // oldest evicted on overflow. QB#7 per-runtime-instance state.
+  private readonly verifierHistory: import("../verification/types.js").AggregateVerdict[] = [];
+  private static readonly VERIFIER_HISTORY_CAP = 100;
 
   // ── Session-13: Serena-parity LSP agent tools + registry ──
   private lspRegistry: LanguageServerRegistry | null = null;
@@ -4192,6 +4198,13 @@ export class WotannRuntime {
               sessionId: this.session.id,
               turnId: this.session.id,
             });
+            // Round 63 turn-9: append to history ring buffer for daemon
+            // RPC surface (verifier.history / verifier.lastVerdict).
+            // Evict oldest when capped to keep memory bounded.
+            this.verifierHistory.push(verdict);
+            if (this.verifierHistory.length > WotannRuntime.VERIFIER_HISTORY_CAP) {
+              this.verifierHistory.shift();
+            }
             if (!verdict.bypassed) {
               const action = this.verifierEngine.decide(verdict);
               if (action.kind === "surface") {
@@ -5793,6 +5806,23 @@ export class WotannRuntime {
   }
   getVectorStore(): VectorStore {
     return this.vectorStore;
+  }
+  /**
+   * Round 63 turn-9: snapshot of recent verifier verdicts (FIFO order,
+   * oldest first). Empty when verifier is disabled or hasn't fired yet.
+   * Read-only; mutating the returned array doesn't affect the buffer.
+   */
+  getVerifierHistory(): readonly import("../verification/types.js").AggregateVerdict[] {
+    return [...this.verifierHistory];
+  }
+  /** Most-recent verifier verdict, or null when no verdict has fired. */
+  getLastVerifierVerdict(): import("../verification/types.js").AggregateVerdict | null {
+    if (this.verifierHistory.length === 0) return null;
+    return this.verifierHistory[this.verifierHistory.length - 1] ?? null;
+  }
+  /** True when the verifier engine is enabled (config or env). */
+  isVerifierEnabled(): boolean {
+    return this.verifierEnabled;
   }
   getHybridSearch(): HybridMemorySearch {
     return this.hybridSearch;

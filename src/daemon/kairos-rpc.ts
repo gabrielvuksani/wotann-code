@@ -2055,6 +2055,30 @@ export class KairosRPCHandler {
       return this.runtime.getStatus();
     });
 
+    // Round 63 turn-9: verifier engine surface for CLI/Desktop/iOS UI.
+    //
+    // verifier.lastVerdict — most-recent AggregateVerdict, or null when
+    //   no verdict has fired (engine disabled OR no turn yet).
+    // verifier.history — full ring buffer (cap 100) of recent verdicts
+    //   in FIFO order, oldest first. Empty array when engine disabled.
+    // verifier.enabled — boolean: is the engine active?
+    //
+    // QB#3 honest stub: returns null/[]/false rather than throwing on
+    // a stopped runtime so callers that probe for the endpoint don't
+    // need to special-case "is the runtime up?"
+    this.handlers.set("verifier.lastVerdict", async () => {
+      if (!this.runtime) return { verdict: null };
+      return { verdict: this.runtime.getLastVerifierVerdict() };
+    });
+    this.handlers.set("verifier.history", async () => {
+      if (!this.runtime) return { history: [] };
+      return { history: this.runtime.getVerifierHistory() };
+    });
+    this.handlers.set("verifier.enabled", async () => {
+      if (!this.runtime) return { enabled: false };
+      return { enabled: this.runtime.isVerifierEnabled() };
+    });
+
     // SECURITY (B1, SB-5): auth.handshake — surface the current session
     // token to callers that have already proven they own the daemon. The
     // method was previously listed in UNAUTH_IPC_METHODS with a comment
