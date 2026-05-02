@@ -20,6 +20,7 @@ import { registerPrivateModeWire } from "./private-mode-cmd.js";
 import { registerEffortModeWire } from "./effort-mode-cmd.js";
 import { registerDevSearchWire } from "./dev-search-cmd.js";
 import { registerPromptCorpusWire } from "./prompt-corpus-cmd.js";
+import { registerSkillCatalogWire } from "./skill-catalog-cmd.js";
 import { registerPromptFilesWire } from "./prompt-files-cmd.js";
 import { registerHandoffWire } from "./handoff-cmd.js";
 import { registerFlowWire } from "./flow-cmd.js";
@@ -45,6 +46,7 @@ export function registerOrphanWires(program: Command): void {
   registerEffortModeWire(ow);
   registerDevSearchWire(ow);
   registerPromptCorpusWire(ow);
+  registerSkillCatalogWire(ow);
   registerPromptFilesWire(ow);
   registerHandoffWire(ow);
   registerFlowWire(ow);
