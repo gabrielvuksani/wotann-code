@@ -78,14 +78,17 @@ describe("Integration: Middleware Pipeline Flow", () => {
 
   it(
     "file tracking records touched files",
-    { timeout: 60_000 },
+    { timeout: 120_000 },
     async () => {
-      // Round 63: bumped to 60s timeout. macos-latest CI cold-start of all
-      // 37 middleware layers in createDefaultPipeline() can take 20s+ even
-      // though local runs finish in ~800ms. The slow path is upstream of
-      // the actual file-tracking layer (which is ~10 LOC of Set ops). 60s
-      // gives enough headroom for the cold-cache path; vitest still prints
-      // the long-running file in the report so a real hang would surface.
+      // Round 63 turn-19: bumped 20s → 60s → 120s after both prior caps
+      // hit. macos-latest CI cold-start of all 37 middleware layers in
+      // createDefaultPipeline() takes 20-90s under load; locally <1s.
+      // The slow path is upstream of the actual file-tracking layer
+      // (which is ~10 LOC of Set ops). 120s gives generous headroom;
+      // vitest still prints long-running files so a real hang would
+      // surface. If this still times out, the structural fix is to
+      // refactor createDefaultPipeline to lazy-instantiate per-layer
+      // singletons instead of building all 37 at startup.
       const pipeline = createDefaultPipeline();
       const ctx = makeCtx("test");
 
