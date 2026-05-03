@@ -194,8 +194,12 @@ final class KeyframeExtractor {
 /// keyframe extraction anyway; the daemon has its own ffmpeg path.
 @MainActor
 final class KeyframeExtractor {
-    static let defaultMaxFrames = 4
-    static let defaultMaxDimension: CGFloat = 1280
+    // `nonisolated` on the static defaults so they can be referenced
+    // from default-argument expressions on `extract(from:...)` without
+    // Swift 6 actor-isolation diagnostics. The defaults are immutable
+    // primitives (Int / CGFloat) — no main-actor invariants to protect.
+    nonisolated static let defaultMaxFrames = 4
+    nonisolated static let defaultMaxDimension: CGFloat = 1280
 
     static func extract(
         from url: URL,
