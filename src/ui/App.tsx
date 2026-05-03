@@ -1157,7 +1157,8 @@ export function WotannApp({
               "│  /mode [name]        Show or switch behavioral mode       │",
               "│  /thinking [level]   Set reasoning effort (low/med/high)  │",
               "│  /theme [name]       Show or switch persisted theme       │",
-              "│  /permission [mode]  Switch approval mode                 │",
+              "│  /permission [mode]  Approval mode (autonomous available) │",
+              "│  /verifier [on|off]  Toggle secondary-AI judge            │",
               "│                                                          │",
               "│  ── Intelligence ──                                      │",
               "│  /context            Show context window budget           │",
@@ -2466,26 +2467,32 @@ export function WotannApp({
 
         case "/permission": {
           const permMode = rest.trim();
-          const validModes = ["auto-approve", "ask-always", "smart"] as const;
+          const validModes = ["ask-always", "smart", "auto-approve", "autonomous"] as const;
           const currentPerm = runtime?.getPermissionMode() ?? "smart";
           if (!permMode) {
             // Inline picker — same pattern as /mode, /theme, /thinking.
             // Selecting a row applies the mode immediately + appends a
             // confirmation system message; Esc cancels with no change.
+            // Ordered safest → most autonomous, top to bottom.
             setOptionPicker({
               title: "Permission mode",
               options: [
-                {
-                  value: "smart",
-                  description: "Ask for destructive ops only (default)",
-                },
                 {
                   value: "ask-always",
                   description: "Ask before every tool call (max safety)",
                 },
                 {
+                  value: "smart",
+                  description: "Ask for destructive ops only (default)",
+                },
+                {
                   value: "auto-approve",
-                  description: "Skip all approval prompts (trusted contexts)",
+                  description: "Skip approval prompts; still escalate on errors",
+                },
+                {
+                  value: "autonomous",
+                  description:
+                    "Full autonomy — skip prompts, auto-retry, escalate only on hard blocks",
                 },
               ],
               currentValue: currentPerm,
@@ -2504,9 +2511,69 @@ export function WotannApp({
             return true;
           }
           if (runtime) {
-            runtime.setPermissionMode(permMode as "auto-approve" | "ask-always" | "smart");
+            runtime.setPermissionMode(permMode as (typeof validModes)[number]);
           }
           sysMsg(`Permission mode set to: ${permMode}`);
+          return true;
+        }
+
+        case "/verifier": {
+          // Toggle the secondary AI judge that audits primary responses
+          // before they land in the user's chat. Doubles per-turn provider
+          // spend but catches hallucinations / wrong-answers / silent
+          // failures the primary missed. Off by default.
+          if (!runtime) {
+            sysMsg("Verifier requires WotannRuntime.");
+            return true;
+          }
+          const sub = rest.trim();
+          const current = runtime.isVerifierEnabled();
+          if (!sub) {
+            setOptionPicker({
+              title: `Secondary AI verifier (currently ${current ? "ON" : "OFF"})`,
+              options: [
+                {
+                  value: "off",
+                  label: "Off",
+                  description: "Single-model responses (default; lowest cost)",
+                },
+                {
+                  value: "on",
+                  label: "On",
+                  description:
+                    "Run a second model to judge primary responses — catches hallucinations, doubles cost",
+                },
+              ],
+              currentValue: current ? "on" : "off",
+              onSelect: (value) => {
+                setOptionPicker(null);
+                runtime.setVerifierEnabled(value === "on");
+                appendSystemMessage(`Verifier ${value === "on" ? "enabled" : "disabled"}.`);
+              },
+            });
+            return true;
+          }
+          if (sub === "on" || sub === "enable" || sub === "true") {
+            runtime.setVerifierEnabled(true);
+            sysMsg("Verifier enabled.");
+          } else if (sub === "off" || sub === "disable" || sub === "false") {
+            runtime.setVerifierEnabled(false);
+            sysMsg("Verifier disabled.");
+          } else if (sub === "status") {
+            const history = runtime.getVerifierHistory();
+            sysMsg(
+              [
+                `Verifier: ${current ? "ENABLED" : "DISABLED"}`,
+                `Last ${Math.min(history.length, 5)} verdicts:`,
+                ...history.slice(-5).map((v) => {
+                  const decision = (v as unknown as { decision?: string }).decision ?? "?";
+                  return `  ${decision}`;
+                }),
+              ].join("\n"),
+            );
+          } else {
+            sysMsg(`Usage: /verifier [on|off|status]`);
+          }
           return true;
         }
 
