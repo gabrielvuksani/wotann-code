@@ -15,6 +15,7 @@ import { StartupScreen } from "./components/StartupScreen.js";
 import { ChatView } from "./components/ChatView.js";
 import { PromptInput } from "./components/PromptInput.js";
 import { ThemeProvider } from "./theme/context.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "./agent-tools.js";
 import { UnifiedStatusBar } from "./components/UnifiedStatusBar.js";
 import { DiffViewer, type DiffHunk } from "./components/DiffViewer.js";
 import { AgentStatusPanel, type SubagentStatus } from "./components/AgentStatusPanel.js";
@@ -4289,11 +4290,35 @@ export function WotannApp({
 
       if (runtime) {
         // ═══════════════════════════════════════════════════════════
-        // FULL HARNESS INTELLIGENCE PATH (via WotannRuntime)
+        // FULL HARNESS INTELLIGENCE PATH (via WotannRuntime) + AGENT LOOP
         // This goes through: WASM bypass → Hooks → 16 Middleware layers
         // → DoomLoop → Amplifier → Reasoning Sandwich → TTSR → Provider
         // → After-hooks → Memory capture → Cost tracking
+        //
+        // Pre-2026-05-03 the TUI was a CHAT interface only — when the
+        // model emitted a tool_use chunk, App.tsx showed a breadcrumb
+        // and never executed the tool. The model would say things like
+        // "I attempted to start the daemon" with no real result.
+        //
+        // The agent loop below closes that gap:
+        //   1. Pass AGENT_TOOL_DEFINITIONS (Bash/Read/Write/Edit/Grep/Glob)
+        //      so the model has real tools available, not just
+        //      computer_use + web_fetch + plan_*.
+        //   2. Capture every tool_use into pendingToolCalls during the
+        //      streaming phase.
+        //   3. After streaming, execute each tool client-side and
+        //      append a `tool` message to the agent's context.
+        //   4. Re-call runtime.query with the grown context. Loop until
+        //      no tool_use chunks arrive (or MAX_AGENT_ITERATIONS).
+        //   5. The FINAL iteration runs the post-stream UI cleanup
+        //      (assistant message, watchdog tips, fallback hints).
         // ═══════════════════════════════════════════════════════════
+        const MAX_AGENT_ITERATIONS = 8;
+        let agentMessages: AgentMessage[] = [...messages, userMsg];
+        let agentIteration = 0;
+        let shouldContinueAgentLoop = true;
+
+        // Shared state across iterations (final stats / accumulators)
         let fullContent = "";
         let fullThinking = "";
         let tokensUsed = 0;
@@ -4354,70 +4379,181 @@ export function WotannApp({
           }
         }, 5_000);
 
-        try {
-          for await (const chunk of runtime.query({
-            prompt: runtimePrompt,
-            context: messages,
-            model: currentModel,
-            // Pass currentProvider so a Ctrl+O picker switch is honoured
-            // immediately. The runtime's options.provider takes precedence
-            // over session.provider, so without this update the routing
-            // layer would still hit the bootstrap provider's adapter even
-            // after setActiveProvider() updated the session.
-            provider: currentProvider,
-          })) {
-            if (abort.signal.aborted) break;
-            lastChunkAt = Date.now();
+        // Per-iteration mutable state for the agent loop.
+        // pendingToolCalls accumulates tool_use chunks during streaming;
+        // after the for-await ends we execute them, append tool messages
+        // to agentMessages, and (if any tools ran) loop the runtime.
+        type PendingToolCall = {
+          readonly toolName: string;
+          readonly toolCallId: string;
+          readonly toolInput: Record<string, unknown>;
+        };
+        let pendingToolCalls: PendingToolCall[] = [];
 
-            if (chunk.type === "text") {
-              fullContent += chunk.content;
-              setStreamingContent(fullContent);
-              // Only flip the receivedAnyContent gate on REAL content —
-              // whitespace-only middleware preambles (TTSR retry markers,
-              // empty newlines) shouldn't suppress the 30s no-content
-              // watchdog. The user's repeated "75s with nothing visible"
-              // hits were the runtime emitting empty/whitespace text
-              // chunks, flipping the gate true, and silencing the
-              // diagnostic.
-              if (chunk.content.trim().length > 0) {
-                receivedAnyContent = true;
+        try {
+          while (shouldContinueAgentLoop && agentIteration < MAX_AGENT_ITERATIONS) {
+            agentIteration++;
+            // Reset per-iteration accumulators. Streaming UI starts
+            // fresh for each agent loop cycle so the user sees each
+            // round's output rather than a stale concatenation.
+            fullContent = "";
+            fullThinking = "";
+            pendingToolCalls = [];
+            setStreamingContent("");
+            setStreamingThinking("");
+
+            for await (const chunk of runtime.query({
+              // Subsequent iterations use a tiny anchor prompt so the
+              // model knows tool results are fresh. The full user
+              // request is already in `agentMessages` context.
+              prompt: agentIteration === 1 ? runtimePrompt : "(tool results above — continue)",
+              context: agentMessages,
+              model: currentModel,
+              // Pass currentProvider so a Ctrl+O picker switch is honoured
+              // immediately. The runtime's options.provider takes precedence
+              // over session.provider, so without this update the routing
+              // layer would still hit the bootstrap provider's adapter even
+              // after setActiveProvider() updated the session.
+              provider: currentProvider,
+              // Real agent tools — see src/ui/agent-tools.ts. Without
+              // these the model can only chat; with them it can read
+              // files, run bash, edit code, search the repo, etc.
+              tools: AGENT_TOOL_DEFINITIONS,
+            })) {
+              if (abort.signal.aborted) break;
+              lastChunkAt = Date.now();
+
+              if (chunk.type === "text") {
+                fullContent += chunk.content;
+                setStreamingContent(fullContent);
+                // Only flip the receivedAnyContent gate on REAL content —
+                // whitespace-only middleware preambles (TTSR retry markers,
+                // empty newlines) shouldn't suppress the 30s no-content
+                // watchdog. The user's repeated "75s with nothing visible"
+                // hits were the runtime emitting empty/whitespace text
+                // chunks, flipping the gate true, and silencing the
+                // diagnostic.
+                if (chunk.content.trim().length > 0) {
+                  receivedAnyContent = true;
+                }
+              } else if (chunk.type === "thinking") {
+                // Reasoning-tier providers (codex/gpt-5.5, anthropic
+                // extended thinking, etc.) stream reasoning deltas BEFORE
+                // any text. Render them so the user sees progress instead
+                // of a blank "Thinking..." spinner; without this, the UI
+                // looks identical to a hang for the entire 5–15s reasoning
+                // window the model spends thinking through "who are you?".
+                fullThinking += chunk.content;
+                setStreamingThinking(fullThinking);
+                if (chunk.content.trim().length > 0) {
+                  receivedAnyContent = true;
+                }
+              } else if (chunk.type === "error") {
+                // NEVER mix errors into content — show as separate system message
+                errors.push(chunk.content);
+              } else if (chunk.type === "tool_use") {
+                // Tool calls land here — capture the request so we can
+                // execute it AFTER the stream finishes (the model may
+                // chain multiple tool_use chunks per turn). Show the
+                // breadcrumb immediately so the user sees activity.
+                const argSummary =
+                  typeof chunk.toolInput === "object"
+                    ? JSON.stringify(chunk.toolInput).slice(0, 80)
+                    : String(chunk.content).slice(0, 80);
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    role: "system",
+                    content: `🔧 ${chunk.toolName ?? "tool"}(${argSummary})`,
+                  },
+                ]);
+                if (chunk.toolName && chunk.toolCallId) {
+                  pendingToolCalls.push({
+                    toolName: chunk.toolName,
+                    toolCallId: chunk.toolCallId,
+                    toolInput: (chunk.toolInput ?? {}) as Record<string, unknown>,
+                  });
+                }
               }
-            } else if (chunk.type === "thinking") {
-              // Reasoning-tier providers (codex/gpt-5.5, anthropic
-              // extended thinking, etc.) stream reasoning deltas BEFORE
-              // any text. Render them so the user sees progress instead
-              // of a blank "Thinking..." spinner; without this, the UI
-              // looks identical to a hang for the entire 5–15s reasoning
-              // window the model spends thinking through "who are you?".
-              fullThinking += chunk.content;
-              setStreamingThinking(fullThinking);
-              if (chunk.content.trim().length > 0) {
-                receivedAnyContent = true;
-              }
-            } else if (chunk.type === "error") {
-              // NEVER mix errors into content — show as separate system message
-              errors.push(chunk.content);
-            } else if (chunk.type === "tool_use") {
-              // Tool calls show up as a system breadcrumb so users see
-              // when the agent decides to read a file, run bash, etc.
-              // The tool result lands as a follow-up text chunk after
-              // the tool runs, so just announce here.
+              if (chunk.tokensUsed) tokensUsed = chunk.tokensUsed;
+              if (chunk.model) responseModel = chunk.model;
+              if (chunk.provider) responseProvider = chunk.provider;
+            }
+
+            // ── Agent-loop continuation gate ──
+            // After the iteration's stream ends, decide whether to run
+            // another runtime.query turn:
+            //   - If pendingToolCalls is empty → done; fall through to
+            //     post-stream cleanup outside the while.
+            //   - If non-empty AND we haven't hit MAX_AGENT_ITERATIONS →
+            //     execute tools, append assistant + tool messages to
+            //     `agentMessages`, and continue the loop.
+            if (pendingToolCalls.length === 0 || abort.signal.aborted) {
+              shouldContinueAgentLoop = false;
+              break;
+            }
+
+            // Stash this turn's assistant text + tool_use calls into the
+            // conversation so the next runtime.query sees the full
+            // history. Each codex tool_call also needs to round-trip as
+            // a function_call item with its call_id, which the codex
+            // adapter handles when it sees `role: "assistant"` +
+            // `toolCallId` on the AgentMessage.
+            if (fullContent.trim()) {
+              agentMessages = [
+                ...agentMessages,
+                {
+                  role: "assistant" as const,
+                  content: fullContent,
+                  model: responseModel,
+                  provider: responseProvider,
+                },
+              ];
+            }
+
+            // Execute tools sequentially. (Parallel execution is doable
+            // but most tool sequences depend on prior results; serial
+            // is the safer default.)
+            for (const call of pendingToolCalls) {
+              const result = await executeAgentTool(call.toolName, call.toolInput, {
+                workingDir,
+                permissionMode: runtime?.getPermissionMode?.() as
+                  | "ask-always"
+                  | "smart"
+                  | "auto-approve"
+                  | "autonomous"
+                  | undefined,
+              });
+              // Surface a compact result preview as a system message
+              // so the user sees what the tool did. Long results get
+              // truncated in the UI; the FULL result still goes into
+              // the model's context.
+              const preview = result.length > 240 ? result.slice(0, 240) + "…" : result;
               setMessages((prev) => [
                 ...prev,
                 {
-                  role: "system",
-                  content: `🔧 ${chunk.toolName ?? "tool"}(${
-                    typeof chunk.toolInput === "object"
-                      ? JSON.stringify(chunk.toolInput).slice(0, 80)
-                      : String(chunk.content).slice(0, 80)
-                  })`,
+                  role: "system" as const,
+                  content: `↳ ${call.toolName} → ${preview}`,
                 },
               ]);
+              // Push as a tool-role message so the codex adapter
+              // serialises it back as a `function_call_output` item
+              // (see codex-adapter.ts:218 — tool messages with
+              // toolCallId become function_call_output).
+              agentMessages = [
+                ...agentMessages,
+                {
+                  role: "tool" as const,
+                  content: result,
+                  toolCallId: call.toolCallId,
+                  toolName: call.toolName,
+                },
+              ];
             }
-            if (chunk.tokensUsed) tokensUsed = chunk.tokensUsed;
-            if (chunk.model) responseModel = chunk.model;
-            if (chunk.provider) responseProvider = chunk.provider;
+            // Per-iteration accumulators get cleared at the top of the
+            // next loop turn. No need to clear here.
           }
+
           clearInterval(watchdog);
 
           // Watchdog errors ALWAYS surface — even when the abort fires
