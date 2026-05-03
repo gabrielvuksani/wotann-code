@@ -1701,11 +1701,12 @@ export class KairosRPCHandler {
       targetModel.toLowerCase().includes(k),
     );
 
-    // Route cloud models through Codex CLI via stdin pipe, then Ollama as fallback
+    // Route cloud models through Codex CLI via stdin pipe, then Ollama as fallback.
+    // Hoisted out of the try-block so the catch handler can reference it.
+    const codexModel = isCloudModel ? targetModel || getProviderDefaults("codex").defaultModel : "";
     if (isCloudModel) {
       try {
         const { spawn: spawnProcess } = await import("node:child_process");
-        const codexModel = targetModel || getProviderDefaults("codex").defaultModel;
 
         const response = await new Promise<string>((resolve, reject) => {
           const codex = spawnProcess("codex", ["exec", "--json", "-c", `model="${codexModel}"`], {
@@ -1779,24 +1780,67 @@ export class KairosRPCHandler {
           return;
         }
       } catch (codexErr) {
-        // Codex failed — fall through to Ollama. Round 63 turn-26: surface
-        // the fallback to the user via a stream.text chunk so the chat UI
-        // doesn't silently claim "codex | gpt-5.5" while the response is
-        // actually coming from a local Ollama model. Honest stub (QB#3) +
-        // fail-loud (QB#10): user sees the substitution decision.
-        const errMsg = codexErr instanceof Error ? codexErr.message : "Unknown error";
-        console.error(`[WOTANN] Codex CLI failed: ${errMsg}. Falling back to local model.`);
+        // Codex failed — fall through to Ollama. Round 63 turn-27: prior
+        // turn's notice dumped the entire Codex stderr (which can be
+        // multi-page tracebacks like 'failed to connect to websocket: 401
+        // Unauthorized... refresh_token_reused...') into the chat as a
+        // stream.text chunk, blowing up the chat UI. Now we:
+        //   (1) classify the error (auth-expired / rate-limit / network /
+        //       generic) so the Desktop renderer can surface a proper
+        //       recovery card instead of raw text dump.
+        //   (2) emit a SHORT one-line stream.error chunk with code so
+        //       the UI knows what to render.
+        //   (3) keep the full stderr in a server-side console.error for
+        //       diagnostics.
+        const fullErr = codexErr instanceof Error ? codexErr.message : String(codexErr);
+        console.error(`[WOTANN] Codex CLI failed: ${fullErr}. Falling back to local model.`);
+
+        const lower = fullErr.toLowerCase();
+        const isAuthExpired =
+          lower.includes("refresh_token_reused") ||
+          lower.includes("401 unauthorized") ||
+          lower.includes("session expired") ||
+          lower.includes("please try signing in");
+        const isRateLimited = lower.includes("429") || lower.includes("rate limit");
+
+        const code = isAuthExpired
+          ? "auth_expired"
+          : isRateLimited
+            ? "rate_limited"
+            : "codex_failed";
+        const reason = isAuthExpired
+          ? "Codex session expired. Run `codex login` then retry."
+          : isRateLimited
+            ? "Codex rate-limited."
+            : "Codex unavailable.";
+
+        // Stream-event params shape is intentionally narrow (type/content/
+        // sessionId/provider/model). We pack the additional structured
+        // signals (code + detail + recoverable) into the `content` field
+        // as a JSON envelope the Desktop hook recognises and renders as a
+        // dedicated auth-recovery card instead of raw text. Plain-text
+        // consumers (CLI, iOS) still see the human-readable `reason`
+        // when they pretty-print.
+        const envelope = JSON.stringify({
+          kind: "wotann.error",
+          code,
+          message: reason,
+          detail: fullErr.slice(0, 120),
+          recoverable: true,
+        });
         yield {
           jsonrpc: "2.0",
-          method: "stream.text",
+          method: "stream.error",
           params: {
-            type: "text",
-            content: `[Codex unavailable: ${errMsg}. Falling back to local Ollama model.]\n\n`,
+            type: "error" as const,
+            content: envelope,
             sessionId,
-            provider: "system",
-            model: "fallback-notice",
+            provider: "codex",
+            model: codexModel,
           },
         };
+        // Continue to Ollama fallback — the user sees the auth-recovery
+        // card AND any text the local model produces.
       }
     }
 

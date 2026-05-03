@@ -138,6 +138,30 @@ export function App() {
   // daemon's verifier state — that's owned by the engine + RPC.
   const [verifierOpen, setVerifierOpen] = useState(false);
 
+  // Round 63 turn-27 — top-of-window error banner for structured stream
+  // errors (auth-expired, rate-limited, codex-failed, etc.) surfaced via
+  // `wotann:error` events from useStreaming. Dismissible; does NOT block
+  // chat. The chat ALSO renders an inline ⚠ notice; this banner is the
+  // recovery affordance ("How do I fix it?") that the inline notice
+  // can't carry.
+  type ErrorEventDetail = {
+    code: string;
+    message: string;
+    detail?: string;
+    recoverable?: boolean;
+  };
+  const [streamError, setStreamError] = useState<ErrorEventDetail | null>(null);
+  useEffect(() => {
+    function onError(ev: Event) {
+      const detail = (ev as CustomEvent<ErrorEventDetail>).detail;
+      if (detail && typeof detail.code === "string") {
+        setStreamError(detail);
+      }
+    }
+    window.addEventListener("wotann:error", onError as EventListener);
+    return () => window.removeEventListener("wotann:error", onError as EventListener);
+  }, []);
+
   // T14.4 keybindings — kept here so they live alongside the motif state.
   // The base keybinding map is in src/hooks/useShortcuts.ts; we layer the
   // motif bindings on top so they don't bloat that file with one-off motif
@@ -376,6 +400,68 @@ export function App() {
     <>
       <AppShell twinRavenSplit={twinRavenSplit} />
       <NotificationToast toasts={toasts} onDismiss={dismissToast} />
+      {/* Round 63 turn-27 — global recovery banner for structured stream
+          errors. Dismissible; does NOT block chat. */}
+      {streamError && (
+        <div
+          role="alert"
+          style={{
+            position: "fixed",
+            top: 12,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 9999,
+            maxWidth: 640,
+            padding: "12px 16px",
+            background: "rgba(239, 68, 68, 0.12)",
+            border: "1px solid rgba(239, 68, 68, 0.45)",
+            borderRadius: 10,
+            boxShadow: "0 12px 32px rgba(0,0,0,0.45)",
+            backdropFilter: "blur(18px) saturate(140%)",
+            WebkitBackdropFilter: "blur(18px) saturate(140%)",
+            color: "rgba(255,255,255,0.92)",
+            fontSize: 13,
+            lineHeight: 1.45,
+            fontFamily:
+              "'Inter Variable', 'SF Pro Text', system-ui, sans-serif",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+            <span style={{ fontSize: 16, lineHeight: 1 }}>⚠</span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 600, marginBottom: 2 }}>
+                {streamError.code === "auth_expired"
+                  ? "Codex session expired"
+                  : streamError.code === "rate_limited"
+                    ? "Provider rate-limited"
+                    : "Provider error"}
+              </div>
+              <div style={{ opacity: 0.9 }}>{streamError.message}</div>
+              {streamError.code === "auth_expired" && (
+                <div style={{ marginTop: 6, fontSize: 12, opacity: 0.8 }}>
+                  Run <code style={{ background: "rgba(255,255,255,0.08)", padding: "1px 6px", borderRadius: 4 }}>codex login</code> in your terminal, then retry the message.
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setStreamError(null)}
+              aria-label="Dismiss"
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "rgba(255,255,255,0.7)",
+                fontSize: 18,
+                cursor: "pointer",
+                padding: 0,
+                lineHeight: 1,
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
       {/* Signature WOTANN UI layers — global overlays. Each is self-contained
           and renders null when idle so they cost nothing when unused. */}
       <Runering />

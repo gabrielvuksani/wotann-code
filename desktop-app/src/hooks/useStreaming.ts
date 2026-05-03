@@ -195,34 +195,71 @@ export function useStreamListener() {
             }
           }
         } else if (type === "error") {
-          // Round 63 turn-26 fix: previously this REPLACED the entire
-          // assistant message with the error string AND set isStreaming
-          // false, which caused two real bugs:
-          //   (1) When the bridge fallback chain emitted an error chunk
-          //       from the FIRST adapter (e.g. codex 401) and then
-          //       successfully streamed text from the next adapter
-          //       (e.g. ollama), the user only ever saw the error —
-          //       OR the success text completely overwrote the error
-          //       and the user never knew the failover happened. The
-          //       latter was producing dishonest UX where "codex |
-          //       gpt-5.5" header sat above a Gemma response with no
-          //       indication that codex actually failed.
-          //   (2) `setStreaming(false)` made it impossible for any
-          //       subsequent text/done chunks to land — so a real
-          //       fallback chain was being terminated mid-stream.
+          // Round 63 turn-27 fix: prior turn appended the raw error
+          // content directly to the message body, which produced a UX
+          // disaster when the daemon's manual codex fallback path
+          // dumped the entire codex stderr (multi-paragraph 401
+          // tracebacks) into the chat. Now we:
           //
-          // Fix: APPEND the error notice to the buffer (so the user
-          // sees both the failure AND any subsequent fallback success),
-          // and DON'T flip isStreaming yet — wait for the actual `done`
-          // chunk to mark the stream complete.
+          //   (a) Detect a structured JSON envelope from the daemon
+          //       (`{kind:"wotann.error", code, message, detail,
+          //       recoverable}`) and render a single-line WARNING
+          //       NOTICE instead of pasting raw error text. The
+          //       structured `code` enables the parent UI to overlay
+          //       a recovery card (auth re-login, etc.) without
+          //       parsing the message body.
+          //   (b) For unstructured errors, still append a single-line
+          //       notice + clamp content to 240 chars so a noisy
+          //       provider can't blow up the chat layout.
+          //   (c) Don't flip isStreaming — wait for the real `done`
+          //       chunk so subsequent fallback adapter chunks still
+          //       land in the same message bubble.
           const prev = sharedContentBuffer[msgId] ?? "";
-          const errorNotice = `\n\n> ⚠ ${content || "An error occurred"}\n\n`;
-          // Skip if we already appended this exact error (sometimes the
-          // bridge surfaces the same error chunk through two providers).
+          let displayMessage = content || "An error occurred";
+          let envelope: { code?: string; detail?: string; recoverable?: boolean } | null = null;
+          try {
+            const parsed = JSON.parse(content) as {
+              kind?: string;
+              code?: string;
+              message?: string;
+              detail?: string;
+              recoverable?: boolean;
+            };
+            if (parsed && parsed.kind === "wotann.error" && typeof parsed.message === "string") {
+              displayMessage = parsed.message;
+              envelope = {
+                code: parsed.code,
+                detail: parsed.detail,
+                recoverable: parsed.recoverable ?? false,
+              };
+            }
+          } catch {
+            /* not a structured envelope — fall through to plain message */
+          }
+          // Hard clamp to prevent unbounded multiline error blobs from
+          // dominating the chat. Two-line ceiling.
+          const clamped = displayMessage.split("\n").slice(0, 2).join(" ").slice(0, 240);
+          const errorNotice = envelope?.code === "auth_expired"
+            ? `\n\n> ⚠ ${clamped} [Re-authenticate, then retry]\n\n`
+            : `\n\n> ⚠ ${clamped}\n\n`;
           if (!prev.endsWith(errorNotice)) {
             const updated = prev + errorNotice;
             sharedContentBuffer[msgId] = updated;
             updateMessage(convId, msgId, { content: updated });
+          }
+          // Surface a window event so a top-level toast / sheet can react
+          // (e.g. open a re-auth modal). Listeners in App.tsx own that UX.
+          if (typeof window !== "undefined" && envelope?.code) {
+            window.dispatchEvent(
+              new CustomEvent("wotann:error", {
+                detail: {
+                  code: envelope.code,
+                  message: clamped,
+                  detail: envelope.detail,
+                  recoverable: envelope.recoverable === true,
+                },
+              }),
+            );
           }
         }
       });
