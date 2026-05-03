@@ -9,6 +9,13 @@ import SwiftUI
 /// and transitions into MainShell.
 ///
 /// An "Explore on my own" link gives the user a silent exit.
+///
+/// Polish notes:
+/// - All colors and surfaces tokenized so light + dark both look correct.
+/// - Cards now use `WTheme.Colors.surface` (adapts to scheme) instead of
+///   the hardcoded `Color(hex: 0x1C1C1E)` that broke in light mode.
+/// - Card stroke and shadow match the rest of the app's elevated-surface
+///   rhythm (border hairline + subtle elevation).
 struct FirstRunSuccessView: View {
     let onDone: () -> Void
 
@@ -54,12 +61,13 @@ struct FirstRunSuccessView: View {
                     .shadow(color: WTheme.Colors.success.opacity(0.6), radius: 24)
                     .scaleEffect(checkScale)
                     .opacity(checkOpacity)
+                    .accessibilityHidden(true)
 
                 VStack(spacing: WTheme.Spacing.sm) {
                     Text("You're linked.")
                         .font(.wotannScaled(size: 34, weight: .bold, design: .rounded))
                         .tracking(WTheme.Tracking.displayLarge)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(WTheme.Colors.textPrimary)
 
                     Text("Try one of these to get started.")
                         .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
@@ -68,7 +76,7 @@ struct FirstRunSuccessView: View {
                 .opacity(textOpacity)
 
                 // Action cards
-                VStack(spacing: WTheme.Spacing.md) {
+                VStack(spacing: WTheme.Spacing.sm) {
                     ForEach(suggestions) { suggestion in
                         SuggestionCard(
                             suggestion: suggestion,
@@ -90,6 +98,7 @@ struct FirstRunSuccessView: View {
                 .padding(.horizontal, WTheme.Spacing.xl)
                 .padding(.bottom, WTheme.Spacing.lg)
                 .opacity(cardsOpacity)
+                .accessibilityLabel("Skip suggestions and explore on my own")
             }
         }
         .onAppear(perform: animateIn)
@@ -161,15 +170,16 @@ private struct SuggestionCard: View {
         Button(action: onTap) {
             HStack(spacing: WTheme.Spacing.md) {
                 Image(systemName: suggestion.icon)
-                    .font(.wotannScaled(size: 22, weight: .medium))
+                    .font(.wotannScaled(size: 20, weight: .semibold))
                     .foregroundStyle(WTheme.Colors.primary)
                     .frame(width: 44, height: 44)
                     .background(WTheme.Colors.primary.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                    .accessibilityHidden(true)
 
                 Text(suggestion.title)
-                    .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
                     .multilineTextAlignment(.leading)
                     .lineLimit(2)
 
@@ -178,16 +188,20 @@ private struct SuggestionCard: View {
                 Image(systemName: "arrow.up.right")
                     .font(.wotannScaled(size: 14, weight: .semibold))
                     .foregroundStyle(WTheme.Colors.primary)
+                    .accessibilityHidden(true)
             }
             .padding(WTheme.Spacing.md)
             .frame(minHeight: 72)
-            .background(Color(hex: 0x1C1C1E))
+            .background(WTheme.Colors.surface)
             .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
-                    .stroke(WTheme.Colors.primary.opacity(0.15), lineWidth: 1)
+                    .stroke(WTheme.Colors.primary.opacity(0.18), lineWidth: 1)
             )
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(suggestion.title)
+        .accessibilityHint("Seeds a new conversation with this prompt")
     }
 }
 

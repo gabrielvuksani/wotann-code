@@ -14,15 +14,11 @@ import SwiftUI
 // `RPCClient.saveProviderCredential` + `switchProvider`. This is the
 // "no desktop" provisioning path described in V9 R-04.
 //
-// Design intent:
-//   - Never call any RPC on this screen — `connectionManager.rpcClient`
-//     is unauthenticated until pairing finishes.
-//   - The API key field is `SecureField`, the UserDefaults write uses
-//     a key prefixed `pendingProviderApiKey.<id>` so multiple providers
-//     can be staged before pairing.
-//   - "Skip for now" is a first-class affordance — the on-device model
-//     is a valid fall-through when no key is supplied.
-//
+// Polish notes:
+// - Tokenized typography. Section eyebrows match the rest of the app.
+// - Provider rows have a clearer "selected" outline using `Radius.lg`
+//   to match Settings list items.
+// - Action buttons standardized to 50pt min height.
 struct PairingProviderConfig: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("pendingProviderId") private var pendingProviderId: String = ""
@@ -30,9 +26,7 @@ struct PairingProviderConfig: View {
     @State private var selection: ProviderOption.ID = ProviderOption.catalog.first?.id ?? ""
     @State private var saved: Bool = false
 
-    /// Optional callback fired after the user commits a selection. The
-    /// host (PairingView) can use this to dismiss the wizard and route
-    /// straight into `MainShell`.
+    /// Optional callback fired after the user commits a selection.
     var onComplete: (() -> Void)?
 
     var body: some View {
@@ -49,23 +43,30 @@ struct PairingProviderConfig: View {
                 )
                 .ignoresSafeArea()
 
-                VStack(spacing: WTheme.Spacing.lg) {
-                    headerSection
-                    providerListSection
-                    apiKeyFieldSection
-                    actionButtons
+                ScrollView {
+                    VStack(spacing: WTheme.Spacing.lg) {
+                        headerSection
+                        providerListSection
+                        apiKeyFieldSection
+                        actionButtons
 
-                    if saved {
-                        Text("Saved. We'll send this to your desktop the moment you pair.")
-                            .multilineTextAlignment(.center)
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.success)
+                        if saved {
+                            HStack(spacing: WTheme.Spacing.xs) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.wotannScaled(size: 13, weight: .semibold))
+                                    .foregroundStyle(WTheme.Colors.success)
+                                Text("Saved. We'll send this to your desktop the moment you pair.")
+                                    .multilineTextAlignment(.leading)
+                                    .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                                    .foregroundStyle(WTheme.Colors.success)
+                            }
                             .padding(.horizontal, WTheme.Spacing.xl)
-                    }
+                        }
 
-                    Spacer()
+                        Spacer(minLength: WTheme.Spacing.xl)
+                    }
+                    .padding(.top, WTheme.Spacing.lg)
                 }
-                .padding(.top, WTheme.Spacing.lg)
             }
             .navigationTitle("Choose Provider")
             .navigationBarTitleDisplayMode(.inline)
@@ -74,7 +75,6 @@ struct PairingProviderConfig: View {
                    ProviderOption.catalog.contains(where: { $0.id == pendingProviderId }) {
                     selection = pendingProviderId
                 }
-                // Restore any previously-staged key for the chosen provider.
                 apiKey = readStagedKey(for: selection)
             }
             .onChange(of: selection) { _, newId in
@@ -90,16 +90,18 @@ struct PairingProviderConfig: View {
         VStack(spacing: WTheme.Spacing.sm) {
             Image(systemName: "key.horizontal.fill")
                 .font(.wotannScaled(size: 36, weight: .semibold))
-                .foregroundColor(WTheme.Colors.primary)
+                .foregroundStyle(WTheme.Colors.primary)
+                .accessibilityHidden(true)
 
             Text("Pick a Provider")
                 .font(.wotannScaled(size: 22, weight: .bold, design: .rounded))
-                .foregroundColor(WTheme.Colors.textPrimary)
+                .tracking(WTheme.Tracking.titleDisplay)
+                .foregroundStyle(WTheme.Colors.textPrimary)
 
             Text("No desktop? No problem. Choose how WOTANN should call models. We'll save this and apply it when you pair a Mac later.")
                 .multilineTextAlignment(.center)
-                .font(WTheme.Typography.caption)
-                .foregroundColor(WTheme.Colors.textTertiary)
+                .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textTertiary)
                 .padding(.horizontal, WTheme.Spacing.xl)
         }
     }
@@ -107,59 +109,73 @@ struct PairingProviderConfig: View {
     // MARK: - Provider List
 
     private var providerListSection: some View {
-        VStack(spacing: WTheme.Spacing.xs) {
-            ForEach(ProviderOption.catalog) { option in
-                Button {
-                    HapticService.shared.trigger(.buttonTap)
-                    selection = option.id
-                } label: {
-                    HStack(spacing: WTheme.Spacing.sm) {
-                        Image(systemName: option.icon)
-                            .font(.title3)
-                            .foregroundColor(option.tint)
-                            .frame(width: 32)
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            Text("AVAILABLE PROVIDERS")
+                .font(.wotannScaled(size: 12, weight: .semibold))
+                .tracking(WTheme.Tracking.wide)
+                .foregroundStyle(WTheme.Colors.textTertiary)
+                .padding(.horizontal, WTheme.Spacing.xl)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.displayName)
-                                .font(WTheme.Typography.subheadline)
-                                .fontWeight(.medium)
-                                .foregroundColor(WTheme.Colors.textPrimary)
-                            Text(option.subtitle)
-                                .font(WTheme.Typography.caption)
-                                .foregroundColor(WTheme.Colors.textTertiary)
-                                .lineLimit(1)
+            VStack(spacing: WTheme.Spacing.xs) {
+                ForEach(ProviderOption.catalog) { option in
+                    Button {
+                        HapticService.shared.trigger(.buttonTap)
+                        selection = option.id
+                    } label: {
+                        HStack(spacing: WTheme.Spacing.md) {
+                            Image(systemName: option.icon)
+                                .font(.wotannScaled(size: 18, weight: .semibold))
+                                .foregroundStyle(option.tint)
+                                .frame(width: 36, height: 36)
+                                .background(option.tint.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.displayName)
+                                    .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(WTheme.Colors.textPrimary)
+                                Text(option.subtitle)
+                                    .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                                    .foregroundStyle(WTheme.Colors.textTertiary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            if selection == option.id {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.wotannScaled(size: 20, weight: .semibold))
+                                    .foregroundStyle(WTheme.Colors.primary)
+                                    .transition(.scale.combined(with: .opacity))
+                            }
                         }
-
-                        Spacer()
-
-                        if selection == option.id {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(WTheme.Colors.primary)
-                        }
+                        .padding(WTheme.Spacing.md)
+                        .frame(minHeight: 64)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(WTheme.Colors.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
+                                .stroke(
+                                    selection == option.id
+                                        ? WTheme.Colors.primary
+                                        : WTheme.Colors.border,
+                                    lineWidth: selection == option.id
+                                        ? WTheme.BorderWidth.thick
+                                        : WTheme.BorderWidth.hairline
+                                )
+                        )
                     }
-                    .padding(WTheme.Spacing.md)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WTheme.Colors.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
-                            .stroke(
-                                selection == option.id
-                                    ? WTheme.Colors.primary
-                                    : WTheme.Colors.border,
-                                lineWidth: selection == option.id
-                                    ? WTheme.BorderWidth.thick
-                                    : WTheme.BorderWidth.hairline
-                            )
-                    )
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(option.displayName) provider")
+                    .accessibilityHint(option.subtitle)
+                    .accessibilityAddTraits(selection == option.id ? .isSelected : [])
+                    .animation(WTheme.Animation.smooth, value: selection)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(option.displayName) provider")
-                .accessibilityHint(option.subtitle)
-                .accessibilityAddTraits(selection == option.id ? .isSelected : [])
             }
+            .padding(.horizontal, WTheme.Spacing.xl)
         }
-        .padding(.horizontal, WTheme.Spacing.xl)
     }
 
     // MARK: - API Key Field
@@ -169,18 +185,20 @@ struct PairingProviderConfig: View {
         if let option = ProviderOption.catalog.first(where: { $0.id == selection }),
            option.requiresKey {
             VStack(alignment: .leading, spacing: WTheme.Spacing.xs) {
-                Text(option.keyLabel)
-                    .font(WTheme.Typography.caption)
-                    .foregroundColor(WTheme.Colors.textSecondary)
+                Text(option.keyLabel.uppercased())
+                    .font(.wotannScaled(size: 12, weight: .semibold))
+                    .tracking(WTheme.Tracking.wide)
+                    .foregroundStyle(WTheme.Colors.textTertiary)
 
                 SecureField(option.keyPlaceholder, text: $apiKey)
                     .textFieldStyle(.roundedBorder)
-                    .font(WTheme.Typography.code)
+                    .font(.wotannScaled(size: 14, weight: .regular, design: .monospaced))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .onChange(of: apiKey) { _, _ in saved = false }
             }
             .padding(.horizontal, WTheme.Spacing.xl)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 
@@ -195,18 +213,18 @@ struct PairingProviderConfig: View {
                 dismiss()
             } label: {
                 Text("Skip for now")
-                    .font(WTheme.Typography.headline)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.vertical, WTheme.Spacing.sm)
+                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .background(WTheme.Colors.surface)
-                    .foregroundColor(WTheme.Colors.textSecondary)
-                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: WTheme.Radius.md)
-                            .stroke(WTheme.Colors.border, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
+                            .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.regular)
                     )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Skip provider selection for now")
 
             Button {
                 HapticService.shared.trigger(.taskComplete)
@@ -217,25 +235,26 @@ struct PairingProviderConfig: View {
                 dismiss()
             } label: {
                 Text("Save & Continue")
-                    .font(WTheme.Typography.headline)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .padding(.vertical, WTheme.Spacing.sm)
-                    .background(WTheme.Colors.primary)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(needsKeyButMissing ? WTheme.Colors.primary.opacity(0.4) : WTheme.Colors.primary)
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                    .shadow(
+                        color: needsKeyButMissing ? .clear : WTheme.Colors.primary.opacity(0.25),
+                        radius: 12, x: 0, y: 4
+                    )
             }
             .buttonStyle(.plain)
             .disabled(needsKeyButMissing)
-            .opacity(needsKeyButMissing ? 0.5 : 1.0)
+            .accessibilityLabel("Save provider selection and continue")
         }
         .padding(.horizontal, WTheme.Spacing.xl)
     }
 
     // MARK: - Helpers
 
-    /// True when the selected provider requires a key but the field is
-    /// empty — disables the primary button so users can't stage an
-    /// invalid configuration.
+    /// True when the selected provider requires a key but the field is empty.
     private var needsKeyButMissing: Bool {
         guard let option = ProviderOption.catalog.first(where: { $0.id == selection }) else {
             return false
@@ -243,11 +262,7 @@ struct PairingProviderConfig: View {
         return option.requiresKey && apiKey.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    /// Per-provider UserDefaults key for the staged credential. Keeping
-    /// keys separate (instead of one shared `pendingProviderApiKey`)
-    /// lets the user switch providers without losing the previous
-    /// entry, mirroring the desktop `ProviderService.saveCredential`
-    /// per-provider semantics.
+    /// Per-provider UserDefaults key for the staged credential.
     private func stagedKey(for providerId: String) -> String {
         "pendingProviderApiKey.\(providerId)"
     }
@@ -269,9 +284,6 @@ struct PairingProviderConfig: View {
 // MARK: - ProviderOption
 
 /// Hand-curated minimal provider catalog for the no-desktop path.
-/// The desktop `providers.snapshot` flow is the source of truth once
-/// pairing exists; this catalog only needs to cover the most common
-/// onboarding paths so first-run is functional even offline.
 private struct ProviderOption: Identifiable, Equatable {
     let id: String           // matches desktop `providerId`
     let displayName: String
@@ -303,11 +315,7 @@ private struct ProviderOption: Identifiable, Equatable {
             keyLabel: "OpenAI API Key",
             keyPlaceholder: "sk-..."
         ),
-        // Gap-2 fix: id is "gemini" (matches daemon provider-service spec
-        // and src/core/types.ts ProviderName union). Previously this was
-        // "google" which the daemon rejected with "Unknown provider:
-        // google" on saveCredential, leaving paired-iOS users unable to
-        // use any Google model.
+        // Gap-2 fix: id is "gemini" (matches daemon provider-service spec).
         ProviderOption(
             id: "gemini",
             displayName: "Google",

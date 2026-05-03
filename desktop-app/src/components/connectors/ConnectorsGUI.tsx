@@ -74,16 +74,20 @@ export function ConnectorsGUI() {
 
   if (loading) {
     return (
-      <div className="h-full overflow-y-auto p-4">
-        <Header />
-        <div className="flex items-center justify-center py-12">
-          <div
-            className="flex items-center gap-3 text-sm"
-            style={{ color: "var(--color-text-muted)" }}
-          >
-            <ValknutSpinner size={18} color="var(--color-primary)" label="Loading connectors" />
-            Loading connectors&hellip;
-          </div>
+      <div
+        className="flex items-center justify-center"
+        style={{ padding: "var(--space-2xl) var(--space-md)" }}
+      >
+        <div
+          className="flex items-center"
+          style={{
+            gap: "var(--space-3)",
+            fontSize: "var(--font-size-sm)",
+            color: "var(--color-text-muted)",
+          }}
+        >
+          <ValknutSpinner size={18} color="var(--accent)" label="Loading connectors" />
+          Loading connectors…
         </div>
       </div>
     );
@@ -91,70 +95,73 @@ export function ConnectorsGUI() {
 
   return (
     <div
-      className="h-full flex flex-col"
-      style={{ fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" }}
+      className="flex flex-col md:flex-row"
+      style={{
+        fontFamily: "var(--wotann-font-sans)",
+        gap: "var(--space-3)",
+        minHeight: 480,
+      }}
     >
-      <div className="px-4 pt-4">
-        <Header />
-      </div>
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-3 px-4 pb-4 mt-4">
-        <aside
-          className="md:w-64 md:shrink-0 overflow-y-auto rounded-xl border p-2"
-          style={{ background: "var(--surface-1)", borderColor: "var(--border-subtle)" }}
-          aria-label="Connectors list"
-        >
-          <div className="space-y-2">
-            {connectors.map((c) => (
-              <ConnectorCard
-                key={c.id}
-                connector={c}
-                selected={c.id === selectedId}
-                onSelect={setSelectedId}
-              />
-            ))}
-          </div>
-        </aside>
-        <section
-          className="flex-1 min-h-0 rounded-xl border overflow-hidden"
-          style={{ background: "var(--surface-1)", borderColor: "var(--border-subtle)" }}
-          aria-label="Connector configuration"
-        >
-          {selected && selectedTypeValid ? (
-            <ConnectorConfigForm
-              connectorType={selected.id as SupportedConnectorType}
-              connectorName={selected.name}
-              connected={selected.connected}
+      <aside
+        className="md:w-64 md:shrink-0"
+        style={{
+          background: "var(--surface-1)",
+          border: "1px solid var(--border-subtle)",
+          borderRadius: "var(--radius-lg)",
+          padding: "var(--space-2)",
+          overflowY: "auto",
+          maxHeight: 540,
+        }}
+        aria-label="Connectors list"
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          {connectors.map((c) => (
+            <ConnectorCard
+              key={c.id}
+              connector={c}
+              selected={c.id === selectedId}
+              onSelect={setSelectedId}
             />
-          ) : (
-            <div className="h-full flex items-center justify-center p-6">
-              <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
-                {connectors.length === 0
-                  ? "No connectors available."
-                  : "Select a connector to configure."}
-              </p>
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
-  );
-}
-
-function Header() {
-  return (
-    <div>
-      <h2
-        className="text-lg font-semibold"
-        style={{ color: "var(--color-text-primary)" }}
+          ))}
+        </div>
+      </aside>
+      <section
+        className="flex-1 min-h-0"
+        style={{
+          background: "var(--surface-1)",
+          border: "1px solid var(--border-subtle)",
+          borderRadius: "var(--radius-lg)",
+          overflow: "hidden",
+          minHeight: 480,
+        }}
+        aria-label="Connector configuration"
       >
-        Data Connectors
-      </h2>
-      <p
-        className="text-xs mt-1"
-        style={{ color: "var(--color-text-muted)" }}
-      >
-        Connect external data sources for context-aware AI assistance
-      </p>
+        {selected && selectedTypeValid ? (
+          <ConnectorConfigForm
+            connectorType={selected.id as SupportedConnectorType}
+            connectorName={selected.name}
+            connected={selected.connected}
+          />
+        ) : (
+          <div
+            className="flex items-center justify-center"
+            style={{ padding: "var(--space-2xl) var(--space-lg)", minHeight: 360 }}
+          >
+            <p
+              style={{
+                fontSize: "var(--font-size-sm)",
+                color: "var(--color-text-muted)",
+                margin: 0,
+                textAlign: "center",
+              }}
+            >
+              {connectors.length === 0
+                ? "No connectors available."
+                : "Select a connector to configure."}
+            </p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

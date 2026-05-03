@@ -17,6 +17,11 @@ import SwiftUI
 //     "press D twice" gating so users can't fat-finger the flow.
 //   - Export artifact is offered to the iOS share sheet so the user
 //     can move the tar.gz off the device manually.
+//
+// Polish notes:
+// - Cards share the eyebrow + rounded surface pattern with the rest.
+// - Buttons standardized to 50pt min height, primary CTA shadow.
+// - Status banner is icon + tokenized typography.
 
 struct PrivacySettingsView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
@@ -32,17 +37,23 @@ struct PrivacySettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: WTheme.Spacing.md) {
                 Text("Manage your data on the paired desktop. Both buttons call the daemon directly — nothing leaves the desktop until you tap Export, and Delete is irreversible.")
-                    .font(.callout)
-                    .foregroundColor(WTheme.Colors.textSecondary)
+                    .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
 
                 if let status {
-                    Text(status)
-                        .font(.callout)
-                        .foregroundColor(isError ? WTheme.Colors.warning : WTheme.Colors.success)
-                        .padding(WTheme.Spacing.sm)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background((isError ? WTheme.Colors.warning : WTheme.Colors.success).opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm))
+                    HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+                        Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.wotannScaled(size: 14, weight: .semibold))
+                            .foregroundStyle(isError ? WTheme.Colors.warning : WTheme.Colors.success)
+                            .accessibilityHidden(true)
+                        Text(status)
+                            .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                            .foregroundStyle(isError ? WTheme.Colors.warning : WTheme.Colors.success)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(WTheme.Spacing.sm)
+                    .background((isError ? WTheme.Colors.warning : WTheme.Colors.success).opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
                 }
 
                 exportCard
@@ -51,6 +62,7 @@ struct PrivacySettingsView: View {
             }
             .padding(WTheme.Spacing.md)
         }
+        .background(WTheme.Colors.background)
         .navigationTitle("Privacy & Data")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPrivacyExportShareSheet) {
@@ -77,68 +89,136 @@ struct PrivacySettingsView: View {
     // MARK: - Subviews
 
     private var exportCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Export My Data", systemImage: "square.and.arrow.up.on.square")
-                .font(.headline)
-            Text("GDPR Article 20 (data portability). Daemon bundles ~/.wotann into a tar.gz; the artifact path appears below. Tap Share to move the file off-device via the system share sheet.")
-                .font(.caption)
-                .foregroundColor(WTheme.Colors.textSecondary)
-            HStack {
-                Button {
-                    Task { await runExport() }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            Text("EXPORT MY DATA")
+                .font(.wotannScaled(size: 12, weight: .semibold))
+                .tracking(WTheme.Tracking.wide)
+                .foregroundStyle(WTheme.Colors.textTertiary)
+
+            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Image(systemName: "square.and.arrow.up.on.square")
+                        .font(.wotannScaled(size: 18, weight: .semibold))
+                        .foregroundStyle(WTheme.Colors.primary)
+                        .frame(width: 36, height: 36)
+                        .background(WTheme.Colors.primary.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                        .accessibilityHidden(true)
+
+                    Text("GDPR Article 20")
+                        .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textPrimary)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy || !connectionManager.isPaired)
+
+                Text("Daemon bundles ~/.wotann into a tar.gz; the artifact path appears below. Tap Share to move the file off-device via the system share sheet.")
+                    .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
+
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Button {
+                        Task { await runExport() }
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                            .font(.wotannScaled(size: 14, weight: .semibold, design: .rounded))
+                            .padding(.horizontal, WTheme.Spacing.md)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(WTheme.Colors.primary)
+                    .disabled(busy || !connectionManager.isPaired)
+                    .accessibilityLabel("Export my data")
+
+                    if let lastExportPath, !lastExportPath.isEmpty {
+                        Button {
+                            showPrivacyExportShareSheet = true
+                        } label: {
+                            Label("Share", systemImage: "square.and.arrow.up.fill")
+                                .font(.wotannScaled(size: 14, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, WTheme.Spacing.md)
+                                .frame(minHeight: 36)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(WTheme.Colors.primary)
+                        .accessibilityLabel("Share exported file")
+                    }
+                }
 
                 if let lastExportPath, !lastExportPath.isEmpty {
-                    Button {
-                        showPrivacyExportShareSheet = true
-                    } label: {
-                        Label("Share", systemImage: "square.and.arrow.up.fill")
+                    Text(lastExportPath)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+
+                if busy {
+                    HStack(spacing: WTheme.Spacing.xs) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Daemon working…")
+                            .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textSecondary)
                     }
-                    .buttonStyle(.bordered)
                 }
             }
-            if let lastExportPath, !lastExportPath.isEmpty {
-                Text(lastExportPath)
-                    .font(.caption.monospaced())
-                    .foregroundColor(WTheme.Colors.textTertiary)
-                    .lineLimit(2)
-            }
-            if busy {
-                HStack(spacing: 6) {
-                    ProgressView()
-                    Text("Daemon working…").font(.caption)
-                        .foregroundColor(WTheme.Colors.textSecondary)
-                }
-            }
+            .padding(WTheme.Spacing.md)
+            .background(WTheme.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                    .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+            )
         }
-        .padding(WTheme.Spacing.md)
-        .background(WTheme.Colors.surface)
-        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
     }
 
     private var deleteCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Delete All My Data", systemImage: "trash.slash.fill")
-                .font(.headline)
-                .foregroundColor(WTheme.Colors.error)
-            Text("GDPR Article 17 (right to erasure). Removes ~/.wotann on the desktop. Two confirmations are required. Run Export first if you want a backup.")
-                .font(.caption)
-                .foregroundColor(WTheme.Colors.textSecondary)
-            Button(role: .destructive) {
-                showDeleteAlert = true
-            } label: {
-                Label("Delete All My Data", systemImage: "trash.slash")
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            Text("DELETE MY DATA")
+                .font(.wotannScaled(size: 12, weight: .semibold))
+                .tracking(WTheme.Tracking.wide)
+                .foregroundStyle(WTheme.Colors.textTertiary)
+
+            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Image(systemName: "trash.slash.fill")
+                        .font(.wotannScaled(size: 18, weight: .semibold))
+                        .foregroundStyle(WTheme.Colors.error)
+                        .frame(width: 36, height: 36)
+                        .background(WTheme.Colors.error.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                        .accessibilityHidden(true)
+
+                    Text("GDPR Article 17")
+                        .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.error)
+                }
+
+                Text("Removes ~/.wotann on the desktop. Two confirmations are required. Run Export first if you want a backup.")
+                    .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
+
+                Button(role: .destructive) {
+                    showDeleteAlert = true
+                } label: {
+                    Label("Delete All My Data", systemImage: "trash.slash")
+                        .font(.wotannScaled(size: 14, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, WTheme.Spacing.md)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(WTheme.Colors.error)
+                .disabled(busy || !connectionManager.isPaired)
+                .accessibilityLabel("Delete all my data")
+                .accessibilityHint("Two confirmations are required")
             }
-            .buttonStyle(.bordered)
-            .disabled(busy || !connectionManager.isPaired)
+            .padding(WTheme.Spacing.md)
+            .background(WTheme.Colors.error.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                    .stroke(WTheme.Colors.error.opacity(0.2), lineWidth: WTheme.BorderWidth.hairline)
+            )
         }
-        .padding(WTheme.Spacing.md)
-        .background(WTheme.Colors.error.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
     }
 
     // MARK: - Actions

@@ -4,6 +4,14 @@ import SwiftUI
 // MARK: - PairingView
 
 /// Landing screen: scan QR code from desktop to connect.
+///
+/// Polish notes:
+/// - Buttons standardized to 50pt min height and consistent padding so the
+///   primary/secondary/tertiary button rhythm matches Onboarding + Settings.
+/// - Replaced `.font(.title3)` icon-only fonts with `.wotannScaled(...)`
+///   tokens for proper Dynamic Type behavior.
+/// - Section eyebrows + step pills now share the same uppercase label
+///   typography used across the rest of the app.
 struct PairingView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @State private var showScanner = false
@@ -21,7 +29,7 @@ struct PairingView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                // Background gradient
+                // Background gradient — anchored to tokens so light mode flows naturally.
                 LinearGradient(
                     colors: [
                         WTheme.Colors.background,
@@ -41,23 +49,22 @@ struct PairingView: View {
                         WLogo(size: 72, glowRadius: 20)
                             .scaleEffect(logoScale)
                             .opacity(logoOpacity)
+                            .accessibilityHidden(true)
 
                         Text("WOTANN")
                             .font(.wotannScaled(size: 40, weight: .black, design: .rounded))
                             .tracking(WTheme.Tracking.tighter)
-                            .foregroundColor(WTheme.Colors.textPrimary)
+                            .foregroundStyle(WTheme.Colors.textPrimary)
 
                         Text("The All-Father of AI")
-                            .font(WTheme.Typography.subheadline)
-                            .foregroundColor(WTheme.Colors.textSecondary)
+                            .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textSecondary)
                     }
 
                     Spacer()
 
                     // Step indicator — labels kept short so all three fit
-                    // without truncation on the narrow 3-chip row (session-10
-                    // empirical audit found "Scan or discover" clipping to
-                    // "Scan or disc…" on iPhone 17 Pro).
+                    // without truncation on the narrow 3-chip row.
                     HStack(spacing: WTheme.Spacing.sm) {
                         StepPill(number: 1, label: "Open Mac", isActive: !isPairing)
                         StepPill(number: 2, label: "Pair", isActive: !isPairing)
@@ -65,41 +72,41 @@ struct PairingView: View {
                     }
                     .padding(.horizontal, WTheme.Spacing.xl)
 
-                    // Scan button
-                    VStack(spacing: WTheme.Spacing.md) {
+                    // Scan button cluster
+                    VStack(spacing: WTheme.Spacing.sm) {
+                        // Primary: Scan QR
                         Button {
                             showScanner = true
                         } label: {
                             HStack(spacing: WTheme.Spacing.sm) {
                                 Image(systemName: "qrcode.viewfinder")
-                                    .font(.title3)
+                                    .font(.wotannScaled(size: 18, weight: .semibold))
                                 Text("Scan QR Code")
-                                    .font(WTheme.Typography.headline)
+                                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
                             }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .padding(.vertical, WTheme.Spacing.md)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .padding(.vertical, WTheme.Spacing.xs)
                             .background(WTheme.Colors.primary)
-                            .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                            .shadow(color: WTheme.Colors.primary.opacity(0.25), radius: 12, x: 0, y: 4)
                         }
                         .disabled(isPairing)
+                        .accessibilityLabel("Scan QR code from desktop")
 
-                        // Scan local network for WOTANN desktop
+                        // Secondary: Scan local network
                         Button {
                             isScanning = true
                             discoveredHost = nil
                             Task { @MainActor in
-                                // Use Bonjour to find WOTANN on the network
                                 let discovery = BonjourDiscovery()
                                 discovery.startDiscovery()
-                                // Poll for discovered hosts with a 10-second timeout
                                 let deadline = Date().addingTimeInterval(10)
                                 while Date() < deadline {
                                     try? await Task.sleep(nanoseconds: 500_000_000)
                                     if let found = discovery.discoveredHosts.first {
                                         discoveredHost = found.host
                                         isScanning = false
-                                        // Auto-connect to discovered host
                                         let info = ConnectionManager.PairingInfo(
                                             id: "bonjour-\(UUID().uuidString.prefix(8))",
                                             pin: "000000",
@@ -128,26 +135,27 @@ struct PairingView: View {
                                 if isScanning {
                                     ProgressView()
                                         .progressViewStyle(.circular)
-                                        .scaleEffect(0.8)
+                                        .controlSize(.small)
                                         .tint(WTheme.Colors.primary)
                                 } else {
                                     Image(systemName: "wifi")
-                                        .font(.title3)
+                                        .font(.wotannScaled(size: 18, weight: .semibold))
                                 }
-                                Text(isScanning ? "Scanning..." : "Scan Network")
-                                    .font(WTheme.Typography.headline)
+                                Text(isScanning ? "Scanning…" : "Scan Network")
+                                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
                             }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .padding(.vertical, WTheme.Spacing.md)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .padding(.vertical, WTheme.Spacing.xs)
                             .background(WTheme.Colors.surface)
-                            .foregroundColor(WTheme.Colors.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+                            .foregroundStyle(WTheme.Colors.primary)
+                            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: WTheme.Radius.md)
+                                RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
                                     .stroke(WTheme.Colors.primary.opacity(0.3), lineWidth: 1)
                             )
                         }
                         .disabled(isPairing || isScanning)
+                        .accessibilityLabel(isScanning ? "Scanning network" : "Scan local network for WOTANN desktop")
 
                         if NFCPairingService.isAvailable {
                             Button {
@@ -155,27 +163,29 @@ struct PairingView: View {
                             } label: {
                                 HStack(spacing: WTheme.Spacing.sm) {
                                     Image(systemName: "wave.3.right")
-                                        .font(.title3)
+                                        .font(.wotannScaled(size: 18, weight: .semibold))
                                     Text("NFC Tap to Pair")
-                                        .font(WTheme.Typography.headline)
+                                        .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .padding(.vertical, WTheme.Spacing.md)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .padding(.vertical, WTheme.Spacing.xs)
                                 .background(WTheme.Colors.surface)
-                                .foregroundColor(WTheme.Colors.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+                                .foregroundStyle(WTheme.Colors.primary)
+                                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: WTheme.Radius.md)
+                                    RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
                                         .stroke(WTheme.Colors.primary.opacity(0.3), lineWidth: 1)
                                 )
                             }
                             .disabled(isPairing)
+                            .accessibilityLabel("Tap an NFC tag to pair")
                         }
 
                         Text("Make sure WOTANN is running on your Mac.\nScan the QR code or let the app find it on your network.")
                             .multilineTextAlignment(.center)
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.textTertiary)
+                            .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textTertiary)
+                            .padding(.top, WTheme.Spacing.xs)
                     }
                     .padding(.horizontal, WTheme.Spacing.xl)
 
@@ -186,9 +196,10 @@ struct PairingView: View {
                         }
                     } label: {
                         Text(showManual ? "Hide manual connection" : "Or connect manually")
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.textTertiary)
+                            .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.primary)
                     }
+                    .accessibilityLabel(showManual ? "Hide manual connection" : "Show manual connection options")
 
                     // Manual connection
                     if showManual {
@@ -197,33 +208,34 @@ struct PairingView: View {
                     }
 
                     // V9 T5.13 — "Continue without pairing" escape hatch.
-                    // Lets the user enter the main shell so on-device
-                    // surfaces (Editor in browse mode, cached Exploit
-                    // history, Memory snapshots, settings, on-device
-                    // model preview) remain reachable even when there is
-                    // no paired desktop. RPC-backed surfaces render an
-                    // unpaired empty state via `connectionManager.isPaired`.
                     continueWithoutPairingButton
 
                     // Error
                     if let error = errorMessage {
-                        Text(error)
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.error)
-                            .padding()
-                            .background(WTheme.Colors.error.opacity(0.1))
-                            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm))
-                            .padding(.horizontal)
+                        HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.wotannScaled(size: 13, weight: .semibold))
+                                .foregroundStyle(WTheme.Colors.error)
+                            Text(error)
+                                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                                .foregroundStyle(WTheme.Colors.error)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(WTheme.Spacing.md)
+                        .background(WTheme.Colors.error.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                        .padding(.horizontal, WTheme.Spacing.xl)
                     }
 
                     // Loading
                     if isPairing {
                         HStack(spacing: WTheme.Spacing.sm) {
                             ProgressView()
+                                .controlSize(.small)
                                 .tint(WTheme.Colors.primary)
-                            Text("Pairing...")
-                                .font(WTheme.Typography.subheadline)
-                                .foregroundColor(WTheme.Colors.textSecondary)
+                            Text("Pairing…")
+                                .font(.wotannScaled(size: 14, weight: .medium, design: .rounded))
+                                .foregroundStyle(WTheme.Colors.textSecondary)
                         }
                     }
 
@@ -232,8 +244,8 @@ struct PairingView: View {
                     // Footer
                     Text("Your data stays on your devices.\nAll communication is encrypted with AES-256-GCM.")
                         .multilineTextAlignment(.center)
-                        .font(WTheme.Typography.caption2)
-                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                         .padding(.bottom, WTheme.Spacing.md)
                 }
             }
@@ -249,9 +261,6 @@ struct PairingView: View {
                     logoScale = 1.0
                     logoOpacity = 1.0
                 }
-                // Wire RPC subscriptions if a prior pairing was restored
-                // from the keychain at app launch (ConnectionManager.init
-                // restores isPaired before this view appears).
                 wireRPCSubscriptionsIfPaired()
             }
             .onChange(of: connectionManager.isPaired) { _, paired in
@@ -264,10 +273,7 @@ struct PairingView: View {
 
     // MARK: - RPC Subscription Wiring (T5.3 / T5.7)
 
-    /// Attach the singleton RPC-backed services to the active client. We
-    /// only attach when isPaired is true and the rpcClient is in scope.
-    /// Both services guard against double-subscribe internally — calling
-    /// twice is a no-op (quality bar #11 sibling-site scan).
+    /// Attach the singleton RPC-backed services to the active client.
     private func wireRPCSubscriptionsIfPaired() {
         guard connectionManager.isPaired else { return }
         LiveActivityManager.shared.attachRPC(connectionManager.rpcClient)
@@ -277,22 +283,16 @@ struct PairingView: View {
     // MARK: - Continue Without Pairing (T5.13)
 
     /// Tertiary affordance that lets the user enter the main shell with
-    /// no paired desktop. We never call `connectionManager.pair(with:)`
-    /// in this path — pairing implies an authenticated remote session.
-    /// Instead we flip the `isPaired` state machine to its "ambient"
-    /// position so `ContentView` falls through to `MainShell`. RPC-backed
-    /// views check `connectionManager.isPaired` and present empty states.
+    /// no paired desktop.
     @ViewBuilder
     private var continueWithoutPairingButton: some View {
         Button {
             HapticService.shared.trigger(.buttonTap)
-            // No network call — purely a UX bypass. The main shell will
-            // show empty states for paired-only surfaces.
             connectionManager.isPaired = true
         } label: {
             Text("Continue without pairing")
-                .font(WTheme.Typography.caption)
-                .foregroundColor(WTheme.Colors.textTertiary)
+                .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textTertiary)
                 .underline()
                 .padding(.vertical, WTheme.Spacing.xs)
         }
@@ -304,25 +304,33 @@ struct PairingView: View {
     // MARK: - Manual Connection
 
     private var manualConnectionSection: some View {
-        HStack(spacing: WTheme.Spacing.sm) {
-            TextField("Host (e.g. 192.168.1.5)", text: $manualHost)
-                .textFieldStyle(.roundedBorder)
-                .font(WTheme.Typography.caption)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            Text("MANUAL CONNECTION")
+                .font(.wotannScaled(size: 12, weight: .semibold))
+                .tracking(WTheme.Tracking.wide)
+                .foregroundStyle(WTheme.Colors.textTertiary)
+                .padding(.horizontal, WTheme.Spacing.xs)
 
-            TextField("Port", text: $manualPort)
-                .textFieldStyle(.roundedBorder)
-                .font(WTheme.Typography.caption)
-                .frame(width: 70)
-                .keyboardType(.numberPad)
+            HStack(spacing: WTheme.Spacing.sm) {
+                TextField("Host (e.g. 192.168.1.5)", text: $manualHost)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.wotannScaled(size: 13, weight: .regular, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
 
-            Button("Connect") {
-                Task { await connectManually() }
+                TextField("Port", text: $manualPort)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.wotannScaled(size: 13, weight: .regular, design: .monospaced))
+                    .frame(width: 70)
+                    .keyboardType(.numberPad)
+
+                Button("Connect") {
+                    Task { await connectManually() }
+                }
+                .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(WTheme.Colors.primary)
+                .disabled(manualHost.isEmpty || isPairing)
             }
-            .font(WTheme.Typography.caption)
-            .fontWeight(.bold)
-            .disabled(manualHost.isEmpty || isPairing)
         }
         .padding(.horizontal, WTheme.Spacing.xl)
     }
@@ -411,22 +419,27 @@ private struct StepPill: View {
     var body: some View {
         HStack(spacing: WTheme.Spacing.xs) {
             Text("\(number)")
-                .font(WTheme.Typography.caption2)
-                .fontWeight(.bold)
-                .foregroundColor(isActive ? .white : WTheme.Colors.textTertiary)
+                .font(.wotannScaled(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(isActive ? .white : WTheme.Colors.textTertiary)
                 .frame(width: 18, height: 18)
                 .background(isActive ? WTheme.Colors.primary : WTheme.Colors.surfaceAlt)
                 .clipShape(Circle())
 
             Text(label)
-                .font(WTheme.Typography.caption2)
-                .foregroundColor(isActive ? WTheme.Colors.textPrimary : WTheme.Colors.textTertiary)
+                .font(.wotannScaled(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(isActive ? WTheme.Colors.textPrimary : WTheme.Colors.textTertiary)
                 .lineLimit(1)
         }
         .padding(.horizontal, WTheme.Spacing.sm)
         .padding(.vertical, WTheme.Spacing.xs)
         .background(WTheme.Colors.surface)
         .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+        )
         .animation(WTheme.Animation.smooth, value: isActive)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(number): \(label)\(isActive ? ", active" : "")")
     }
 }

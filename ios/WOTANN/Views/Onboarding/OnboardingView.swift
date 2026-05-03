@@ -5,8 +5,17 @@ import UserNotifications
 // MARK: - OnboardingView
 
 /// Phase E redesign: exactly 3 screens. Welcome -> Permissions -> First Pairing.
-/// Pure #000 canvas, Apple blue #0A84FF accent, 96pt glowing runic "W".
+/// Pure background canvas, Apple blue primary accent, glowing runic "W".
 /// Persists completion to `@AppStorage("hasCompletedOnboarding")`.
+///
+/// Polish notes:
+/// - Tokenized everything to `WTheme.Spacing/Radius/Animation` so the
+///   onboarding rhythm matches the rest of the app (Settings/Home/Pairing).
+/// - Replaced bare `.foregroundStyle(.white)` with `WTheme.Colors.textPrimary`
+///   so light mode looks correct (the spec called out Obsidian Precision but
+///   Settings appearance toggle still flips to light).
+/// - Buttons stay 50pt tall on the welcome/permission/pairing screens for a
+///   confident bottom-anchored CTA, matching Settings' destructive button rhythm.
 struct OnboardingView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var currentPage = 0
@@ -81,6 +90,8 @@ private struct PageDots: View {
                     .animation(WTheme.Animation.bouncy, value: currentPage)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(currentPage + 1) of \(totalPages)")
     }
 }
 
@@ -109,13 +120,14 @@ private struct WelcomeScreen: View {
                     : .easeInOut(duration: 1.8).repeatForever(autoreverses: true),
                     value: pulse
                 )
+                .accessibilityHidden(true)
 
             VStack(spacing: WTheme.Spacing.md) {
                 // Title: 34pt rounded bold
                 Text("WOTANN")
                     .font(.wotannScaled(size: 34, weight: .bold, design: .rounded))
                     .tracking(WTheme.Tracking.displayLarge)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
 
                 // Tagline
                 Text("The All-Father's companion for every model.")
@@ -127,17 +139,19 @@ private struct WelcomeScreen: View {
 
             Spacer()
 
-            // Continue button — 44pt primary blue
+            // Continue button — 50pt primary blue with subtle shadow
             Button(action: onContinue) {
                 Text("Continue")
                     .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .background(WTheme.Colors.primary)
                     .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                    .shadow(color: WTheme.Colors.primary.opacity(0.25), radius: 12, x: 0, y: 4)
             }
             .padding(.horizontal, WTheme.Spacing.xl)
             .padding(.bottom, WTheme.Spacing.lg)
+            .accessibilityLabel("Continue to permissions")
         }
         .onAppear {
             if !reduceMotion { pulse = true }
@@ -164,7 +178,7 @@ private struct PermissionsScreen: View {
                 Text("Quick Setup")
                     .font(.wotannScaled(size: 28, weight: .bold, design: .rounded))
                     .tracking(WTheme.Tracking.displaySmall)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
 
                 Text("Grant access to unlock WOTANN's features.")
                     .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
@@ -175,7 +189,7 @@ private struct PermissionsScreen: View {
 
             Spacer()
 
-            VStack(spacing: WTheme.Spacing.md) {
+            VStack(spacing: WTheme.Spacing.sm) {
                 PermissionRow(
                     icon: "bell.badge.fill",
                     title: "Notifications",
@@ -204,21 +218,27 @@ private struct PermissionsScreen: View {
 
             Spacer()
 
-            Button(action: onContinue) {
-                Text("Continue")
-                    .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(WTheme.Colors.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+            VStack(spacing: WTheme.Spacing.sm) {
+                Button(action: onContinue) {
+                    Text("Continue")
+                        .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(WTheme.Colors.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                        .shadow(color: WTheme.Colors.primary.opacity(0.25), radius: 12, x: 0, y: 4)
+                }
+                .accessibilityLabel("Continue to pairing")
+
+                Button(action: onSkip) {
+                    Text("Skip for now")
+                        .font(.wotannScaled(size: 15, weight: .medium, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
+                        .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Skip permission setup")
             }
             .padding(.horizontal, WTheme.Spacing.xl)
-
-            Button(action: onSkip) {
-                Text("Skip for now")
-                    .font(.wotannScaled(size: 15, weight: .medium, design: .rounded))
-                    .foregroundStyle(WTheme.Colors.textTertiary)
-            }
             .padding(.bottom, WTheme.Spacing.lg)
         }
         .onAppear(perform: refreshStatuses)
@@ -308,16 +328,17 @@ private struct PermissionRow: View {
     var body: some View {
         HStack(spacing: WTheme.Spacing.md) {
             Image(systemName: icon)
-                .font(.wotannScaled(size: 22, weight: .medium))
+                .font(.wotannScaled(size: 20, weight: .semibold))
                 .foregroundStyle(WTheme.Colors.primary)
                 .frame(width: 44, height: 44)
                 .background(WTheme.Colors.primary.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
 
                 Text(subtitle)
                     .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
@@ -330,9 +351,23 @@ private struct PermissionRow: View {
             enableBadge
         }
         .padding(WTheme.Spacing.md)
-        .frame(minHeight: 88)
-        .background(Color(hex: 0x1C1C1E))
+        .frame(minHeight: 76)
+        .background(WTheme.Colors.surface)
         .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title), \(subtitle), \(accessibilityStatusLabel)")
+    }
+
+    private var accessibilityStatusLabel: String {
+        switch isGranted {
+        case .some(true):  return "granted"
+        case .some(false): return "denied"
+        case .none:        return "tap Enable to grant"
+        }
     }
 
     @ViewBuilder
@@ -340,7 +375,7 @@ private struct PermissionRow: View {
         switch isGranted {
         case .some(true):
             Image(systemName: "checkmark.circle.fill")
-                .font(.title3)
+                .font(.wotannScaled(size: 22, weight: .semibold))
                 .foregroundStyle(WTheme.Colors.success)
                 .frame(minHeight: 44)
                 .transition(.scale.combined(with: .opacity))
@@ -355,10 +390,11 @@ private struct PermissionRow: View {
                     .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
                     .padding(.horizontal, WTheme.Spacing.md)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 36)
                     .background(WTheme.Colors.primary)
                     .clipShape(Capsule())
             }
+            .accessibilityLabel("Enable \(title)")
         }
     }
 }
@@ -380,12 +416,13 @@ private struct FirstPairingScreen: View {
                 .font(.wotannScaled(size: 80, weight: .regular))
                 .foregroundStyle(WTheme.Colors.primary)
                 .shadow(color: WTheme.Colors.primary.opacity(0.5), radius: 24)
+                .accessibilityHidden(true)
 
             VStack(spacing: WTheme.Spacing.md) {
                 Text("Link your Mac")
                     .font(.wotannScaled(size: 28, weight: .bold, design: .rounded))
                     .tracking(WTheme.Tracking.displaySmall)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
 
                 Text("Pair WOTANN on your Mac to start commanding your AI agents.")
                     .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
@@ -402,12 +439,14 @@ private struct FirstPairingScreen: View {
                 Text("Start Pairing")
                     .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .background(WTheme.Colors.primary)
                     .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                    .shadow(color: WTheme.Colors.primary.opacity(0.25), radius: 12, x: 0, y: 4)
             }
             .padding(.horizontal, WTheme.Spacing.xl)
             .padding(.bottom, WTheme.Spacing.lg)
+            .accessibilityLabel("Start pairing with desktop")
         }
         .fullScreenCover(isPresented: $showWizard) {
             PairingWizardView(onComplete: {
@@ -427,4 +466,11 @@ private struct FirstPairingScreen: View {
         .environmentObject(AppState())
         .environmentObject(ConnectionManager())
         .preferredColorScheme(.dark)
+}
+
+#Preview("Onboarding - Light") {
+    OnboardingView()
+        .environmentObject(AppState())
+        .environmentObject(ConnectionManager())
+        .preferredColorScheme(.light)
 }

@@ -17,11 +17,16 @@
 // TODO(design-token): this file uses Tailwind arbitrary-value classes with
 // embedded hex (text-[#0A84FF], bg-[#30D158]/10). Migrating them to
 // color() helpers requires Tailwind theme extensions for the opacity syntax.
-// Until then, the hex values remain as Tailwind-class contents.
+// Until then, the hex values remain as Tailwind-class contents — these are
+// brand-tier identity colors (Apple system colors mapped to WOTANN tier
+// semantics: frontier = systemBlue, fast = systemGreen, specialised =
+// systemOrange, error = systemRed). The structural styles around them
+// were token-migrated in Lane P2 polish.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { JSX } from "react";
 import { commands } from "../../hooks/useTauriCommand";
+import styles from "./SettingsView.module.css";
 
 type AuthMethod = "apiKey" | "oauth" | "subscription" | "cli" | "local";
 type Tier = "frontier" | "fast" | "local" | "specialised" | "free";
@@ -203,29 +208,19 @@ export function ProviderConfig(): JSX.Element {
   const providers = useMemo(() => snapshot?.providers ?? [], [snapshot]);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className={styles.section}>
       <Header
         lastRefreshedAt={snapshot?.lastRefreshedAt ?? 0}
         onRefresh={onRefresh}
         loading={loading}
       />
       {error && (
-        <div
-          role="alert"
-          className="rounded-xl border border-[#FF453A]/40 bg-[#FF453A]/10 px-4 py-3 text-sm text-[#FF453A]"
-        >
+        <div role="alert" className={styles.banner} data-tone="error">
           {error}
         </div>
       )}
       {toast && (
-        <div
-          role="alert"
-          className={`rounded-xl px-4 py-3 text-sm ${
-            toast.kind === "success"
-              ? "border border-[#30D158]/40 bg-[#30D158]/10 text-[#30D158]"
-              : "border border-[#FF453A]/40 bg-[#FF453A]/10 text-[#FF453A]"
-          }`}
-        >
+        <div role="alert" className={styles.banner} data-tone={toast.kind === "success" ? "success" : "error"}>
           {toast.text}
         </div>
       )}
@@ -234,7 +229,7 @@ export function ProviderConfig(): JSX.Element {
       ) : providers.length === 0 ? (
         <EmptyProviders loading={loading} onRefresh={onRefresh} />
       ) : (
-        <div className="flex flex-col gap-3">
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
           {providers.map((p) => (
             <ProviderCard
               key={p.id}
@@ -259,10 +254,10 @@ function Header(props: {
   loading: boolean;
 }): JSX.Element {
   return (
-    <div className="flex items-center justify-between">
+    <header className={styles.sectionHeader} style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)" }}>
       <div>
-        <h2 className="text-[17px] font-semibold text-white">Providers</h2>
-        <p className="text-[13px] text-[#EBEBF5]/60">
+        <h3 className={styles.sectionTitle}>Discovered Providers</h3>
+        <p className={styles.sectionDescription}>
           {props.lastRefreshedAt > 0
             ? `Last refreshed ${formatRefreshed(props.lastRefreshedAt)}`
             : "Run discovery to populate the list"}
@@ -272,11 +267,13 @@ function Header(props: {
         type="button"
         onClick={() => void props.onRefresh()}
         disabled={props.loading}
-        className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-[13px] font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-50"
+        className="btn-secondary btn-press"
+        style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-md)", flexShrink: 0 }}
+        aria-label="Refresh provider list"
       >
         {props.loading ? "Refreshing…" : "Refresh"}
       </button>
-    </div>
+    </header>
   );
 }
 
@@ -298,28 +295,38 @@ function ProviderCard(props: {
   const supportsApiKey = provider.supportedMethods.includes("apiKey");
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-[#1C1C1E] p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[17px] font-semibold text-white">{provider.name}</h3>
+    <div
+      style={{
+        borderRadius: "var(--radius-lg)",
+        border: "1px solid var(--border-subtle)",
+        background: "var(--surface-1)",
+        padding: "var(--space-md)",
+        transition: "border-color 200ms var(--wotann-ease-productive)",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-3)" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", minWidth: 0, flex: 1 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-2)" }}>
+            <h4 style={{ fontSize: "var(--font-size-base)", fontWeight: 600, color: "var(--color-text-primary)", margin: 0 }}>
+              {provider.name}
+            </h4>
             <span
               className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${TIER_COLORS[provider.tier]}`}
             >
               {TIER_LABELS[provider.tier]}
             </span>
             {provider.configured ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#30D158]/30 bg-[#30D158]/10 px-2 py-0.5 text-[11px] font-medium text-[#30D158]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#30D158]" />
+              <span className={styles.statusPill} data-tone="success">
+                <span className={styles.statusDot} />
                 Configured
               </span>
             ) : (
-              <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-[#EBEBF5]/60">
+              <span className={styles.statusPill} data-tone="neutral">
                 Not configured
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-[12px] text-[#EBEBF5]/60">
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "var(--space-3)", fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)" }}>
             {provider.credentialLabel && (
               <span>
                 {provider.credentialLabel}
@@ -328,22 +335,34 @@ function ProviderCard(props: {
                   : ""}
               </span>
             )}
-            <span>{provider.models.length} models</span>
-            {provider.defaultModel && <span className="font-mono">{provider.defaultModel}</span>}
+            <span>
+              {provider.models.length} {provider.models.length === 1 ? "model" : "models"}
+            </span>
+            {provider.defaultModel && (
+              <span style={{ fontFamily: "var(--wotann-font-mono)", color: "var(--color-text-secondary)" }}>
+                {provider.defaultModel}
+              </span>
+            )}
             {provider.lastError && (
-              <span className="text-[#FF9F0A]" title={provider.lastError}>
-                ⚠ error
+              <span style={{ color: "var(--amber)", display: "inline-flex", alignItems: "center", gap: 4 }} title={provider.lastError}>
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 1l7 13H1L8 1z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                  <path d="M8 6v3M8 11v.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+                error
               </span>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", flexShrink: 0 }}>
           {provider.configured && (
             <button
               type="button"
               onClick={() => void props.onTest()}
               disabled={busy}
-              className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[12px] text-white hover:bg-white/10 disabled:opacity-50"
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label={`Test ${provider.name}`}
             >
               Test
             </button>
@@ -351,7 +370,8 @@ function ProviderCard(props: {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[12px] text-white hover:bg-white/10"
+            className="btn-secondary btn-press"
+            style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
             aria-expanded={expanded}
           >
             {expanded ? "Close" : provider.configured ? "Manage" : "Configure"}
@@ -360,16 +380,36 @@ function ProviderCard(props: {
       </div>
 
       {expanded && (
-        <div className="mt-4 flex flex-col gap-3 border-t border-white/10 pt-4">
+        <div
+          style={{
+            marginTop: "var(--space-md)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--space-3)",
+            borderTop: "1px solid var(--border-subtle)",
+            paddingTop: "var(--space-md)",
+          }}
+        >
           {supportsOauth && (provider.id === "anthropic" || provider.id === "codex") && (
-            <div className="flex items-center justify-between rounded-xl border border-[#0A84FF]/30 bg-[#0A84FF]/10 px-4 py-3">
+            <div
+              className="liquid-glass"
+              data-glass-tier="subtle"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "var(--space-md)",
+                padding: "var(--space-3) var(--space-md)",
+                borderRadius: "var(--radius-md)",
+              }}
+            >
               <div>
-                <p className="text-[14px] font-medium text-white">
+                <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)", margin: 0 }}>
                   {provider.id === "anthropic"
                     ? "Sign in with Claude Max"
                     : "Sign in with ChatGPT Plus/Pro"}
                 </p>
-                <p className="text-[12px] text-[#EBEBF5]/60">
+                <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", margin: 0 }}>
                   One-click — reuses your existing subscription.
                 </p>
               </div>
@@ -377,7 +417,8 @@ function ProviderCard(props: {
                 type="button"
                 onClick={() => void props.onLogin()}
                 disabled={busy}
-                className="rounded-full bg-[#0A84FF] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0073E6] disabled:opacity-50"
+                className="btn-primary btn-press"
+                style={{ fontSize: "var(--font-size-sm)", padding: "7px var(--space-md)", flexShrink: 0 }}
               >
                 {busy ? "Signing in…" : "Sign in"}
               </button>
@@ -393,30 +434,47 @@ function ProviderCard(props: {
                   setApiKey("");
                 }
               }}
-              className="flex flex-col gap-2"
+              style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}
             >
-              <label className="text-[12px] font-medium text-[#EBEBF5]/80">
-                API key{" "}
+              <label
+                htmlFor={`provider-key-${provider.id}`}
+                style={{
+                  fontSize: "var(--font-size-xs)",
+                  fontWeight: 500,
+                  color: "var(--color-text-secondary)",
+                }}
+              >
+                API key
                 {provider.envKeys[0] && (
-                  <span className="font-mono text-[10px] text-[#EBEBF5]/60">
+                  <span
+                    style={{
+                      fontFamily: "var(--wotann-font-mono)",
+                      fontSize: "var(--font-size-2xs)",
+                      color: "var(--color-text-muted)",
+                      marginLeft: "var(--space-2)",
+                    }}
+                  >
                     ({provider.envKeys[0]})
                   </span>
                 )}
               </label>
-              <div className="flex gap-2">
+              <div style={{ display: "flex", gap: "var(--space-2)" }}>
                 <input
+                  id={`provider-key-${provider.id}`}
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   placeholder="sk-…"
-                  className="flex-1 rounded-lg border border-white/10 bg-black px-3 py-2 font-mono text-[13px] text-white placeholder-[#EBEBF5]/30 focus:border-[#0A84FF] focus:outline-none"
+                  className={`${styles.input} ${styles.inputMono}`}
+                  style={{ flex: 1 }}
                   autoComplete="off"
                   spellCheck={false}
                 />
                 <button
                   type="submit"
                   disabled={busy || apiKey.trim().length === 0}
-                  className="rounded-lg bg-[#0A84FF] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0073E6] disabled:opacity-50"
+                  className="btn-primary btn-press"
+                  style={{ fontSize: "var(--font-size-sm)", padding: "7px var(--space-md)", flexShrink: 0 }}
                 >
                   {busy ? "Saving…" : "Save"}
                 </button>
@@ -426,9 +484,22 @@ function ProviderCard(props: {
                   href={provider.docsUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-[12px] text-[#0A84FF] hover:underline"
+                  style={{
+                    fontSize: "var(--font-size-xs)",
+                    color: "var(--accent)",
+                    textDecoration: "none",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    width: "fit-content",
+                  }}
+                  onMouseEnter={(e) => { e.currentTarget.style.textDecoration = "underline"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.textDecoration = "none"; }}
                 >
-                  Get an API key →
+                  Get an API key
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
                 </a>
               )}
             </form>
@@ -436,8 +507,10 @@ function ProviderCard(props: {
 
           {provider.models.length > 0 && (
             <div>
-              <p className="text-[12px] font-medium text-[#EBEBF5]/80">Available models</p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <p style={{ fontSize: "var(--font-size-xs)", fontWeight: 500, color: "var(--color-text-secondary)", margin: "0 0 var(--space-2)" }}>
+                Available models
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
                 {provider.models.slice(0, 12).map((m) => (
                   <span
                     key={m.id}
@@ -452,7 +525,7 @@ function ProviderCard(props: {
                   </span>
                 ))}
                 {provider.models.length > 12 && (
-                  <span className="text-[11px] text-[#EBEBF5]/50">
+                  <span style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)", alignSelf: "center" }}>
                     +{provider.models.length - 12} more
                   </span>
                 )}
@@ -465,7 +538,25 @@ function ProviderCard(props: {
               type="button"
               onClick={() => void props.onRemove()}
               disabled={busy}
-              className="self-start rounded-full border border-[#FF453A]/40 bg-[#FF453A]/10 px-3 py-1.5 text-[12px] text-[#FF453A] hover:bg-[#FF453A]/20 disabled:opacity-50"
+              className="btn-press"
+              style={{
+                alignSelf: "flex-start",
+                fontSize: "var(--font-size-xs)",
+                padding: "5px var(--space-3)",
+                borderRadius: "var(--radius-pill)",
+                border: "1px solid rgba(var(--red-rgb, 239, 68, 68), 0.32)",
+                background: "rgba(var(--red-rgb, 239, 68, 68), 0.08)",
+                color: "var(--red)",
+                cursor: busy ? "wait" : "pointer",
+                transition: "background 200ms var(--wotann-ease-productive)",
+              }}
+              onMouseEnter={(e) => {
+                if (!busy) e.currentTarget.style.background = "rgba(var(--red-rgb, 239, 68, 68), 0.16)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = "rgba(var(--red-rgb, 239, 68, 68), 0.08)";
+              }}
+              aria-label={`Remove ${provider.name} credential`}
             >
               Remove credential
             </button>
@@ -478,11 +569,17 @@ function ProviderCard(props: {
 
 function Skeleton(): JSX.Element {
   return (
-    <div className="flex flex-col gap-3">
+    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
       {[0, 1, 2].map((i) => (
         <div
           key={i}
-          className="h-24 animate-pulse rounded-2xl border border-white/10 bg-[#1C1C1E]/60"
+          className="animate-pulse"
+          style={{
+            height: 88,
+            borderRadius: "var(--radius-lg)",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-1)",
+          }}
         />
       ))}
     </div>
@@ -490,45 +587,32 @@ function Skeleton(): JSX.Element {
 }
 
 /**
- * Empty providers CTA — replaces the bare "Run discovery to populate the list"
- * hint with an actionable card so users have a clear next step when KAIROS is
- * down or environment keys haven't been discovered yet.
+ * Empty providers CTA — actionable card for the case where KAIROS hasn't
+ * discovered any provider yet.
  */
 function EmptyProviders(props: {
   loading: boolean;
   onRefresh: () => void | Promise<void>;
 }): JSX.Element {
   return (
-    <div
-      className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-white/10 bg-[#1C1C1E]/40 p-8 text-center"
-      role="status"
-    >
-      <svg
-        width="42"
-        height="42"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-        style={{ color: "rgba(255,255,255,0.35)" }}
-      >
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 3" />
-      </svg>
-      <div className="flex flex-col gap-1">
-        <h3 className="text-[15px] font-semibold text-white">No providers discovered yet</h3>
-        <p className="max-w-sm text-[13px] text-[#EBEBF5]/60">
-          WOTANN scans your environment for API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY…) and probes localhost for Ollama. Set a key or start Ollama, then discover.
-        </p>
+    <div className={styles.empty} role="status">
+      <div className={styles.emptyIcon} aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 3" />
+        </svg>
       </div>
+      <p className={styles.emptyTitle}>No providers discovered yet</p>
+      <p className={styles.emptyDescription}>
+        WOTANN scans your environment for API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY,
+        GROQ_API_KEY…) and probes localhost for Ollama. Set a key or start Ollama, then discover.
+      </p>
       <button
         type="button"
         onClick={() => void props.onRefresh()}
         disabled={props.loading}
-        className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-50"
+        className="btn-primary btn-press"
+        style={{ fontSize: "var(--font-size-sm)", padding: "7px var(--space-md)", marginTop: "var(--space-2)" }}
       >
         {props.loading ? "Discovering…" : "Run discovery"}
       </button>

@@ -19,6 +19,7 @@ import {
   type Draft,
   type MCPServer,
 } from "./MCPServerRow";
+import styles from "./SettingsView.module.css";
 
 async function callRpc(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   return invoke<unknown>("rpc_call", { method, params });
@@ -102,37 +103,35 @@ export function MCPServersPanel() {
   }, [draft, load]);
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p style={{ fontSize: 12, color: "var(--color-text-muted)", margin: 0 }}>
-          {loading
-            ? "Loading MCP servers..."
-            : servers.length === 0
-              ? "No MCP servers configured."
-              : `${servers.length} server${servers.length === 1 ? "" : "s"} registered in wotann.yaml`}
-        </p>
-        <button
-          onClick={() => setShowForm((v) => !v)}
-          className="btn-pill"
-          style={{ fontSize: 12, padding: "6px 12px", cursor: "pointer" }}
-          aria-expanded={showForm}
-        >
-          {showForm ? "Cancel" : "+ Add Server"}
-        </button>
-      </div>
+    <section className={styles.section} aria-labelledby="mcp-servers-heading">
+      <header className={styles.sectionHeader}>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)" }}>
+          <div>
+            <h3 id="mcp-servers-heading" className={styles.sectionTitle}>
+              Configured Servers
+            </h3>
+            <p className={styles.sectionDescription}>
+              {loading
+                ? "Loading MCP servers…"
+                : servers.length === 0
+                  ? "No MCP servers configured. Add one to expose extra tools to WOTANN."
+                  : `${servers.length} server${servers.length === 1 ? "" : "s"} registered in wotann.yaml`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="btn-secondary btn-press"
+            style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-3)", flexShrink: 0 }}
+            aria-expanded={showForm}
+          >
+            {showForm ? "Cancel" : "+ Add Server"}
+          </button>
+        </div>
+      </header>
 
       {error && (
-        <div
-          role="alert"
-          style={{
-            padding: 10,
-            background: "rgba(255,69,58,0.08)",
-            border: "1px solid rgba(255,69,58,0.3)",
-            borderRadius: 6,
-            color: "var(--red)",
-            fontSize: 12,
-          }}
-        >
+        <div role="alert" className={styles.banner} data-tone="error">
           {error}
         </div>
       )}
@@ -148,7 +147,7 @@ export function MCPServersPanel() {
       )}
 
       {!loading && servers.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div className={styles.sectionBodyTight}>
           {servers.map((s) => (
             <MCPServerRow
               key={s.name}
@@ -160,6 +159,21 @@ export function MCPServersPanel() {
           ))}
         </div>
       )}
-    </div>
+
+      {!loading && servers.length === 0 && !showForm && (
+        <div className={styles.empty}>
+          <div className={styles.emptyIcon} aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+              <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M5 7h6M5 10h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </div>
+          <p className={styles.emptyTitle}>No MCP servers yet</p>
+          <p className={styles.emptyDescription}>
+            Click <strong>+ Add Server</strong> to register an MCP server. WOTANN will load its tools at startup.
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
