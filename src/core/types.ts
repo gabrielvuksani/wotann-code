@@ -117,6 +117,17 @@ export interface WotannQueryOptions {
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly tools?: readonly ToolDefinition[];
+  /**
+   * Wire-level reasoning-effort hint, mirrored from
+   * `UnifiedQueryOptions.reasoningEffort`. The runtime sets this from
+   * its `thinkingEffort` setting so adapters can translate to their
+   * native shape (codex `reasoning.effort`, anthropic `thinking.budget_tokens`,
+   * openai-compat `reasoning_effort`). See `ReasoningEffort` in
+   * `src/providers/types.ts`. Without it adapters fall back to the
+   * server default — for codex/gpt-5.5 that's `xhigh`, which makes
+   * trivial prompts take 60–90s.
+   */
+  readonly reasoningEffort?: import("../providers/types.js").ReasoningEffort;
   /** TurboQuant KV cache compression params for Ollama local models. */
   readonly ollamaParams?: {
     readonly numCtx: number;
