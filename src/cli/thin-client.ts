@@ -1,16 +1,18 @@
 /**
  * Thin-client TUI mode (D12).
  *
- * The default `wotann` CLI loads the full WotannRuntime (~408 modules, a few
- * hundred MB of memory) because the TUI historically drove the agent
- * in-process. When a daemon is already running, we can do much better:
- * connect over IPC, send RPC calls, and render the streaming responses in a
- * tiny Ink TUI. Cold start drops from ~2-5s to ~150ms.
+ * Default-mode: `wotann` always loads the full WotannRuntime (~408 modules)
+ * so the user gets the complete agent toolkit out of the box.
  *
- * Activation paths:
- *  - `wotann --thin` or the `WOTANN_THIN=1` env var
- *  - `wotann` auto-detects a running daemon and uses thin-client by default
- *    (fallback to full runtime if no daemon socket exists)
+ * Opt-in: pass `--thin` or set `WOTANN_THIN=1`. When opted in, we connect
+ * to a running daemon over IPC and render streaming responses in a tiny
+ * Ink TUI. Cold start drops from ~2-5s to ~150ms — useful for fast
+ * one-shot interactions when the daemon is already up.
+ *
+ * Safety net: if thin is requested but no daemon is reachable (or
+ * runThinTUI throws), `launchOrFallback` returns false and the caller in
+ * src/index.ts falls through to the full runtime — never traps the user
+ * in a dead screen.
  */
 
 import { existsSync } from "node:fs";
