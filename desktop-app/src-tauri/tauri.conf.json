@@ -59,7 +59,7 @@
         "https://api.github.com/repos/gabrielvuksani/wotann/releases/latest"
       ],
       "dialog": true,
-      "pubkey": "TODO-USER-ACTION-GENERATE-VIA-tauri-signer-generate"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg1MTAwNUE0ODMwRjM2MEMKUldRTU5nK0RwQVVRaGMzRUNMaGFta1lzQkNnYVYzMmgyMlVDcVI4UDZpTkNucVN5M00zNjlnbEUK"
     }
   }
 }
