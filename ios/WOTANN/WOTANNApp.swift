@@ -138,7 +138,24 @@ struct WOTANNApp: App {
                             }
                         }
                 } else {
+                    // Round 63 turn-26 — fresh-onboarding crash fix.
+                    // OnboardingView itself + the PairingWizardView it
+                    // presents via fullScreenCover both declare
+                    // @EnvironmentObject AppState / ConnectionManager;
+                    // before this fix the onboarding branch never
+                    // injected those, so the very first body resolve in
+                    // OnboardingView crashed with
+                    //   "No ObservableObject of type AppState found"
+                    // and the user could never even see the pairing
+                    // screen, much less complete pairing. Inject the
+                    // same env objects we inject on the post-onboarding
+                    // branch so the pairing flow works on a fresh
+                    // device install.
                     OnboardingView()
+                        .environmentObject(appState)
+                        .environmentObject(connectionManager)
+                        .environmentObject(continuityCameraService)
+                        .environmentObject(onDeviceModelService)
                         .preferredColorScheme(resolvedColorScheme)
                         .tint(WTheme.Colors.primary)
                 }
