@@ -134,7 +134,30 @@ jobs:
           set -euo pipefail
           git push origin HEAD:main
           git push origin "v$NEXT"
-          echo "::notice title=Auto-release::Published v$NEXT — release.yml will now build artifacts and run npm publish."
+          echo "::notice title=Auto-release::Tag v$NEXT pushed."
+
+      - name: Dispatch release.yml on the new tag
+        # Round 63 turn-31: GitHub Actions deliberately does NOT fire
+        # downstream workflow runs when a push is authored by the
+        # workflow's own GITHUB_TOKEN. Our previous turn pushed v0.5.1
+        # cleanly but release.yml's `on: push.tags` trigger never saw
+        # the tag — orphaned the release pipeline.
+        #
+        # `workflow_dispatch` (and `repository_dispatch`) are the two
+        # exceptions that DO fire from a GITHUB_TOKEN context, per
+        # GitHub docs. So instead of relying on the tag-push trigger,
+        # we explicitly dispatch release.yml on the new tag ref. The
+        # release.yml job then runs in the v$NEXT tag context (so
+        # `github.ref_name` resolves to "v$NEXT" inside that workflow,
+        # gating the precheck + npm-publish jobs correctly) and
+        # publishes via OIDC trusted publishing.
+        env:
+          NEXT: ${{ steps.next.outputs.next }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --ref "v$NEXT" -f mode=release
+          echo "::notice title=Auto-release::Dispatched release.yml on v$NEXT — DMG/Linux/Windows builds + npm publish (OIDC) now running."
 
       - name: Summary
         env:
