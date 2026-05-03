@@ -618,14 +618,30 @@ export function ChatView({
           available by default), the tactile rate display gives the
           same "model is working" cue the codex reasoning surface
           provides. */}
+      {/* The streaming bubble gets a left-border accent so the active
+          turn visually stands apart from the static message history.
+          Cursor/Linear use the same "left bar = currently happening"
+          convention. Top/right/bottom borders are off so the chrome
+          stays subtle — only the leading vertical bar in success-tone. */}
       {isStreaming && streamingContent && (
-        <Box flexDirection="column" marginBottom={1} marginTop={1}>
+        <Box
+          flexDirection="column"
+          marginBottom={1}
+          marginTop={1}
+          borderStyle="single"
+          borderLeft={true}
+          borderTop={false}
+          borderRight={false}
+          borderBottom={false}
+          borderColor={tone.success}
+          paddingLeft={1}
+        >
           <StreamingHeader
             tone={tone}
             currentModel={currentModel}
             streamingContent={streamingContent}
           />
-          <Box paddingLeft={3}>
+          <Box paddingLeft={2}>
             <Text wrap="wrap" color={tone.text}>
               {renderInlineCode(streamingContent, tone)}
             </Text>

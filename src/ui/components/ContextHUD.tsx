@@ -14,6 +14,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { rune } from "../theme/tokens.js";
+import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { GradientBar } from "./primitives/index.js";
 
@@ -26,7 +27,7 @@ interface ContextHUDProps {
   readonly costUsd: number;
 }
 
-function severityColorFromTone(percent: number, tone: ReturnType<typeof buildTone>): string {
+function severityColorFromTone(percent: number, tone: Tone): string {
   if (percent < 50) return tone.success;
   if (percent < 75) return tone.warning;
   return tone.error;

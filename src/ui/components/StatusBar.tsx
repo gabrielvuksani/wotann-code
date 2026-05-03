@@ -17,6 +17,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import type { ProviderName } from "../../core/types.js";
 import { glyph, rune } from "../theme/tokens.js";
+import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { GradientBar, Pill, type StatusVariant } from "./primitives/index.js";
 
@@ -106,7 +107,7 @@ function modeRune(mode: string): string | undefined {
  * rather than rendering an empty bar (honest fallback per QB #6).
  */
 function defaultLine2(
-  tone: ReturnType<typeof buildTone>,
+  tone: Tone,
   tokensPerMinute: number | undefined,
   costPerHour: number | undefined,
 ): React.ReactNode | null {

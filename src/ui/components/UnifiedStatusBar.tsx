@@ -96,7 +96,7 @@ function formatTokens(count: number): string {
   return String(count);
 }
 
-function severityFromContextPct(pct: number, tone: ReturnType<typeof buildTone>): string {
+function severityFromContextPct(pct: number, tone: Tone): string {
   if (pct < 50) return tone.success;
   if (pct < 80) return tone.warning;
   return tone.error;
@@ -107,7 +107,7 @@ function severityFromContextPct(pct: number, tone: ReturnType<typeof buildTone>)
  * is bad. Mirrors the context-pct ladder so users can scan all colors
  * with the same mental model.
  */
-function severityFromCost(cost: number, tone: ReturnType<typeof buildTone>): string {
+function severityFromCost(cost: number, tone: Tone): string {
   if (cost < 0.1) return tone.muted;
   if (cost < 1) return tone.text;
   if (cost < 5) return tone.warning;
