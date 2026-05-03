@@ -202,6 +202,19 @@ export async function runThinTUI(options: ThinClientOptions = {}): Promise<void>
   }>;
   const Input = (TextInput as InputComponent | null) ?? null;
 
+  // ink-text-input is a regular dependency now (was previously absent
+  // from package.json, which left the thin TUI rendering a "not installed"
+  // warning view that the user couldn't dismiss). If it ever fails to load
+  // again — e.g. broken install, custom registry — throw so launchOrFallback
+  // returns false and src/index.ts falls through to the full Ink runtime
+  // instead of trapping the user in a dead screen.
+  if (!Input) {
+    throw new Error(
+      "ink-text-input failed to load — falling back to full runtime " +
+        "(set WOTANN_THIN=0 or pass --no-thin to skip the thin client).",
+    );
+  }
+
   const client = new ThinRPCClient(options);
   await client.connect();
 
@@ -252,18 +265,6 @@ export async function runThinTUI(options: ThinClientOptions = {}): Promise<void>
         setStreaming(false);
       }
     }, [input, streaming]);
-
-    if (!Input) {
-      return React.createElement(
-        Box,
-        { flexDirection: "column" },
-        React.createElement(
-          Text,
-          { color: "red" },
-          "ink-text-input is not installed — install it or use `wotann` full mode.",
-        ),
-      );
-    }
 
     return React.createElement(
       Box,
