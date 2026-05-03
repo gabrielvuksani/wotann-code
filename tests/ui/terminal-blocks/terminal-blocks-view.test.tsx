@@ -116,9 +116,18 @@ describe("TerminalBlocksView — rendering", () => {
   });
 });
 
-// In ink-testing-library, state updates triggered by stdin.write are async.
-// Use a short setTimeout tick to let React flush before reading the frame.
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+// In ink-testing-library, state updates triggered by stdin.write are async:
+// stdin → useInput handler → React state update → render → frame snapshot.
+// On loaded CI runners (parallel vitest workers, slow timer cadence) the
+// previous 10ms setTimeout was sometimes too short, causing intermittent
+// "expected frame to contain X" failures even though the same test passes
+// locally in milliseconds. Bump to 50ms + an explicit microtask flush so
+// the chain has time to settle without becoming a perceptible test-suite
+// slowdown (only ~6 keyboard tests in this file).
+const tick = async (): Promise<void> => {
+  await new Promise((r) => setTimeout(r, 50));
+  await Promise.resolve();
+};
 
 describe("TerminalBlocksView — keyboard", () => {
   it("j key is bounded at the last block", async () => {
