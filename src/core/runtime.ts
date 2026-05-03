@@ -769,6 +769,19 @@ export class WotannRuntime {
   private readonly messageIndex: Map<string, AgentMessage> = new Map();
   private config: RuntimeConfig;
   private systemPrompt: string = "";
+
+  /**
+   * Read accessor for the assembled session-level system prompt
+   * (basePrompt + bootstrap + local context + user model + cross-device
+   * + memory + adaptive section). Lets the TUI's `/sizes` command show
+   * users what's actually being sent so they can diagnose slow turns
+   * without instrumenting the adapter. Excludes per-turn additions
+   * (skill activation, memory activation, reasoning sandwich preamble)
+   * — those are layered on at query time.
+   */
+  getSystemPrompt(): string {
+    return this.systemPrompt;
+  }
   private localContextPrompt: string = "";
   /**
    * P1-B1 per-session bootstrap cache. One instance per runtime; the

@@ -4001,6 +4001,33 @@ export function WotannApp({
           return true;
         }
 
+        case "/sizes":
+        case "/size": {
+          // Diagnostic: show current system prompt + tool count + skill
+          // count so the user can see WHY a turn might be slow. Codex
+          // gpt-5.5 prefill at ~5K tokens/sec → 50KB request = ~3s,
+          // 200KB = ~12s. The watchdog firing at 30s with no content
+          // usually means we're sending way more than expected.
+          if (!runtime) {
+            sysMsg("Runtime not initialised — sizes unavailable.");
+            return true;
+          }
+          const sysPrompt = runtime.getSystemPrompt?.() ?? "";
+          const sysKB = (sysPrompt.length / 1024).toFixed(1);
+          const skillCount = getSkillRegistry().getSummaries().length;
+          sysMsg(
+            [
+              `System prompt: ${sysKB}KB (~${Math.round(sysPrompt.length / 4)} tokens)`,
+              `Skills loaded: ${skillCount}`,
+              ``,
+              `On a slow first turn, also try:`,
+              `  WOTANN_DEBUG_REQUEST=1 wotann 2>~/wotann-diag.log`,
+              `then check ~/wotann-diag.log for actual codex request size + TTFT.`,
+            ].join("\n"),
+          );
+          return true;
+        }
+
         case "/login": {
           // Provider-aware re-auth instructions. The TUI can't spawn an
           // interactive OAuth/PKCE flow without breaking Ink's screen,

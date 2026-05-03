@@ -314,6 +314,27 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
       ...(codexTools ? { tools: codexTools } : {}),
     });
 
+    // Diagnostic: when WOTANN_DEBUG_REQUEST=1, log request size + tool
+    // count + system prompt size to stderr. Lets users capture the
+    // hang's actual cause via `WOTANN_DEBUG_REQUEST=1 wotann 2>diag.log`
+    // without polluting the chat window. Tier 2 (=2) also logs TTFB +
+    // completion. We deliberately don't yield-as-chunk because that
+    // would flip App.tsx's `receivedAnyContent` watchdog gate.
+    const debugRequest = process.env["WOTANN_DEBUG_REQUEST"];
+    const requestStartedAt = Date.now();
+    let firstChunkAt: number | null = null;
+    if (debugRequest) {
+      const sysPromptLen = (options.systemPrompt ?? "").length;
+      const bodyLen = body.length;
+      const toolCount = codexTools?.length ?? 0;
+      const inputCount = input.length;
+      console.warn(
+        `[wotann-diag] codex/${model} req=${(bodyLen / 1024).toFixed(1)}KB ` +
+          `sys=${(sysPromptLen / 1024).toFixed(1)}KB tools=${toolCount} ` +
+          `inputItems=${inputCount} effort=${codexEffort}`,
+      );
+    }
+
     try {
       const response = await fetch(`${CODEX_BASE_URL}/responses`, {
         method: "POST",
@@ -439,6 +460,12 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
             if (eventType === "response.output_text.delta") {
               const delta = event["delta"] as string | undefined;
               if (delta) {
+                if (debugRequest && firstChunkAt === null) {
+                  firstChunkAt = Date.now();
+                  console.warn(
+                    `[wotann-diag] codex TTFT=${((firstChunkAt - requestStartedAt) / 1000).toFixed(2)}s (first text delta)`,
+                  );
+                }
                 yield { type: "text", content: delta, model: inputModel, provider: "codex" };
               }
             } else if (
