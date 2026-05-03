@@ -19,18 +19,41 @@ export interface ContextChunk {
 export type QMDMode = "fallback" | "disabled";
 
 const SEARCHABLE_EXTENSIONS = new Set([
-  ".md", ".txt", ".ts", ".tsx", ".js", ".jsx", ".json", ".yaml", ".yml",
-  ".py", ".go", ".rs", ".java", ".cs", ".sh",
+  ".md",
+  ".txt",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".py",
+  ".go",
+  ".rs",
+  ".java",
+  ".cs",
+  ".sh",
 ]);
 
-const IGNORED_DIRECTORIES = new Set([
-  ".git",
-  ".wotann",
-  "node_modules",
-  "dist",
-  "build",
-  ".next",
-]);
+const IGNORED_DIRECTORIES = new Set([".git", ".wotann", "node_modules", "dist", "build", ".next"]);
+
+/**
+ * Hard time-limit on the per-query file walk. Wotann's own repo has
+ * ~3000 files; reading + chunking + scoring every one took 30–60s on
+ * the user's machine, blocking every model turn. This budget caps
+ * the walk so the runtime preamble can't be hijacked by a slow scan.
+ * Set via env (`WOTANN_QMD_BUDGET_MS`) for testing; default 800ms.
+ *
+ * QB#3 honest fallback — when the budget expires we return whatever
+ * matches we found so far instead of an empty result, so the feature
+ * still contributes when there's signal in the first hundred files.
+ */
+const QMD_WALK_BUDGET_MS = (() => {
+  const raw = process.env["WOTANN_QMD_BUDGET_MS"];
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 800;
+})();
 
 export class QMDContextEngine {
   private projectDir: string | null = null;
@@ -52,7 +75,15 @@ export class QMDContextEngine {
     if (terms.length === 0) return [];
 
     const results: ContextChunk[] = [];
+    const deadline = Date.now() + QMD_WALK_BUDGET_MS;
+    let filesScanned = 0;
     for (const filePath of walkFiles(this.projectDir)) {
+      // Time-budget check every 16 files (cheap modulo, not on every
+      // iteration — keeps the steady-state overhead under 1µs).
+      if ((filesScanned++ & 15) === 0 && Date.now() > deadline) {
+        break;
+      }
+
       const ext = extname(filePath);
       if (!SEARCHABLE_EXTENSIONS.has(ext)) continue;
 
@@ -75,9 +106,7 @@ export class QMDContextEngine {
       }
     }
 
-    return results
-      .sort((left, right) => right.score - left.score)
-      .slice(0, limit);
+    return results.sort((left, right) => right.score - left.score).slice(0, limit);
   }
 }
 
@@ -93,7 +122,9 @@ export function formatQMDContext(chunks: readonly ContextChunk[]): string {
       chunk.content.trim(),
       "",
     ]),
-  ].join("\n").trim();
+  ]
+    .join("\n")
+    .trim();
 }
 
 function walkFiles(root: string): readonly string[] {
@@ -143,7 +174,10 @@ function splitIntoChunks(content: string, ext: string): readonly string[] {
   const overlap = 4;
 
   for (let index = 0; index < lines.length; index += windowSize - overlap) {
-    const chunk = lines.slice(index, index + windowSize).join("\n").trim();
+    const chunk = lines
+      .slice(index, index + windowSize)
+      .join("\n")
+      .trim();
     if (chunk.length > 0) {
       chunks.push(chunk);
     }
