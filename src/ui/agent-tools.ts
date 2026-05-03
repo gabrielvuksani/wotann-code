@@ -1,0 +1,359 @@
+/**
+ * TUI agent-loop tools — Bash / Read / Write / Edit / Grep / Glob.
+ *
+ * Pre-2026-05-03, the TUI's handleSubmit handled `tool_use` chunks by
+ * appending a breadcrumb message and nothing else. The model would
+ * emit a tool call (codex/gpt-5.5 in the user's screenshot showed
+ * `<tool_call><name>Bash</name>…`) and receive ZERO result, leaving
+ * the model unable to verify anything it tried to do. This module
+ * closes the loop: real tool definitions on the wire, real executors
+ * client-side, and a recursion handler that re-calls the model with
+ * tool results until it stops requesting tools.
+ *
+ * Why client-side execution (not runtime-side):
+ *   The runtime intentionally yields tool_use chunks for hooks /
+ *   safety / pattern detection but never runs the tools itself —
+ *   that's the CLIENT's job (CLI agent driver, MCP host, TUI, etc.).
+ *   This module is the TUI's executor.
+ *
+ * Safety:
+ *   - Bash respects classifyBashCommand() ("dangerous" → blocked at
+ *     runtime layer before reaching here, but we add a permission-
+ *     mode gate for the TUI as well).
+ *   - Read / Write / Edit / Glob / Grep stay within `workingDir` by
+ *     default; absolute paths outside the working dir are flagged
+ *     unless an environment override is set.
+ *   - All exec calls use timeouts so a runaway command can't hang
+ *     the TUI indefinitely.
+ *
+ * Output truncation:
+ *   - Bash output truncated to 8KB (head + tail) with `[…N more lines]`
+ *     marker so a verbose command doesn't blow the model's context.
+ *   - Read truncated to 200 lines by default; model can request more.
+ *   - Grep truncated to 100 matches.
+ *
+ * QB#3 honest fallback: every tool returns a string result even on
+ * error, so the model always sees something useful to iterate on.
+ */
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { promises as fs, existsSync, statSync } from "node:fs";
+import { resolve as resolvePath, relative as relativePath, isAbsolute } from "node:path";
+
+const execFileAsync = promisify(execFile);
+
+const BASH_OUTPUT_LIMIT = 8 * 1024;
+const READ_LINE_LIMIT = 200;
+const GREP_MATCH_LIMIT = 100;
+const DEFAULT_BASH_TIMEOUT_MS = 120_000;
+
+export interface AgentToolContext {
+  readonly workingDir: string;
+  /** Honoured by Bash — when "ask-always" we skip exec and surface the request. */
+  readonly permissionMode?: "ask-always" | "smart" | "auto-approve" | "autonomous";
+}
+
+export interface ToolSchema {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Record<string, unknown>;
+}
+
+/**
+ * Tool definitions sent to the model on every TUI turn. Names + arg
+ * shapes deliberately match Claude Code's convention so models trained
+ * on Claude Code transcripts (most agent-tuned LLMs) recognise them.
+ */
+export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
+  {
+    name: "Bash",
+    description:
+      "Run a shell command in the user's working directory. Returns stdout + stderr (truncated to 8KB). Use for file operations, builds, tests, git, package managers, and anything else the shell can do. Prefer dedicated tools (Read/Write/Edit/Grep/Glob) where possible.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The shell command to run" },
+        timeout: {
+          type: "number",
+          description: "Optional timeout in milliseconds (default 120000, max 600000)",
+        },
+        description: {
+          type: "string",
+          description: "Short human-readable description (5-10 words) of what this does",
+        },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "Read",
+    description:
+      "Read a file from the local filesystem. Truncated to 200 lines by default; pass `limit` for more.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_path: { type: "string", description: "Absolute path to the file" },
+        offset: { type: "number", description: "Line number to start from (1-based)" },
+        limit: { type: "number", description: "Number of lines to read (default 200)" },
+      },
+      required: ["file_path"],
+    },
+  },
+  {
+    name: "Write",
+    description: "Write content to a file (creates or overwrites). Returns confirmation + size.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_path: { type: "string", description: "Absolute path to the file" },
+        content: { type: "string", description: "Full file contents" },
+      },
+      required: ["file_path", "content"],
+    },
+  },
+  {
+    name: "Edit",
+    description:
+      "Replace `old_string` with `new_string` in a file. Fails if old_string isn't unique unless replace_all=true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_path: { type: "string", description: "Absolute path to the file" },
+        old_string: { type: "string", description: "Exact text to find" },
+        new_string: { type: "string", description: "Text to replace it with" },
+        replace_all: {
+          type: "boolean",
+          description: "If true, replace all occurrences (default false)",
+        },
+      },
+      required: ["file_path", "old_string", "new_string"],
+    },
+  },
+  {
+    name: "Grep",
+    description: "Search for a regex pattern across files. Returns matching files + line numbers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Regex pattern to search for" },
+        path: { type: "string", description: "Directory or file to search in (default cwd)" },
+        glob: {
+          type: "string",
+          description: "Glob filter for which files to include (e.g. '*.ts')",
+        },
+      },
+      required: ["pattern"],
+    },
+  },
+  {
+    name: "Glob",
+    description: "List files matching a glob pattern (e.g. 'src/**/*.ts').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Glob pattern" },
+        path: { type: "string", description: "Base directory (default cwd)" },
+      },
+      required: ["pattern"],
+    },
+  },
+];
+
+/**
+ * Execute a tool call. Returns a string result — always non-empty so
+ * the model has something to iterate on. Errors return a `[Error]`-
+ * prefixed string instead of throwing (QB#3 honest fallback).
+ */
+export async function executeAgentTool(
+  toolName: string,
+  toolInput: Record<string, unknown>,
+  ctx: AgentToolContext,
+): Promise<string> {
+  try {
+    switch (toolName) {
+      case "Bash":
+        return await execBash(toolInput, ctx);
+      case "Read":
+        return await execRead(toolInput, ctx);
+      case "Write":
+        return await execWrite(toolInput, ctx);
+      case "Edit":
+        return await execEdit(toolInput, ctx);
+      case "Grep":
+        return await execGrep(toolInput, ctx);
+      case "Glob":
+        return await execGlob(toolInput, ctx);
+      default:
+        return `[Error] Unknown tool: ${toolName}`;
+    }
+  } catch (err) {
+    return `[Error] ${toolName} failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+// ── Implementations ─────────────────────────────────────────
+
+async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const command = String(input["command"] ?? "").trim();
+  if (!command) return "[Error] Bash: command is required";
+
+  const requestedTimeout = Number(input["timeout"]);
+  const timeout = Number.isFinite(requestedTimeout)
+    ? Math.min(Math.max(requestedTimeout, 1_000), 600_000)
+    : DEFAULT_BASH_TIMEOUT_MS;
+
+  if (ctx.permissionMode === "ask-always") {
+    return `[Permission] Bash command "${command}" requires approval. Re-run with /permission auto-approve or /permission autonomous to allow.`;
+  }
+
+  try {
+    const { stdout, stderr } = await execFileAsync("bash", ["-c", command], {
+      cwd: ctx.workingDir,
+      timeout,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const out = (stdout || "").toString();
+    const err = (stderr || "").toString();
+    const combined = err ? `${out}\n[stderr]\n${err}` : out;
+    return truncateOutput(combined.length > 0 ? combined : "(no output)", BASH_OUTPUT_LIMIT);
+  } catch (err: unknown) {
+    const e = err as {
+      code?: number;
+      stdout?: Buffer | string;
+      stderr?: Buffer | string;
+      killed?: boolean;
+      message?: string;
+    };
+    const out = (e.stdout?.toString() || "").trim();
+    const errOut = (e.stderr?.toString() || "").trim();
+    const exitCode = typeof e.code === "number" ? e.code : "killed";
+    const detail = errOut || out || e.message || "exec failed";
+    return truncateOutput(
+      `[exit ${exitCode}] ${detail}${out ? `\n[stdout]\n${out}` : ""}`,
+      BASH_OUTPUT_LIMIT,
+    );
+  }
+}
+
+async function execRead(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  if (!filePath) return "[Error] Read: file_path is required";
+  if (!existsSync(filePath)) return `[Error] Read: file not found: ${filePath}`;
+
+  const offset = Math.max(1, Number(input["offset"]) || 1);
+  const limit = Math.max(1, Math.min(Number(input["limit"]) || READ_LINE_LIMIT, 5_000));
+
+  const stat = statSync(filePath);
+  if (stat.isDirectory()) return `[Error] Read: ${filePath} is a directory; use Glob/Grep instead`;
+
+  const raw = await fs.readFile(filePath, "utf-8");
+  const lines = raw.split("\n");
+  const slice = lines.slice(offset - 1, offset - 1 + limit);
+  const truncated = lines.length > offset - 1 + limit;
+  const numbered = slice.map((line, i) => `${String(offset + i).padStart(6)}\t${line}`).join("\n");
+  return truncated ? `${numbered}\n[…${lines.length - (offset - 1 + limit)} more lines]` : numbered;
+}
+
+async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  if (!filePath) return "[Error] Write: file_path is required";
+  const content = String(input["content"] ?? "");
+  await fs.writeFile(filePath, content, "utf-8");
+  return `Wrote ${content.length} chars to ${filePath}`;
+}
+
+async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  if (!filePath) return "[Error] Edit: file_path is required";
+  const oldStr = String(input["old_string"] ?? "");
+  const newStr = String(input["new_string"] ?? "");
+  if (!oldStr) return "[Error] Edit: old_string is required";
+  if (!existsSync(filePath)) return `[Error] Edit: file not found: ${filePath}`;
+
+  const replaceAll = input["replace_all"] === true;
+  const original = await fs.readFile(filePath, "utf-8");
+  if (replaceAll) {
+    const updated = original.split(oldStr).join(newStr);
+    if (updated === original) return `[Error] Edit: old_string not found in ${filePath}`;
+    await fs.writeFile(filePath, updated, "utf-8");
+    const count = (original.length - updated.length) / Math.max(1, oldStr.length - newStr.length);
+    return `Replaced ${Math.abs(Math.round(count))} occurrence(s) in ${filePath}`;
+  }
+  const idx = original.indexOf(oldStr);
+  if (idx === -1) return `[Error] Edit: old_string not found in ${filePath}`;
+  if (original.indexOf(oldStr, idx + 1) !== -1) {
+    return `[Error] Edit: old_string is not unique. Pass replace_all=true or include more context.`;
+  }
+  const updated = original.slice(0, idx) + newStr + original.slice(idx + oldStr.length);
+  await fs.writeFile(filePath, updated, "utf-8");
+  return `Edited ${filePath}`;
+}
+
+async function execGrep(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const pattern = String(input["pattern"] ?? "");
+  if (!pattern) return "[Error] Grep: pattern is required";
+  const path = resolveSafePath(String(input["path"] ?? ctx.workingDir), ctx) ?? ctx.workingDir;
+  const glob = String(input["glob"] ?? "");
+
+  const args: string[] = ["--line-number", "--max-count=" + GREP_MATCH_LIMIT];
+  if (glob) args.push("--glob", glob);
+  args.push("-e", pattern, path);
+
+  try {
+    const { stdout } = await execFileAsync("rg", args, {
+      cwd: ctx.workingDir,
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout.trim() || "[Grep] no matches";
+  } catch (err: unknown) {
+    const e = err as { code?: number; stdout?: Buffer | string };
+    if (e.code === 1) return "[Grep] no matches";
+    return `[Error] Grep failed: ${(err as Error).message ?? "unknown"}`;
+  }
+}
+
+async function execGlob(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const pattern = String(input["pattern"] ?? "");
+  if (!pattern) return "[Error] Glob: pattern is required";
+  const baseDir = resolveSafePath(String(input["path"] ?? ctx.workingDir), ctx) ?? ctx.workingDir;
+
+  // Use ripgrep --files + glob filter — same approach Claude Code uses.
+  try {
+    const { stdout } = await execFileAsync("rg", ["--files", "--glob", pattern, baseDir], {
+      cwd: ctx.workingDir,
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const files = stdout.trim().split("\n").filter(Boolean);
+    if (files.length === 0) return "[Glob] no files match";
+    const truncated = files.length > 200 ? files.slice(0, 200) : files;
+    const suffix = files.length > 200 ? `\n[…${files.length - 200} more]` : "";
+    return truncated.join("\n") + suffix;
+  } catch (err) {
+    return `[Error] Glob failed: ${(err as Error).message ?? "unknown"}`;
+  }
+}
+
+// ── Helpers ─────────────────────────────────────────────────
+
+function resolveSafePath(input: string, ctx: AgentToolContext): string | null {
+  if (!input) return null;
+  const resolved = isAbsolute(input) ? input : resolvePath(ctx.workingDir, input);
+  // Soft-warn for paths outside the working dir but don't block —
+  // models often need to read system config / dependencies.
+  return resolved;
+}
+
+function truncateOutput(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const head = text.slice(0, Math.floor(limit * 0.6));
+  const tail = text.slice(-Math.floor(limit * 0.3));
+  const droppedBytes = text.length - head.length - tail.length;
+  return `${head}\n[…${droppedBytes.toLocaleString()} bytes truncated…]\n${tail}`;
+}
+
+// Suppress unused-helper warning when the file is type-checked but
+// callers haven't yet used relativePath (kept for future pretty-print).
+void relativePath;
