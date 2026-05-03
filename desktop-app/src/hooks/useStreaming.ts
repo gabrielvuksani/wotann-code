@@ -195,8 +195,35 @@ export function useStreamListener() {
             }
           }
         } else if (type === "error") {
-          updateMessage(convId, msgId, { content: content || "An error occurred", isStreaming: false });
-          setStreaming(false);
+          // Round 63 turn-26 fix: previously this REPLACED the entire
+          // assistant message with the error string AND set isStreaming
+          // false, which caused two real bugs:
+          //   (1) When the bridge fallback chain emitted an error chunk
+          //       from the FIRST adapter (e.g. codex 401) and then
+          //       successfully streamed text from the next adapter
+          //       (e.g. ollama), the user only ever saw the error —
+          //       OR the success text completely overwrote the error
+          //       and the user never knew the failover happened. The
+          //       latter was producing dishonest UX where "codex |
+          //       gpt-5.5" header sat above a Gemma response with no
+          //       indication that codex actually failed.
+          //   (2) `setStreaming(false)` made it impossible for any
+          //       subsequent text/done chunks to land — so a real
+          //       fallback chain was being terminated mid-stream.
+          //
+          // Fix: APPEND the error notice to the buffer (so the user
+          // sees both the failure AND any subsequent fallback success),
+          // and DON'T flip isStreaming yet — wait for the actual `done`
+          // chunk to mark the stream complete.
+          const prev = sharedContentBuffer[msgId] ?? "";
+          const errorNotice = `\n\n> ⚠ ${content || "An error occurred"}\n\n`;
+          // Skip if we already appended this exact error (sometimes the
+          // bridge surfaces the same error chunk through two providers).
+          if (!prev.endsWith(errorNotice)) {
+            const updated = prev + errorNotice;
+            sharedContentBuffer[msgId] = updated;
+            updateMessage(convId, msgId, { content: updated });
+          }
         }
       });
     };
