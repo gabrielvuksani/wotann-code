@@ -12,6 +12,8 @@
  * for context inspector.
  */
 
+import type { KeyboardProtocolMode } from "./terminal-keyboard-protocol.js";
+
 export interface Keybinding {
   readonly key: string;
   readonly ctrl?: boolean;
@@ -55,10 +57,32 @@ const DEFAULT_KEYBINDINGS: readonly Keybinding[] = [
 export class KeybindingManager {
   private readonly bindings: Map<string, Keybinding> = new Map();
 
-  constructor(customBindings?: readonly Keybinding[]) {
+  constructor(
+    customBindings?: readonly Keybinding[],
+    protocolMode: KeyboardProtocolMode = "default",
+  ) {
     const bindings = customBindings ?? DEFAULT_KEYBINDINGS;
     for (const b of bindings) {
       this.bindings.set(this.keySignature(b), b);
+    }
+    // When the kitty keyboard protocol is active, terminals emit
+    // distinguishable sequences for Ctrl+M and Ctrl+I, so we can
+    // safely add them as aliases for muscle-memory continuity. On
+    // default terminals these chords still fire as Enter/Tab and never
+    // reach matchKey, so the aliases are harmless when ignored.
+    if (protocolMode === "kitty") {
+      this.bindings.set("ctrl+m", {
+        key: "m",
+        ctrl: true,
+        action: "model-switch",
+        description: "Switch model/provider (kitty alias)",
+      });
+      this.bindings.set("ctrl+i", {
+        key: "i",
+        ctrl: true,
+        action: "context-inspect",
+        description: "Context source inspector (kitty alias)",
+      });
     }
   }
 

@@ -57,6 +57,10 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
 import { KeybindingManager } from "./keybindings.js";
+import {
+  detectKeyboardProtocolSupport,
+  enableKeyboardProtocol,
+} from "./terminal-keyboard-protocol.js";
 import { ThemeManager, cycleNorseTheme } from "./themes.js";
 import { TUIVoiceController } from "./voice-controller.js";
 import {
@@ -413,7 +417,9 @@ export function WotannApp({
   });
   const abortRef = useRef<AbortController | null>(null);
   const skillRegistryRef = useRef<SkillRegistry | null>(null);
-  const keybindingManagerRef = useRef(new KeybindingManager());
+  const keybindingManagerRef = useRef(
+    new KeybindingManager(undefined, detectKeyboardProtocolSupport()),
+  );
   const voiceControllerRef = useRef(new TUIVoiceController());
   const [voiceBusy, setVoiceBusy] = useState(false);
   // Mid-stream message queue (per-session, never module-global per QB#7).
@@ -476,6 +482,19 @@ export function WotannApp({
   useEffect(() => {
     if (messages.length > 0 && showStartup) setShowStartup(false);
   }, [messages.length, showStartup]);
+
+  // Opt into the kitty keyboard protocol on supported terminals so
+  // Ctrl+M / Ctrl+I / Ctrl+H / Ctrl+J become distinguishable from
+  // Enter/Tab/Backspace/LF. Cleanup on unmount restores the parent's
+  // keyboard mode. No-op on unsupported terminals — Ctrl+O / Ctrl+X
+  // remain the portable bindings.
+  useEffect(() => {
+    const mode = detectKeyboardProtocolSupport();
+    const restore = enableKeyboardProtocol(mode);
+    return () => {
+      restore();
+    };
+  }, []);
 
   // Wire the TUI-owned MessageQueue into the runtime so the runtime's
   // pre-model drain reads from the same queue the submit handler
