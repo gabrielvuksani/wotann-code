@@ -13,8 +13,8 @@
 
 import React from "react";
 import { Box, Text } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, rune } from "../theme/tokens.js";
+import { rune } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { GradientBar } from "./primitives/index.js";
 
 interface ContextHUDProps {
@@ -46,7 +46,7 @@ export function ContextHUD({
   model,
   costUsd,
 }: ContextHUDProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const percent = maxTokens > 0 ? Math.round((usedTokens / maxTokens) * 100) : 0;
   const accentColor = severityColorFromTone(percent, tone);
   const cacheColor = cacheHitRate > 0.5 ? tone.success : tone.warning;

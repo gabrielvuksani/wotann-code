@@ -18,8 +18,8 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { AgentMessage } from "../../core/types.js";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph, rune, type Tone } from "../theme/tokens.js";
+import { glyph, rune, type Tone } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Spinner } from "./primitives/index.js";
 
 /**
@@ -582,7 +582,7 @@ export function ChatView({
   streamingThinking,
   currentModel,
 }: ChatViewProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
 
   // Empty state — encourage the user with a tiny help hint instead of
   // an utterly blank chat pane.

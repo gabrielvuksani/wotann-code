@@ -11,8 +11,8 @@
 
 import React, { useState, useMemo, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar } from "./primitives/index.js";
 
 interface HistoryPickerProps {
@@ -84,7 +84,7 @@ export function HistoryPicker({
   onSelect,
   onCancel,
 }: HistoryPickerProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
 

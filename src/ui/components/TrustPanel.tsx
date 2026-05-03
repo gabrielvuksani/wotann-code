@@ -17,8 +17,8 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar, Notification } from "./primitives/index.js";
 
 interface TrustPanelProps {
@@ -89,7 +89,7 @@ async function loadTrustState(workingDir: string): Promise<TrustState> {
 }
 
 export function TrustPanel({ workingDir, onClose }: TrustPanelProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [state, setState] = useState<TrustState>(EMPTY_STATE);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
