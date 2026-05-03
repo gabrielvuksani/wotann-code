@@ -89,6 +89,34 @@ Every user-visible feature works on **all three surfaces**:
 
 Daemon JSON-RPC (`src/daemon/kairos-rpc.ts`) is the source of truth. CLI invokes RPC, Desktop calls RPC, iOS calls RPC. Anything else is drift.
 
+## Memory & Context Architecture
+
+WOTANN is built around the assumption that a model is only as smart as its memory + context machinery. The harness layers four kinds of state, each with a clear purpose:
+
+| Layer | Module | Persistence | Purpose |
+|---|---|---|---|
+| **Working buffer** | `memory/multi-tier.ts` (working window) | per-session | Last N turns; substring + recency scored. |
+| **Block memory** | `memory/block-memory.ts` | `~/.wotann/blocks/*.json` | Always-loaded persona/human/task/project slots, letta-style. |
+| **Active recall** | `memory/active-memory.ts` | SQLite (FTS5) | Pre-prompt classify + extract + recall sub-agent. |
+| **Episodic / semantic** | `memory/store.ts` (+ `multi-tier.ts`) | SQLite + FTS5 + vector | Cross-session facts, decisions, bugs, conventions. |
+
+Context-shaping primitives live next to the memory stack:
+
+- **`memory/folded-context.ts`** — signature-only file injection (TS/Swift/Rust/Python/Go) so a 5000-line module costs ~500 tokens not 30k.
+- **`memory/context-builder.ts`** — single `buildMemoryContext()` entrypoint: composes blocks + folded space + recall hits into one bounded `<memory_context>` block.
+- **`context/spaces.ts`** — Copilot-Spaces-style curated bundles (sources + attachments). Travels with chat threads.
+- **`context/maximizer.ts`** — promotes every model to its documented max ctx; emits the right beta headers per provider.
+- **`context/budget-estimator.ts`** — pre-assembly token-cost estimator for the TUI / iOS / Desktop "how much context will this turn cost?" meter.
+- **`hooks/compact-snapshot.ts`** — prioritized XML resume snapshot before `/compact`; restored on SessionStart.
+
+Three caching layers shave latency + dollars:
+
+- `vision/cache.ts` — sha256 dedupe for re-attached images (in-memory LRU).
+- `memory/semantic-cache.ts` — cosine-similarity LLM response cache (caller-supplied embed).
+- `providers/prompt-cache-warmup.ts` — opt-in pre-flight call so the first real request sees a warm cache.
+
+When you add a memory or context module, **wire it into one of the entrypoints above**, not into a parallel pipeline. Many small files; one composition site.
+
 ## Directory Structure
 
 ```

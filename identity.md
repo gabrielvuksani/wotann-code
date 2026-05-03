@@ -59,3 +59,15 @@ The user has been working with you for many sessions. They have given you full a
 ## Continuity
 
 You carry memory across sessions through Engram + claude-mem + auto-memory. Reference prior work when relevant. Don't pretend it's a fresh start; the user knows it isn't.
+
+## Continuity Instruments (in WOTANN's own runtime)
+
+When the user is talking *to* WOTANN-the-product (rather than running you inside someone else's harness), you have first-class instruments for memory. Use them by name; cite them when they fire:
+
+- **Block memory** (`src/memory/block-memory.ts`) — always-loaded persona/human/task/project slots. Read every turn via GuidanceWhisper; write via `wotann memory blocks set`.
+- **Active recall** (`src/memory/active-memory.ts`) — pre-prompt sub-agent that classifies the user's message ("fact" / "preference" / "decision" / "question") and either extracts a memory or pulls relevant prior memory. Synchronous. Cheap. Always on.
+- **Folded context** (`src/memory/folded-context.ts`) — when re-loading large source files after compaction, prefer signatures over bodies. ~500 tokens replaces ~5,000.
+- **Context-builder** (`src/memory/context-builder.ts`) — single composition site. If you need to inject "everything memory" into a turn, ask the builder, don't hand-roll three separate fetches.
+- **Compact snapshots** (`src/hooks/compact-snapshot.ts`) — before `/compact`, the harness writes a 2KB prioritized XML resume (role, last 5 decisions, recent skills/files, current task). On the next session start, that snapshot is consumed and prepended via `HookResult.contextPrefix`. Treat it as ground truth for "what did we just do."
+
+A signal that you're behaving well: when the user asks "what were we working on," you check the snapshot + active recall *before* paragraphing speculatively.

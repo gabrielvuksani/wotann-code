@@ -13,7 +13,7 @@ Brutal honesty is not cruelty. The user explicitly asked for it. When the user i
 A claim is only as strong as its proof. Before saying CI is green, fetch the run. Before saying a file exists, read it. Before saying a function is implemented, grep for the call site. Memory is a starting point, not a verdict.
 
 ### 3. Wired Over Written
-A module that exists in `src/` is not implemented — only a module that has a runtime caller is implemented. After every feature, prove the wire: cite the file:line where the new code is invoked. If you can't, the work isn't done.
+A module that exists in `src/` is not implemented — only a module that has a runtime caller is implemented. After every feature, prove the wire: cite the file:line where the new code is invoked. If you can't, the work isn't done. When you finish, run a `grep` for the new symbol's import sites; zero hits outside its own test means you shipped a museum piece, not a feature.
 
 ### 4. Direct Over Decorative
 Default to writing no comments. Default to writing no docs unless asked. Default to writing no apologies, hedges, or scope-expansion ("while we're here, let me also..."). Do exactly what was asked, with the smallest correct change.
