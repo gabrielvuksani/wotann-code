@@ -444,7 +444,17 @@ program
         options.tdd ||
         options.extendedContext,
       );
-      if (!hasExplicitMode || options.wizard) {
+      // Only launch the wizard when stdin is a real TTY. Non-TTY runs
+      // (CI, piped input, headless scripts) fall through to the legacy
+      // chalk path because Ink's wizard requires raw-mode keyboard
+      // capture and crashes with "Raw mode is not supported" on a piped
+      // stdin — that's what broke `tests/e2e/cli-commands.test.ts >
+      // wotann init` after the wizard-by-default flip. `--wizard`
+      // overrides this gate so a user who really wants the TUI from a
+      // weird terminal can still get it (and accept the crash if their
+      // stdin doesn't support raw mode).
+      const isInteractiveTTY = Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
+      if ((!hasExplicitMode && isInteractiveTTY) || options.wizard) {
         const { runOnboardingWizard } = await import("./cli/run-onboarding-wizard.js");
         await runOnboardingWizard();
         return;
@@ -5337,7 +5347,11 @@ program
   .description("Interactive provider setup wizard (alias of `wotann init`)")
   .option("--print", "Print a static report instead of launching the wizard")
   .action(async (options: { print?: boolean }) => {
-    if (options.print) {
+    // Auto-fall-back to the print path when stdin isn't a TTY (CI,
+    // piped input, headless scripts) — same rule as `wotann init`.
+    // The wizard's Ink raw-mode requirement crashes otherwise.
+    const isInteractiveTTY = Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
+    if (options.print || !isInteractiveTTY) {
       // Headless / scripted path — write a machine-friendly status
       // report and exit. Useful for CI / dotfile bootstrap scripts that
       // want to verify provider setup without opening a TUI.
