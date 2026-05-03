@@ -9,8 +9,7 @@
 
 import React from "react";
 import { Box, Text } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, StatusBadge, type StatusVariant } from "./primitives/index.js";
 
 export interface SubagentStatus {
@@ -52,7 +51,7 @@ export function AgentStatusPanel({
   agents,
   showCompleted = false,
 }: AgentStatusPanelProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const displayed = showCompleted ? agents : agents.filter((a) => a.status !== "completed");
   const activeCount = agents.filter((a) => a.status === "running").length;
 

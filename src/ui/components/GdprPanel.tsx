@@ -16,8 +16,7 @@
 
 import React, { useState, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar, Notification } from "./primitives/index.js";
 
 interface GdprPanelProps {
@@ -101,7 +100,7 @@ async function runDelete(): Promise<{ ok: true; deleted: string } | { ok: false;
 }
 
 export function GdprPanel({ onClose }: GdprPanelProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [state, setState] = useState<GdprState>(INITIAL_STATE);
 
   const handleExport = useCallback(async (): Promise<void> => {

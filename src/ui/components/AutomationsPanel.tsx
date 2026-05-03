@@ -22,8 +22,8 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar, Notification } from "./primitives/index.js";
 import type { AutomationConfig, AutomationEngine } from "../../daemon/automations.js";
 
@@ -117,7 +117,7 @@ const DEFAULT_AGENT_CONFIG = Object.freeze({
 });
 
 export function AutomationsPanel({ onClose }: AutomationsPanelProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [state, setState] = useState<AutomationsState>(EMPTY_STATE);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [createStep, setCreateStep] = useState<CreateStep | null>(null);

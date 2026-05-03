@@ -14,8 +14,8 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar, Notification } from "./primitives/index.js";
 import type { AuditEntry, AuditQuery } from "../../telemetry/audit-trail.js";
 
@@ -108,7 +108,7 @@ export function AuditLogPanel({
   onClose,
   limit = DEFAULT_LIMIT,
 }: AuditLogPanelProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [state, setState] = useState<AuditState>(EMPTY_STATE);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [filter, setFilter] = useState("");

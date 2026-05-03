@@ -13,8 +13,8 @@
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { PermissionDecision, RiskLevel } from "../../core/types.js";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Pill, type StatusVariant } from "./primitives/index.js";
 
 interface PermissionPromptProps {
@@ -57,7 +57,7 @@ export function PermissionPrompt({
   riskLevel,
   onDecision,
 }: PermissionPromptProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [selected, setSelected] = useState(0);
 
   useInput((input, key) => {

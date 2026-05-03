@@ -13,8 +13,8 @@
 
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -78,7 +78,7 @@ export function DispatchInbox({
   onEscalate,
   maxVisible = 8,
 }: DispatchInboxProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const visibleMessages = messages.slice(0, maxVisible);
   const unreadCount = messages.filter((m) => m.status === "unread").length;

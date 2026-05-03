@@ -17,8 +17,8 @@
 
 import React, { useState, useCallback, useEffect } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph, rune } from "../theme/tokens.js";
+import { glyph, rune } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Pill, Spinner } from "./primitives/index.js";
 
 /**
@@ -135,7 +135,7 @@ export function PromptInput({
   mode = "default",
   value: controlledValue,
 }: PromptInputProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [internalValue, setInternalValue] = useState("");
   const [historyIndex, setHistoryIndex] = useState(-1);
   // Slash popup cursor — index into the filtered match list. Reset
