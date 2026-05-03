@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { ThemeManager } from "../../src/ui/themes.js";
 import { KeybindingManager } from "../../src/ui/keybindings.js";
+import { detectKeyboardProtocolSupport } from "../../src/ui/terminal-keyboard-protocol.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -138,5 +139,42 @@ describe("Rich TUI (Phase 14)", () => {
       expect(mgr.matchKey("o", { ctrl: true })).toBeNull();
       expect(mgr.matchKey("z", { ctrl: true })).toBe("model-switch");
     });
+  });
+});
+
+describe("KeybindingManager kitty-protocol aliases", () => {
+  it("does not register Ctrl+M / Ctrl+I in default mode", () => {
+    const mgr = new KeybindingManager();
+    expect(mgr.matchKey("m", { ctrl: true })).toBeNull();
+    expect(mgr.matchKey("i", { ctrl: true })).toBeNull();
+  });
+
+  it("registers Ctrl+M / Ctrl+I as aliases when protocol = kitty", () => {
+    const mgr = new KeybindingManager(undefined, "kitty");
+    expect(mgr.matchKey("m", { ctrl: true })).toBe("model-switch");
+    expect(mgr.matchKey("i", { ctrl: true })).toBe("context-inspect");
+    // The portable bindings still work
+    expect(mgr.matchKey("o", { ctrl: true })).toBe("model-switch");
+    expect(mgr.matchKey("x", { ctrl: true })).toBe("context-inspect");
+  });
+});
+
+describe("detectKeyboardProtocolSupport", () => {
+  it("returns kitty for kitty terminal", () => {
+    expect(detectKeyboardProtocolSupport({ TERM_PROGRAM: "kitty" })).toBe("kitty");
+    expect(detectKeyboardProtocolSupport({ TERM: "xterm-kitty" })).toBe("kitty");
+  });
+  it("returns kitty for wezterm/alacritty/foot/ghostty", () => {
+    expect(detectKeyboardProtocolSupport({ TERM_PROGRAM: "WezTerm" })).toBe("kitty");
+    expect(detectKeyboardProtocolSupport({ TERM: "alacritty" })).toBe("kitty");
+    expect(detectKeyboardProtocolSupport({ TERM: "foot" })).toBe("kitty");
+    expect(detectKeyboardProtocolSupport({ TERM_PROGRAM: "ghostty" })).toBe("kitty");
+  });
+  it("returns default for Apple Terminal", () => {
+    expect(detectKeyboardProtocolSupport({ TERM_PROGRAM: "Apple_Terminal" })).toBe("default");
+  });
+  it("respects WOTANN_KITTY_KEYBOARD override", () => {
+    expect(detectKeyboardProtocolSupport({ TERM: "xterm", WOTANN_KITTY_KEYBOARD: "1" })).toBe("kitty");
+    expect(detectKeyboardProtocolSupport({ TERM_PROGRAM: "kitty", WOTANN_KITTY_KEYBOARD: "0" })).toBe("default");
   });
 });
