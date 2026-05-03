@@ -577,6 +577,39 @@ export function WotannApp({
     );
   }, [currentModel, currentMode, isStreaming, turnCount]);
 
+  // Startup auth-expiry sweep — runs once on mount. For each provider
+  // that has a known expiry timestamp (codex OAuth, anthropic
+  // subscription tokens), warn the user if it's in the past or expiring
+  // within an hour. Catches stale credentials BEFORE the user spends
+  // 30s on a doomed query and the watchdog has to clean up.
+  useEffect(() => {
+    void (async () => {
+      try {
+        const { detectExistingCodexCredential } = await import("../providers/codex-detector.js");
+        const codex = detectExistingCodexCredential();
+        if (codex.found && codex.expiresAt) {
+          const expiresInMs = codex.expiresAt * 1000 - Date.now();
+          if (expiresInMs < 0) {
+            appendSystemMessage(
+              `⚠ Codex token expired ${Math.abs(Math.round(expiresInMs / 60000))}m ago. ` +
+                `Run \`codex login\` in another shell, then \`wotann login codex\` to refresh.`,
+            );
+          } else if (expiresInMs < 60 * 60 * 1000) {
+            appendSystemMessage(
+              `⚠ Codex token expires in ${Math.round(expiresInMs / 60000)}m. ` +
+                `Refresh now via \`codex login\` to avoid mid-session auth failures.`,
+            );
+          }
+        }
+      } catch {
+        // Detection is best-effort; never block startup on it.
+      }
+    })();
+    // Mount-only — no deps. Re-running on every render would spam the
+    // chat with the same warning.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Sync stats from runtime after each query
   const syncStatsFromRuntime = useCallback(() => {
     if (!runtime) return;
@@ -4104,19 +4137,47 @@ export function WotannApp({
         const errors: string[] = [];
         let responseModel = currentModel;
         let responseProvider = currentProvider;
+        const queryStartedAt = Date.now();
         let lastChunkAt = Date.now();
+        let receivedAnyChunk = false;
         const abort = new AbortController();
         abortRef.current = abort;
 
-        // Watchdog: if no chunk arrives for 90s, abort with a clear
-        // error. Provider-agnostic — applies to every adapter. Without
-        // this, a hung SSE stream (network drop, provider stall) leaves
-        // the user staring at "Thinking..." indefinitely with no signal.
+        // Two watchdogs, both provider-agnostic:
+        //
+        //  1. Initial-chunk timeout (30s) — if the provider hasn't
+        //     emitted a single chunk by then, that's almost always a
+        //     hard failure: stale auth, network drop, mis-routed
+        //     request, provider returned 200 with empty SSE. Bail
+        //     fast with a recovery hint so the user isn't stuck
+        //     staring at "Thinking..."
+        //
+        //  2. Stale-chunk timeout (90s) — once chunks ARE flowing,
+        //     but the next one is taking too long, the SSE connection
+        //     has likely stalled mid-stream. Abort so we don't hang
+        //     forever.
+        //
+        // Both push to a watchdog-error array (separate from the
+        // adapter `errors` list) so we can surface them via the
+        // post-abort branch — the prior implementation gated error
+        // display on `!abort.signal.aborted` and silently swallowed
+        // every watchdog message.
+        const watchdogErrors: string[] = [];
         const watchdog = setInterval(() => {
-          if (Date.now() - lastChunkAt > 90_000) {
-            errors.push(
-              `Provider unresponsive — no chunks received for 90s. ` +
-                `Aborting. Try /provider to switch, or check network/auth.`,
+          const elapsed = Date.now() - lastChunkAt;
+          const totalElapsed = Date.now() - queryStartedAt;
+          if (!receivedAnyChunk && totalElapsed > 30_000) {
+            watchdogErrors.push(
+              `${currentProvider}/${currentModel} produced no output in 30s. ` +
+                `Likely a stale auth token, network issue, or provider stall. ` +
+                `Try \`/provider\` to switch providers, or \`wotann login ${currentProvider}\` to re-authenticate.`,
+            );
+            abort.abort();
+            clearInterval(watchdog);
+          } else if (receivedAnyChunk && elapsed > 90_000) {
+            watchdogErrors.push(
+              `${currentProvider} stream stalled for 90s mid-response. ` +
+                `Aborting. Try \`/provider\` to switch.`,
             );
             abort.abort();
             clearInterval(watchdog);
@@ -4137,6 +4198,7 @@ export function WotannApp({
           })) {
             if (abort.signal.aborted) break;
             lastChunkAt = Date.now();
+            receivedAnyChunk = true;
 
             if (chunk.type === "text") {
               fullContent += chunk.content;
@@ -4175,6 +4237,33 @@ export function WotannApp({
             if (chunk.provider) responseProvider = chunk.provider;
           }
           clearInterval(watchdog);
+
+          // Watchdog errors ALWAYS surface — even when the abort fires
+          // *because* of the watchdog. The prior gate
+          // (`!abort.signal.aborted`) silently swallowed every
+          // watchdog message, leaving the user staring at a closed
+          // spinner with no diagnostic.
+          for (const err of watchdogErrors) {
+            setMessages((prev) => [...prev, { role: "system" as const, content: `⚠ ${err}` }]);
+          }
+
+          // Auto-suggest a fallback provider when the active one
+          // produced zero output. Picks the first available provider
+          // that ISN'T the currently-failing one.
+          if (!receivedAnyChunk && watchdogErrors.length > 0) {
+            const fallback = providers.find((p) => p.available && p.provider !== currentProvider);
+            if (fallback) {
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "system" as const,
+                  content:
+                    `Tip: \`/provider ${fallback.provider}\` switches to a working provider; ` +
+                    `your last message stays in scrollback so you can re-send.`,
+                },
+              ]);
+            }
+          }
 
           if (!abort.signal.aborted) {
             // Show errors as system messages (not mixed into assistant response)
