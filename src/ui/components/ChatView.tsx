@@ -15,12 +15,72 @@
  *     totally blank chat zone, matching the polish of other surfaces.
  */
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { AgentMessage } from "../../core/types.js";
 import { PALETTES } from "../themes.js";
 import { buildTone, glyph, rune, type Tone } from "../theme/tokens.js";
 import { Spinner } from "./primitives/index.js";
+
+/**
+ * Cycle through varied "model is working" phrasing so the spinner
+ * doesn't feel frozen during a long reasoning window. Mirrors Claude
+ * Code's pattern of "Pondering / Reflecting / Brewing" — the user can
+ * SEE that the UI is alive even when the provider isn't shipping
+ * tokens yet. Phrases are short, present-continuous, and intentionally
+ * varied in connotation (some literal, some playful) so the screen
+ * doesn't read like a static loop.
+ */
+const THINKING_PHRASES = [
+  "Thinking",
+  "Reasoning",
+  "Pondering",
+  "Reflecting",
+  "Cogitating",
+  "Brewing",
+  "Plotting",
+  "Mulling",
+  "Considering",
+  "Working",
+  "Processing",
+] as const;
+
+/**
+ * `useElapsedSeconds(active)` — counts whole seconds since `active`
+ * flipped to true. Resets when `active` goes false. We use this to
+ * surface a "Thinking 5s" reference next to the spinner so the user
+ * has a sense of "is this stuck or just slow."
+ */
+function useElapsedSeconds(active: boolean): number {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setSeconds(0);
+      return undefined;
+    }
+    const startedAt = Date.now();
+    const id = setInterval(() => {
+      setSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [active]);
+  return seconds;
+}
+
+function useCyclingPhrase(active: boolean, intervalMs = 2200): string {
+  const [index, setIndex] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setIndex(0);
+      return undefined;
+    }
+    const id = setInterval(() => {
+      setIndex((i) => (i + 1) % THINKING_PHRASES.length);
+    }, intervalMs);
+    return () => clearInterval(id);
+  }, [active, intervalMs]);
+  return THINKING_PHRASES[index] ?? "Thinking";
+}
 
 interface ChatViewProps {
   readonly messages: readonly AgentMessage[];
@@ -210,22 +270,51 @@ export function ChatView({
           reasoning deltas first (codex/gpt-5.5, anthropic extended
           thinking), surface them under the spinner so the user sees
           the model is actively working — without this, a 5–15s
-          reasoning window is indistinguishable from a hang. */}
-      {isStreaming && !streamingContent && (
-        <Box flexDirection="column" paddingLeft={1} gap={1}>
-          <Box gap={1}>
-            <Spinner tone={tone} accent="primary" label="Thinking..." />
-          </Box>
-          {streamingThinking && streamingThinking.trim().length > 0 && (
-            <Box paddingLeft={2}>
-              <Text dimColor wrap="wrap">
-                {/* Tail-render: keep only the last ~6 lines so the
-                    reasoning trail doesn't push the rest of the chat
-                    off-screen on a long chain-of-thought. */}
-                {streamingThinking.split("\n").slice(-6).join("\n")}
-              </Text>
-            </Box>
-          )}
+          reasoning window is indistinguishable from a hang.
+          Spinner label cycles + elapsed counter so the surface
+          doesn't feel frozen even when the provider IS slow. */}
+      <ThinkingSurface
+        active={isStreaming && !streamingContent}
+        thinking={streamingThinking ?? ""}
+        tone={tone}
+      />
+    </Box>
+  );
+}
+
+/**
+ * The "we're waiting on the model" surface. Pulled out of ChatView so
+ * the cycling phrase + elapsed-seconds hooks don't fire on every
+ * message render and so the surface can re-render independently
+ * without dragging the rest of the chat with it.
+ */
+function ThinkingSurface({
+  active,
+  thinking,
+  tone,
+}: {
+  readonly active: boolean;
+  readonly thinking: string;
+  readonly tone: Tone;
+}): React.ReactElement | null {
+  const phrase = useCyclingPhrase(active);
+  const seconds = useElapsedSeconds(active);
+  if (!active) return null;
+  const elapsedLabel = seconds < 1 ? "" : `${seconds}s`;
+  return (
+    <Box flexDirection="column" paddingLeft={1} gap={1}>
+      <Box gap={1}>
+        <Spinner tone={tone} accent="primary" label={`${phrase}…`} />
+        {elapsedLabel && <Text color={tone.muted}>· {elapsedLabel}</Text>}
+      </Box>
+      {thinking.trim().length > 0 && (
+        <Box paddingLeft={2}>
+          <Text dimColor wrap="wrap">
+            {/* Tail-render: keep only the last 6 lines so the reasoning
+                trail doesn't push the rest of the chat off-screen on a
+                long chain-of-thought. */}
+            {thinking.split("\n").slice(-6).join("\n")}
+          </Text>
         </Box>
       )}
     </Box>
