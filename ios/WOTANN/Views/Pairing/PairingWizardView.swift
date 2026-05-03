@@ -10,6 +10,13 @@ import UIKit
 /// Plus a "No Mac?" fallback link at the bottom.
 ///
 /// Presents `FirstRunSuccessView` on success.
+///
+/// Polish notes:
+/// - All surfaces tokenized to `WTheme.Colors.surface` so light + dark stay
+///   correct. Magic-link input uses `WTheme.Colors.surfaceAlt` for contrast.
+/// - Section headers share the small uppercase eyebrow pattern with the
+///   Settings root and Home strips, giving the whole flow a consistent feel.
+/// - Header Mac glyph + title alignment matches Onboarding.
 struct PairingWizardView: View {
     let onComplete: () -> Void
 
@@ -41,11 +48,15 @@ struct PairingWizardView: View {
 
                         // 1. Auto-detected (top priority)
                         if let host = autoDetectedHost {
-                            AutoDetectedCard(
-                                deviceName: host.name,
-                                isPairing: isPairing,
-                                onConnect: { connectAutoDetected(host) }
-                            )
+                            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                                sectionEyebrow("FOUND ON YOUR NETWORK")
+
+                                AutoDetectedCard(
+                                    deviceName: host.name,
+                                    isPairing: isPairing,
+                                    onConnect: { connectAutoDetected(host) }
+                                )
+                            }
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
 
@@ -56,13 +67,7 @@ struct PairingWizardView: View {
                         qrScanSection
 
                         if let message = errorMessage {
-                            Text(message)
-                                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
-                                .foregroundStyle(WTheme.Colors.error)
-                                .padding(WTheme.Spacing.md)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(WTheme.Colors.error.opacity(0.1))
-                                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                            errorBanner(message)
                         }
 
                         Spacer(minLength: WTheme.Spacing.xl)
@@ -77,6 +82,7 @@ struct PairingWizardView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                         .foregroundStyle(WTheme.Colors.primary)
+                        .accessibilityLabel("Cancel pairing")
                 }
             }
             .navigationTitle("")
@@ -123,119 +129,177 @@ struct PairingWizardView: View {
                 .font(.wotannScaled(size: 48, weight: .bold))
                 .foregroundStyle(WTheme.Colors.primary)
                 .shadow(color: WTheme.Colors.primary.opacity(0.5), radius: 20)
+                .accessibilityHidden(true)
 
             Text("Link your Mac")
                 .font(.wotannScaled(size: 28, weight: .bold, design: .rounded))
                 .tracking(WTheme.Tracking.displaySmall)
-                .foregroundStyle(.white)
+                .foregroundStyle(WTheme.Colors.textPrimary)
 
             Text("Pick the fastest way to connect.")
                 .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
                 .foregroundStyle(WTheme.Colors.textSecondary)
         }
         .frame(maxWidth: .infinity)
+        .padding(.bottom, WTheme.Spacing.sm)
     }
 
     // MARK: - Magic Link Section
 
     private var magicLinkSection: some View {
         VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
-            Label {
-                Text("Magic link")
-                    .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-            } icon: {
-                Image(systemName: "link")
-                    .font(.wotannScaled(size: 15, weight: .medium))
-                    .foregroundStyle(WTheme.Colors.primary)
-            }
+            sectionEyebrow("MAGIC LINK")
 
-            VStack(spacing: WTheme.Spacing.sm) {
+            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Image(systemName: "link")
+                        .font(.wotannScaled(size: 15, weight: .medium))
+                        .foregroundStyle(WTheme.Colors.primary)
+                        .accessibilityHidden(true)
+
+                    Text("Paste a wotann:// link")
+                        .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textPrimary)
+                }
+
                 TextField("wotann://pair?...", text: $magicLink)
-                    .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.wotannScaled(size: 14, weight: .regular, design: .monospaced))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .padding(WTheme.Spacing.md)
-                    .background(Color(hex: 0x2C2C2E))
+                    .background(WTheme.Colors.surfaceAlt)
                     .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
 
                 HStack(spacing: WTheme.Spacing.sm) {
                     // Paste chip
                     Button(action: pasteFromClipboard) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: WTheme.Spacing.xs) {
                             Image(systemName: "doc.on.clipboard")
                                 .font(.wotannScaled(size: 13, weight: .medium))
-                            Text("Paste from clipboard")
+                            Text("Paste")
                                 .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
                         }
                         .foregroundStyle(WTheme.Colors.primary)
                         .padding(.horizontal, WTheme.Spacing.md)
-                        .frame(minHeight: 32)
+                        .frame(minHeight: 36)
                         .background(WTheme.Colors.primary.opacity(0.12))
                         .clipShape(Capsule())
                     }
+                    .accessibilityLabel("Paste pairing link from clipboard")
 
                     Spacer()
 
-                    Button("Connect") {
+                    Button {
                         connectFromMagicLink()
+                    } label: {
+                        Text("Connect")
+                            .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, WTheme.Spacing.lg)
+                            .frame(minHeight: 44)
+                            .background(
+                                magicLink.isEmpty || isPairing
+                                ? WTheme.Colors.primary.opacity(0.4)
+                                : WTheme.Colors.primary
+                            )
+                            .clipShape(Capsule())
                     }
-                    .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, WTheme.Spacing.md)
-                    .frame(minHeight: 44)
-                    .background(
-                        magicLink.isEmpty || isPairing
-                        ? WTheme.Colors.primary.opacity(0.4)
-                        : WTheme.Colors.primary
-                    )
-                    .clipShape(Capsule())
                     .disabled(magicLink.isEmpty || isPairing)
+                    .accessibilityLabel("Connect using magic link")
                 }
             }
+            .padding(WTheme.Spacing.md)
+            .background(WTheme.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                    .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+            )
         }
-        .padding(WTheme.Spacing.md)
-        .background(Color(hex: 0x1C1C1E))
-        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
     }
 
     // MARK: - QR Scan Section
 
     private var qrScanSection: some View {
-        Button {
-            showScanner = true
-        } label: {
-            HStack(spacing: WTheme.Spacing.md) {
-                Image(systemName: "qrcode.viewfinder")
-                    .font(.wotannScaled(size: 22, weight: .medium))
-                    .foregroundStyle(WTheme.Colors.primary)
-                    .frame(width: 44, height: 44)
-                    .background(WTheme.Colors.primary.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            sectionEyebrow("OR SCAN A QR CODE")
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Scan QR code")
-                        .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Shown by `wotann link`")
-                        .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+            Button {
+                showScanner = true
+            } label: {
+                HStack(spacing: WTheme.Spacing.md) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.wotannScaled(size: 22, weight: .medium))
+                        .foregroundStyle(WTheme.Colors.primary)
+                        .frame(width: 44, height: 44)
+                        .background(WTheme.Colors.primary.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Scan QR code")
+                            .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textPrimary)
+                        Text("Shown by `wotann link`")
+                            .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textTertiary)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(.wotannScaled(size: 14, weight: .semibold))
                         .foregroundStyle(WTheme.Colors.textTertiary)
+                        .accessibilityHidden(true)
                 }
-
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(.wotannScaled(size: 14, weight: .semibold))
-                    .foregroundStyle(WTheme.Colors.textTertiary)
+                .padding(WTheme.Spacing.md)
+                .frame(minHeight: 72)
+                .background(WTheme.Colors.surface)
+                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                        .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+                )
             }
-            .padding(WTheme.Spacing.md)
-            .frame(minHeight: 72)
-            .background(Color(hex: 0x1C1C1E))
-            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+            .buttonStyle(.plain)
+            .disabled(isPairing)
+            .accessibilityLabel("Scan QR code from desktop")
         }
-        .disabled(isPairing)
+    }
+
+    // MARK: - Section Eyebrow Helper
+
+    /// Small uppercase section eyebrow — same pattern used throughout Settings
+    /// section headers and Home strips for cross-page consistency.
+    private func sectionEyebrow(_ text: String) -> some View {
+        Text(text)
+            .font(.wotannScaled(size: 12, weight: .semibold))
+            .tracking(WTheme.Tracking.wide)
+            .foregroundStyle(WTheme.Colors.textTertiary)
+            .padding(.horizontal, WTheme.Spacing.xs)
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.wotannScaled(size: 15, weight: .semibold))
+                .foregroundStyle(WTheme.Colors.error)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(WTheme.Colors.error)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(WTheme.Spacing.md)
+        .background(WTheme.Colors.error.opacity(0.1))
+        .overlay(
+            RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous)
+                .stroke(WTheme.Colors.error.opacity(0.3), lineWidth: WTheme.BorderWidth.hairline)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+        .accessibilityLabel("Pairing error: \(message)")
     }
 
     // MARK: - No Mac Fallback
@@ -256,6 +320,7 @@ struct PairingWizardView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, WTheme.Spacing.md)
         }
+        .accessibilityLabel("Download WOTANN for desktop")
     }
 
     // MARK: - Actions

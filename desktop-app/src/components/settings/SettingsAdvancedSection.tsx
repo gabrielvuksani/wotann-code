@@ -44,6 +44,7 @@
 
 import { type CSSProperties, type JSX } from "react";
 import { PatronSummoningButton } from "../onboarding/PatronSummoningButton";
+import styles from "./SettingsView.module.css";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -60,59 +61,37 @@ export interface SettingsAdvancedSectionProps {
   readonly style?: CSSProperties;
 }
 
-// ── Default styles ──────────────────────────────────────────
-
-const SECTION_STYLE: CSSProperties = {
-  padding: "12px 0",
-};
-
-const HEADER_STYLE: CSSProperties = {
-  fontSize: 13,
-  fontWeight: 600,
-  color: "var(--color-text-primary, #f6f6f8)",
-  margin: "0 0 6px",
-};
-
-const HELPER_STYLE: CSSProperties = {
-  fontSize: 12,
-  color: "var(--color-text-muted, rgba(255,255,255,0.6))",
-  margin: "0 0 10px",
-  lineHeight: 1.4,
-};
-
-const ROW_STYLE: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 12,
-};
-
 // ── Component ───────────────────────────────────────────────
 
 /**
  * Self-contained Settings sub-section that surfaces the
  * Choose-Patron entry point.
  *
- * The section is rendered as a labelled block (header + helper
- * sentence + button) so a Settings consumer can drop it in without
- * needing to write any Patron-specific copy.
+ * Lane P2 polish: composes against the shared SettingsView.module.css
+ * primitives so the section header, description, and spacing rhythm
+ * match every other Settings subpage.
  */
 export function SettingsAdvancedSection(
   props: SettingsAdvancedSectionProps = {},
 ): JSX.Element {
   const { className, style } = props;
+  const sectionClassName = className ? `${styles.section} ${className}` : styles.section;
   return (
     <section
-      className={className}
-      style={{ ...SECTION_STYLE, ...style }}
-      aria-label="Onboarding settings"
+      className={sectionClassName}
+      style={style}
+      aria-labelledby="settings-onboarding-heading"
       data-wotann-section="settings-advanced-onboarding"
     >
-      <h3 style={HEADER_STYLE}>Onboarding</h3>
-      <p style={HELPER_STYLE}>
-        Choose or change your patron. Each patron shapes the default
-        vibe of WOTANN's responses across every surface.
-      </p>
-      <div style={ROW_STYLE}>
+      <header className={styles.sectionHeader}>
+        <h3 id="settings-onboarding-heading" className={styles.sectionTitle}>
+          Onboarding
+        </h3>
+        <p className={styles.sectionDescription}>
+          Choose or change your patron. Each patron shapes the default vibe of WOTANN's responses across every surface.
+        </p>
+      </header>
+      <div className={styles.actionRow}>
         <PatronSummoningButton label="Choose patron" />
       </div>
     </section>

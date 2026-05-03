@@ -318,7 +318,14 @@ final class LiveActivityManager: ObservableObject {
         kinds.removeAll()
         for (_, activity) in snapshot {
             Task {
-                await activity.end(dismissalPolicy: .immediate)
+                // iOS 16.2+ migration: replace deprecated
+                // `end(using:dismissalPolicy:)` (and its no-content overload
+                // `end(dismissalPolicy:)`) with `end(_:dismissalPolicy:)`.
+                // Passing `nil` for the content argument preserves whatever
+                // ContentState the activity is currently displaying — this
+                // matches the previous behavior exactly: we are dismissing
+                // immediately without changing the visible state.
+                await activity.end(nil, dismissalPolicy: .immediate)
             }
         }
         #endif

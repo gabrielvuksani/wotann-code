@@ -124,15 +124,16 @@ struct ScheduleView: View {
                             .listRowBackground(WTheme.Colors.surface)
                         }
                     } header: {
-                        Text("\(entriesForActiveTab.count) \(selectedTab == .cron ? "cron jobs" : "schedules")")
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.textSecondary)
+                        Text("\(entriesForActiveTab.count) \(selectedTab == .cron ? "CRON JOBS" : "SCHEDULES")")
+                            .font(.wotannScaled(size: 12, weight: .semibold))
+                            .tracking(WTheme.Tracking.wide)
+                            .foregroundStyle(WTheme.Colors.textTertiary)
                     } footer: {
                         Text(selectedTab == .cron
                             ? "Cron jobs run shell commands on the desktop. Toggle to enable/disable, swipe to delete, tap the bolt to fire now."
                             : "Schedules with no in-process handler still appear here but won't fire — register the handler on the desktop first.")
-                            .font(WTheme.Typography.caption2)
-                            .foregroundColor(WTheme.Colors.textTertiary)
+                            .font(.wotannScaled(size: 11, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textTertiary)
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -340,38 +341,39 @@ private struct ScheduleRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
-            VStack(alignment: .leading, spacing: WTheme.Spacing.xs) {
+            VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
                 Text(entry.name)
-                    .font(WTheme.Typography.body)
-                    .foregroundColor(WTheme.Colors.textPrimary)
+                    .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
                     .lineLimit(1)
 
                 Text(entry.schedule.isEmpty ? "(no schedule)" : entry.schedule)
-                    .font(.wotannScaled(size: 12, design: .monospaced))
-                    .foregroundColor(WTheme.Colors.textSecondary)
+                    .font(.wotannScaled(size: 12, weight: .regular, design: .monospaced))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
                     .lineLimit(1)
 
                 if let command = entry.command, !command.isEmpty {
                     Text(command)
-                        .font(.wotannScaled(size: 11, design: .monospaced))
-                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
 
                 if let next = entry.nextFireAt {
                     Text("Next: \(next.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.wotannScaled(size: 11))
-                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                 }
 
                 if entry.inflight {
                     HStack(spacing: WTheme.Spacing.xxs) {
                         Image(systemName: "play.circle.fill")
-                            .foregroundColor(WTheme.Colors.warning)
+                            .font(.wotannScaled(size: 11, weight: .semibold))
+                            .foregroundStyle(WTheme.Colors.warning)
                         Text("Inflight")
-                            .font(WTheme.Typography.caption2)
-                            .foregroundColor(WTheme.Colors.warning)
+                            .font(.wotannScaled(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.warning)
                     }
                 }
             }
@@ -393,15 +395,21 @@ private struct ScheduleRow: View {
                     } else {
                         Button(action: onFire) {
                             Image(systemName: "bolt.fill")
-                                .foregroundColor(WTheme.Colors.primary)
+                                .font(.wotannScaled(size: 17, weight: .semibold))
+                                .foregroundStyle(WTheme.Colors.primary)
+                                .frame(width: 36, height: 36)
+                                .background(WTheme.Colors.primary.opacity(0.12))
+                                .clipShape(Circle())
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Fire \(entry.name) now")
                     }
                 }
             }
         }
         .padding(.vertical, WTheme.Spacing.xxs)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.name), schedule \(entry.schedule), \(entry.enabled ? "enabled" : "disabled")")
     }
 }
 
@@ -449,8 +457,8 @@ private struct ScheduleCreateSheet: View {
                     Text(tab == .cron
                         ? "Cron jobs persist in SQLite on the desktop. Examples: \"0 9 * * 1\" (every Monday 9am), \"*/15 * * * *\" (every 15 min)."
                         : "Schedules use the same 5-field cron syntax. Handlers must be registered in-process on the desktop daemon to fire.")
-                        .font(WTheme.Typography.caption2)
-                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                 }
                 .listRowBackground(WTheme.Colors.surface)
             }

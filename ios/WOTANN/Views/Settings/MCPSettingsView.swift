@@ -14,6 +14,12 @@ import SwiftUI
 //
 // QB#3 (honest stub): if mcp.add returns `{ok:false, error:...}`
 // we surface the daemon's error verbatim — no fake-success.
+//
+// Polish notes:
+// - FAB "Add Server" is now an icon-only round button so it doesn't
+//   collide with any list rows behind it. 56pt diameter, 16pt corner.
+// - Add sheet section headers + footers match Settings root rhythm.
+// - Status banners use icon + tokenized typography.
 
 struct MCPSettingsView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
@@ -22,32 +28,25 @@ struct MCPSettingsView: View {
     var body: some View {
         // The existing MCPListView already wraps itself in a
         // NavigationStack; rather than nest one, we present it
-        // as the body and overlay a toolbar Add button via a
-        // wrapper.
-        ZStack {
+        // as the body and overlay a floating Add button.
+        ZStack(alignment: .bottomTrailing) {
             MCPListView()
                 .environmentObject(connectionManager)
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    Button {
-                        presentingAddSheet = true
-                    } label: {
-                        Label("Add Server", systemImage: "plus.circle.fill")
-                            .font(.headline)
-                            .padding(.horizontal, WTheme.Spacing.md)
-                            .padding(.vertical, WTheme.Spacing.sm)
-                            .background(WTheme.Colors.primary)
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
-                            .shadow(radius: 4)
-                    }
-                    .padding(.trailing, WTheme.Spacing.md)
-                    .padding(.bottom, WTheme.Spacing.lg)
-                    .accessibilityLabel("Add MCP server")
-                }
+
+            Button {
+                presentingAddSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.wotannScaled(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(WTheme.Colors.primary)
+                    .clipShape(Circle())
+                    .shadow(color: WTheme.Colors.primary.opacity(0.35), radius: 14, x: 0, y: 6)
             }
+            .padding(.trailing, WTheme.Spacing.lg)
+            .padding(.bottom, WTheme.Spacing.lg)
+            .accessibilityLabel("Add MCP server")
         }
         .sheet(isPresented: $presentingAddSheet) {
             MCPAddSheet { name, command, args, transport in
@@ -81,19 +80,26 @@ private struct MCPAddSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Identity") {
+                Section {
                     TextField("Name (e.g. github)", text: $name)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
+                        .font(.wotannScaled(size: 14, weight: .regular, design: .monospaced))
                     TextField("Command (e.g. npx)", text: $command)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
+                        .font(.wotannScaled(size: 14, weight: .regular, design: .monospaced))
+                } header: {
+                    sectionHeader("IDENTITY")
                 }
+                .listRowBackground(WTheme.Colors.surface)
+
                 Section {
                     TextField("Args (space-separated)", text: $argsRaw, axis: .vertical)
                         .lineLimit(2...4)
-                        .autocapitalization(.none)
+                        .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
+                        .font(.wotannScaled(size: 14, weight: .regular, design: .monospaced))
                     Picker("Transport", selection: $transport) {
                         ForEach(validTransports, id: \.self) { t in
                             Text(t.uppercased()).tag(t)
@@ -101,26 +107,43 @@ private struct MCPAddSheet: View {
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("Invocation")
+                    sectionHeader("INVOCATION")
                 } footer: {
                     Text("Args are passed to the command on launch. Example: 'mcp-server-github --read-only'. Leave blank if the server takes no arguments.")
-                        .font(.caption2)
+                        .font(.wotannScaled(size: 11, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                 }
+                .listRowBackground(WTheme.Colors.surface)
+
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundColor(WTheme.Colors.warning)
+                        HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.wotannScaled(size: 14, weight: .semibold))
+                                .foregroundStyle(WTheme.Colors.warning)
+                            Text(errorMessage)
+                                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                                .foregroundStyle(WTheme.Colors.warning)
+                        }
                     }
+                    .listRowBackground(WTheme.Colors.surface)
                 }
                 if let successMessage {
                     Section {
-                        Text(successMessage)
-                            .font(.callout)
-                            .foregroundColor(WTheme.Colors.success)
+                        HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.wotannScaled(size: 14, weight: .semibold))
+                                .foregroundStyle(WTheme.Colors.success)
+                            Text(successMessage)
+                                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                                .foregroundStyle(WTheme.Colors.success)
+                        }
                     }
+                    .listRowBackground(WTheme.Colors.surface)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(WTheme.Colors.background)
             .navigationTitle("Add MCP Server")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -131,12 +154,26 @@ private struct MCPAddSheet: View {
                     Button {
                         Task { await save() }
                     } label: {
-                        if saving { ProgressView() } else { Text("Add") }
+                        if saving {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("Add")
+                                .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        }
                     }
                     .disabled(saving || !canSave)
+                    .accessibilityLabel("Add MCP server")
                 }
             }
         }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.wotannScaled(size: 12, weight: .semibold))
+            .tracking(WTheme.Tracking.wide)
+            .textCase(.uppercase)
     }
 
     private var canSave: Bool {

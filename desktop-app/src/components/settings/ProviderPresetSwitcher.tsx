@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { commands, type ShellOutput } from "../../hooks/useTauriCommand";
 import { color } from "../../design/tokens.generated";
+import styles from "./SettingsView.module.css";
 
 // ── Domain types ────────────────────────────────────────
 
@@ -164,76 +165,120 @@ export function ProviderPresetSwitcher() {
       aria-label="Provider preset switcher"
     >
       <header
+        className={styles.pageHeader}
         style={{
-          padding: "12px 24px",
-          borderBottom: "1px solid rgba(255,255,255,0.08)",
-          display: "flex", alignItems: "center", justifyContent: "space-between",
+          padding: "var(--space-md) var(--space-lg)",
+          flexDirection: "row",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: "var(--space-md)",
+          margin: 0,
         }}
       >
         <div>
-          <h2 style={{ fontSize: 17, fontWeight: 600, color: "var(--color-text-primary)", margin: 0 }}>
+          <h2 className={styles.pageTitle} style={{ fontSize: "var(--font-size-lg)" }}>
             Provider Presets
           </h2>
-          <p style={{ fontSize: 12, color: "var(--color-text-muted)", margin: "2px 0 0" }}>
+          <p className={styles.pageSubtitle}>
             One-click switch between known providers
           </p>
         </div>
         <button
+          type="button"
           onClick={() => void load()}
           disabled={loading}
           aria-label="Refresh preset list"
-          style={{
-            fontSize: 12, padding: "6px 12px", borderRadius: "var(--radius-md)",
-            border: "1px solid rgba(255,255,255,0.08)", background: "transparent",
-            color: "var(--color-text-secondary)", minHeight: 32,
-            cursor: loading ? "wait" : "pointer",
-          }}
+          className="btn-secondary btn-press"
+          style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-md)", flexShrink: 0 }}
         >
-          {loading ? "Loading..." : "Refresh"}
+          {loading ? "Loading…" : "Refresh"}
         </button>
       </header>
 
-      <div role="status" style={{ padding: "6px 24px", fontSize: 11, color: "var(--color-text-muted)" }}>
+      <div
+        role="status"
+        style={{
+          padding: "var(--space-2) var(--space-lg)",
+          fontSize: "var(--font-size-2xs)",
+          color: "var(--color-text-muted)",
+          fontFamily: "var(--wotann-font-mono)",
+        }}
+      >
         {sourceLabel}
       </div>
 
       {error && (
-        <div role="alert" style={{ padding: "8px 24px", background: "rgba(255,69,58,0.08)", color: "#ff453a", fontSize: 12, borderBottom: "1px solid rgba(255,69,58,0.2)" }}>
-          {error}
+        <div role="alert" style={{ padding: "0 var(--space-lg) var(--space-3)" }}>
+          <div className={styles.banner} data-tone="error">
+            {error}
+          </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-auto" style={{ padding: "12px 24px" }}>
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 10 }}>
+      <div className="flex-1 overflow-auto" style={{ padding: "var(--space-3) var(--space-lg) var(--space-lg)" }}>
+        <ul
+          style={{
+            listStyle: "none",
+            margin: 0,
+            padding: 0,
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+            gap: "var(--space-3)",
+          }}
+        >
           {presets.map((preset) => {
             const isActive = activePreset === preset.name;
             const isBusy = busy === preset.name;
             return (
               <li key={preset.name}>
                 <button
+                  type="button"
                   onClick={() => void switchTo(preset)}
                   disabled={isBusy}
                   aria-label={`Switch to ${preset.label}`}
                   aria-pressed={isActive}
+                  className="btn-press"
                   style={{
-                    width: "100%", display: "flex", flexDirection: "column", gap: 6,
-                    padding: 12, borderRadius: 10, textAlign: "left",
-                    border: `1px solid ${isActive ? color("accent") : "rgba(255,255,255,0.08)"}`,
-                    background: isActive ? "rgba(10,132,255,0.08)" : color("surface"),
+                    width: "100%",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "var(--space-2)",
+                    padding: "var(--space-md)",
+                    borderRadius: "var(--radius-lg)",
+                    textAlign: "left",
+                    border: `1px solid ${isActive ? color("accent") : "var(--border-subtle)"}`,
+                    background: isActive ? "rgba(var(--accent-rgb, 10, 132, 255), 0.08)" : "var(--surface-1)",
                     color: "var(--color-text-primary)",
                     cursor: isBusy ? "wait" : "pointer",
-                    minHeight: 96,
+                    minHeight: 100,
+                    boxShadow: isActive ? "0 0 0 3px rgba(var(--accent-rgb, 10, 132, 255), 0.16)" : "none",
+                    transition: "border-color 200ms var(--wotann-ease-productive), background 200ms var(--wotann-ease-productive)",
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>{preset.label}</span>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)" }}>
+                    <span style={{ fontSize: "var(--font-size-sm)", fontWeight: 600 }}>{preset.label}</span>
                     <AuthBadge method={preset.authMethod} />
                   </div>
-                  <span style={{ fontSize: 11, color: "var(--color-text-muted)", fontFamily: "var(--font-mono)" }}>
+                  <span
+                    style={{
+                      fontSize: "var(--font-size-xs)",
+                      color: "var(--color-text-muted)",
+                      fontFamily: "var(--wotann-font-mono)",
+                    }}
+                  >
                     {preset.defaultModel || "(no default)"}
                   </span>
                   {preset.baseUrl && (
-                    <span style={{ fontSize: 10, color: "var(--color-text-dim)", fontFamily: "var(--font-mono)" }}>
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-2xs)",
+                        color: "var(--color-text-dim)",
+                        fontFamily: "var(--wotann-font-mono)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
                       {preset.baseUrl}
                     </span>
                   )}
@@ -248,12 +293,18 @@ export function ProviderPresetSwitcher() {
         <div
           role="status"
           aria-live="polite"
+          className="liquid-glass"
+          data-glass-tier="medium"
           style={{
-            position: "absolute", bottom: 16, left: "50%", transform: "translateX(-50%)",
-            background: color("surface"), color: "var(--color-text-primary)",
-            padding: "8px 14px", borderRadius: 8, fontSize: 12,
-            border: "1px solid var(--border-subtle)",
-            boxShadow: "0 4px 12px rgba(0,0,0,0.3)",
+            position: "absolute",
+            bottom: "var(--space-md)",
+            left: "50%",
+            transform: "translateX(-50%)",
+            color: "var(--color-text-primary)",
+            padding: "8px 14px",
+            borderRadius: "var(--radius-md)",
+            fontSize: "var(--font-size-xs)",
+            fontWeight: 500,
           }}
         >
           {toast}
@@ -264,14 +315,29 @@ export function ProviderPresetSwitcher() {
 }
 
 function AuthBadge({ method }: { readonly method: PresetAuthMethod }) {
-  const styles: Record<PresetAuthMethod, { bg: string; fg: string; label: string }> = {
+  // Identity colors for auth method — these are deliberate brand-tier
+  // identifiers (Apple system colors), distinct from theme tokens. Kept
+  // as inline definitions rather than tokens so we can maintain identity
+  // across theme switches.
+  const palette: Record<PresetAuthMethod, { bg: string; fg: string; label: string }> = {
     "api-key": { bg: "rgba(10,132,255,0.15)", fg: "#0a84ff", label: "API key" },
     oauth: { bg: "rgba(191,90,242,0.15)", fg: "#bf5af2", label: "OAuth" },
     none: { bg: "rgba(52,199,89,0.15)", fg: "#34c759", label: "Local" },
   };
-  const s = styles[method];
+  const s = palette[method];
   return (
-    <span style={{ fontSize: 9, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase", padding: "2px 6px", borderRadius: 4, background: s.bg, color: s.fg }}>
+    <span
+      style={{
+        fontSize: 9,
+        fontWeight: 700,
+        letterSpacing: "0.06em",
+        textTransform: "uppercase",
+        padding: "2px var(--space-2)",
+        borderRadius: "var(--radius-pill)",
+        background: s.bg,
+        color: s.fg,
+      }}
+    >
       {s.label}
     </span>
   );

@@ -119,26 +119,27 @@ private struct WhereYouLeftOffCard: View {
     var body: some View {
         HStack(spacing: WTheme.Spacing.md) {
             VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
-                Text("Where you left off")
-                    .font(WTheme.Typography.captionStd)
-                    .tracking(WTheme.Tracking.caption)
-                    .foregroundColor(WTheme.Colors.textTertiary)
+                Text("WHERE YOU LEFT OFF")
+                    .font(.wotannScaled(size: 11, weight: .semibold))
+                    .tracking(WTheme.Tracking.wide)
+                    .foregroundStyle(WTheme.Colors.textTertiary)
                 Text(conversation.title)
                     .font(WTheme.Typography.roundedHeadline)
                     .tracking(WTheme.Tracking.headline)
-                    .foregroundColor(WTheme.Colors.textPrimary)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
                     .lineLimit(1)
                 if !conversation.preview.isEmpty {
                     Text(conversation.preview)
                         .font(WTheme.Typography.footnoteStd)
-                        .foregroundColor(WTheme.Colors.textSecondary)
+                        .foregroundStyle(WTheme.Colors.textSecondary)
                         .lineLimit(1)
                 }
             }
             Spacer()
             Image(systemName: "arrow.forward.circle.fill")
-                .font(.wotannScaled(size: 28))
-                .foregroundColor(WTheme.Colors.primary)
+                .font(.wotannScaled(size: 28, weight: .semibold))
+                .foregroundStyle(WTheme.Colors.primary)
+                .accessibilityHidden(true)
         }
         .padding(WTheme.Spacing.md)
         .frame(height: 96)
@@ -170,22 +171,33 @@ private struct EngineHealthSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Engine") {
+                Section {
                     row(label: "Status", value: connectionManager.connectionStatus.rawValue)
                     row(label: "Mode", value: connectionManager.connectionMode.rawValue)
                     row(label: "Latency", value: latencyText)
                     row(label: "Encryption", value: connectionManager.connectionSecurity.rawValue)
+                } header: {
+                    sectionHeader("ENGINE")
                 }
-                Section("Session") {
+                .listRowBackground(WTheme.Colors.surface)
+
+                Section {
                     row(label: "Provider", value: appState.currentProvider.capitalized)
                     row(label: "Model", value: appState.currentModel)
                     row(label: "Reconnects", value: "\(connectionManager.reconnectCount)")
+                } header: {
+                    sectionHeader("SESSION")
                 }
+                .listRowBackground(WTheme.Colors.surface)
+
                 if let device = connectionManager.pairedDevice {
-                    Section("Paired Desktop") {
+                    Section {
                         row(label: "Name", value: device.name)
                         row(label: "Host", value: "\(device.host):\(device.port)")
+                    } header: {
+                        sectionHeader("PAIRED DESKTOP")
                     }
+                    .listRowBackground(WTheme.Colors.surface)
                 }
             }
             .listStyle(.insetGrouped)
@@ -201,6 +213,13 @@ private struct EngineHealthSheet: View {
         }
     }
 
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.wotannScaled(size: 12, weight: .semibold))
+            .tracking(WTheme.Tracking.wide)
+            .textCase(.uppercase)
+    }
+
     private var latencyText: String {
         let ms = connectionManager.latencyMs
         if ms <= 0 { return "—" }
@@ -210,10 +229,12 @@ private struct EngineHealthSheet: View {
     private func row(label: String, value: String) -> some View {
         HStack {
             Text(label)
-                .foregroundColor(WTheme.Colors.textSecondary)
+                .font(.wotannScaled(size: 14, weight: .medium, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textSecondary)
             Spacer()
             Text(value)
-                .foregroundColor(WTheme.Colors.textPrimary)
+                .font(.wotannScaled(size: 14, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textPrimary)
         }
     }
 }

@@ -27,6 +27,7 @@ import { useStore } from "../../store";
 import { commands, type DependencyStatus } from "../../hooks/useTauriCommand";
 import { ValknutSpinner } from "../wotann/ValknutSpinner";
 import { SafeHtml } from "../shared/SafeHtml";
+import { WotannLogo } from "../brand/WotannLogo";
 
 /* Inject onboarding-specific keyframes once */
 const ONBOARDING_KEYFRAMES_ID = "wotann-onboarding-keyframes";
@@ -438,23 +439,25 @@ export function OnboardingView() {
           {/* ── WELCOME ── */}
           {step === "welcome" && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", width: "100%", animation: "onboardingStepIn 0.4s ease-out" }}>
-              {/* Logo with radial glow and breathing animation */}
+              {/* Round 63 turn-27 — canonical WOTANN mark on the welcome
+                  step. Replaces the prior multi-stroke generic-W SVG with
+                  the unified gold-rune-on-navy sigil so onboarding shows
+                  the same brand as the Sidebar, the iOS app, the OS
+                  icon, and the website favicon. The radial glow is
+                  retained for the breathing-pulse welcome moment. */}
               <div className="relative inline-flex items-center justify-center" style={{ marginBottom: 28 }}>
-                <div className="absolute w-48 h-48 rounded-full opacity-[0.12]" style={{ background: "radial-gradient(circle, var(--color-primary) 0%, transparent 70%)" }} />
+                <div className="absolute w-48 h-48 rounded-full opacity-[0.18]" style={{ background: "radial-gradient(circle, #d4af37 0%, transparent 70%)" }} />
                 <div
                   className="relative flex items-center justify-center"
                   style={{
-                    width: 72,
-                    height: 72,
-                    borderRadius: 20,
-                    background: "var(--gradient-accent)",
-                    boxShadow: "0 8px 32px rgba(var(--accent-rgb, 10,132,255), 0.35), 0 0 60px rgba(var(--accent-rgb, 10,132,255), 0.15)",
+                    width: 96,
+                    height: 96,
+                    borderRadius: 22,
+                    boxShadow: "0 8px 32px rgba(212,175,55,0.30), 0 0 72px rgba(212,175,55,0.16)",
                     animation: "onboardingBreathe 4s ease-in-out infinite, onboardingGlow 4s ease-in-out infinite",
                   }}
                 >
-                  <svg width="34" height="34" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-                    <path d="M6 9l4 14h1.5L14.5 14l2 9H18l3-9 2 9h1.5L29 9h-3l-2.5 10L21 9h-2l-2.5 10L14 9h-2l-2.5 10L7 9H6z" fill="white" fillOpacity="0.95" />
-                  </svg>
+                  <WotannLogo size={96} />
                 </div>
               </div>
 

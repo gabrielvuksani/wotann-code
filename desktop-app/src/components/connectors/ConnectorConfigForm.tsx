@@ -118,44 +118,86 @@ export function ConnectorConfigForm({
 
   return (
     <div
-      className="h-full overflow-y-auto p-6"
-      style={{ fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" }}
+      className="h-full overflow-y-auto"
+      style={{
+        fontFamily: "var(--wotann-font-sans)",
+        padding: "var(--space-lg)",
+        display: "flex",
+        flexDirection: "column",
+        gap: "var(--space-md)",
+      }}
     >
-      <header className="mb-5">
-        <h3 className="text-base font-semibold" style={{ color: "var(--color-text-primary)" }}>
+      <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <h3
+          style={{
+            fontSize: "var(--font-size-base)",
+            fontWeight: 600,
+            color: "var(--color-text-primary)",
+            margin: 0,
+            letterSpacing: "var(--tracking-tight, -0.01em)",
+          }}
+        >
           {connectorName} configuration
         </h3>
-        <p className="text-xs mt-1" style={{ color: "var(--color-text-muted)" }}>
-          Status: {connected ? "connected" : "not connected"}
+        <p
+          style={{
+            fontSize: "var(--font-size-xs)",
+            color: "var(--color-text-muted)",
+            margin: 0,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "var(--space-2)",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: "50%",
+              background: connected ? "var(--green)" : "var(--color-text-dim)",
+              boxShadow: connected ? `0 0 6px rgba(var(--green-rgb, 74, 222, 128), 0.5)` : "none",
+            }}
+          />
+          {connected ? "Connected" : "Not connected"}
         </p>
       </header>
 
       {banner && (
         <div
           role="alert"
-          className="mb-4 rounded-xl px-3 py-2 text-xs border"
           style={{
-            borderRadius: "var(--radius-lg)",
-            color: banner.kind === "success" ? "var(--color-success)" : "var(--color-error)",
-            background: banner.kind === "success" ? "rgba(48,209,88,0.1)" : "rgba(255,69,58,0.1)",
-            borderColor: banner.kind === "success" ? "rgba(48,209,88,0.3)" : "rgba(255,69,58,0.3)",
+            padding: "var(--space-3) var(--space-md)",
+            borderRadius: "var(--radius-md)",
+            fontSize: "var(--font-size-xs)",
+            lineHeight: 1.5,
+            color: banner.kind === "success" ? "var(--green)" : "var(--red)",
+            background:
+              banner.kind === "success"
+                ? "rgba(var(--green-rgb, 74, 222, 128), 0.08)"
+                : "rgba(var(--red-rgb, 239, 68, 68), 0.08)",
+            border: `1px solid ${
+              banner.kind === "success"
+                ? "rgba(var(--green-rgb, 74, 222, 128), 0.24)"
+                : "rgba(var(--red-rgb, 239, 68, 68), 0.24)"
+            }`,
           }}
         >
           {banner.text}
         </div>
       )}
 
-      <div className="space-y-4">
+      <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-md)" }}>
         {renderFields(connectorType, config, setField, fieldError)}
       </div>
 
-      <div className="flex items-center gap-2 mt-6">
+      <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginTop: "var(--space-2)" }}>
         <button
           type="button"
           onClick={handleSave}
           disabled={saving || testing}
-          className="px-4 py-1.5 rounded-xl text-xs font-medium transition-colors disabled:opacity-50"
-          style={{ background: "var(--color-primary)", color: "white", borderRadius: "var(--radius-lg)" }}
+          className="btn-primary btn-press"
+          style={{ fontSize: "var(--font-size-sm)", padding: "7px var(--space-md)" }}
         >
           {saving ? "Saving\u2026" : "Save"}
         </button>
@@ -163,13 +205,8 @@ export function ConnectorConfigForm({
           type="button"
           onClick={handleTest}
           disabled={saving || testing}
-          className="px-4 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-50"
-          style={{
-            color: "var(--color-text-secondary)",
-            borderColor: "var(--border-subtle)",
-            borderRadius: "var(--radius-lg)",
-            background: "var(--surface-2)",
-          }}
+          className="btn-secondary btn-press"
+          style={{ fontSize: "var(--font-size-sm)", padding: "7px var(--space-md)" }}
         >
           {testing ? "Testing\u2026" : "Test connection"}
         </button>

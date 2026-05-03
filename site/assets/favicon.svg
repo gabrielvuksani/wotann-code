@@ -1,5 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
-  <rect width="40" height="40" rx="8" fill="#0b1020"/>
-  <circle cx="20" cy="20" r="16" fill="none" stroke="#d4af37" stroke-width="1.5"/>
-  <path d="M9 15 L14 28 L20 15 L26 28 L31 15" fill="none" stroke="#d4af37" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="WOTANN mark">
+  <!-- Square mark: rounded-square navy background, gold rune ring + W-glyph.
+       Designed to read cleanly from 16x16 to 1024x1024.
+       Stroke widths use viewBox units; SVG renderers scale them with the canvas. -->
+  <defs>
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d4af37"/>
+      <stop offset="100%" stop-color="#f2cf6b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background: deep navy with corner rounding (roughly iOS-style 22.4% radius) -->
+  <rect width="256" height="256" rx="56" fill="#0b1020"/>
+
+  <!-- Outer rune ring -->
+  <circle cx="128" cy="128" r="92" fill="none" stroke="url(#goldStroke)" stroke-width="8"/>
+
+  <!-- W-rune glyph: angular zigzag echoing Wotan's runestaff. -->
+  <path d="M64 92 L96 174 L128 92 L160 174 L192 92"
+        fill="none"
+        stroke="url(#goldStroke)"
+        stroke-width="14"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
 </svg>

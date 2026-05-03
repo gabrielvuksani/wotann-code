@@ -6,6 +6,11 @@ import SwiftUI
 /// When toggles change, registers/unregisters notification categories with
 /// NotificationService and notifies the desktop via RPC so it knows which
 /// notification types to send.
+///
+/// Polish notes:
+/// - Section eyebrows match Settings root.
+/// - Toggle rows have consistent leading icon tile (same rhythm as other
+///   subpages with icon+title+description).
 struct NotificationSettings: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @AppStorage("notificationsEnabled") private var notificationsEnabled = true
@@ -18,20 +23,24 @@ struct NotificationSettings: View {
         List {
             Section {
                 Toggle(isOn: $notificationsEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
                         Text("Push Notifications")
-                            .foregroundColor(WTheme.Colors.textPrimary)
+                            .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textPrimary)
                         Text("Receive alerts for important events")
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.textTertiary)
+                            .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textTertiary)
                     }
                 }
                 .tint(WTheme.Colors.primary)
+                .accessibilityHint("Master switch for push notifications")
+            } header: {
+                sectionHeader("MASTER")
             }
             .listRowBackground(WTheme.Colors.surface)
 
             if notificationsEnabled {
-                Section("Event Types") {
+                Section {
                     notificationToggle(
                         "Task Completion",
                         icon: "checkmark.circle.fill",
@@ -63,6 +72,8 @@ struct NotificationSettings: View {
                         description: "When an agent needs your approval",
                         isOn: $notifyApprovalRequests
                     )
+                } header: {
+                    sectionHeader("EVENT TYPES")
                 }
                 .listRowBackground(WTheme.Colors.surface)
             }
@@ -79,6 +90,13 @@ struct NotificationSettings: View {
         .onChange(of: notifyApprovalRequests) { _, _ in syncNotificationPreferences() }
     }
 
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.wotannScaled(size: 12, weight: .semibold))
+            .tracking(WTheme.Tracking.wide)
+            .textCase(.uppercase)
+    }
+
     private func notificationToggle(
         _ title: String,
         icon: String,
@@ -89,19 +107,25 @@ struct NotificationSettings: View {
         Toggle(isOn: isOn) {
             HStack(spacing: WTheme.Spacing.sm) {
                 Image(systemName: icon)
-                    .foregroundColor(color)
-                    .frame(width: 24)
+                    .font(.wotannScaled(size: 16, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 28, height: 28)
+                    .background(color.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                    .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
                     Text(title)
-                        .foregroundColor(WTheme.Colors.textPrimary)
+                        .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textPrimary)
                     Text(description)
-                        .font(WTheme.Typography.caption)
-                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textTertiary)
                 }
             }
         }
         .tint(WTheme.Colors.primary)
+        .accessibilityHint(description)
     }
 
     // MARK: - Sync Preferences

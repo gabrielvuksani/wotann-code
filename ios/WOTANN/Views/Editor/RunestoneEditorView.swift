@@ -221,8 +221,28 @@ struct RunestoneTextViewRepresentable: UIViewRepresentable {
         Coordinator(service: service)
     }
 
+    // Swift 6 concurrency note:
+    //
+    // Runestone's `TextViewDelegate` protocol is NOT declared `@MainActor`,
+    // but its callbacks (`textViewDidChange`, `textViewDidChangeSelection`)
+    // are documented to fire on the main thread because the underlying
+    // `Runestone.TextView` is a `UIView` subclass. The Coordinator itself
+    // also touches `EditorService` (a `@MainActor`-isolated type) and
+    // `UIView` instances, both of which require main-thread access.
+    //
+    // Marking the class `@MainActor` is correct, but it makes the
+    // `TextViewDelegate` conformance "cross into main actor-isolated code"
+    // in Swift 6 strict mode. The Apple-recommended migration is to
+    // mark the protocol conformance `@preconcurrency` so the compiler
+    // honours the runtime invariant (delegate callbacks fire on main)
+    // without forcing Runestone upstream to adopt `@MainActor` on its
+    // own protocol surface.
+    //
+    // Behavior is preserved: the delegate callbacks still execute on the
+    // main thread exactly as before — `@preconcurrency` only changes how
+    // the compiler reasons about the conformance crossing.
     @MainActor
-    final class Coordinator: NSObject, Runestone.TextViewDelegate {
+    final class Coordinator: NSObject, @preconcurrency Runestone.TextViewDelegate {
         let service: EditorService
         let tracker = Tracker()
 

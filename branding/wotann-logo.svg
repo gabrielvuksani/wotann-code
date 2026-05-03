@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 256" width="1080" height="256" role="img" aria-label="WOTANN">
+  <!-- Full lockup: square mark on the left + WOTANN wordmark on the right.
+       For surfaces that show only an icon, use wotann-logo-mark.svg. -->
+  <defs>
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d4af37"/>
+      <stop offset="100%" stop-color="#f2cf6b"/>
+    </linearGradient>
+    <linearGradient id="goldFill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d4af37"/>
+      <stop offset="100%" stop-color="#f2cf6b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Mark (256x256 region) -->
+  <g>
+    <rect width="256" height="256" rx="56" fill="#0b1020"/>
+    <circle cx="128" cy="128" r="92" fill="none" stroke="url(#goldStroke)" stroke-width="8"/>
+    <path d="M64 92 L96 174 L128 92 L160 174 L192 92"
+          fill="none"
+          stroke="url(#goldStroke)"
+          stroke-width="14"
+          stroke-linecap="round"
+          stroke-linejoin="round"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="304" y="170"
+        font-family="Iowan Old Style, Palatino, Baskerville, serif"
+        font-size="148" font-weight="700"
+        fill="url(#goldFill)" letter-spacing="14">
+    WOTANN
+  </text>
+</svg>

@@ -11,6 +11,10 @@ import SwiftUI
 /// Maintenance: when adding a new Swift Package via Xcode, mirror it
 /// here so the next App Review submission stays compliant. The list is
 /// alphabetical by package name to make additions self-merging.
+///
+/// Polish notes:
+/// - Tokenized typography. License pill matches Settings root chips.
+/// - Card style aligns with AboutView so the two share a feel.
 struct OpenSourceLicensesView: View {
     var body: some View {
         ScrollView {
@@ -18,8 +22,8 @@ struct OpenSourceLicensesView: View {
                 Text(
                     "WOTANN bundles the open-source projects below. Each appears under the terms of its own license — we acknowledge their authors gratefully and incorporate their code per the SPDX identifier shown."
                 )
-                .font(WTheme.Typography.subheadline)
-                .foregroundColor(WTheme.Colors.textSecondary)
+                .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textSecondary)
                 .lineSpacing(4)
                 .padding(.bottom, WTheme.Spacing.sm)
 
@@ -88,28 +92,38 @@ private struct LicenseRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: WTheme.Spacing.xs) {
-            HStack {
+            HStack(spacing: WTheme.Spacing.sm) {
                 Text(entry.name)
-                    .font(WTheme.Typography.headline)
-                    .foregroundColor(WTheme.Colors.textPrimary)
+                    .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
                 Spacer()
                 Text(entry.license)
-                    .font(.caption.monospaced())
-                    .padding(.horizontal, 8)
+                    .font(.wotannScaled(size: 11, weight: .semibold, design: .monospaced))
+                    .padding(.horizontal, WTheme.Spacing.sm)
                     .padding(.vertical, 4)
                     .background(WTheme.Colors.primary.opacity(0.15))
-                    .foregroundColor(WTheme.Colors.primary)
-                    .cornerRadius(4)
+                    .foregroundStyle(WTheme.Colors.primary)
+                    .clipShape(Capsule())
             }
             Text(entry.authors)
-                .font(WTheme.Typography.caption)
-                .foregroundColor(WTheme.Colors.textSecondary)
+                .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textSecondary)
             Link(entry.url, destination: URL(string: entry.url)!)
-                .font(.caption)
-                .foregroundColor(WTheme.Colors.primary)
+                .font(.wotannScaled(size: 12, weight: .regular, design: .monospaced))
+                .foregroundStyle(WTheme.Colors.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
+        .padding(WTheme.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .wCard()
+        .background(WTheme.Colors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.name), \(entry.license) license, by \(entry.authors)")
     }
 }
 

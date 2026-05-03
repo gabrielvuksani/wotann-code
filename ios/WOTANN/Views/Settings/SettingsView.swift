@@ -773,11 +773,12 @@ struct SettingsView: View {
             Button(role: .destructive) {
                 showUnpairAlert = true
             } label: {
-                HStack {
+                HStack(spacing: WTheme.Spacing.sm) {
                     Spacer()
+                    Image(systemName: "link.badge.minus")
+                        .font(.wotannScaled(size: 15, weight: .semibold))
                     Text("Unpair This Device")
-                        .font(WTheme.Typography.body)
-                        .fontWeight(.semibold)
+                        .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
                     Spacer()
                 }
                 .frame(minHeight: 44)

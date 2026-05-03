@@ -3,6 +3,7 @@
  */
 
 import { useState, useEffect, useCallback } from "react";
+import styles from "./SettingsView.module.css";
 
 interface ShortcutEntry {
   readonly id: string;
@@ -104,44 +105,133 @@ export function ShortcutEditor() {
   const filtered = filter === "all" ? shortcuts : shortcuts.filter((s) => s.scope === filter);
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-sm font-medium" style={{ color: "var(--color-text-primary)" }}>Keyboard Shortcuts</h3>
-        <div className="flex gap-1">
-          {(["all", "global", "app", "editor"] as const).map((scope) => (
-            <button
-              key={scope}
-              onClick={() => setFilter(scope)}
-              className="px-2 py-0.5 text-[10px] rounded-full transition-colors"
-              style={filter === scope
-                ? { background: "var(--color-primary)", color: "white" }
-                : { background: "var(--surface-3)", color: "var(--color-text-muted)" }
-              }
-            >
-              {scope === "all" ? "All" : SCOPE_LABELS[scope]}
-            </button>
-          ))}
+    <section className={styles.section} aria-labelledby="shortcut-editor-heading">
+      <header className={styles.sectionHeader}>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)", flexWrap: "wrap" }}>
+          <div>
+            <h3 id="shortcut-editor-heading" className={styles.sectionTitle}>
+              Bindings
+            </h3>
+            <p className={styles.sectionDescription}>
+              Click any shortcut to rebind it. Press Escape to cancel without changing.
+            </p>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Filter shortcuts by scope"
+            style={{
+              display: "inline-flex",
+              gap: 2,
+              padding: 2,
+              background: "var(--surface-2)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: "var(--radius-pill)",
+              flexShrink: 0,
+            }}
+          >
+            {(["all", "global", "app", "editor"] as const).map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                role="tab"
+                aria-selected={filter === scope}
+                onClick={() => setFilter(scope)}
+                style={{
+                  padding: "3px 10px",
+                  fontSize: "var(--font-size-2xs)",
+                  fontWeight: 600,
+                  borderRadius: "var(--radius-pill)",
+                  border: "none",
+                  cursor: "pointer",
+                  background: filter === scope ? "var(--accent)" : "transparent",
+                  color: filter === scope ? "white" : "var(--color-text-secondary)",
+                  transition: "background 180ms var(--wotann-ease-productive), color 180ms var(--wotann-ease-productive)",
+                  letterSpacing: 0.02,
+                }}
+              >
+                {scope === "all" ? "All" : SCOPE_LABELS[scope]}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      </header>
 
-      <div className="space-y-1">
-        {filtered.map((shortcut) => (
+      <div
+        role="list"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 1,
+          background: "var(--surface-1)",
+          border: "1px solid var(--border-subtle)",
+          borderRadius: "var(--radius-md)",
+          overflow: "hidden",
+        }}
+      >
+        {filtered.map((shortcut, idx) => (
           <div
             key={shortcut.id}
-            className="flex items-center justify-between px-3 py-2 rounded-lg transition-colors group shortcut-row-hover"
+            role="listitem"
+            className="shortcut-row-hover"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "10px var(--space-md)",
+              background: "transparent",
+              borderTop: idx === 0 ? "none" : "1px solid var(--border-subtle)",
+              transition: "background 160ms var(--wotann-ease-productive)",
+            }}
           >
-            <span className="text-sm" style={{ color: "var(--color-text-secondary)" }}>{shortcut.action}</span>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px]" style={{ color: "var(--color-text-dim)" }}>{SCOPE_LABELS[shortcut.scope]}</span>
+            <span style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-primary)" }}>
+              {shortcut.action}
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+              <span
+                style={{
+                  fontSize: "var(--font-size-2xs)",
+                  color: "var(--color-text-muted)",
+                  textTransform: "uppercase",
+                  letterSpacing: 0.05,
+                }}
+              >
+                {SCOPE_LABELS[shortcut.scope]}
+              </span>
               {editingId === shortcut.id ? (
-                <div className="px-2 py-0.5 rounded text-xs animate-pulse" style={{ background: "var(--accent-glow)", borderColor: "var(--border-focus)", border: "1px solid var(--border-focus)", color: "var(--color-primary)" }}>
-                  Press keys...
+                <div
+                  className="animate-pulse"
+                  style={{
+                    padding: "3px var(--space-3)",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: "var(--font-size-xs)",
+                    background: "rgba(var(--accent-rgb, 10, 132, 255), 0.16)",
+                    border: "1px solid var(--accent)",
+                    color: "var(--accent)",
+                    fontWeight: 500,
+                  }}
+                  role="status"
+                  aria-live="polite"
+                >
+                  Press keys…
                 </div>
               ) : (
                 <button
+                  type="button"
                   onClick={() => setEditingId(shortcut.id)}
-                  className="px-2 py-0.5 rounded text-xs font-mono shortcut-key-btn"
-                  style={{ color: "var(--color-text-dim)" }}
+                  className="shortcut-key-btn focus-ring"
+                  style={{
+                    padding: "3px var(--space-3)",
+                    borderRadius: "var(--radius-md)",
+                    fontSize: "var(--font-size-xs)",
+                    fontFamily: "var(--wotann-font-mono)",
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--color-text-secondary)",
+                    cursor: "pointer",
+                    fontWeight: 500,
+                    minWidth: 56,
+                  }}
+                  aria-label={`Rebind ${shortcut.action}, currently ${shortcut.keys}`}
                 >
                   {shortcut.keys}
                 </button>
@@ -150,10 +240,6 @@ export function ShortcutEditor() {
           </div>
         ))}
       </div>
-
-      <p className="text-[10px] mt-2" style={{ color: "var(--color-text-dim)" }}>
-        Click a shortcut to rebind it. Press Escape to cancel.
-      </p>
-    </div>
+    </section>
   );
 }

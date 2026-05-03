@@ -23,32 +23,76 @@ import { QRCodeSVG } from "qrcode.react";
 import { RemoteControlView } from "../companion/RemoteControlView";
 import { WotannThemePicker } from "../wotann/WotannThemePicker";
 import { ValknutSpinner } from "../wotann/ValknutSpinner";
+import styles from "./SettingsView.module.css";
 
 interface SettingsSection {
   readonly id: string;
   readonly label: string;
+  readonly group: "core" | "appearance" | "integrations" | "system";
 }
 
+// SECTIONS reorganized into semantic groups so the sidebar uses a
+// visual hierarchy (group label + items) instead of one flat list of
+// 18 items — easier to scan, harder to lose track of where you are.
 const SECTIONS: readonly SettingsSection[] = [
-  { id: "general", label: "General" },
-  { id: "providers", label: "Providers" },
-  { id: "appearance", label: "Appearance" },
-  { id: "shortcuts", label: "Keyboard Shortcuts" },
-  { id: "notifications", label: "Notifications" },
-  { id: "security", label: "Security & Guards" },
-  { id: "hooks", label: "Hooks" },
-  { id: "devices", label: "Linked Devices" },
-  { id: "voice", label: "Voice" },
-  { id: "memory", label: "Memory" },
-  { id: "connectors", label: "Connectors" },
-  { id: "mcp", label: "MCP Servers" },
-  { id: "plugins", label: "Plugins" },
-  { id: "channels", label: "Channels" },
-  { id: "knowledge", label: "Knowledge & Learning" },
-  { id: "filesharing", label: "File Sharing" },
-  { id: "automations", label: "Automations" },
-  { id: "advanced", label: "Advanced" },
+  { id: "general", label: "General", group: "core" },
+  { id: "providers", label: "Providers", group: "core" },
+  { id: "memory", label: "Memory", group: "core" },
+  { id: "voice", label: "Voice", group: "core" },
+
+  { id: "appearance", label: "Appearance", group: "appearance" },
+  { id: "shortcuts", label: "Keyboard Shortcuts", group: "appearance" },
+  { id: "notifications", label: "Notifications", group: "appearance" },
+
+  { id: "connectors", label: "Connectors", group: "integrations" },
+  { id: "mcp", label: "MCP Servers", group: "integrations" },
+  { id: "plugins", label: "Plugins", group: "integrations" },
+  { id: "channels", label: "Channels", group: "integrations" },
+  { id: "filesharing", label: "File Sharing", group: "integrations" },
+  { id: "devices", label: "Linked Devices", group: "integrations" },
+
+  { id: "security", label: "Security & Guards", group: "system" },
+  { id: "hooks", label: "Hooks", group: "system" },
+  { id: "knowledge", label: "Knowledge & Learning", group: "system" },
+  { id: "automations", label: "Automations", group: "system" },
+  { id: "advanced", label: "Advanced", group: "system" },
 ];
+
+const GROUP_LABELS: Readonly<Record<SettingsSection["group"], string>> = {
+  core: "Core",
+  appearance: "Appearance",
+  integrations: "Integrations",
+  system: "System",
+};
+
+interface SectionDescriptor {
+  readonly title: string;
+  readonly subtitle: string;
+}
+
+// Subtitle/help copy lifted into a single map so every page header
+// shares the same shape (h1 + muted description). Cross-page
+// consistency #1.
+const SECTION_DESCRIPTORS: Readonly<Record<string, SectionDescriptor>> = {
+  general: { title: "General", subtitle: "Workspace preset and core behavior toggles." },
+  providers: { title: "Providers", subtitle: "Configure language model providers and credentials." },
+  memory: { title: "Memory", subtitle: "Persistent memory, dream cycles, and learning controls." },
+  voice: { title: "Voice", subtitle: "Push-to-talk and text-to-speech preferences." },
+  appearance: { title: "Appearance", subtitle: "Theme, accent color, and typography." },
+  shortcuts: { title: "Keyboard Shortcuts", subtitle: "Customize global, app, and editor key bindings." },
+  notifications: { title: "Notifications", subtitle: "Desktop alerts, sounds, and budget warnings." },
+  connectors: { title: "Connectors", subtitle: "Third-party data sources WOTANN can read from." },
+  mcp: { title: "MCP Servers", subtitle: "Model Context Protocol servers configured in wotann.yaml." },
+  plugins: { title: "Plugins", subtitle: "First-party and community plugins." },
+  channels: { title: "Channels", subtitle: "Messaging adapters — Telegram, Discord, Slack, and more." },
+  filesharing: { title: "File Sharing", subtitle: "LocalSend peer-to-peer transfers on your network." },
+  devices: { title: "Linked Devices", subtitle: "Pair phones and tablets to control WOTANN remotely." },
+  security: { title: "Security & Guards", subtitle: "Command guards and approval rules." },
+  hooks: { title: "Hooks", subtitle: "Tool-call interceptors that run before, during, and after actions." },
+  knowledge: { title: "Knowledge & Learning", subtitle: "Pattern extraction, dream cycles, and context intelligence." },
+  automations: { title: "Automations", subtitle: "Event-driven agents triggered by cron, GitHub, or files." },
+  advanced: { title: "Advanced", subtitle: "Engine controls, diagnostics, and danger zone." },
+};
 
 export function SettingsView() {
   const [activeSection, setActiveSection] = useState("general");
@@ -57,355 +101,450 @@ export function SettingsView() {
   const setView = useStore((s) => s.setView);
   const setWorkspacePreset = useStore((s) => s.setWorkspacePreset);
 
+  // Group sections so the sidebar renders with semantic dividers —
+  // pulled out into a memo-free derived list because SECTIONS is a
+  // module-level const.
+  const groupedSections = (() => {
+    const groups: Array<{ key: SettingsSection["group"]; items: SettingsSection[] }> = [];
+    for (const section of SECTIONS) {
+      const last = groups[groups.length - 1];
+      if (last && last.key === section.group) {
+        last.items.push(section);
+      } else {
+        groups.push({ key: section.group, items: [section] });
+      }
+    }
+    return groups;
+  })();
+
+  const descriptor = SECTION_DESCRIPTORS[activeSection] ?? {
+    title: "Settings",
+    subtitle: "",
+  };
+
   return (
-    <div className="flex h-full" style={{ background: "var(--color-bg-primary)" }}>
+    <div className={styles.shell} data-wotann-view="settings">
       {/* Settings sidebar */}
-      <nav
-        className="shrink-0"
-        style={{
-          width: 180,
-          borderRight: "1px solid var(--border-subtle)",
-          padding: "10px 0",
-          overflowY: "auto",
-        }}
-        aria-label="Settings sections"
-      >
+      <nav className={styles.sidebar} aria-label="Settings sections">
         <button
+          type="button"
           onClick={() => setView("chat")}
-          className="btn-press"
-          style={{
-            width: "100%",
-            textAlign: "left",
-            padding: "8px 16px",
-            fontSize: "var(--font-size-xs)",
-            color: "var(--color-text-muted)",
-            background: "none",
-            border: "none",
-            cursor: "pointer",
-            marginBottom: 8,
-          }}
+          className={`${styles.backLink} btn-press`}
           aria-label="Back to Chat"
         >
-          &larr; Back to Chat
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path
+              d="M10 12L6 8l4-4"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          Back to Chat
         </button>
-        {SECTIONS.map((section) => (
-          <button
-            key={section.id}
-            onClick={() => setActiveSection(section.id)}
-            aria-current={activeSection === section.id ? "page" : undefined}
-            style={{
-              width: "100%",
-              textAlign: "left",
-              padding: "8px 16px",
-              fontSize: "var(--font-size-sm)",
-              cursor: "pointer",
-              border: "none",
-              borderLeft: activeSection === section.id ? "2px solid var(--accent)" : "2px solid transparent",
-              background: activeSection === section.id ? "var(--bg-surface)" : "transparent",
-              color: activeSection === section.id ? "var(--color-text-primary)" : "var(--color-text-muted)",
-            }}
-          >
-            {section.label}
-          </button>
+        {groupedSections.map((group) => (
+          <div key={group.key} role="group" aria-labelledby={`settings-group-${group.key}`}>
+            <span id={`settings-group-${group.key}`} className={styles.navGroupLabel}>
+              {GROUP_LABELS[group.key]}
+            </span>
+            {group.items.map((section) => (
+              <button
+                key={section.id}
+                type="button"
+                onClick={() => setActiveSection(section.id)}
+                className={styles.navItem}
+                data-active={activeSection === section.id ? "true" : "false"}
+                aria-current={activeSection === section.id ? "page" : undefined}
+              >
+                {section.label}
+              </button>
+            ))}
+          </div>
         ))}
       </nav>
 
       {/* Settings content */}
-      <div
-        className="flex-1 overflow-y-auto"
-        style={{ padding: "20px 24px", maxWidth: 640 }}
-      >
-        <h2 style={{ fontSize: "var(--font-size-lg)", fontWeight: 600, color: "var(--color-text-primary)", marginBottom: 16, letterSpacing: "var(--tracking-tight)" }}>
-          {SECTIONS.find((s) => s.id === activeSection)?.label ?? "Settings"}
-        </h2>
+      <div className={styles.content} data-wotann-section={activeSection}>
+        <div className={styles.contentInner}>
+          <header className={styles.pageHeader}>
+            <h2 className={styles.pageTitle}>{descriptor.title}</h2>
+            {descriptor.subtitle && (
+              <p className={styles.pageSubtitle}>{descriptor.subtitle}</p>
+            )}
+          </header>
 
-        {activeSection === "general" && (
-          <div className="space-y-6">
-            {/* Workspace Preset Picker */}
-            <div>
-              <div className="text-sm mb-1" style={{ color: "var(--color-text-primary)" }}>Workspace Preset</div>
-              <div className="text-xs mb-3" style={{ color: "var(--color-text-muted)" }}>
-                Reorders quick actions and sidebar emphasis for your role. All features remain accessible.
+          {activeSection === "general" && (
+            <>
+              <section className={styles.section} aria-labelledby="settings-workspace-preset">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-workspace-preset" className={styles.sectionTitle}>
+                    Workspace Preset
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Reorders quick actions and sidebar emphasis for your role. All features remain accessible.
+                  </p>
+                </header>
+                <div
+                  className={styles.sectionBody}
+                  style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "var(--space-3)" }}
+                >
+                  {(Object.entries(WORKSPACE_PRESETS) as readonly [WorkspacePreset, typeof WORKSPACE_PRESETS[WorkspacePreset]][]).map(
+                    ([key, preset]) => {
+                      const isSelected = settings.workspacePreset === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setWorkspacePreset(key)}
+                          className={`${styles.card} btn-press`}
+                          style={{
+                            textAlign: "left",
+                            cursor: "pointer",
+                            background: isSelected ? "var(--surface-2)" : "var(--surface-1)",
+                            borderColor: isSelected ? "var(--accent)" : "var(--border-subtle)",
+                            boxShadow: isSelected
+                              ? "0 0 0 1px var(--accent), 0 0 0 4px rgba(var(--accent-rgb, 10, 132, 255), 0.12)"
+                              : "none",
+                          }}
+                          aria-pressed={isSelected}
+                          aria-label={`${preset.label} workspace preset: ${preset.description}`}
+                        >
+                          <div
+                            style={{
+                              fontSize: "var(--font-size-sm)",
+                              fontWeight: 600,
+                              color: "var(--color-text-primary)",
+                              marginBottom: 2,
+                            }}
+                          >
+                            {preset.label}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: "var(--font-size-xs)",
+                              color: "var(--color-text-muted)",
+                              lineHeight: 1.5,
+                            }}
+                          >
+                            {preset.description}
+                          </div>
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </section>
+
+              <section className={styles.section} aria-labelledby="settings-general-behavior">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-general-behavior" className={styles.sectionTitle}>
+                    Behavior
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    How WOTANN handles prompts, verification, and provider selection.
+                  </p>
+                </header>
+                <div className={styles.sectionBody}>
+                  <SettingRow label="Auto-enhance prompts" description="Automatically improve vague prompts before sending">
+                    <Toggle checked={settings.autoEnhance} onChange={(v) => updateSetting("autoEnhance", v)} />
+                  </SettingRow>
+                  <SettingRow label="Auto-verify changes" description="Run typecheck and tests after each code change">
+                    <Toggle checked={settings.autoVerify} onChange={(v) => updateSetting("autoVerify", v)} />
+                  </SettingRow>
+                  <SettingRow label="Auto-select provider" description="Let WOTANN pick the best model for each task">
+                    <Toggle checked={settings.autoSelectProvider} onChange={(v) => updateSetting("autoSelectProvider", v)} />
+                  </SettingRow>
+                  <SettingRow label="Launch at login" description="Start WOTANN Engine when you log in">
+                    <Toggle checked={settings.launchAtLogin} onChange={(v) => updateSetting("launchAtLogin", v)} />
+                  </SettingRow>
+                  <SettingRow label="Monthly budget limit" description="Set a spending cap (leave empty for unlimited)">
+                    <div className="flex items-center gap-2">
+                      <span style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-secondary)" }}>$</span>
+                      <input
+                        type="number"
+                        value={settings.budgetLimit ?? ""}
+                        onChange={(e) => updateSetting("budgetLimit", e.target.value ? Number(e.target.value) : null)}
+                        className={styles.input}
+                        style={{ width: 96 }}
+                        placeholder="50"
+                        aria-label="Monthly budget limit in dollars"
+                      />
+                    </div>
+                  </SettingRow>
+                </div>
+              </section>
+            </>
+          )}
+
+          {activeSection === "providers" && <ProviderConfig />}
+
+          {activeSection === "appearance" && (
+            <>
+              <section className={styles.section} aria-labelledby="settings-theme">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-theme" className={styles.sectionTitle}>
+                    Theme
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Base theme and Norse-themed signature palette.
+                  </p>
+                </header>
+                <div className={styles.sectionBody}>
+                  <SettingRow label="Theme" description="Choose your preferred theme">
+                    <select
+                      value={settings.theme}
+                      onChange={(e) => updateSetting("theme", e.target.value as "dark" | "midnight" | "true-black" | "light" | "system")}
+                      className={styles.select}
+                      style={{ width: 180 }}
+                    >
+                      <option value="dark">WOTANN Dark</option>
+                      <option value="midnight">Midnight</option>
+                      <option value="true-black">True Black</option>
+                      <option value="light">WOTANN Light</option>
+                      <option value="system">System</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow
+                    label="Signature palette"
+                    description="WOTANN's Norse-themed overlay — sits on top of the base theme"
+                  >
+                    <WotannThemePicker />
+                  </SettingRow>
+                  <SettingRow label="Accent color" description="Primary color used across the interface">
+                    <div className="flex items-center gap-2">
+                      {(["violet", "blue", "emerald", "amber", "rose", "cyan"] as const).map((color) => {
+                        // Accent picker swatches are user-selectable distinct colors —
+                        // each is the identity of a choice, not a theme token. Pre-2026-04-29
+                        // "violet" was wired to #0A84FF (Apple systemBlue) — fixed to a real
+                        // violet so the label matches the swatch.
+                        const colorMap: Record<string, string> = {
+                          violet: "#7c3aed",
+                          blue: "#3b82f6",
+                          emerald: "#10b981",
+                          amber: "#f59e0b",
+                          rose: "#f43f5e",
+                          cyan: "#06b6d4",
+                        };
+                        const isSelected = settings.accentColor === color;
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            onClick={() => updateSetting("accentColor", color)}
+                            className="focus-ring"
+                            style={{
+                              width: 22,
+                              height: 22,
+                              borderRadius: "50%",
+                              padding: 0,
+                              background: colorMap[color],
+                              border: "none",
+                              outline: isSelected ? `2px solid ${colorMap[color]}` : "none",
+                              outlineOffset: 2,
+                              cursor: "pointer",
+                              transition: "transform 200ms var(--wotann-ease-productive)",
+                              transform: isSelected ? "scale(1.15)" : "scale(1)",
+                            }}
+                            aria-label={`${color} accent color`}
+                            aria-pressed={isSelected}
+                          />
+                        );
+                      })}
+                    </div>
+                  </SettingRow>
+                </div>
+              </section>
+
+              <section className={styles.section} aria-labelledby="settings-typography">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-typography" className={styles.sectionTitle}>
+                    Typography
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Editor and code-block typeface settings.
+                  </p>
+                </header>
+                <div className={styles.sectionBody}>
+                  <SettingRow label="Font size" description="Editor and chat font size">
+                    <select
+                      value={settings.fontSize}
+                      onChange={(e) => updateSetting("fontSize", Number(e.target.value))}
+                      className={styles.select}
+                      style={{ width: 120 }}
+                    >
+                      {[12, 13, 14, 15, 16].map((size) => (
+                        <option key={size} value={size}>{size}px</option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                  <SettingRow label="Code font" description="Font for code blocks and editor">
+                    <select
+                      value={settings.codeFont}
+                      onChange={(e) => updateSetting("codeFont", e.target.value)}
+                      className={styles.select}
+                      style={{ width: 180 }}
+                    >
+                      {["JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono"].map((font) => (
+                        <option key={font} value={font}>{font}</option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                </div>
+              </section>
+            </>
+          )}
+
+          {activeSection === "shortcuts" && <ShortcutEditor />}
+
+          {activeSection === "notifications" && (
+            <section className={styles.section}>
+              <div className={styles.sectionBody}>
+                <SettingRow label="Enable notifications" description="Show macOS notifications for completed tasks">
+                  <Toggle checked={settings.notificationsEnabled} onChange={(v) => updateSetting("notificationsEnabled", v)} />
+                </SettingRow>
+                <SettingRow label="Sound alerts" description="Play sound when a task finishes">
+                  <Toggle checked={settings.soundAlerts} onChange={(v) => updateSetting("soundAlerts", v)} />
+                </SettingRow>
+                <SettingRow label="Budget alerts" description="Notify when approaching budget limit">
+                  <Toggle checked={settings.budgetAlerts} onChange={(v) => updateSetting("budgetAlerts", v)} />
+                </SettingRow>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                {(Object.entries(WORKSPACE_PRESETS) as readonly [WorkspacePreset, typeof WORKSPACE_PRESETS[WorkspacePreset]][]).map(
-                  ([key, preset]) => {
-                    const isSelected = settings.workspacePreset === key;
-                    return (
-                      <button
-                        key={key}
-                        onClick={() => setWorkspacePreset(key)}
-                        className="btn-press"
-                        style={{
-                          textAlign: "left",
-                          padding: 12,
-                          borderRadius: "var(--radius-md)",
-                          cursor: "pointer",
-                          background: isSelected ? "var(--bg-surface)" : "transparent",
-                          border: `1px solid ${isSelected ? "var(--border-default)" : "var(--border-subtle)"}`,
-                        }}
-                        aria-pressed={isSelected}
-                        aria-label={`${preset.label} workspace preset: ${preset.description}`}
-                      >
-                        <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: isSelected ? "var(--color-text-primary)" : "var(--color-text-secondary)" }}>
-                          {preset.label}
-                        </div>
-                        <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)", marginTop: 4 }}>
-                          {preset.description}
-                        </div>
-                      </button>
-                    );
-                  },
-                )}
+            </section>
+          )}
+
+          {activeSection === "security" && (
+            <>
+              <section className={styles.section} aria-labelledby="settings-guards">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-guards" className={styles.sectionTitle}>
+                    Command Guards
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Defense-in-depth interceptors for risky commands.
+                  </p>
+                </header>
+                <div className={styles.sectionBody}>
+                  <SettingRow label="Dangerous command guard" description="Warn before rm -rf, git reset --hard, DROP TABLE">
+                    <Toggle checked={settings.dangerousCommandGuard} onChange={(v) => updateSetting("dangerousCommandGuard", v)} />
+                  </SettingRow>
+                  <SettingRow label="Block --no-verify" description="Prevent skipping git hooks">
+                    <Toggle checked={settings.blockNoVerify} onChange={(v) => updateSetting("blockNoVerify", v)} />
+                  </SettingRow>
+                  <SettingRow label="Config protection" description="Block modification of linter/formatter configs">
+                    <Toggle checked={settings.configProtection} onChange={(v) => updateSetting("configProtection", v)} />
+                  </SettingRow>
+                  <SettingRow label="Loop detection" description="Warn at 3, block at 5 identical consecutive calls">
+                    <Toggle checked={settings.loopDetection} onChange={(v) => updateSetting("loopDetection", v)} />
+                  </SettingRow>
+                </div>
+              </section>
+
+              <section className={styles.section} aria-labelledby="settings-approvals">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-approvals" className={styles.sectionTitle}>
+                    Command Approval Rules
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Per-command approval policies.
+                  </p>
+                </header>
+                <div className={styles.sectionBody}>
+                  <ExecApprovals />
+                </div>
+              </section>
+            </>
+          )}
+
+          {activeSection === "devices" && <DevicesSection />}
+
+          {activeSection === "voice" && (
+            <section className={styles.section}>
+              <div className={styles.sectionBody}>
+                <SettingRow label="Voice input" description="Enable push-to-talk microphone input">
+                  <Toggle checked={settings.voiceInput} onChange={(v) => updateSetting("voiceInput", v)} />
+                </SettingRow>
+                <SettingRow label="Voice output" description="Enable text-to-speech for responses">
+                  <Toggle checked={settings.voiceOutput} onChange={(v) => updateSetting("voiceOutput", v)} />
+                </SettingRow>
               </div>
-            </div>
+            </section>
+          )}
 
-            <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 16 }} />
+          {activeSection === "memory" && (
+            <>
+              <section className={styles.section}>
+                <div className={styles.sectionBody}>
+                  <SettingRow label="Persistent memory" description="Store decisions, bugs, and patterns across sessions">
+                    <Toggle checked={settings.persistentMemory} onChange={(v) => updateSetting("persistentMemory", v)} />
+                  </SettingRow>
+                  <SettingRow label="Auto-save discoveries" description="Automatically save root causes and fixes to memory">
+                    <Toggle checked={settings.autoSaveDiscoveries} onChange={(v) => updateSetting("autoSaveDiscoveries", v)} />
+                  </SettingRow>
+                </div>
+              </section>
 
-            <SettingRow label="Auto-enhance prompts" description="Automatically improve vague prompts before sending">
-              <Toggle checked={settings.autoEnhance} onChange={(v) => updateSetting("autoEnhance", v)} />
-            </SettingRow>
-            <SettingRow label="Auto-verify changes" description="Run typecheck and tests after each code change">
-              <Toggle checked={settings.autoVerify} onChange={(v) => updateSetting("autoVerify", v)} />
-            </SettingRow>
-            <SettingRow label="Auto-select provider" description="Let WOTANN pick the best model for each task">
-              <Toggle checked={settings.autoSelectProvider} onChange={(v) => updateSetting("autoSelectProvider", v)} />
-            </SettingRow>
-            <SettingRow label="Launch at login" description="Start WOTANN Engine when you log in">
-              <Toggle checked={settings.launchAtLogin} onChange={(v) => updateSetting("launchAtLogin", v)} />
-            </SettingRow>
-            <SettingRow label="Monthly budget limit" description="Set a spending cap (leave empty for unlimited)">
-              <div className="flex items-center gap-2">
-                <span className="text-sm" style={{ color: "var(--color-text-secondary)" }}>$</span>
-                <input
-                  type="number"
-                  value={settings.budgetLimit ?? ""}
-                  onChange={(e) => updateSetting("budgetLimit", e.target.value ? Number(e.target.value) : null)}
-                  className="w-20 border rounded-md px-2 py-1 text-sm focus:outline-none"
-                  style={{ background: "var(--surface-2)", borderColor: "var(--border-subtle)", color: "var(--color-text-primary)" }}
-                  placeholder="50"
-                />
-              </div>
-            </SettingRow>
-          </div>
-        )}
+              <section className={styles.section} aria-labelledby="settings-memory-actions">
+                <header className={styles.sectionHeader}>
+                  <h3 id="settings-memory-actions" className={styles.sectionTitle}>
+                    Memory Database
+                  </h3>
+                  <p className={styles.sectionDescription}>
+                    Lifecycle controls for the local memory store.
+                  </p>
+                </header>
+                <div className={styles.actionRow}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-md)" }}
+                    onClick={async () => {
+                      try {
+                        const { commands } = await import("../../hooks/useTauriCommand");
+                        await commands.clearMemory();
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        (window as any).__wotannToast?.({ type: "success", title: "Memory cleared", message: "All memory entries have been removed" });
+                      } catch (e) {
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        (window as any).__wotannToast?.({ type: "error", title: "Failed", message: String(e) });
+                      }
+                    }}
+                  >
+                    Clear Memory Database
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
 
-        {activeSection === "providers" && <ProviderConfig />}
+          {activeSection === "connectors" && <ConnectorsGUI />}
 
-        {activeSection === "appearance" && (
-          <div className="space-y-6">
-            <SettingRow label="Theme" description="Choose your preferred theme">
-              <select
-                value={settings.theme}
-                onChange={(e) => updateSetting("theme", e.target.value as "dark" | "midnight" | "true-black" | "light" | "system")}
-                className="border rounded-md px-3 py-1.5 text-sm focus:outline-none"
-                style={{ background: "var(--surface-2)", borderColor: "var(--border-subtle)", color: "var(--color-text-primary)" }}
-              >
-                <option value="dark">WOTANN Dark</option>
-                <option value="midnight">Midnight</option>
-                <option value="true-black">True Black</option>
-                <option value="light">WOTANN Light</option>
-                <option value="system">System</option>
-              </select>
-            </SettingRow>
-            <SettingRow
-              label="Signature palette"
-              description="WOTANN's Norse-themed overlay — sits on top of the base theme"
-            >
-              <WotannThemePicker />
-            </SettingRow>
-            <SettingRow label="Accent color" description="Primary color used across the interface">
-              <div className="flex items-center gap-2">
-                {(["violet", "blue", "emerald", "amber", "rose", "cyan"] as const).map((color) => {
-                  // Accent picker swatches are user-selectable distinct colors —
-                  // each is the identity of a choice, not a theme token. Pre-2026-04-29
-                  // "violet" was wired to #0A84FF (Apple systemBlue) — fixed to a real
-                  // violet so the label matches the swatch.
-                  const colorMap: Record<string, string> = {
-                    violet: "#7c3aed",
-                    blue: "#3b82f6",
-                    emerald: "#10b981",
-                    amber: "#f59e0b",
-                    rose: "#f43f5e",
-                    cyan: "#06b6d4",
-                  };
-                  const isSelected = settings.accentColor === color;
-                  return (
-                    <button
-                      key={color}
-                      onClick={() => updateSetting("accentColor", color)}
-                      className="w-6 h-6 rounded-full transition-transform focus-ring"
-                      style={{
-                        background: colorMap[color],
-                        outline: isSelected ? `2px solid ${colorMap[color]}` : "none",
-                        outlineOffset: 2,
-                        transform: isSelected ? "scale(1.15)" : "scale(1)",
-                      }}
-                      aria-label={`${color} accent color`}
-                      aria-pressed={isSelected}
-                    />
-                  );
-                })}
-              </div>
-            </SettingRow>
-            <SettingRow label="Font size" description="Editor and chat font size">
-              <select
-                value={settings.fontSize}
-                onChange={(e) => updateSetting("fontSize", Number(e.target.value))}
-                className="border rounded-md px-3 py-1.5 text-sm focus:outline-none"
-                style={{ background: "var(--surface-2)", borderColor: "var(--border-subtle)", color: "var(--color-text-primary)" }}
-              >
-                {[12, 13, 14, 15, 16].map((size) => (
-                  <option key={size} value={size}>{size}px</option>
-                ))}
-              </select>
-            </SettingRow>
-            <SettingRow label="Code font" description="Font for code blocks and editor">
-              <select
-                value={settings.codeFont}
-                onChange={(e) => updateSetting("codeFont", e.target.value)}
-                className="border rounded-md px-3 py-1.5 text-sm focus:outline-none"
-                style={{ background: "var(--surface-2)", borderColor: "var(--border-subtle)", color: "var(--color-text-primary)" }}
-              >
-                {["JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono"].map((font) => (
-                  <option key={font} value={font}>{font}</option>
-                ))}
-              </select>
-            </SettingRow>
-          </div>
-        )}
+          {activeSection === "mcp" && <MCPServersPanel />}
 
-        {activeSection === "shortcuts" && <ShortcutEditor />}
+          {activeSection === "plugins" && <PluginManager />}
 
-        {activeSection === "notifications" && (
-          <div className="space-y-6">
-            <SettingRow label="Enable notifications" description="Show macOS notifications for completed tasks">
-              <Toggle checked={settings.notificationsEnabled} onChange={(v) => updateSetting("notificationsEnabled", v)} />
-            </SettingRow>
-            <SettingRow label="Sound alerts" description="Play sound when a task finishes">
-              <Toggle checked={settings.soundAlerts} onChange={(v) => updateSetting("soundAlerts", v)} />
-            </SettingRow>
-            <SettingRow label="Budget alerts" description="Notify when approaching budget limit">
-              <Toggle checked={settings.budgetAlerts} onChange={(v) => updateSetting("budgetAlerts", v)} />
-            </SettingRow>
-          </div>
-        )}
+          {activeSection === "channels" && <ChannelsSection />}
 
-        {activeSection === "security" && (
-          <div className="space-y-6">
-            <SettingRow label="Dangerous command guard" description="Warn before rm -rf, git reset --hard, DROP TABLE">
-              <Toggle checked={settings.dangerousCommandGuard} onChange={(v) => updateSetting("dangerousCommandGuard", v)} />
-            </SettingRow>
-            <SettingRow label="Block --no-verify" description="Prevent skipping git hooks">
-              <Toggle checked={settings.blockNoVerify} onChange={(v) => updateSetting("blockNoVerify", v)} />
-            </SettingRow>
-            <SettingRow label="Config protection" description="Block modification of linter/formatter configs">
-              <Toggle checked={settings.configProtection} onChange={(v) => updateSetting("configProtection", v)} />
-            </SettingRow>
-            <SettingRow label="Loop detection" description="Warn at 3, block at 5 identical consecutive calls">
-              <Toggle checked={settings.loopDetection} onChange={(v) => updateSetting("loopDetection", v)} />
-            </SettingRow>
+          {activeSection === "knowledge" && <KnowledgeLearningSection />}
 
-            {/* Exec Approvals — absorbed from standalone view */}
-            <div className="pt-4 mt-4" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-              <p className="text-xs font-semibold mb-3" style={{ color: "var(--color-text-primary)" }}>Command Approval Rules</p>
-              <ExecApprovals />
-            </div>
-          </div>
-        )}
+          {activeSection === "filesharing" && <FileSharingSection />}
 
-        {activeSection === "devices" && (
-          <DevicesSection />
-        )}
+          {activeSection === "automations" && <AutomationsSection />}
 
-        {activeSection === "voice" && (
-          <div className="space-y-6">
-            <SettingRow label="Voice input" description="Enable push-to-talk microphone input">
-              <Toggle checked={settings.voiceInput} onChange={(v) => updateSetting("voiceInput", v)} />
-            </SettingRow>
-            <SettingRow label="Voice output" description="Enable text-to-speech for responses">
-              <Toggle checked={settings.voiceOutput} onChange={(v) => updateSetting("voiceOutput", v)} />
-            </SettingRow>
-          </div>
-        )}
+          {/* Round 9 — Hooks profile management. Daemon RPCs hooks.list +
+              hooks.setProfile previously had ZERO Desktop UI consumers. */}
+          {activeSection === "hooks" && <HooksSection />}
 
-        {activeSection === "memory" && (
-          <div className="space-y-6">
-            <SettingRow label="Persistent memory" description="Store decisions, bugs, and patterns across sessions">
-              <Toggle checked={settings.persistentMemory} onChange={(v) => updateSetting("persistentMemory", v)} />
-            </SettingRow>
-            <SettingRow label="Auto-save discoveries" description="Automatically save root causes and fixes to memory">
-              <Toggle checked={settings.autoSaveDiscoveries} onChange={(v) => updateSetting("autoSaveDiscoveries", v)} />
-            </SettingRow>
-            <div className="pt-4 border-t" style={{ borderColor: "var(--border-subtle)" }}>
-              <button
-                className="px-3 py-1.5 text-xs rounded-lg transition-colors"
-                style={{ background: "var(--surface-3)", color: "var(--color-text-secondary)" }}
-                onClick={async () => {
-                  try {
-                    const { commands } = await import("../../hooks/useTauriCommand");
-                    await commands.clearMemory();
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    (window as any).__wotannToast?.({ type: "success", title: "Memory cleared", message: "All memory entries have been removed" });
-                  } catch (e) {
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    (window as any).__wotannToast?.({ type: "error", title: "Failed", message: String(e) });
-                  }
-                }}
-              >
-                Clear Memory Database
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeSection === "connectors" && (
-          <div className="space-y-4">
-            <ConnectorsGUI />
-          </div>
-        )}
-
-        {activeSection === "mcp" && (
-          <div className="space-y-4">
-            <MCPServersPanel />
-          </div>
-        )}
-
-        {activeSection === "plugins" && (
-          <div className="space-y-4">
-            <PluginManager />
-          </div>
-        )}
-
-        {activeSection === "channels" && (
-          <ChannelsSection />
-        )}
-
-        {activeSection === "knowledge" && (
-          <KnowledgeLearningSection />
-        )}
-
-        {activeSection === "filesharing" && (
-          <FileSharingSection />
-        )}
-
-        {activeSection === "automations" && (
-          <AutomationsSection />
-        )}
-
-        {/* Round 9 — Hooks profile management. Daemon RPCs hooks.list +
-            hooks.setProfile previously had ZERO Desktop UI consumers. */}
-        {activeSection === "hooks" && <HooksSection />}
-
-        {activeSection === "advanced" && (
-          <>
-            <AdvancedSection />
-            {/* V9 Wave 2-M — Choose-Patron entry point. The sub-panel is
-                self-contained (header + helper + button) so the rest of
-                the Advanced section stays untouched. */}
-            <SettingsAdvancedSection />
-          </>
-        )}
+          {activeSection === "advanced" && (
+            <>
+              <AdvancedSection />
+              {/* V9 Wave 2-M — Choose-Patron entry point. The sub-panel is
+                  self-contained (header + helper + button) so the rest of
+                  the Advanced section stays untouched. */}
+              <SettingsAdvancedSection />
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -481,114 +620,93 @@ function HooksSection() {
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-md)" }}>
-      <div>
-        <h3
-          style={{
-            fontSize: "var(--font-size-md)",
-            fontWeight: 600,
-            color: "var(--color-text-primary)",
-          }}
-        >
-          Hook Profile
-        </h3>
-        <p
-          style={{
-            fontSize: "var(--font-size-sm)",
-            color: "var(--color-text-muted)",
-            marginTop: 4,
-            lineHeight: 1.5,
-          }}
-        >
-          Hooks are guards that run on tool calls, prompt submission, and tool
-          results. Pick how aggressively WOTANN intercepts: minimal trusts you
-          most, strict adds write-protection and approval gates for risky
-          tools.
-        </p>
-      </div>
-      {error && (
-        <div
-          style={{
-            padding: "var(--space-sm)",
-            borderRadius: "var(--radius-md)",
-            background: "rgba(239, 68, 68, 0.1)",
-            color: "var(--color-error, rgb(239, 68, 68))",
-            fontSize: "var(--font-size-sm)",
-          }}
-        >
-          {error}
+    <>
+      <section className={styles.section} aria-labelledby="hooks-profile">
+        <header className={styles.sectionHeader}>
+          <h3 id="hooks-profile" className={styles.sectionTitle}>
+            Hook Profile
+          </h3>
+          <p className={styles.sectionDescription}>
+            Hooks are guards that run on tool calls, prompt submission, and tool results. Pick how
+            aggressively WOTANN intercepts — minimal trusts you most, strict adds write-protection
+            and approval gates for risky tools.
+          </p>
+        </header>
+        {error && (
+          <div role="alert" className={styles.banner} data-tone="error">
+            {error}
+          </div>
+        )}
+        <div className={styles.actionRow} role="radiogroup" aria-label="Hook profile">
+          {(["minimal", "standard", "strict"] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              role="radio"
+              aria-checked={profile === p}
+              onClick={() => void switchProfile(p)}
+              disabled={busy || loading}
+              className="btn-press"
+              style={{
+                padding: "7px var(--space-md)",
+                borderRadius: "var(--radius-md)",
+                fontSize: "var(--font-size-sm)",
+                fontWeight: profile === p ? 600 : 500,
+                background: profile === p ? "rgba(var(--accent-rgb, 10, 132, 255), 0.12)" : "var(--surface-2)",
+                border: `1px solid ${profile === p ? "var(--accent)" : "var(--border-subtle)"}`,
+                color: profile === p ? "var(--accent)" : "var(--color-text-secondary)",
+                cursor: busy || loading ? "wait" : "pointer",
+                opacity: busy || loading ? 0.7 : 1,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "var(--space-2)",
+                transition: "background 200ms var(--wotann-ease-productive), color 200ms var(--wotann-ease-productive)",
+              }}
+            >
+              {p.charAt(0).toUpperCase() + p.slice(1)}
+              {profile === p && (
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3 8.5l3 3 7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </button>
+          ))}
         </div>
-      )}
-      <div className="flex gap-2 flex-wrap">
-        {(["minimal", "standard", "strict"] as const).map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => void switchProfile(p)}
-            disabled={busy || loading}
-            className="btn-press"
-            style={{
-              padding: "8px 16px",
-              borderRadius: "var(--radius-md)",
-              fontSize: "var(--font-size-sm)",
-              fontWeight: profile === p ? 600 : 500,
-              background:
-                profile === p ? "var(--accent-glow)" : "var(--surface-2)",
-              border:
-                profile === p
-                  ? "1px solid var(--border-focus)"
-                  : "1px solid var(--border-subtle)",
-              color:
-                profile === p
-                  ? "var(--color-primary)"
-                  : "var(--color-text-secondary)",
-              cursor: busy || loading ? "wait" : "pointer",
-              opacity: busy || loading ? 0.7 : 1,
-            }}
-          >
-            {p.charAt(0).toUpperCase() + p.slice(1)}
-            {profile === p && (
-              <span
-                style={{
-                  marginLeft: 6,
-                  fontSize: "var(--font-size-xs)",
-                  color: "var(--color-primary)",
-                }}
-              >
-                ✓
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-      <div style={{ marginTop: "var(--space-md)" }}>
-        <h4
-          style={{
-            fontSize: "var(--font-size-sm)",
-            fontWeight: 600,
-            color: "var(--color-text-primary)",
-            marginBottom: 8,
-          }}
-        >
-          Active hooks ({hooks.length})
-        </h4>
+      </section>
+
+      <section className={styles.section} aria-labelledby="hooks-active">
+        <header className={styles.sectionHeader}>
+          <h3 id="hooks-active" className={styles.sectionTitle}>
+            Active Hooks{hooks.length > 0 ? ` (${hooks.length})` : ""}
+          </h3>
+          <p className={styles.sectionDescription}>
+            Hooks registered with the daemon for the current profile.
+          </p>
+        </header>
         {loading ? (
           <p style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-muted)" }}>
-            Loading…
+            Loading hooks…
           </p>
         ) : hooks.length === 0 ? (
-          <p style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-muted)" }}>
-            No hooks registered. The daemon may be disconnected.
-          </p>
+          <div className={styles.empty}>
+            <div className={styles.emptyIcon} aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+                <path d="M3 5l5 5 5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                <circle cx="8" cy="3" r="1.5" stroke="currentColor" strokeWidth="1.5" />
+              </svg>
+            </div>
+            <p className={styles.emptyTitle}>No hooks registered</p>
+            <p className={styles.emptyDescription}>The daemon may be disconnected. Check the engine status in Advanced.</p>
+          </div>
         ) : (
           <div
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: 4,
-              maxHeight: 320,
+              gap: 2,
+              maxHeight: 360,
               overflowY: "auto",
-              padding: "var(--space-xs)",
+              padding: "var(--space-2)",
               border: "1px solid var(--border-subtle)",
               borderRadius: "var(--radius-md)",
               background: "var(--surface-1)",
@@ -600,43 +718,37 @@ function HooksSection() {
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 8,
-                  padding: "6px 10px",
+                  gap: "var(--space-3)",
+                  padding: "6px var(--space-3)",
                   borderRadius: "var(--radius-sm)",
-                  background: hook.enabled
-                    ? "transparent"
-                    : "rgba(120, 120, 120, 0.06)",
+                  background: hook.enabled ? "transparent" : "var(--surface-2)",
                   opacity: hook.enabled ? 1 : 0.6,
                 }}
               >
                 <span
+                  className={styles.statusDot}
                   style={{
-                    fontSize: "10px",
-                    fontFamily: "var(--font-mono)",
-                    color: hook.enabled
-                      ? "var(--color-success, rgb(16, 185, 129))"
-                      : "var(--color-text-muted)",
-                    width: 8,
-                    flexShrink: 0,
+                    background: hook.enabled ? "var(--green)" : "var(--color-text-dim)",
+                    boxShadow: hook.enabled
+                      ? `0 0 6px rgba(var(--green-rgb, 74, 222, 128), 0.5)`
+                      : "none",
                   }}
                   aria-label={hook.enabled ? "Active" : "Disabled"}
-                >
-                  ●
-                </span>
+                />
                 <span
                   style={{
                     fontSize: "var(--font-size-xs)",
                     fontFamily: "var(--font-mono)",
                     color: "var(--color-text-primary)",
                     flexShrink: 0,
-                    minWidth: 140,
+                    minWidth: 160,
                   }}
                 >
                   {hook.id}
                 </span>
                 <span
                   style={{
-                    fontSize: "10px",
+                    fontSize: "var(--font-size-2xs)",
                     color: "var(--color-text-muted)",
                     fontFamily: "var(--font-mono)",
                   }}
@@ -646,11 +758,13 @@ function HooksSection() {
                 {hook.builtin && (
                   <span
                     style={{
-                      fontSize: "10px",
+                      fontSize: "var(--font-size-2xs)",
                       padding: "1px 6px",
                       borderRadius: "var(--radius-xs)",
-                      background: "rgba(96, 165, 250, 0.1)",
-                      color: "var(--info, rgb(96, 165, 250))",
+                      background: "rgba(var(--accent-rgb, 10, 132, 255), 0.10)",
+                      color: "var(--accent)",
+                      fontWeight: 600,
+                      letterSpacing: 0.04,
                     }}
                   >
                     builtin
@@ -659,7 +773,7 @@ function HooksSection() {
                 {hook.description && (
                   <span
                     style={{
-                      fontSize: "10px",
+                      fontSize: "var(--font-size-2xs)",
                       color: "var(--color-text-dim)",
                       marginLeft: "auto",
                       whiteSpace: "nowrap",
@@ -676,8 +790,8 @@ function HooksSection() {
             ))}
           </div>
         )}
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -691,15 +805,12 @@ function SettingRow({
   readonly children: React.ReactNode;
 }) {
   return (
-    <div
-      className="flex items-center justify-between"
-      style={{ padding: "12px 0", borderBottom: "1px solid var(--border-subtle)" }}
-    >
-      <div style={{ marginRight: 16, flex: 1 }}>
-        <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>{label}</div>
-        <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", marginTop: 2 }}>{description}</div>
+    <div className={styles.row}>
+      <div className={styles.rowLabel}>
+        <span className={styles.rowTitle}>{label}</span>
+        <span className={styles.rowDescription}>{description}</span>
       </div>
-      <div style={{ flexShrink: 0 }}>{children}</div>
+      <div className={styles.rowControl}>{children}</div>
     </div>
   );
 }
@@ -707,39 +818,23 @@ function SettingRow({
 function Toggle({
   checked,
   onChange,
+  ariaLabel,
 }: {
   readonly checked: boolean;
   readonly onChange: (value: boolean) => void;
+  readonly ariaLabel?: string;
 }) {
   return (
     <button
+      type="button"
       onClick={() => onChange(!checked)}
       role="switch"
       aria-checked={checked}
-      style={{
-        position: "relative",
-        width: 36,
-        height: 20,
-        borderRadius: "var(--radius-lg)",
-        background: checked ? "var(--accent)" : "var(--surface-3)",
-        border: "none",
-        cursor: "pointer",
-        flexShrink: 0,
-      }}
+      aria-label={ariaLabel}
+      data-checked={checked ? "true" : "false"}
+      className={styles.toggle}
     >
-      <span
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          top: 2,
-          left: checked ? 18 : 2,
-          width: 16,
-          height: 16,
-          borderRadius: "var(--radius-md)",
-          background: "white",
-          boxShadow: "0 1px 3px rgba(0,0,0,0.3)",
-        }}
-      />
+      <span aria-hidden="true" className={styles.toggleThumb} />
     </button>
   );
 }
@@ -791,63 +886,139 @@ function DevicesSection() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="text-center py-4">
-        <div className="w-12 h-12 rounded-xl flex items-center justify-center mx-auto mb-3" style={{ background: "var(--surface-2)", border: "none", boxShadow: "var(--shadow-ring)" }}>
-          <svg width="24" height="24" viewBox="0 0 16 16" fill="none" style={{ color: "var(--color-text-muted)" }}>
-            <rect x="4" y="1" width="8" height="14" rx="2" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M7 12h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </div>
-        <p className="text-sm mb-1" style={{ color: "var(--color-text-secondary)" }}>
-          {devices.length > 0 ? `${devices.length} device${devices.length === 1 ? "" : "s"} linked` : "No devices linked"}
-        </p>
-        <p className="text-xs mb-4" style={{ color: "var(--color-text-muted)" }}>
-          Pair your phone to control WOTANN remotely, dispatch tasks, and get notifications.
-        </p>
-        <button
-          onClick={() => { void toggleQr(); }}
-          className="px-4 py-2 rounded-lg text-white text-sm font-medium transition-colors"
-          style={{ background: "var(--gradient-accent)" }}
-          aria-label={showQr ? "Hide QR code" : "Show QR code for device pairing"}
-          disabled={loadingQr}
-        >
-          {loadingQr ? "Preparing QR..." : showQr ? "Hide QR Code" : "Show QR Code"}
-        </button>
-        {showQr && (
-          <div className="mt-4 inline-flex flex-col items-center gap-3">
-            {/* TODO(design-token): QR code bg must be pure white for scanner contrast regardless of theme */}
-            <div style={{ padding: 12, background: "#ffffff", borderRadius: "var(--radius-md)" }}>
-              <QRCodeSVG value={pairing?.qrData ?? "wotann://pair"} size={180} level="M" />
-            </div>
-            <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-              Scan with the WOTANN iOS app
-            </p>
-            <p className="text-xs font-mono" style={{ color: "var(--color-primary)" }}>
-              PIN: {pairing?.pin ?? "------"}
-            </p>
-            {pairing?.expiresAt && (
-              <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-                Expires {new Date(pairing.expiresAt).toLocaleTimeString()}
-              </p>
-            )}
-          </div>
-        )}
-        {error && (
-          <p className="text-xs mt-3" style={{ color: "var(--color-error)" }}>
-            {error}
+    <>
+      <section className={styles.section} aria-labelledby="devices-pair">
+        <header className={styles.sectionHeader}>
+          <h3 id="devices-pair" className={styles.sectionTitle}>
+            Pair a Device
+          </h3>
+          <p className={styles.sectionDescription}>
+            Pair your phone or tablet to control WOTANN remotely, dispatch tasks, and get notifications.
           </p>
-        )}
-        <p className="text-xs mt-3" style={{ color: "var(--color-text-muted)" }}>
-          Or run <code style={{ color: "var(--color-primary)", background: "var(--accent-muted)", padding: "2px 6px", borderRadius: "var(--radius-xs)" }}>wotann link</code> in your terminal
-        </p>
-      </div>
+        </header>
+
+        <div
+          className={styles.card}
+          style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", padding: "var(--space-lg)" }}
+        >
+          <div
+            style={{
+              width: 56,
+              height: 56,
+              borderRadius: "var(--radius-lg)",
+              background: "var(--surface-2)",
+              border: "1px solid var(--border-subtle)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              marginBottom: "var(--space-3)",
+              color: "var(--color-text-muted)",
+            }}
+            aria-hidden="true"
+          >
+            <svg width="26" height="26" viewBox="0 0 16 16" fill="none">
+              <rect x="4" y="1" width="8" height="14" rx="2" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M7 12h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </div>
+          <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)", marginBottom: 2 }}>
+            {devices.length > 0
+              ? `${devices.length} device${devices.length === 1 ? "" : "s"} linked`
+              : "No devices linked"}
+          </p>
+          <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", marginBottom: "var(--space-md)" }}>
+            Use the QR code below or the CLI command shown beneath it.
+          </p>
+          <button
+            type="button"
+            onClick={() => { void toggleQr(); }}
+            disabled={loadingQr}
+            className="btn-primary btn-press"
+            style={{ fontSize: "var(--font-size-sm)", padding: "8px var(--space-md)" }}
+            aria-label={showQr ? "Hide QR code" : "Show QR code for device pairing"}
+          >
+            {loadingQr ? "Preparing QR…" : showQr ? "Hide QR Code" : "Show QR Code"}
+          </button>
+          {showQr && (
+            <div
+              style={{
+                marginTop: "var(--space-md)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "var(--space-3)",
+              }}
+            >
+              {/* QR code background must be pure white for scanner contrast regardless of theme. */}
+              <div
+                style={{
+                  padding: "var(--space-3)",
+                  background: "#ffffff",
+                  borderRadius: "var(--radius-md)",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.18)",
+                }}
+              >
+                <QRCodeSVG value={pairing?.qrData ?? "wotann://pair"} size={180} level="M" />
+              </div>
+              <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", margin: 0 }}>
+                Scan with the WOTANN iOS app
+              </p>
+              <p
+                style={{
+                  fontSize: "var(--font-size-sm)",
+                  color: "var(--accent)",
+                  fontFamily: "var(--wotann-font-mono)",
+                  letterSpacing: "0.16em",
+                  margin: 0,
+                  fontWeight: 600,
+                }}
+              >
+                PIN: {pairing?.pin ?? "------"}
+              </p>
+              {pairing?.expiresAt && (
+                <p style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)", margin: 0 }}>
+                  Expires {new Date(pairing.expiresAt).toLocaleTimeString()}
+                </p>
+              )}
+            </div>
+          )}
+          {error && (
+            <p style={{ fontSize: "var(--font-size-xs)", color: "var(--red)", marginTop: "var(--space-3)" }}>
+              {error}
+            </p>
+          )}
+          <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", marginTop: "var(--space-md)", marginBottom: 0 }}>
+            Or run{" "}
+            <code
+              style={{
+                color: "var(--accent)",
+                background: "var(--accent-muted)",
+                padding: "2px 6px",
+                borderRadius: "var(--radius-xs)",
+                fontFamily: "var(--wotann-font-mono)",
+                fontSize: "var(--font-size-xs)",
+              }}
+            >
+              wotann link
+            </code>{" "}
+            in your terminal.
+          </p>
+        </div>
+      </section>
 
       {/* Linked Devices — RemoteControlView shows active sessions */}
-      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: "var(--space-md)" }}>
+      <section className={styles.section} aria-labelledby="devices-active">
+        <header className={styles.sectionHeader}>
+          <h3 id="devices-active" className={styles.sectionTitle}>
+            Active Sessions
+          </h3>
+          <p className={styles.sectionDescription}>
+            Devices that are currently paired and online.
+          </p>
+        </header>
         <RemoteControlView />
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -872,81 +1043,135 @@ function ChannelsSection() {
   }, [engineConnected]);
 
   return (
-    <div className="space-y-4">
-      <p className="text-sm" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>Channel Adapters</p>
-      <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-        Configure messaging channels to receive and respond to messages through WOTANN.
-      </p>
-      <div className="space-y-2">
-        {CHANNEL_ADAPTERS.map((ch) => {
-          const status = channels.find((c) => c.id === ch.id);
-          const isConnected = status?.connected === true;
-          return (
-            <div
-              key={ch.id}
-              className="flex items-center justify-between"
-              style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", border: "none", boxShadow: "var(--shadow-ring)" }}
-            >
-              <div className="flex items-center gap-3">
-                <span style={{ width: 28, height: 28, borderRadius: "var(--radius-sm)", background: "var(--bg-surface)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--font-size-xs)", fontWeight: 600, color: "var(--color-text-secondary)" }}>{ch.icon}</span>
-                <div>
-                  <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>{ch.name}</div>
-                  <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)" }}>{ch.description}</div>
+    <>
+      <section className={styles.section} aria-labelledby="channels-adapters">
+        <header className={styles.sectionHeader}>
+          <h3 id="channels-adapters" className={styles.sectionTitle}>
+            Channel Adapters
+          </h3>
+          <p className={styles.sectionDescription}>
+            Configure messaging channels to receive and respond to messages through WOTANN.
+          </p>
+        </header>
+        <div className={styles.sectionBodyTight}>
+          {CHANNEL_ADAPTERS.map((ch) => {
+            const status = channels.find((c) => c.id === ch.id);
+            const isConnected = status?.connected === true;
+            return (
+              <div key={ch.id} className={styles.cardCompact} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}>
+                <div className="flex items-center" style={{ gap: "var(--space-3)", minWidth: 0 }}>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: "var(--radius-md)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border-subtle)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "var(--font-size-sm)",
+                      fontWeight: 700,
+                      color: "var(--color-text-secondary)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {ch.icon}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+                      {ch.name}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "var(--font-size-xs)",
+                        color: "var(--color-text-muted)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {ch.description}
+                    </div>
+                  </div>
                 </div>
+                <span className={styles.statusPill} data-tone={isConnected ? "success" : "neutral"}>
+                  <span className={styles.statusDot} />
+                  {isConnected ? "Connected" : "Not configured"}
+                </span>
               </div>
-              <span style={{ fontSize: "var(--font-size-2xs)", fontWeight: 600, padding: "2px 8px", borderRadius: "var(--radius-lg)", background: isConnected ? "rgba(var(--green-rgb), 0.1)" : "var(--surface-2)", color: isConnected ? "var(--green)" : "var(--color-text-dim)" }}>
-                {isConnected ? "Connected" : "Not configured"}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* GitHub Bot configuration */}
-      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12, marginTop: 12 }}>
-        <p className="text-xs font-semibold mb-2" style={{ color: "var(--color-text-primary)" }}>GitHub Bot Configuration</p>
-        <div className="flex items-center gap-2 mb-2">
-          <label style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-secondary)", minWidth: 140, flexShrink: 0 }}>GITHUB_WEBHOOK_SECRET</label>
+      <section className={styles.section} aria-labelledby="channels-github">
+        <header className={styles.sectionHeader}>
+          <h3 id="channels-github" className={styles.sectionTitle}>
+            GitHub Bot Configuration
+          </h3>
+          <p className={styles.sectionDescription}>
+            Required for @wotann mentions in GitHub issues and PRs.
+          </p>
+        </header>
+        <div className={styles.card} style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          <label
+            htmlFor="github-webhook-secret"
+            style={{
+              fontSize: "var(--font-size-xs)",
+              fontWeight: 500,
+              color: "var(--color-text-secondary)",
+              fontFamily: "var(--wotann-font-mono)",
+            }}
+          >
+            GITHUB_WEBHOOK_SECRET
+          </label>
           <input
+            id="github-webhook-secret"
             type="password"
-            placeholder="whsec_..."
-            className="depth-input-container"
-            style={{ padding: "4px 8px", fontSize: "var(--font-size-xs)", flex: 1, color: "var(--color-text-primary)", background: "var(--surface-1)", borderRadius: "var(--radius-sm)" }}
+            placeholder="whsec_…"
+            className={`${styles.input} ${styles.inputMono}`}
             aria-label="GitHub webhook secret"
           />
+          <p style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)", margin: 0 }}>
+            Set via env var or enter above. Stored in keychain.
+          </p>
         </div>
-        <p className="text-xs" style={{ color: "var(--color-text-dim)" }}>
-          Required for @wotann mentions in GitHub issues and PRs. Set via env var or enter above.
-        </p>
-      </div>
+      </section>
 
       {/* IDE Bridge status */}
-      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12, marginTop: 12 }}>
-        <p className="text-xs font-semibold mb-2" style={{ color: "var(--color-text-primary)" }}>IDE Bridge</p>
-        <div className="flex items-center justify-between" style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", boxShadow: "var(--shadow-ring)" }}>
-          <div className="flex items-center gap-3">
-            <span style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-secondary)" }}>JSON-RPC Server</span>
-            <span style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)", fontFamily: "var(--font-mono)" }}>localhost:7742</span>
+      <section className={styles.section} aria-labelledby="channels-ide">
+        <header className={styles.sectionHeader}>
+          <h3 id="channels-ide" className={styles.sectionTitle}>
+            IDE Bridge
+          </h3>
+          <p className={styles.sectionDescription}>
+            Install the WOTANN extension in VS Code or Cursor to connect automatically.
+          </p>
+        </header>
+        <div className={styles.cardCompact} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}>
+          <div className="flex items-center" style={{ gap: "var(--space-3)", minWidth: 0 }}>
+            <span style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+              JSON-RPC Server
+            </span>
+            <span style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", fontFamily: "var(--wotann-font-mono)" }}>
+              localhost:7742
+            </span>
           </div>
-          <span style={{
-            fontSize: "var(--font-size-2xs)",
-            fontWeight: 600,
-            padding: "2px 8px",
-            borderRadius: "var(--radius-lg)",
-            background: engineConnected ? "rgba(var(--green-rgb), 0.1)" : "var(--surface-2)",
-            color: engineConnected ? "var(--green)" : "var(--color-text-dim)",
-          }}>
+          <span className={styles.statusPill} data-tone={engineConnected ? "success" : "neutral"}>
+            <span className={styles.statusDot} />
             {engineConnected ? "Listening" : "Inactive"}
           </span>
         </div>
-        <p className="text-xs mt-2" style={{ color: "var(--color-text-dim)" }}>
-          Install the WOTANN extension in VS Code or Cursor to connect automatically.
-        </p>
-      </div>
+      </section>
 
-      <p className="text-xs" style={{ color: "var(--color-text-dim)", marginTop: 8 }}>
-        Set API tokens via environment variables (TELEGRAM_BOT_TOKEN, DISCORD_TOKEN, etc.) or in .wotann/wotann.yaml.
+      <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", marginTop: 0 }}>
+        Set API tokens via environment variables (TELEGRAM_BOT_TOKEN, DISCORD_TOKEN, etc.) or in
+        <code style={{ fontFamily: "var(--wotann-font-mono)", padding: "1px 4px", borderRadius: "var(--radius-xs)", background: "var(--surface-2)", marginLeft: 4 }}>.wotann/wotann.yaml</code>.
       </p>
-    </div>
+    </>
   );
 }
 
@@ -976,115 +1201,103 @@ function KnowledgeLearningSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <>
       {/* Learned Patterns */}
-      <div>
-        <p className="text-sm mb-1" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>
-          Learned Patterns
-        </p>
-        <p className="text-xs mb-3" style={{ color: "var(--color-text-muted)", lineHeight: 1.5 }}>
-          WOTANN learns from your corrections, confirmations, and coding patterns.
-          Insights are consolidated during dream cycles.
-        </p>
-        <div className="flex items-center gap-3">
+      <section className={styles.section} aria-labelledby="knowledge-learned">
+        <header className={styles.sectionHeader}>
+          <h3 id="knowledge-learned" className={styles.sectionTitle}>
+            Learned Patterns
+          </h3>
+          <p className={styles.sectionDescription}>
+            WOTANN learns from your corrections, confirmations, and coding patterns. Insights are
+            consolidated during dream cycles.
+          </p>
+        </header>
+        <div className={styles.actionRow}>
           <button
+            type="button"
             onClick={handleTriggerDream}
             disabled={dreamRunning}
-            className="btn-press"
+            className="btn-primary btn-press"
             style={{
-              padding: "6px 16px",
-              borderRadius: "var(--radius-sm)",
-              background: dreamRunning ? "var(--surface-3)" : "var(--accent)",
-              color: dreamRunning ? "var(--color-text-secondary)" : "white",
-              border: "none",
-              fontSize: "var(--font-size-xs)",
-              fontWeight: 600,
-              cursor: dreamRunning ? "default" : "pointer",
+              fontSize: "var(--font-size-sm)",
+              padding: "7px var(--space-md)",
+              opacity: dreamRunning ? 0.7 : 1,
+              cursor: dreamRunning ? "wait" : "pointer",
             }}
             aria-label="Trigger dream cycle for learning extraction"
           >
-            {dreamRunning ? "Running..." : "Trigger Dream Cycle"}
+            {dreamRunning ? "Running…" : "Trigger Dream Cycle"}
           </button>
         </div>
         {dreamMessage && (
-          <p
-            className="mt-2"
-            style={{
-              fontSize: "var(--font-size-xs)",
-              color: dreamMessage.includes("failed") ? "var(--red)" : "var(--green)",
-            }}
+          <div
+            className={styles.banner}
+            data-tone={dreamMessage.includes("failed") ? "error" : "success"}
+            role="status"
+            aria-live="polite"
           >
             {dreamMessage}
-          </p>
+          </div>
         )}
-      </div>
-
-      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 16 }} />
+      </section>
 
       {/* Correction History */}
-      <div>
-        <p className="text-sm mb-1" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>
-          Correction History
-        </p>
-        <p className="text-xs" style={{ color: "var(--color-text-muted)", lineHeight: 1.5 }}>
-          Corrections are automatically detected and fed into the learning pipeline.
-          Patterns with &gt;80% confidence become instincts.
-        </p>
-      </div>
-
-      <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 16 }} />
+      <section className={styles.section} aria-labelledby="knowledge-corrections">
+        <header className={styles.sectionHeader}>
+          <h3 id="knowledge-corrections" className={styles.sectionTitle}>
+            Correction History
+          </h3>
+          <p className={styles.sectionDescription}>
+            Corrections are automatically detected and fed into the learning pipeline. Patterns with
+            &gt;80% confidence become instincts.
+          </p>
+        </header>
+      </section>
 
       {/* Context Intelligence */}
-      <div>
-        <p className="text-sm mb-2" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>
-          Context Intelligence
-        </p>
-        <div className="space-y-2">
-          <div
-            className="flex items-center justify-between"
-            style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", boxShadow: "var(--shadow-ring)" }}
-          >
-            <div>
-              <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>TurboQuant</div>
-              <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)" }}>
-                KV cache compression: Active for Ollama models (6x effective context)
+      <section className={styles.section} aria-labelledby="knowledge-context">
+        <header className={styles.sectionHeader}>
+          <h3 id="knowledge-context" className={styles.sectionTitle}>
+            Context Intelligence
+          </h3>
+          <p className={styles.sectionDescription}>
+            Compression and archiving systems that keep WOTANN's working memory effective.
+          </p>
+        </header>
+        <div className={styles.sectionBodyTight}>
+          {[
+            {
+              name: "TurboQuant",
+              detail: "KV cache compression — active for Ollama models (6x effective context)",
+            },
+            {
+              name: "VirtualContext",
+              detail: "Context archiving — active at 80% pressure threshold",
+            },
+          ].map((entry) => (
+            <div
+              key={entry.name}
+              className={styles.cardCompact}
+              style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+                  {entry.name}
+                </div>
+                <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", lineHeight: 1.5 }}>
+                  {entry.detail}
+                </div>
               </div>
+              <span className={styles.statusPill} data-tone="success">
+                <span className={styles.statusDot} />
+                Active
+              </span>
             </div>
-            <span style={{
-              fontSize: "var(--font-size-2xs)",
-              fontWeight: 600,
-              padding: "2px 8px",
-              borderRadius: "var(--radius-lg)",
-              background: "rgba(var(--green-rgb), 0.1)",
-              color: "var(--green)",
-            }}>
-              Active
-            </span>
-          </div>
-          <div
-            className="flex items-center justify-between"
-            style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", boxShadow: "var(--shadow-ring)" }}
-          >
-            <div>
-              <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>VirtualContext</div>
-              <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)" }}>
-                Context archiving: Active at 80% pressure threshold
-              </div>
-            </div>
-            <span style={{
-              fontSize: "var(--font-size-2xs)",
-              fontWeight: 600,
-              padding: "2px 8px",
-              borderRadius: "var(--radius-lg)",
-              background: "rgba(var(--green-rgb), 0.1)",
-              color: "var(--green)",
-            }}>
-              Active
-            </span>
-          </div>
+          ))}
         </div>
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
@@ -1155,130 +1368,135 @@ function FileSharingSection() {
   };
 
   return (
-    <div className="space-y-4">
-      <p className="text-sm" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>File Sharing (LocalSend)</p>
-      <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-        Discover nearby devices on your local network and send files using the LocalSend protocol. No internet required.
-      </p>
+    <>
+      <section className={styles.section} aria-labelledby="filesharing-discover">
+        <header className={styles.sectionHeader}>
+          <h3 id="filesharing-discover" className={styles.sectionTitle}>
+            LocalSend Discovery
+          </h3>
+          <p className={styles.sectionDescription}>
+            Find nearby devices on your local network and send files using the LocalSend protocol. No internet required.
+          </p>
+        </header>
+        <div className={styles.actionRow}>
+          <button
+            type="button"
+            onClick={discovering ? stopDiscovery : startDiscovery}
+            className="btn-primary btn-press"
+            style={{
+              fontSize: "var(--font-size-sm)",
+              padding: "7px var(--space-md)",
+              background: discovering ? "var(--surface-3)" : "var(--accent)",
+              color: discovering ? "var(--color-text-secondary)" : "white",
+            }}
+            aria-label={discovering ? "Stop discovering devices" : "Discover nearby devices"}
+          >
+            {discovering ? "Stop Discovery" : "Discover Devices"}
+          </button>
+          <span className={styles.statusPill} data-tone={discovering ? "warning" : "neutral"}>
+            <span className={styles.statusDot} />
+            {discovering ? "Discovering…" : "Idle"}
+          </span>
+        </div>
 
-      {/* Status + Discover button */}
-      <div className="flex items-center gap-3">
-        <button
-          onClick={discovering ? stopDiscovery : startDiscovery}
-          className="btn-press"
-          style={{
-            padding: "6px 16px",
-            borderRadius: "var(--radius-sm)",
-            background: discovering ? "var(--surface-3)" : "var(--accent)",
-            color: discovering ? "var(--color-text-secondary)" : "white",
-            border: "none",
-            fontSize: "var(--font-size-xs)",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-          aria-label={discovering ? "Stop discovering devices" : "Discover nearby devices"}
-        >
-          {discovering ? "Stop Discovery" : "Discover Devices"}
-        </button>
-        <span style={{
-          fontSize: "var(--font-size-2xs)",
-          fontWeight: 600,
-          padding: "2px 8px",
-          borderRadius: "var(--radius-lg)",
-          background: discovering ? "rgba(var(--amber-rgb, 245, 158, 11), 0.1)" : "var(--surface-2)",
-          color: discovering ? "var(--amber)" : "var(--color-text-dim)",
-        }}>
-          {discovering ? "Discovering..." : "Idle"}
-        </span>
-      </div>
-
-      {/* Error message */}
-      {error && (
-        <p className="text-xs" style={{ color: "var(--red)", padding: "4px 0" }}>{error}</p>
-      )}
+        {/* Error message */}
+        {error && (
+          <div className={styles.banner} data-tone="error" role="alert">
+            {error}
+          </div>
+        )}
+      </section>
 
       {/* Device list */}
-      {devices.length > 0 ? (
-        <div className="space-y-2">
-          {devices.map((device) => (
-            <div
-              key={device.fingerprint}
-              className="flex items-center justify-between"
-              style={{
-                padding: "8px 12px",
-                borderRadius: "var(--radius-sm)",
-                background: "var(--surface-1)",
-                border: "none",
-                boxShadow: "var(--shadow-ring)",
-              }}
-            >
-              <div className="flex items-center gap-3">
-                <span style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: "var(--radius-sm)",
-                  background: "var(--bg-surface)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: "var(--font-size-xs)",
-                  fontWeight: 600,
-                  color: "var(--color-text-secondary)",
-                }}>
-                  {deviceIcon(device.deviceType)}
-                </span>
-                <div>
-                  <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
-                    {device.alias}
-                  </div>
-                  <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)" }}>
-                    {device.deviceType} &middot; port {device.port}
+      <section className={styles.section} aria-labelledby="filesharing-devices">
+        <header className={styles.sectionHeader}>
+          <h3 id="filesharing-devices" className={styles.sectionTitle}>
+            Available Devices{devices.length > 0 ? ` (${devices.length})` : ""}
+          </h3>
+          <p className={styles.sectionDescription}>
+            Devices must be on the same local network with LocalSend enabled. Files transfer peer-to-peer.
+          </p>
+        </header>
+        {devices.length > 0 ? (
+          <div className={styles.sectionBodyTight}>
+            {devices.map((device) => (
+              <div
+                key={device.fingerprint}
+                className={styles.cardCompact}
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}
+              >
+                <div className="flex items-center" style={{ gap: "var(--space-3)", minWidth: 0 }}>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: "var(--radius-md)",
+                      background: "var(--surface-2)",
+                      border: "1px solid var(--border-subtle)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "var(--font-size-sm)",
+                      fontWeight: 700,
+                      color: "var(--color-text-secondary)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {deviceIcon(device.deviceType)}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+                      {device.alias}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: "var(--font-size-xs)",
+                        color: "var(--color-text-muted)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {device.deviceType} · port {device.port}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => sendFile(device.fingerprint)}
+                  disabled={sendingTo === device.fingerprint}
+                  className="btn-secondary btn-press"
+                  style={{
+                    fontSize: "var(--font-size-xs)",
+                    padding: "5px var(--space-3)",
+                    cursor: sendingTo === device.fingerprint ? "wait" : "pointer",
+                  }}
+                  aria-label={`Send file to ${device.alias}`}
+                >
+                  {sendingTo === device.fingerprint ? "Sending…" : "Send File"}
+                </button>
               </div>
-              <button
-                onClick={() => sendFile(device.fingerprint)}
-                disabled={sendingTo === device.fingerprint}
-                className="btn-press"
-                style={{
-                  padding: "4px 12px",
-                  borderRadius: "var(--radius-sm)",
-                  background: sendingTo === device.fingerprint ? "var(--surface-3)" : "var(--accent-muted)",
-                  color: sendingTo === device.fingerprint ? "var(--color-text-dim)" : "var(--accent)",
-                  border: "none",
-                  fontSize: "var(--font-size-xs)",
-                  fontWeight: 600,
-                  cursor: sendingTo === device.fingerprint ? "default" : "pointer",
-                }}
-                aria-label={`Send file to ${device.alias}`}
-              >
-                {sendingTo === device.fingerprint ? "Sending..." : "Send File"}
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : (
-        !discovering && (
-          <div
-            className="flex items-center justify-center"
-            style={{
-              padding: "20px 16px",
-              borderRadius: "var(--radius-sm)",
-              background: "var(--surface-1)",
-              boxShadow: "var(--shadow-ring)",
-            }}
-          >
-            <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", textAlign: "center" }}>
-              No devices found. Click "Discover Devices" to scan your local network.
-            </p>
+            ))}
           </div>
-        )
-      )}
-
-      <p className="text-xs" style={{ color: "var(--color-text-dim)", marginTop: 8 }}>
-        Devices must be on the same local network with LocalSend enabled. Files are transferred directly, peer-to-peer.
-      </p>
-    </div>
+        ) : (
+          !discovering && (
+            <div className={styles.empty}>
+              <div className={styles.emptyIcon} aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+                  <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M2 8h2M12 8h2M8 2v2M8 12v2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </div>
+              <p className={styles.emptyTitle}>No devices found</p>
+              <p className={styles.emptyDescription}>
+                Click <strong>Discover Devices</strong> to scan your local network for LocalSend-enabled hosts.
+              </p>
+            </div>
+          )
+        )}
+      </section>
+    </>
   );
 }
 
@@ -1344,78 +1562,160 @@ function AutomationsSection() {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-sm" style={{ color: "var(--color-text-primary)", fontWeight: 500 }}>Automations</p>
-        <button
-          className="depth-ghost-btn"
-          style={{ padding: "4px 12px", fontSize: "var(--font-size-xs)", fontWeight: 600, borderRadius: "var(--radius-sm)", cursor: "pointer", color: "var(--color-primary)" }}
-          onClick={() => setShowNewForm(!showNewForm)}
-        >
-          {showNewForm ? "Cancel" : "+ New Rule"}
-        </button>
-      </div>
-      <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-        Event-driven agents triggered by GitHub PRs, Slack messages, cron schedules, or file changes.
-      </p>
-
-      {showNewForm && (
-        <div className="flex items-center gap-2" style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-2)", border: "1px solid var(--border-default)" }}>
-          <input
-            type="text"
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder="Rule name..."
-            autoFocus
-            className="depth-input-container"
-            style={{ padding: "4px 8px", fontSize: "var(--font-size-xs)", flex: 1, color: "var(--color-text-primary)", background: "var(--surface-1)" }}
-            onKeyDown={(e) => { if (e.key === "Enter") addRule(); }}
-          />
-          <select
-            value={newTrigger}
-            onChange={(e) => setNewTrigger(e.target.value)}
-            style={{ padding: "4px 8px", fontSize: "var(--font-size-xs)", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", color: "var(--color-text-secondary)", border: "none", boxShadow: "var(--shadow-ring)" }}
-          >
-            <option value="cron">Cron</option>
-            <option value="github">GitHub</option>
-            <option value="filesystem">File Watch</option>
-            <option value="slack">Slack</option>
-          </select>
-          <button onClick={addRule} className="depth-ghost-btn" style={{ padding: "4px 12px", fontSize: "var(--font-size-xs)", fontWeight: 600, borderRadius: "var(--radius-sm)", cursor: "pointer" }}>Add</button>
-        </div>
-      )}
-
-      <div className="space-y-2">
-        {automations.map((a) => (
-          <div
-            key={a.id}
-            className="flex items-center justify-between"
-            style={{ padding: "8px 12px", borderRadius: "var(--radius-sm)", background: "var(--surface-1)", border: "none", boxShadow: "var(--shadow-ring)" }}
-          >
-            <div className="flex-1">
-              <div className="flex items-center gap-2">
-                <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>{a.name}</div>
-                <button
-                  onClick={() => removeRule(a.id)}
-                  style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-dim)", background: "none", border: "none", cursor: "pointer", padding: "0 4px" }}
-                  aria-label={`Remove ${a.name}`}
-                >
-                  x
-                </button>
-              </div>
-              <div className="flex items-center gap-2 mt-1">
-                <span style={{ fontSize: "var(--font-size-2xs)", padding: "1px 6px", borderRadius: "var(--radius-xs)", background: "var(--bg-surface)", color: "var(--color-text-dim)", fontWeight: 500 }}>{a.trigger}</span>
-                {a.schedule && <span style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-dim)", fontFamily: "var(--font-mono)" }}>{a.schedule}</span>}
-              </div>
+    <>
+      <section className={styles.section} aria-labelledby="automations-rules">
+        <header className={styles.sectionHeader}>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)" }}>
+            <div>
+              <h3 id="automations-rules" className={styles.sectionTitle}>
+                Automation Rules
+              </h3>
+              <p className={styles.sectionDescription}>
+                Event-driven agents triggered by GitHub PRs, Slack messages, cron schedules, or file changes.
+              </p>
             </div>
-            <Toggle checked={a.enabled} onChange={() => toggleAutomation(a.id)} />
+            <button
+              type="button"
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)", flexShrink: 0 }}
+              onClick={() => setShowNewForm(!showNewForm)}
+              aria-expanded={showNewForm}
+            >
+              {showNewForm ? "Cancel" : "+ New Rule"}
+            </button>
           </div>
-        ))}
-      </div>
-      <p className="text-xs" style={{ color: "var(--color-text-dim)" }}>
-        Rules are stored in .wotann/triggers.yaml and executed by the KAIROS daemon.
-      </p>
-    </div>
+        </header>
+
+        {showNewForm && (
+          <div
+            className={styles.card}
+            style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}
+          >
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Rule name…"
+              autoFocus
+              className={styles.input}
+              style={{ flex: 1 }}
+              onKeyDown={(e) => { if (e.key === "Enter") addRule(); }}
+              aria-label="Automation rule name"
+            />
+            <select
+              value={newTrigger}
+              onChange={(e) => setNewTrigger(e.target.value)}
+              className={styles.select}
+              style={{ width: 120 }}
+              aria-label="Trigger type"
+            >
+              <option value="cron">Cron</option>
+              <option value="github">GitHub</option>
+              <option value="filesystem">File Watch</option>
+              <option value="slack">Slack</option>
+            </select>
+            <button
+              type="button"
+              onClick={addRule}
+              className="btn-primary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-md)", flexShrink: 0 }}
+            >
+              Add
+            </button>
+          </div>
+        )}
+
+        {automations.length === 0 && !showNewForm ? (
+          <div className={styles.empty}>
+            <div className={styles.emptyIcon} aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M8 5v3l2 1.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
+            <p className={styles.emptyTitle}>No automation rules</p>
+            <p className={styles.emptyDescription}>
+              Create a rule to run agents on a schedule or in response to GitHub, file, or Slack events.
+            </p>
+          </div>
+        ) : (
+          <div className={styles.sectionBodyTight}>
+            {automations.map((a) => (
+              <div
+                key={a.id}
+                className={styles.cardCompact}
+                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="flex items-center" style={{ gap: "var(--space-2)" }}>
+                    <span style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+                      {a.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeRule(a.id)}
+                      style={{
+                        fontSize: "var(--font-size-2xs)",
+                        color: "var(--color-text-dim)",
+                        background: "transparent",
+                        border: "none",
+                        cursor: "pointer",
+                        padding: "2px 6px",
+                        borderRadius: "var(--radius-xs)",
+                        transition: "color 160ms var(--wotann-ease-productive), background 160ms var(--wotann-ease-productive)",
+                      }}
+                      aria-label={`Remove ${a.name}`}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.color = "var(--red)";
+                        e.currentTarget.style.background = "rgba(var(--red-rgb, 239, 68, 68), 0.08)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.color = "var(--color-text-dim)";
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <div className="flex items-center" style={{ gap: "var(--space-2)", marginTop: 4 }}>
+                    <span
+                      style={{
+                        fontSize: "var(--font-size-2xs)",
+                        padding: "1px 6px",
+                        borderRadius: "var(--radius-xs)",
+                        background: "var(--surface-2)",
+                        color: "var(--color-text-secondary)",
+                        fontWeight: 500,
+                        textTransform: "uppercase",
+                        letterSpacing: 0.04,
+                      }}
+                    >
+                      {a.trigger}
+                    </span>
+                    {a.schedule && (
+                      <span
+                        style={{
+                          fontSize: "var(--font-size-2xs)",
+                          color: "var(--color-text-muted)",
+                          fontFamily: "var(--wotann-font-mono)",
+                        }}
+                      >
+                        {a.schedule}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <Toggle checked={a.enabled} onChange={() => toggleAutomation(a.id)} ariaLabel={`Enable ${a.name}`} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", margin: 0 }}>
+          Rules are stored in <code style={{ fontFamily: "var(--wotann-font-mono)", padding: "1px 4px", borderRadius: "var(--radius-xs)", background: "var(--surface-2)" }}>.wotann/triggers.yaml</code> and executed by the KAIROS daemon.
+        </p>
+      </section>
+    </>
   );
 }
 
@@ -1600,118 +1900,181 @@ function AdvancedSection() {
   };
 
   return (
-    <div className="space-y-6">
+    <>
       {/* Engine Controls */}
-      <div>
-        <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)", marginBottom: "var(--space-sm)" }}>
-          Engine Controls
-        </p>
-        <div className="space-y-3">
-          <div className="flex items-center justify-between card-surface" style={{ padding: "var(--space-md)" }}>
-            <div>
-              <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>KAIROS Daemon</div>
-              <div className="flex items-center gap-2 mt-1">
-                <span
-                  style={{
-                    width: 6, height: 6, borderRadius: "50%",
-                    background: engineConnected ? "var(--green)" : "var(--red)",
-                    boxShadow: engineConnected ? "0 0 6px rgba(74,222,128,0.4)" : "none",
-                  }}
-                />
-                <span style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)" }}>
-                  {engineConnected ? "Running" : "Not running"}
-                </span>
-              </div>
+      <section className={styles.section} aria-labelledby="advanced-engine">
+        <header className={styles.sectionHeader}>
+          <h3 id="advanced-engine" className={styles.sectionTitle}>
+            Engine Controls
+          </h3>
+          <p className={styles.sectionDescription}>
+            Lifecycle controls for the KAIROS daemon process.
+          </p>
+        </header>
+        <div className={styles.card} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-md)" }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+              KAIROS Daemon
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={handleRestart}
-                disabled={restarting}
-                className="btn-secondary"
-                style={{ fontSize: "var(--font-size-xs)", padding: "6px 12px", display: "flex", alignItems: "center", gap: 6 }}
-              >
-                {restarting ? (
-                  <ValknutSpinner size={12} color="var(--color-primary)" label="Restarting" />
-                ) : (
-                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M2 8a6 6 0 0110.89-3.48M14 8a6 6 0 01-10.89 3.48M14 2v4h-4M2 14v-4h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                )}
-                {restarting ? "Restarting..." : "Restart Engine"}
-              </button>
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginTop: 4 }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: engineConnected ? "var(--green)" : "var(--red)",
+                  boxShadow: engineConnected
+                    ? `0 0 6px rgba(var(--green-rgb, 74, 222, 128), 0.5)`
+                    : "none",
+                }}
+              />
+              <span style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)" }}>
+                {engineConnected ? "Running" : "Not running"}
+              </span>
             </div>
           </div>
-          {restartMessage && (
-            <p style={{ fontSize: "var(--font-size-xs)", color: restartMessage.includes("fail") ? "var(--red)" : "var(--green)", padding: "0 var(--space-md)" }}>
-              {restartMessage}
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Diagnostics */}
-      <div>
-        <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-sm)" }}>
-          <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
-            Diagnostics
-          </p>
           <button
-            onClick={handleDiagnostics}
-            disabled={runningDiag}
-            className="btn-pill"
-            style={{ fontSize: "var(--font-size-2xs)" }}
+            type="button"
+            onClick={handleRestart}
+            disabled={restarting}
+            className="btn-secondary btn-press"
+            style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-3)", display: "inline-flex", alignItems: "center", gap: "var(--space-2)", flexShrink: 0 }}
+            aria-label="Restart engine"
           >
-            {runningDiag ? "Running..." : "Run Health Check"}
+            {restarting ? (
+              <ValknutSpinner size={12} color="var(--accent)" label="Restarting" />
+            ) : (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2 8a6 6 0 0110.89-3.48M14 8a6 6 0 01-10.89 3.48M14 2v4h-4M2 14v-4h4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+            {restarting ? "Restarting…" : "Restart Engine"}
           </button>
         </div>
+        {restartMessage && (
+          <div className={styles.banner} data-tone={restartMessage.includes("fail") ? "error" : "success"} role="status">
+            {restartMessage}
+          </div>
+        )}
+      </section>
+
+      {/* Diagnostics */}
+      <section className={styles.section} aria-labelledby="advanced-diagnostics">
+        <header className={styles.sectionHeader}>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)" }}>
+            <div>
+              <h3 id="advanced-diagnostics" className={styles.sectionTitle}>
+                Diagnostics
+              </h3>
+              <p className={styles.sectionDescription}>
+                Runs the daemon's full health check suite (network, providers, hooks, MCP).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDiagnostics}
+              disabled={runningDiag}
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-3)", flexShrink: 0 }}
+              aria-label="Run health check"
+            >
+              {runningDiag ? "Running…" : "Run Health Check"}
+            </button>
+          </div>
+        </header>
         {diagnostics.length > 0 && (
-          <div className="space-y-1">
+          <div className={styles.card} style={{ padding: "var(--space-2) 0", display: "flex", flexDirection: "column" }}>
             {diagnostics.map((d) => (
               <div
                 key={d.name}
-                className="flex items-center justify-between"
-                style={{ padding: "4px var(--space-sm)", fontSize: "var(--font-size-xs)", color: "var(--color-text-secondary)" }}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "6px var(--space-md)",
+                  fontSize: "var(--font-size-xs)",
+                  color: "var(--color-text-secondary)",
+                  gap: "var(--space-3)",
+                }}
               >
-                <span className="flex items-center gap-2">
-                  <span style={{ color: d.passed ? "var(--green)" : "var(--red)" }}>{d.passed ? "PASS" : "FAIL"}</span>
-                  {d.name}
+                <span style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                  <span
+                    style={{
+                      fontFamily: "var(--wotann-font-mono)",
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: 0.06,
+                      padding: "1px 5px",
+                      borderRadius: "var(--radius-xs)",
+                      background: d.passed
+                        ? "rgba(var(--green-rgb, 74, 222, 128), 0.12)"
+                        : "rgba(var(--red-rgb, 239, 68, 68), 0.12)",
+                      color: d.passed ? "var(--green)" : "var(--red)",
+                    }}
+                  >
+                    {d.passed ? "PASS" : "FAIL"}
+                  </span>
+                  <span style={{ color: "var(--color-text-primary)" }}>{d.name}</span>
                 </span>
-                {d.message && <span style={{ color: "var(--color-text-dim)", fontSize: "var(--font-size-2xs)" }}>{d.message}</span>}
+                {d.message && (
+                  <span style={{ color: "var(--color-text-dim)", fontSize: "var(--font-size-2xs)", fontFamily: "var(--wotann-font-mono)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {d.message}
+                  </span>
+                )}
               </div>
             ))}
           </div>
         )}
-      </div>
+      </section>
 
       {/* Model Updates */}
-      <div>
-        <div className="flex items-center justify-between" style={{ marginBottom: "var(--space-sm)" }}>
-          <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
-            Model Updates
-          </p>
-          <button
-            onClick={checkForModels}
-            disabled={loadingModels}
-            className="btn-pill"
-            style={{ fontSize: "var(--font-size-2xs)" }}
-          >
-            {loadingModels ? "Checking..." : "Check for Updates"}
-          </button>
-        </div>
-        <p className="text-xs mb-3" style={{ color: "var(--color-text-muted)" }}>
-          Manage local Ollama models. Installed models are available for offline use.
-        </p>
+      <section className={styles.section} aria-labelledby="advanced-models">
+        <header className={styles.sectionHeader}>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--space-md)" }}>
+            <div>
+              <h3 id="advanced-models" className={styles.sectionTitle}>
+                Model Updates
+              </h3>
+              <p className={styles.sectionDescription}>
+                Manage local Ollama models. Installed models work offline.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={checkForModels}
+              disabled={loadingModels}
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "6px var(--space-3)", flexShrink: 0 }}
+              aria-label="Check for model updates"
+            >
+              {loadingModels ? "Checking…" : "Check for Updates"}
+            </button>
+          </div>
+        </header>
 
         {/* Currently installed models */}
         {allInstalled.length > 0 && (
-          <div className="mb-3">
-            <p className="text-xs font-medium mb-1.5" style={{ color: "var(--color-text-secondary)" }}>Installed</p>
-            <div className="flex flex-wrap gap-1.5">
+          <div>
+            <p style={{ fontSize: "var(--font-size-xs)", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "var(--space-2)", textTransform: "uppercase", letterSpacing: 0.05 }}>
+              Installed
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
               {allInstalled.map((modelId) => (
                 <span
                   key={modelId}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md"
-                  style={{ fontSize: "var(--font-size-2xs)", background: "var(--surface-2)", color: "var(--color-text-secondary)", border: "none", boxShadow: "var(--shadow-ring)" }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "var(--space-2)",
+                    padding: "3px var(--space-3)",
+                    borderRadius: "var(--radius-pill)",
+                    fontSize: "var(--font-size-2xs)",
+                    fontFamily: "var(--wotann-font-mono)",
+                    background: "var(--surface-2)",
+                    color: "var(--color-text-secondary)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
                 >
                   <span style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--green)", flexShrink: 0 }} />
                   {modelId}
@@ -1723,136 +2086,153 @@ function AdvancedSection() {
 
         {/* Recommended models not yet installed */}
         {notInstalled.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs font-medium mb-1" style={{ color: "var(--color-text-secondary)" }}>Recommended</p>
-            {notInstalled.map((model) => (
-              <div
-                key={model.id}
-                className="flex items-center justify-between card-surface"
-                style={{ padding: "10px 12px" }}
-              >
-                <div className="flex-1 min-w-0 mr-3">
-                  <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
-                    {model.name}
-                  </div>
-                  <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)", marginTop: 2 }}>
-                    {model.description}
-                  </div>
-                </div>
-                <button
-                  onClick={() => handlePullModel(model.id)}
-                  disabled={pullingModel !== null}
-                  className="btn-secondary"
-                  style={{
-                    fontSize: "var(--font-size-xs)",
-                    padding: "4px 12px",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    flexShrink: 0,
-                  }}
+          <div>
+            <p style={{ fontSize: "var(--font-size-xs)", fontWeight: 600, color: "var(--color-text-secondary)", marginBottom: "var(--space-2)", textTransform: "uppercase", letterSpacing: 0.05 }}>
+              Recommended
+            </p>
+            <div className={styles.sectionBodyTight}>
+              {notInstalled.map((model) => (
+                <div
+                  key={model.id}
+                  className={styles.cardCompact}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-3)" }}
                 >
-                  {pullingModel === model.id ? (
-                    <ValknutSpinner
-                      size={10}
-                      color="var(--color-primary)"
-                      label={`Pulling ${model.id}`}
-                    />
-                  ) : (
-                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path d="M8 2v8M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      <path d="M2 12h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                    </svg>
-                  )}
-                  {pullingModel === model.id ? "Pulling..." : "Pull"}
-                </button>
-              </div>
-            ))}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)" }}>
+                      {model.name}
+                    </div>
+                    <div style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", lineHeight: 1.5 }}>
+                      {model.description}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePullModel(model.id)}
+                    disabled={pullingModel !== null}
+                    className="btn-secondary btn-press"
+                    style={{
+                      fontSize: "var(--font-size-xs)",
+                      padding: "5px var(--space-3)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "var(--space-2)",
+                      flexShrink: 0,
+                    }}
+                    aria-label={`Pull ${model.name}`}
+                  >
+                    {pullingModel === model.id ? (
+                      <ValknutSpinner size={10} color="var(--accent)" label={`Pulling ${model.id}`} />
+                    ) : (
+                      <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path d="M8 2v8M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M2 12h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                      </svg>
+                    )}
+                    {pullingModel === model.id ? "Pulling…" : "Pull"}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
         {allInstalled.length === 0 && notInstalled.length === 0 && !loadingModels && (
-          <p className="text-xs" style={{ color: "var(--color-text-dim)" }}>
-            Click "Check for Updates" to scan available models.
-          </p>
+          <div className={styles.empty}>
+            <div className={styles.emptyIcon} aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+                <path d="M8 2v8M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M2 14h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </div>
+            <p className={styles.emptyTitle}>No models scanned yet</p>
+            <p className={styles.emptyDescription}>
+              Click <strong>Check for Updates</strong> above to scan available local models.
+            </p>
+          </div>
         )}
 
         {pullMessage && (
-          <p
-            className="mt-2"
-            style={{
-              fontSize: "var(--font-size-xs)",
-              color: pullMessage.includes("Failed") ? "var(--red)" : "var(--green)",
-              padding: "0 var(--space-sm)",
-            }}
-          >
+          <div className={styles.banner} data-tone={pullMessage.includes("Failed") ? "error" : "success"} role="status">
             {pullMessage}
-          </p>
+          </div>
         )}
-      </div>
+      </section>
 
       {/* Stealth Browsing (Camoufox) */}
-      <div>
-        <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--color-text-primary)", marginBottom: "var(--space-sm)" }}>
-          Stealth Browsing
-        </p>
-        <div className="card-surface" style={{ padding: "var(--space-md)" }}>
+      <section className={styles.section} aria-labelledby="advanced-stealth">
+        <header className={styles.sectionHeader}>
+          <h3 id="advanced-stealth" className={styles.sectionTitle}>
+            Stealth Browsing
+          </h3>
+          <p className={styles.sectionDescription}>
+            Anti-detect browser used for web automation tasks.
+          </p>
+        </header>
+        <div className={styles.card}>
           <SettingRow
             label="Stealth Browsing (Camoufox)"
             description="Use anti-detect browser for web tasks. Requires camoufox Python package."
           >
-            <div className="flex items-center gap-3">
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
               {camoufoxAvailable !== null && (
-                <span
-                  className="flex items-center gap-1.5"
-                  style={{ fontSize: "var(--font-size-2xs)", color: camoufoxAvailable ? "var(--green)" : "var(--color-text-dim)" }}
-                >
-                  <span
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: "50%",
-                      background: camoufoxAvailable ? "var(--green)" : "var(--color-text-dim)",
-                      flexShrink: 0,
-                    }}
-                  />
+                <span className={styles.statusPill} data-tone={camoufoxAvailable ? "success" : "neutral"}>
+                  <span className={styles.statusDot} />
                   {camoufoxAvailable ? "Installed" : "Not installed"}
                 </span>
               )}
               <Toggle
                 checked={(settings as unknown as Record<string, unknown>)["stealthBrowsing"] as boolean ?? false}
                 onChange={(v) => updateSetting("stealthBrowsing" as keyof typeof settings, v as never)}
+                ariaLabel="Stealth Browsing"
               />
             </div>
           </SettingRow>
           {!camoufoxAvailable && camoufoxAvailable !== null && (
-            <p style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-dim)", marginTop: "var(--space-xs)" }}>
-              Install with: pip install camoufox &amp;&amp; python -m camoufox fetch
+            <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", marginTop: "var(--space-2)" }}>
+              Install with{" "}
+              <code style={{ fontFamily: "var(--wotann-font-mono)", padding: "1px 4px", borderRadius: "var(--radius-xs)", background: "var(--surface-2)" }}>
+                pip install camoufox && python -m camoufox fetch
+              </code>
             </p>
           )}
         </div>
-      </div>
+      </section>
 
       {/* Danger Zone */}
-      <div>
-        <p style={{ fontSize: "var(--font-size-sm)", fontWeight: 500, color: "var(--red)", marginBottom: "var(--space-sm)" }}>
-          Danger Zone
-        </p>
-        <div className="card-surface space-y-3" style={{ padding: "var(--space-md)", boxShadow: "0px 0px 0px 1px rgba(var(--red-rgb), 0.2)" }}>
+      <section className={styles.section} aria-labelledby="advanced-danger">
+        <header className={styles.sectionHeader}>
+          <h3 id="advanced-danger" className={styles.sectionTitle}>
+            <span className={styles.dangerLabel} style={{ display: "inline-flex" }}>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 1l7 13H1L8 1z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                <path d="M8 6v3M8 11v.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              Danger Zone
+            </span>
+          </h3>
+          <p className={styles.sectionDescription}>
+            Destructive operations. Most cannot be undone.
+          </p>
+        </header>
+        <div className={styles.dangerZone}>
           <SettingRow label="Reset onboarding" description="Re-run the first-launch setup wizard">
             <button
+              type="button"
               onClick={() => { localStorage.removeItem("wotann-onboarding-complete"); window.location.reload(); }}
-              className="btn-danger"
-              style={{ fontSize: "var(--font-size-xs)", padding: "4px 12px" }}
+              className="btn-danger btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label="Reset onboarding"
             >
               Reset
             </button>
           </SettingRow>
           <SettingRow label="Clear all data" description="Delete memory database, settings, and conversation history">
             <button
+              type="button"
               onClick={() => setShowClearConfirm(true)}
-              className="btn-danger"
-              style={{ fontSize: "var(--font-size-xs)", padding: "4px 12px" }}
+              className="btn-danger btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label="Clear all data"
             >
               Clear All
             </button>
@@ -1861,6 +2241,7 @@ function AdvancedSection() {
               the new generic Tauri rpc_call bridge — no clipboard hack. */}
           <SettingRow label="Export My Data (GDPR Article 20)" description="Bundles ~/.wotann (memory, settings, conversations) into a tar.gz on the desktop.">
             <button
+              type="button"
               onClick={async () => {
                 try {
                   const result = (await commands.rpcCall("gdpr.export")) as
@@ -1875,13 +2256,16 @@ function AdvancedSection() {
                   alert(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
                 }
               }}
-              style={{ fontSize: "var(--font-size-xs)", padding: "4px 12px", borderRadius: "var(--radius-md)", background: "var(--surface-2)", border: "1px solid var(--border-subtle)", color: "var(--color-text-secondary)", cursor: "pointer" }}
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label="Export my data"
             >
               Export Now
             </button>
           </SettingRow>
           <SettingRow label="Delete Everything (GDPR Article 17)" description="Wipes ~/.wotann (memory, cache, credentials). No recovery. Run Export first if you want a backup.">
             <button
+              type="button"
               onClick={async () => {
                 if (!confirm("Permanently delete ~/.wotann? This is irreversible.")) return;
                 try {
@@ -1891,14 +2275,16 @@ function AdvancedSection() {
                   alert(`Delete failed: ${err instanceof Error ? err.message : String(err)}`);
                 }
               }}
-              className="btn-danger"
-              style={{ fontSize: "var(--font-size-xs)", padding: "4px 12px" }}
+              className="btn-danger btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label="Delete everything"
             >
               Delete Now
             </button>
           </SettingRow>
           <SettingRow label="Trusted Workspaces" description="View and manage which workspaces have command-execution trust on the daemon.">
             <button
+              type="button"
               onClick={async () => {
                 try {
                   const result = (await commands.rpcCall("workspace.trust.list")) as
@@ -1914,61 +2300,131 @@ function AdvancedSection() {
                   alert(`Failed: ${err instanceof Error ? err.message : String(err)}`);
                 }
               }}
-              style={{ fontSize: "var(--font-size-xs)", padding: "4px 12px", borderRadius: "var(--radius-md)", background: "var(--surface-2)", border: "1px solid var(--border-subtle)", color: "var(--color-text-secondary)", cursor: "pointer" }}
+              className="btn-secondary btn-press"
+              style={{ fontSize: "var(--font-size-xs)", padding: "5px var(--space-3)" }}
+              aria-label="View trusted workspaces"
             >
               View List
             </button>
           </SettingRow>
         </div>
-      </div>
+      </section>
 
       {/* Version Info */}
-      <div style={{ paddingTop: "var(--space-md)", borderTop: "1px solid var(--border-subtle)" }}>
-        <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)" }}>WOTANN Desktop v0.1.0</p>
-        <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-dim)", marginTop: 4 }}>
+      <section
+        style={{
+          paddingTop: "var(--space-md)",
+          borderTop: "1px solid var(--border-subtle)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 2,
+        }}
+        aria-label="Version information"
+      >
+        <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-secondary)", margin: 0, fontWeight: 500 }}>
+          WOTANN Desktop v0.1.0
+        </p>
+        <p style={{ fontSize: "var(--font-size-xs)", color: "var(--color-text-muted)", margin: 0 }}>
           Tauri v2 · React 19 · Tailwind v4 · Zustand 4
         </p>
-        <p style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-ghost)", marginTop: 8, fontFamily: "var(--font-mono)" }}>
+        <p
+          style={{
+            fontSize: "var(--font-size-2xs)",
+            color: "var(--color-text-dim)",
+            marginTop: "var(--space-2)",
+            fontFamily: "var(--wotann-font-mono)",
+          }}
+        >
           wotann.com
         </p>
-      </div>
+      </section>
 
-      {/* Clear data confirmation modal */}
+      {/* Clear data confirmation modal — Liquid Glass strong tier overlay. */}
       {showClearConfirm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 50,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(0,0,0,0.6)",
+            backdropFilter: "blur(8px)",
+            WebkitBackdropFilter: "blur(8px)",
+            padding: "var(--space-md)",
+          }}
           onClick={() => setShowClearConfirm(false)}
           role="dialog"
           aria-modal="true"
-          aria-label="Confirm clear all data"
+          aria-labelledby="clear-data-modal-title"
         >
           <div
+            className="liquid-glass"
+            data-glass-tier="strong"
             onClick={(e) => e.stopPropagation()}
             style={{
-              background: "var(--color-bg-primary)",
-              border: "1px solid var(--border-default)",
               borderRadius: "var(--radius-xl)",
               padding: "var(--space-lg)",
-              maxWidth: 400,
-              width: "90%",
-              boxShadow: "var(--shadow-xl, 0 8px 32px rgba(0,0,0,0.4))",
+              maxWidth: 420,
+              width: "100%",
             }}
           >
-            <h3 style={{ fontSize: "var(--font-size-lg)", fontWeight: 600, color: "var(--color-text-primary)", marginBottom: "var(--space-sm)" }}>
+            <h3
+              id="clear-data-modal-title"
+              style={{
+                fontSize: "var(--font-size-lg)",
+                fontWeight: 600,
+                color: "var(--color-text-primary)",
+                margin: "0 0 var(--space-3)",
+                display: "flex",
+                alignItems: "center",
+                gap: "var(--space-3)",
+              }}
+            >
+              <span
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: "50%",
+                  background: "rgba(var(--red-rgb, 239, 68, 68), 0.12)",
+                  color: "var(--red)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+                aria-hidden="true"
+              >
+                <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
+                  <path d="M8 1l7 13H1L8 1z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+                  <path d="M8 6v3M8 11v.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </span>
               Clear All Data?
             </h3>
-            <p style={{ fontSize: "var(--font-size-sm)", color: "var(--color-text-muted)", marginBottom: "var(--space-lg)", lineHeight: 1.5 }}>
-              This will permanently delete your memory database, settings, conversation history, and all WOTANN data. This cannot be undone.
+            <p
+              style={{
+                fontSize: "var(--font-size-sm)",
+                color: "var(--color-text-secondary)",
+                margin: "0 0 var(--space-lg)",
+                lineHeight: 1.55,
+              }}
+            >
+              This will permanently delete your memory database, settings, conversation history, and all
+              WOTANN data. This cannot be undone.
             </p>
-            <div className="flex justify-end gap-2">
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "var(--space-2)" }}>
               <button
+                type="button"
                 onClick={() => setShowClearConfirm(false)}
-                style={{ padding: "8px 16px", borderRadius: "var(--radius-md)", background: "var(--surface-2)", border: "1px solid var(--border-subtle)", color: "var(--color-text-secondary)", fontSize: "var(--font-size-sm)", cursor: "pointer" }}
+                className="btn-secondary btn-press"
+                style={{ padding: "8px var(--space-md)", fontSize: "var(--font-size-sm)" }}
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={async () => {
                   setShowClearConfirm(false);
                   const { commands: cmds } = await import("../../hooks/useTauriCommand");
@@ -1976,8 +2432,8 @@ function AdvancedSection() {
                   localStorage.clear();
                   window.location.reload();
                 }}
-                className="btn-danger"
-                style={{ padding: "8px 16px", borderRadius: "var(--radius-md)", fontSize: "var(--font-size-sm)" }}
+                className="btn-danger btn-press"
+                style={{ padding: "8px var(--space-md)", fontSize: "var(--font-size-sm)" }}
               >
                 Delete Everything
               </button>
@@ -1985,6 +2441,6 @@ function AdvancedSection() {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

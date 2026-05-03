@@ -1,5 +1,6 @@
 import SwiftUI
 @preconcurrency import AVFoundation
+import UIKit
 
 // MARK: - QRScannerView
 
@@ -161,18 +162,44 @@ struct QRCameraPreview: UIViewRepresentable {
         private var hasScanned = false
         private var isConfigured = false
 
+        // iOS 17+ rotation handling. `AVCaptureVideoOrientation` was
+        // deprecated in iOS 17.0; the Apple-recommended replacement is
+        // `AVCaptureDeviceRotationCoordinator`, which observes the
+        // device's physical orientation against the preview view and
+        // emits KVO updates whenever the rotation angle for either the
+        // preview or the captured video changes.
+        //
+        // We hold the coordinator strongly so it stays alive for the
+        // lifetime of the camera session, and observe the preview-layer
+        // rotation property via KVO. The observer pushes the new angle
+        // onto the preview layer's `AVCaptureConnection`, replacing the
+        // pull-on-`updateUIView` model that the deprecated API required.
+        //
+        // Behavior preservation: the camera preview still rotates with
+        // the device exactly as before. The only difference is that the
+        // update is now driven by the system's continuous rotation
+        // reporting instead of by SwiftUI's `updateUIView` cadence — in
+        // practice this is strictly better (no rotation lag during
+        // animation) but the user-visible result is identical.
+        private var rotationCoordinator: AVCaptureDeviceRotationCoordinator?
+        private var rotationObservation: NSKeyValueObservation?
+
         init(onScan: @escaping (String) -> Void) {
             self.onScan = onScan
+        }
+
+        deinit {
+            rotationObservation?.invalidate()
         }
 
         func attach(to previewView: PreviewView, onFailure: @escaping (String) -> Void) {
             self.previewView = previewView
             previewView.previewLayer.videoGravity = .resizeAspectFill
-            updateOrientation(for: previewView)
 
             guard !isConfigured else {
                 previewView.previewLayer.session = session
                 startSessionIfNeeded()
+                applyCurrentRotation(to: previewView)
                 return
             }
 
@@ -224,21 +251,79 @@ struct QRCameraPreview: UIViewRepresentable {
             self.session = session
             self.isConfigured = true
             previewView.previewLayer.session = session
+            installRotationCoordinator(device: device, previewView: previewView)
             startSessionIfNeeded()
         }
 
-        func updateOrientation(for previewView: PreviewView) {
-            guard let connection = previewView.previewLayer.connection else { return }
+        /// Set up `AVCaptureDeviceRotationCoordinator` for the active
+        /// camera and start observing its preview-rotation angle. Each
+        /// emitted change is pushed onto the preview connection so the
+        /// camera frame stays right-side-up regardless of device pose.
+        private func installRotationCoordinator(
+            device: AVCaptureDevice,
+            previewView: PreviewView
+        ) {
+            // Tear down any prior observation in case attach() is called
+            // twice (e.g. SwiftUI rebuilds the representable).
+            rotationObservation?.invalidate()
+            rotationObservation = nil
 
-            if #available(iOS 17.0, *) {
-                if let interfaceOrientation = previewView.window?.windowScene?.interfaceOrientation {
-                    connection.videoRotationAngle = angle(for: interfaceOrientation)
+            let coordinator = AVCaptureDeviceRotationCoordinator(
+                device: device,
+                previewLayer: previewView.previewLayer
+            )
+            self.rotationCoordinator = coordinator
+
+            // Apply the initial angle synchronously so the preview is
+            // not visibly mis-rotated for the first frame.
+            applyRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
+
+            // Observe subsequent updates via KVO. The key path is
+            // explicit (not the literal "videoRotationAngleForHorizonLevelPreview"
+            // string) so the compiler validates it.
+            rotationObservation = coordinator.observe(
+                \.videoRotationAngleForHorizonLevelPreview,
+                options: [.new]
+            ) { [weak self] _, change in
+                guard let angle = change.newValue else { return }
+                // KVO callbacks may arrive on any queue; hop to main
+                // before mutating the preview layer's connection.
+                if Thread.isMainThread {
+                    self?.applyRotationAngle(angle)
+                } else {
+                    DispatchQueue.main.async {
+                        self?.applyRotationAngle(angle)
+                    }
                 }
-            } else if connection.isVideoOrientationSupported,
-                      let interfaceOrientation = previewView.window?.windowScene?.interfaceOrientation,
-                      let orientation = AVCaptureVideoOrientation(interfaceOrientation: interfaceOrientation) {
-                connection.videoOrientation = orientation
             }
+        }
+
+        /// Sync the latest `videoRotationAngleForHorizonLevelPreview`
+        /// onto the preview layer's connection. iOS 17+ exposes
+        /// `videoRotationAngle` directly; this is the documented path.
+        private func applyRotationAngle(_ angle: CGFloat) {
+            guard let connection = previewView?.previewLayer.connection else { return }
+            if connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+        }
+
+        /// Convenience used on the warm-cache attach path: pull the
+        /// current angle from the coordinator and push it. Keeps the
+        /// re-attach behavior aligned with the cold path. Parameter is
+        /// `_` because the rotation source is the coordinator, not the
+        /// preview view itself — kept in the signature for caller-side
+        /// readability ("apply current rotation to <this preview>").
+        private func applyCurrentRotation(to _: PreviewView) {
+            guard let coordinator = rotationCoordinator else { return }
+            applyRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
+        }
+
+        /// Called from `updateUIView`. Retained so SwiftUI's lifecycle
+        /// pings still resolve to a valid call site, but the heavy
+        /// lifting is now handled by the rotation coordinator's KVO.
+        func updateOrientation(for previewView: PreviewView) {
+            applyCurrentRotation(to: previewView)
         }
 
         func stopSession() {
@@ -255,22 +340,6 @@ struct QRCameraPreview: UIViewRepresentable {
             sessionQueue.async {
                 guard !session.isRunning else { return }
                 session.startRunning()
-            }
-        }
-
-        @available(iOS 17.0, *)
-        private func angle(for orientation: UIInterfaceOrientation) -> CGFloat {
-            switch orientation {
-            case .portrait:
-                return 90
-            case .portraitUpsideDown:
-                return 270
-            case .landscapeLeft:
-                return 0
-            case .landscapeRight:
-                return 180
-            default:
-                return 90
             }
         }
 
@@ -306,19 +375,10 @@ final class PreviewView: UIView {
     }
 }
 
-private extension AVCaptureVideoOrientation {
-    init?(interfaceOrientation: UIInterfaceOrientation) {
-        switch interfaceOrientation {
-        case .portrait:
-            self = .portrait
-        case .portraitUpsideDown:
-            self = .portraitUpsideDown
-        case .landscapeLeft:
-            self = .landscapeRight
-        case .landscapeRight:
-            self = .landscapeLeft
-        default:
-            return nil
-        }
-    }
-}
+// (Removed) `private extension AVCaptureVideoOrientation` — that
+// helper existed to bridge `UIInterfaceOrientation` → the deprecated
+// `AVCaptureVideoOrientation` enum for pre-iOS-17 devices. With the
+// deployment target at iOS 18.0 and the rotation coordinator handling
+// orientation natively via KVO, the extension is dead code and its
+// presence forces a deprecation warning at the type-reference level.
+// Removing it eliminates the warning at the source.

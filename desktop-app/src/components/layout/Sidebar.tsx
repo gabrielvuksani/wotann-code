@@ -18,6 +18,7 @@ import { useStore } from "../../store";
 import type { ConversationSummary } from "../../types";
 import { WorkerPill } from "./WorkerPill";
 import { ValknutSpinner } from "../wotann/ValknutSpinner";
+import { WotannLogo } from "../brand/WotannLogo";
 import { color } from "../../design/tokens.generated";
 
 // ── Relative time formatting ───────────────────────────
@@ -179,9 +180,10 @@ export function Sidebar() {
       {/* 1. Brand bar + actions */}
       <div className="sidebar-brand" style={{ justifyContent: "space-between" }}>
         <div className="flex items-center gap-2">
-          <div className="sidebar-brand-logo" aria-hidden="true">
-            <span style={{ fontSize: 8, fontWeight: 800, lineHeight: 1 }}>W</span>
-          </div>
+          {/* Round 63 turn-27 — canonical in-app mark. Replaces the prior
+              placeholder <div><span>W</span></div> with the unified
+              WotannLogo (gold rune-W on navy) shipped in branding/. */}
+          <WotannLogo size={26} />
           <span className="sidebar-brand-text">WOTANN</span>
         </div>
 
