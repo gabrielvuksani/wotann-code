@@ -46,18 +46,31 @@ interface RoleConfig {
 const ROLE_CONFIG: Record<string, RoleConfig> = {
   user: { icon: glyph.pointer, accent: "info", label: "You" },
   assistant: { icon: glyph.badgeAssistant, accent: "primary", label: "WOTANN" },
-  system: { icon: glyph.statusActive, accent: "warning", label: "System" },
+  // System messages used a heavy `●` + warning yellow which made every
+  // routine "Provider switched" / "Memory captured" notification look
+  // like a problem demanding attention. Dropped to a thin corner-arrow
+  // lead character + muted gray so they read as gentle annotations
+  // instead of alerts. Box-style outputs (help tables, mode pickers)
+  // override to warning hue inside formatContent so authoritative
+  // surfaces still pop.
+  system: { icon: "↳", accent: "muted", label: "System" },
   tool: { icon: glyph.bullet, accent: "primaryMuted", label: "Tool" },
 };
 
 function formatContent(content: string, role: string, tone: Tone): React.ReactElement {
-  // System messages get special formatting (box style for command output)
+  // System messages: softer tone (muted) with a leading lead-character
+  // when not a structured ASCII-box. Box outputs (help, mode tables)
+  // keep their warning hue so the hierarchy stays — they're authoritative
+  // surfaces, not gentle nudges.
   if (role === "system") {
-    // Check if it's a structured command output (contains box-drawing chars or bullet points)
     if (content.includes("╭") || content.includes("│")) {
       return <Text color={tone.warning}>{content}</Text>;
     }
-    return <Text color={tone.warning}>{content}</Text>;
+    return (
+      <Box>
+        <Text color={tone.muted}>{content}</Text>
+      </Box>
+    );
   }
 
   // Split content into code blocks and text
@@ -66,22 +79,32 @@ function formatContent(content: string, role: string, tone: Tone): React.ReactEl
 
   segments.forEach((segment, i) => {
     if (segment.startsWith("```") && segment.endsWith("```")) {
-      // Code block
+      // Code block — extract the language tag (```typescript → typescript)
+      // and surface it as a small label above the code. Mirrors Claude
+      // Code's pattern of "labeled fenced blocks" so users can scan a
+      // long answer for the language they care about.
+      const langMatch = segment.match(/^```(\w+)?\n?/);
+      const lang = langMatch?.[1] ?? "";
       const code = segment.replace(/^```\w*\n?/, "").replace(/\n?```$/, "");
       parts.push(
-        <Box
-          key={i}
-          flexDirection="column"
-          marginY={0}
-          paddingX={1}
-          borderStyle="round"
-          borderColor={tone.border}
-        >
-          <Text color={tone.text}>{code}</Text>
+        <Box key={i} flexDirection="column" marginY={0}>
+          {lang && (
+            <Box paddingX={1}>
+              <Text color={tone.primaryMuted} bold>
+                {lang}
+              </Text>
+            </Box>
+          )}
+          <Box flexDirection="column" paddingX={1} borderStyle="round" borderColor={tone.border}>
+            <Text color={tone.text}>{code}</Text>
+          </Box>
         </Box>,
       );
     } else if (segment.trim()) {
-      // Regular text — handle inline code with backticks
+      // Regular text — render in primary text color for assistant
+      // messages, role-default for others. Inline backticks keep their
+      // raw rendering for now; a future polish pass could highlight
+      // them with `tone.primaryMuted`.
       parts.push(
         <Text key={i} wrap="wrap" color={role === "assistant" ? tone.text : undefined}>
           {segment}
