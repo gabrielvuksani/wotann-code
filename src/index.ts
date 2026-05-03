@@ -218,18 +218,18 @@ program
         }
       }
 
-      // D12: When the daemon is running, launch the thin-client TUI instead of
-      // standing up a fresh 408-module runtime in-process. Cold start drops
-      // from ~2-5 s to ~150 ms. `--no-thin` (or WOTANN_THIN=0) opts out.
-      const optThin = process.env["WOTANN_THIN"];
-      const forceFullRuntime = optThin === "0" || process.argv.includes("--no-thin");
-      if (!forceFullRuntime && !options.pipe) {
-        const { launchOrFallback, detectDaemon } = await import("./cli/thin-client.js");
-        if (await detectDaemon()) {
-          const launched = await launchOrFallback();
-          if (launched) return; // thin TUI rendered and exited
-          // else fall through to full runtime
-        }
+      // Full runtime is the default. Thin-client TUI is opt-in via
+      // `--thin` or `WOTANN_THIN=1` and provides a much faster cold start
+      // (~150 ms vs ~2-5 s) by talking to a running daemon over IPC
+      // instead of standing up a fresh 408-module runtime in-process.
+      // If thin is requested but no daemon socket exists, launchOrFallback
+      // returns false and we fall through to the full runtime silently.
+      const requestedThin = process.env["WOTANN_THIN"] === "1" || process.argv.includes("--thin");
+      if (requestedThin && !options.pipe) {
+        const { launchOrFallback } = await import("./cli/thin-client.js");
+        const launched = await launchOrFallback();
+        if (launched) return; // thin TUI rendered and exited
+        // else fall through to full runtime
       }
 
       const [{ render }, ReactModule, { WotannApp }] = await Promise.all([
