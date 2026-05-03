@@ -18,6 +18,7 @@
 import React, { useState, useCallback, useEffect } from "react";
 import { Box, Text, useInput } from "ink";
 import { glyph, rune } from "../theme/tokens.js";
+import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Pill, Spinner } from "./primitives/index.js";
 
@@ -415,7 +416,7 @@ export function PromptInput({
 function StreamingStatusRow({
   tone,
 }: {
-  readonly tone: ReturnType<typeof buildTone>;
+  readonly tone: Tone;
 }): React.ReactElement {
   const verb = useStreamingVerb(true);
   return (
