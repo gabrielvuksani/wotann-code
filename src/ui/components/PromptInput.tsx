@@ -51,7 +51,8 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   // Configuration
   { cmd: "/config", desc: "View/edit config" },
   { cmd: "/providers", desc: "Auth status" },
-  { cmd: "/model", desc: "Switch model" },
+  { cmd: "/provider", desc: "Switch provider (keeps model)" },
+  { cmd: "/model", desc: "Switch model (interactive picker)" },
   { cmd: "/mode", desc: "Switch mode" },
   { cmd: "/thinking", desc: "Reasoning effort" },
   { cmd: "/theme", desc: "Switch theme" },
@@ -193,11 +194,32 @@ export function PromptInput({
     // (handled by App.tsx handleSubmit's mid-stream branch).
 
     if (key.return) {
+      // Multiline support, two paths:
+      //   1. Trailing backslash continuation. Universally portable
+      //      because every terminal sends a literal '\' then Enter the
+      //      same way. Mirrors bash heredocs / shell line-continuation
+      //      muscle memory.
+      //   2. Shift+Enter when the kitty/CSI-u keyboard protocol is
+      //      active (see src/ui/terminal-keyboard-protocol.ts). On
+      //      classic terminals the protocol's not enabled and shift on
+      //      Enter is indistinguishable from plain Enter, so this
+      //      branch is silently inactive — backslash is the fallback.
+      if (value.endsWith("\\")) {
+        setValue((prev) => prev.slice(0, -1) + "\n");
+        return;
+      }
+      if (key.shift) {
+        setValue((prev) => prev + "\n");
+        return;
+      }
       handleSubmit();
       return;
     }
 
     if (key.backspace || key.delete) {
+      // Slice -1 deletes the last character whether printable, '\n',
+      // or a UTF-8 trailing byte. Multiline editing inherits this for
+      // free since each line is just a substring of `value`.
       setValue((prev) => prev.slice(0, -1));
       return;
     }
