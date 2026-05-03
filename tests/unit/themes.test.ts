@@ -91,15 +91,28 @@ describe("Rich TUI (Phase 14)", () => {
   describe("KeybindingManager", () => {
     it("matches key combinations", () => {
       const mgr = new KeybindingManager();
-      expect(mgr.matchKey("m", { ctrl: true })).toBe("model-switch");
+      // Ctrl+O replaces the old Ctrl+M binding — terminals can't
+      // distinguish Ctrl+M from Enter, so it never fired (see
+      // src/ui/keybindings.ts header).
+      expect(mgr.matchKey("o", { ctrl: true })).toBe("model-switch");
       expect(mgr.matchKey("t", { ctrl: true })).toBe("thinking-depth");
       expect(mgr.matchKey("/", { ctrl: true })).toBe("global-search");
       expect(mgr.matchKey("tab", {})).toBe("cycle-panel");
     });
 
+    it("does not bind to terminal-control-conflicting Ctrl chords", () => {
+      const mgr = new KeybindingManager();
+      // Ctrl+M = Carriage Return, Ctrl+I = Tab — must NOT be bound, or
+      // Enter / Tab handlers stop working as the user expects.
+      expect(mgr.matchKey("m", { ctrl: true })).toBeNull();
+      expect(mgr.matchKey("i", { ctrl: true })).toBeNull();
+    });
+
     it("returns null for unbound keys", () => {
       const mgr = new KeybindingManager();
-      expect(mgr.matchKey("x", { ctrl: true })).toBeNull();
+      // "z" is intentionally unbound (Ctrl+Z is shell-suspend in most
+      // terminals — claiming it would surprise users).
+      expect(mgr.matchKey("z", { ctrl: true })).toBeNull();
     });
 
     it("lists all bindings", () => {
@@ -112,16 +125,18 @@ describe("Rich TUI (Phase 14)", () => {
       const mgr = new KeybindingManager();
       const binding = mgr.getBindingForAction("model-switch");
       expect(binding).toBeDefined();
-      expect(binding!.key).toBe("m");
+      expect(binding!.key).toBe("o");
       expect(binding!.ctrl).toBe(true);
     });
 
     it("rebinds actions", () => {
       const mgr = new KeybindingManager();
-      const result = mgr.rebind("model-switch", { key: "p", ctrl: true });
+      // Pick "z" as the rebind target — guaranteed unbound (Ctrl+Z is
+      // shell-suspend) so we don't silently overwrite another action.
+      const result = mgr.rebind("model-switch", { key: "z", ctrl: true });
       expect(result).toBe(true);
-      expect(mgr.matchKey("m", { ctrl: true })).toBeNull();
-      expect(mgr.matchKey("p", { ctrl: true })).toBe("model-switch");
+      expect(mgr.matchKey("o", { ctrl: true })).toBeNull();
+      expect(mgr.matchKey("z", { ctrl: true })).toBe("model-switch");
     });
   });
 });

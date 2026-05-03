@@ -11,7 +11,7 @@
  * - Middleware additions (which layers added what)
  * - File context (which files loaded, token cost)
  *
- * Interactive mode: Ctrl+I toggles the inspector overlay.
+ * Interactive mode: Ctrl+X toggles the inspector overlay.
  */
 
 export interface ContextSection {
@@ -161,7 +161,7 @@ export class ContextSourceInspector {
   }
 
   /**
-   * Format for terminal display (the Ctrl+I overlay).
+   * Format for terminal display (the Ctrl+X overlay).
    */
   formatDisplay(): string {
     const snapshot = this.getSnapshot();
@@ -172,7 +172,9 @@ export class ContextSourceInspector {
     ];
 
     for (const consumer of snapshot.topConsumers.slice(0, 8)) {
-      const bar = "█".repeat(Math.round(consumer.percent / 5)) + "░".repeat(20 - Math.round(consumer.percent / 5));
+      const bar =
+        "█".repeat(Math.round(consumer.percent / 5)) +
+        "░".repeat(20 - Math.round(consumer.percent / 5));
       lines.push(`│ ${bar} ${consumer.percent.toFixed(1)}% ${consumer.source}`);
     }
 

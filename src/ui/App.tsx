@@ -240,7 +240,7 @@ const MainScene = memo(
               </Text>
               <Box gap={1}>
                 <Text color={currentThemeInfo} bold>
-                  Ctrl+M
+                  Ctrl+O
                 </Text>
                 <Text dimColor>switch model</Text>
               </Box>
@@ -420,7 +420,7 @@ export function WotannApp({
   const [queueDepth, setQueueDepth] = useState(0);
   const [showHistoryPicker, setShowHistoryPicker] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
-  // Ctrl+M opens an interactive provider/model picker (replaces the
+  // Ctrl+O opens an interactive provider/model picker (replaces the
   // prior round-robin cycleModel pattern that was unusable past 2-3
   // providers). Modeled after OpenClaw's modal-overlay picker.
   const [showModelPicker, setShowModelPicker] = useState(false);
@@ -615,8 +615,8 @@ export function WotannApp({
           // pressing the bound key still cycles linearly for users who
           // rely on muscle memory — but the default is now a proper
           // searchable list so the 19-provider stack is navigable.
-          // The cycle path remains accessible via the `Ctrl+Shift+M`
-          // chord and the `/model next` command.
+          // The cycle path remains accessible via the `/model next`
+          // command.
           setShowModelPicker((prev) => !prev);
           break;
         }
@@ -851,7 +851,7 @@ export function WotannApp({
       {
         id: "palette.toggle-context-inspector",
         label: "Toggle Context Inspector",
-        description: "Show context source panel (Ctrl+I)",
+        description: "Show context source panel (Ctrl+X)",
         keywords: ["context", "inspect", "sources"],
         handler: () => {
           setShowContextPanel((prev) => !prev);
@@ -1083,7 +1083,7 @@ export function WotannApp({
               "│                                                          │",
               "│  ── Intelligence ──                                      │",
               "│  /context            Show context window budget           │",
-              "│  /inspect            Context source inspector (Ctrl+I)    │",
+              "│  /inspect            Context source inspector (Ctrl+X)    │",
               "│  /skills [query]     List/search skills                   │",
               "│  /memory [query]     Search memory (FTS5 + semantic)      │",
               "│  /learnings          Show cross-session patterns          │",
@@ -1134,8 +1134,8 @@ export function WotannApp({
               "│  /context-panel    Toggle context source panel             │",
               "│                                                          │",
               "│  ── Shortcuts ──                                         │",
-              "│  Ctrl+C  Abort streaming    Ctrl+M  Cycle model           │",
-              "│  Ctrl+R  Search history     Ctrl+I  Context panel         │",
+              "│  Ctrl+C  Abort streaming    Ctrl+O  Cycle model           │",
+              "│  Ctrl+R  Search history     Ctrl+X  Context panel         │",
               "│  Ctrl+T  Thinking depth     Ctrl+/  Memory search         │",
               "│  Tab     Cycle right panel  Esc     Close overlay         │",
               "╰──────────────────────────────────────────────────────────╯",
@@ -1314,7 +1314,7 @@ export function WotannApp({
               }
             }
             lines.push("");
-            lines.push("Open the picker with Ctrl+M to switch.");
+            lines.push("Open the picker with Ctrl+O to switch.");
             sysMsg(lines.join("\n"));
             return true;
           }
@@ -1322,13 +1322,13 @@ export function WotannApp({
           if (!arg) {
             // Condensed system message — the picker is the primary path
             // for switching models, so the slash command's job here is
-            // to point at Ctrl+M and surface the current model in one
+            // to point at Ctrl+O and surface the current model in one
             // tight line. Long enumerations of every provider's model
             // list belong in /model status, not the bare command output.
             sysMsg(
               providerModels.size === 0
                 ? `Current: ${currentModel} (no providers configured — run \`wotann login <provider>\`)`
-                : `Current: ${currentModel}. Press Ctrl+M to switch · /model <name> · /model status`,
+                : `Current: ${currentModel}. Press Ctrl+O to switch · /model <name> · /model status`,
             );
           } else {
             // Validate model is available on some provider
@@ -2128,7 +2128,7 @@ export function WotannApp({
           const utilPct = snapshot.utilizationPercent;
           sysMsg(
             [
-              "╭─ Context Source Inspector (Ctrl+I) ─────────────────────╮",
+              "╭─ Context Source Inspector (Ctrl+X) ─────────────────────╮",
               `│  Total: ${snapshot.totalTokens.toLocaleString().padStart(9)} / ${snapshot.maxTokens.toLocaleString()} tokens`,
               `│  Usage: ${utilPct.toFixed(1)}%  ${utilPct > 75 ? "⚠ HIGH" : "✓ OK"}`,
               "├──────────────────────────────────────────────────────────┤",
