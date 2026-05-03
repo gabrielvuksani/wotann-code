@@ -60,15 +60,101 @@ const NODE_COLORS: Record<NodeType, string> = {
 
 export class CodemapBuilder {
   private readonly maxDepth: number;
+  /**
+   * Per-directory result cache. Key = absolute dir path. The cache
+   * serves three purposes:
+   *
+   *   1. **Race-against-timeout fast path** — `buildFromDirectory()`
+   *      returns the cached value immediately when present, even if
+   *      stale, and kicks off a background refresh. Prevents the
+   *      30–60s scan time for large repos (like wotann itself, ~3K
+   *      files) from blocking every model turn. User reported codex
+   *      "hanging" for 66s on a `test` prompt — root cause was this
+   *      scan running synchronously per-query.
+   *
+   *   2. **Promise reuse** — when a build is in flight, concurrent
+   *      callers `await` the same promise instead of starting a
+   *      duplicate scan.
+   *
+   *   3. **TTL invalidation** — after `cacheTtlMs` the cached result
+   *      is treated as stale; the *next* call returns it AND triggers
+   *      a background refresh so the call after that is fresh.
+   */
+  private cache = new Map<
+    string,
+    {
+      result: CodemapResult | null;
+      promise: Promise<CodemapResult> | null;
+      builtAt: number;
+    }
+  >();
+  /** Stale-time before a background rebuild is triggered (60s default). */
+  private readonly cacheTtlMs: number;
 
-  constructor(maxDepth: number = MAX_DEPTH) {
+  constructor(maxDepth: number = MAX_DEPTH, cacheTtlMs = 60_000) {
     this.maxDepth = maxDepth;
+    this.cacheTtlMs = cacheTtlMs;
   }
 
   /**
    * Scan a directory and build a full dependency graph.
+   *
+   * Cached: first call kicks off a background scan and resolves to
+   * an empty result; later calls return the cached result if fresh,
+   * or stale result + background refresh if expired. The runtime
+   * preamble can no longer be blocked by an expensive cold scan.
    */
   async buildFromDirectory(dir: string): Promise<CodemapResult> {
+    const now = Date.now();
+    const cached = this.cache.get(dir);
+
+    // Fast path: fresh result available — return it immediately.
+    if (cached?.result && now - cached.builtAt < this.cacheTtlMs) {
+      return cached.result;
+    }
+
+    // Reuse in-flight build promise (deduplicates concurrent callers).
+    if (cached?.promise) {
+      // If we have a stale result, prefer returning it over awaiting
+      // the rebuild — same fast-path principle as serve-stale-while-
+      // revalidate.
+      if (cached.result) return cached.result;
+      return cached.promise;
+    }
+
+    const promise = this.doBuild(dir);
+    this.cache.set(dir, {
+      result: cached?.result ?? null,
+      promise,
+      builtAt: cached?.builtAt ?? 0,
+    });
+
+    // Detach the promise: we return the stale value immediately (or
+    // empty if no cache yet) and let the build complete in the
+    // background, populating the cache for next call.
+    void promise.then(
+      (result) => {
+        this.cache.set(dir, { result, promise: null, builtAt: Date.now() });
+      },
+      () => {
+        // Build failed — clear in-flight marker so a later call retries
+        const prev = this.cache.get(dir);
+        this.cache.set(dir, {
+          result: prev?.result ?? null,
+          promise: null,
+          builtAt: prev?.builtAt ?? 0,
+        });
+      },
+    );
+
+    // Return stale-or-empty IMMEDIATELY. The model gets best-effort
+    // codemap context: empty on first ever call, stale on subsequent
+    // calls, fresh once enough time passes for a background build.
+    // QB#3 honest fallback — never lie about what's available.
+    return cached?.result ?? { nodes: [], edges: [] };
+  }
+
+  private async doBuild(dir: string): Promise<CodemapResult> {
     const files = collectFiles(dir, this.maxDepth);
     const nodes: CodeNode[] = [];
     const edges: CodeEdge[] = [];
@@ -105,9 +191,7 @@ export class CodemapBuilder {
     }
 
     // Filter edges to only reference known nodes
-    const validEdges = edges.filter(
-      (e) => nodeIds.has(e.from) && nodeIds.has(e.to),
-    );
+    const validEdges = edges.filter((e) => nodeIds.has(e.from) && nodeIds.has(e.to));
 
     return { nodes, edges: validEdges };
   }
@@ -178,11 +262,11 @@ export class CodemapBuilder {
 
     const parts: string[] = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}">`,
-      '<defs>',
+      "<defs>",
       '  <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">',
       '    <polygon points="0 0, 10 3.5, 0 7" fill="#666"/>',
-      '  </marker>',
-      '</defs>',
+      "  </marker>",
+      "</defs>",
     ];
 
     // Draw edges first (behind nodes)
@@ -212,8 +296,12 @@ export class CodemapBuilder {
       const displayName = truncateLabel(node.name, 22);
 
       parts.push(`<g>`);
-      parts.push(`  <rect x="${pos.x}" y="${pos.y}" width="${SVG_NODE_WIDTH}" height="${SVG_NODE_HEIGHT}" rx="6" fill="${fill}" stroke="#333" stroke-width="1"/>`);
-      parts.push(`  <text x="${pos.x + SVG_NODE_WIDTH / 2}" y="${pos.y + SVG_NODE_HEIGHT / 2 + 4}" text-anchor="middle" fill="${textColor}" font-size="11" font-family="sans-serif">${escapeXml(displayName)}</text>`);
+      parts.push(
+        `  <rect x="${pos.x}" y="${pos.y}" width="${SVG_NODE_WIDTH}" height="${SVG_NODE_HEIGHT}" rx="6" fill="${fill}" stroke="#333" stroke-width="1"/>`,
+      );
+      parts.push(
+        `  <text x="${pos.x + SVG_NODE_WIDTH / 2}" y="${pos.y + SVG_NODE_HEIGHT / 2 + 4}" text-anchor="middle" fill="${textColor}" font-size="11" font-family="sans-serif">${escapeXml(displayName)}</text>`,
+      );
       parts.push(`</g>`);
     }
 
@@ -224,11 +312,7 @@ export class CodemapBuilder {
 
 // ── File Collection ───────────────────────────────────
 
-function collectFiles(
-  dir: string,
-  maxDepth: number,
-  depth: number = 0,
-): string[] {
+function collectFiles(dir: string, maxDepth: number, depth: number = 0): string[] {
   if (depth > maxDepth) return [];
 
   const results: string[] = [];
@@ -312,10 +396,7 @@ function extractSymbols(content: string, relPath: string): CodeNode[] {
 
 // ── Edge Extraction ───────────────────────────────────
 
-function extractEdges(
-  content: string,
-  relPath: string,
-): CodeEdge[] {
+function extractEdges(content: string, relPath: string): CodeEdge[] {
   const edges: CodeEdge[] = [];
   const fileId = pathToId(relPath);
 
@@ -428,19 +509,27 @@ function safeReadFile(path: string): string | null {
 
 function mermaidShape(type: NodeType): { open: string; close: string } {
   switch (type) {
-    case "file": return { open: "[", close: "]" };
-    case "class": return { open: "([", close: "])" };
-    case "function": return { open: "{{", close: "}}" };
-    case "interface": return { open: ">", close: "]" };
+    case "file":
+      return { open: "[", close: "]" };
+    case "class":
+      return { open: "([", close: "])" };
+    case "function":
+      return { open: "{{", close: "}}" };
+    case "interface":
+      return { open: ">", close: "]" };
   }
 }
 
 function mermaidArrow(type: EdgeType): string {
   switch (type) {
-    case "imports": return "-->";
-    case "extends": return "==>";
-    case "implements": return "-.->|impl|";
-    case "calls": return "-->|calls|";
+    case "imports":
+      return "-->";
+    case "extends":
+      return "==>";
+    case "implements":
+      return "-.->|impl|";
+    case "calls":
+      return "-->|calls|";
   }
 }
 
@@ -448,9 +537,7 @@ function escapeLabel(label: string): string {
   return label.replace(/"/g, "'").replace(/[<>]/g, "");
 }
 
-function groupByType(
-  nodes: readonly CodeNode[],
-): ReadonlyMap<NodeType, readonly string[]> {
+function groupByType(nodes: readonly CodeNode[]): ReadonlyMap<NodeType, readonly string[]> {
   const map = new Map<NodeType, string[]>();
   for (const node of nodes) {
     const existing = map.get(node.type) ?? [];
@@ -463,10 +550,14 @@ function groupByType(
 
 function edgeColor(type: EdgeType): string {
   switch (type) {
-    case "imports": return "#666";
-    case "extends": return "#d94a4a";
-    case "implements": return "#d9a84a";
-    case "calls": return "#4ad97a";
+    case "imports":
+      return "#666";
+    case "extends":
+      return "#d94a4a";
+    case "implements":
+      return "#d9a84a";
+    case "calls":
+      return "#4ad97a";
   }
 }
 
