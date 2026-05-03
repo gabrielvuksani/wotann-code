@@ -1,0 +1,151 @@
+name: Auto-release on main
+
+# Round 63 turn-30 — continuous-release pipeline.
+#
+# Behavior: every commit that lands on main, IF CI passes, gets an
+# automatic patch bump (x.y.z -> x.y.z+1), a fresh git tag (vX.Y.Z), and
+# a tag push. The tag push triggers `release.yml` which runs the full
+# build pipeline (macOS DMG, Linux/Windows CLI, npm publish, GitHub
+# Release) — so a single push to main produces a complete release.
+#
+# Loop-prevention: the bot's own commit lands with `[skip release]` in
+# the message; the `if:` filter excludes those, so a release commit
+# never re-triggers another release.
+#
+# SECURITY: every reference to a github.event.head_commit.message is
+# evaluated only inside `if:` expressions (GitHub-Actions-native, not
+# shell) — no untrusted input is interpolated into shell commands. The
+# only env-passed variable is the manual bump granularity input which
+# is constrained by `type: choice` to a fixed set of three options.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Manual bump granularity"
+        required: false
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+# Serialise auto-release runs so two near-simultaneous CI completions
+# can't race on the version bump.
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  bump-and-tag:
+    runs-on: ubuntu-latest
+    # Skip when:
+    #   * triggered by workflow_run AND CI didn't succeed
+    #   * triggered by workflow_run AND head branch isn't main
+    #   * commit message contains [skip release] (bot's own commit OR
+    #     human opt-out)
+    #   * commit was already a release-bump (chore(release): prefix)
+    if: |
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       !contains(github.event.workflow_run.head_commit.message, '[skip release]') &&
+       !startsWith(github.event.workflow_run.head_commit.message, 'chore(release):'))
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Setup Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Compute next version
+        id: next
+        env:
+          MANUAL_BUMP: ${{ github.event.inputs.bump || 'patch' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CURRENT=$(node -p "require('./package.json').version")
+          # Strip any prerelease suffix (-rc.N, -beta.M etc.) — auto-release
+          # tracks stable patch increments only.
+          BASE=$(echo "$CURRENT" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
+          MAJOR=$(echo "$BASE" | cut -d. -f1)
+          MINOR=$(echo "$BASE" | cut -d. -f2)
+          PATCH=$(echo "$BASE" | cut -d. -f3)
+          case "$MANUAL_BUMP" in
+            major) NEXT="$((MAJOR + 1)).0.0" ;;
+            minor) NEXT="$MAJOR.$((MINOR + 1)).0" ;;
+            *)     NEXT="$MAJOR.$MINOR.$((PATCH + 1))" ;;
+          esac
+          # If the computed tag already exists (rare race / manual tag
+          # collision), bump again until we hit an unused vN.M.P. Caps
+          # at 100 to avoid infinite loops on a corrupted state.
+          TRIES=0
+          while git rev-parse "v$NEXT" >/dev/null 2>&1; do
+            TRIES=$((TRIES + 1))
+            if [ "$TRIES" -gt 100 ]; then
+              echo "::error::Could not find unused tag after 100 patch bumps from v$NEXT"
+              exit 1
+            fi
+            PATCH_NUM=$(echo "$NEXT" | cut -d. -f3)
+            NEXT="$MAJOR.$MINOR.$((PATCH_NUM + 1))"
+          done
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          echo "next=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "Bumping $CURRENT -> $NEXT (mode=$MANUAL_BUMP)"
+
+      - name: Configure git identity (release bot)
+        run: |
+          git config user.name "wotann-release-bot"
+          git config user.email "wotann-release-bot@users.noreply.github.com"
+
+      - name: Bump package.json + commit + tag
+        env:
+          NEXT: ${{ steps.next.outputs.next }}
+        run: |
+          set -euo pipefail
+          npm version "$NEXT" --no-git-tag-version
+          git add package.json
+          if [ -f package-lock.json ]; then
+            git add package-lock.json
+          fi
+          git commit -m "chore(release): v$NEXT [skip release]"
+          git tag -a "v$NEXT" -m "v$NEXT (auto-released by wotann-release-bot)"
+
+      - name: Push commit + tag
+        env:
+          NEXT: ${{ steps.next.outputs.next }}
+        run: |
+          set -euo pipefail
+          git push origin HEAD:main
+          git push origin "v$NEXT"
+          echo "::notice title=Auto-release::Published v$NEXT — release.yml will now build artifacts and run npm publish."
+
+      - name: Summary
+        env:
+          NEXT: ${{ steps.next.outputs.next }}
+        run: |
+          {
+            echo "## Auto-release v$NEXT"
+            echo ""
+            echo "- Tag pushed: \`v$NEXT\`"
+            echo "- Tag triggers \`.github/workflows/release.yml\` (full build pipeline + npm publish)"
+            echo "- Bump commit: \`chore(release): v$NEXT [skip release]\`"
+            echo ""
+            echo "Loop-protection: \`[skip release]\` marker prevents the bot's own commit from re-triggering this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
