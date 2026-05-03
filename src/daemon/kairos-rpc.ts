@@ -185,6 +185,47 @@ interface VoiceStream {
 const voiceStreams = new Map<string, VoiceStream>();
 
 /** Drop streams that haven't been polled in N seconds (defensive GC). */
+/**
+ * Round 63 turn-28 — vendor-agnostic re-auth hint registry.
+ *
+ * When an adapter yields an `auth_expired` error chunk, the daemon wraps
+ * it in a `wotann.error` envelope so the desktop can render a single
+ * recovery banner. The banner needs a provider-specific re-auth
+ * instruction (each provider's CLI / dashboard URL is different). This
+ * helper maps a provider name to the right "what to do next" string.
+ *
+ * Adding a new provider: add an entry here. The desktop banner reads
+ * `detail` straight off the envelope and shows it verbatim.
+ */
+function reauthHintForProvider(provider: string): string {
+  const map: Record<string, string> = {
+    codex: "Run `codex login` in your terminal, then retry.",
+    "anthropic-cli": "Run `claude auth login`, then retry.",
+    anthropic: "Refresh ANTHROPIC_API_KEY at console.anthropic.com, then retry.",
+    openai: "Refresh OPENAI_API_KEY at platform.openai.com/api-keys, then retry.",
+    gemini: "Refresh GEMINI_API_KEY at aistudio.google.com/app/apikey, then retry.",
+    vertex: "Refresh Vertex AI credentials via `gcloud auth application-default login`.",
+    copilot: "Run `gh auth refresh -s copilot`, then retry.",
+    bedrock: "Refresh AWS creds via `aws sso login` (or rotate IAM keys).",
+    azure: "Refresh AZURE_OPENAI_API_KEY at portal.azure.com.",
+    groq: "Refresh GROQ_API_KEY at console.groq.com/keys.",
+    deepseek: "Refresh DEEPSEEK_API_KEY at platform.deepseek.com/api_keys.",
+    mistral: "Refresh MISTRAL_API_KEY at console.mistral.ai/api-keys.",
+    xai: "Refresh XAI_API_KEY at console.x.ai.",
+    perplexity: "Refresh PERPLEXITY_API_KEY at perplexity.ai/settings/api.",
+    cohere: "Refresh COHERE_API_KEY at dashboard.cohere.com/api-keys.",
+    huggingface: "Refresh HF_TOKEN at huggingface.co/settings/tokens.",
+    openrouter: "Refresh OPENROUTER_API_KEY at openrouter.ai/keys.",
+    together: "Refresh TOGETHER_API_KEY at api.together.xyz/settings/api-keys.",
+    fireworks: "Refresh FIREWORKS_API_KEY at fireworks.ai/api-keys.",
+    cerebras: "Refresh CEREBRAS_API_KEY at cloud.cerebras.ai.",
+    sambanova: "Refresh SAMBANOVA_API_KEY at cloud.sambanova.ai/apis.",
+    public: "The anonymous public tier is rate-limited. Wait briefly and retry.",
+    ollama: "Ensure Ollama is running locally (`ollama serve`).",
+  };
+  return map[provider] ?? `Refresh credentials for "${provider}" and retry.`;
+}
+
 function pruneStaleVoiceStreams(maxAgeMs: number = 10 * 60 * 1000): void {
   const now = Date.now();
   for (const [id, stream] of voiceStreams.entries()) {
@@ -1666,12 +1707,35 @@ export class KairosRPCHandler {
         provider: targetProvider as never,
       })) {
         const chunkType = chunk.type as "text" | "thinking" | "tool_use" | "done" | "error";
+        // Round 63 turn-28 — vendor-agnostic auth-recovery: when the
+        // adapter yielded an error chunk with a structured `code`
+        // (anthropic-adapter, openai-compat-adapter, gemini-native-
+        // adapter all set `code: "auth_expired"` on 401), wrap the
+        // chunk in the SAME `wotann.error` envelope the codex-spawn
+        // fallback uses. The desktop then surfaces the same
+        // recovery banner regardless of which provider triggered the
+        // auth failure. Provider-aware re-auth hints are emitted
+        // alongside so the banner can render the right CLI command.
+        let outboundContent = chunk.content;
+        if (chunkType === "error") {
+          const code = (chunk as { code?: string }).code;
+          if (typeof code === "string" && code.length > 0) {
+            const reauthHint = reauthHintForProvider(chunk.provider ?? "");
+            outboundContent = JSON.stringify({
+              kind: "wotann.error",
+              code,
+              message: chunk.content,
+              detail: reauthHint,
+              recoverable: true,
+            });
+          }
+        }
         yield {
           jsonrpc: "2.0",
           method: streamMethodForChunkType(chunkType),
           params: {
             type: chunkType,
-            content: chunk.content,
+            content: outboundContent,
             sessionId,
             provider: chunk.provider,
             model: chunk.model,

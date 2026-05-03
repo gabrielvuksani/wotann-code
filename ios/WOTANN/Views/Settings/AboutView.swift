@@ -36,13 +36,13 @@ struct AboutView: View {
                 // Version info card
                 aboutCard(eyebrow: "RELEASE") {
                     VStack(spacing: WTheme.Spacing.sm) {
-                        DetailRow(label: "Version", value: appVersion)
+                        AboutDetailRow(label: "Version", value: appVersion)
                         Divider().background(WTheme.Colors.border)
-                        DetailRow(label: "Build", value: appBuild)
+                        AboutDetailRow(label: "Build", value: appBuild)
                         Divider().background(WTheme.Colors.border)
-                        DetailRow(label: "Platform", value: "iOS 18+")
+                        AboutDetailRow(label: "Platform", value: "iOS 18+")
                         Divider().background(WTheme.Colors.border)
-                        DetailRow(label: "Framework", value: "SwiftUI")
+                        AboutDetailRow(label: "Framework", value: "SwiftUI")
                     }
                 }
 
@@ -166,9 +166,15 @@ struct AboutView: View {
     }
 }
 
-// MARK: - DetailRow (local — version/build/platform pairs)
+// MARK: - AboutDetailRow (local — version/build/platform pairs)
+//
+// Round 63 turn-28: renamed from `DetailRow` to avoid an iOS-build
+// "invalid redeclaration" against the existing internal `DetailRow`
+// in AgentDetailView.swift. Even though this declaration is `private`
+// (file-scope), Swift 6 strict module checks flagged the name
+// overlap. AboutDetailRow is unique to this file.
 
-private struct DetailRow: View {
+private struct AboutDetailRow: View {
     let label: String
     let value: String
 

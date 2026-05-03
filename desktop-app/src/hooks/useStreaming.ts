@@ -249,6 +249,9 @@ export function useStreamListener() {
           }
           // Surface a window event so a top-level toast / sheet can react
           // (e.g. open a re-auth modal). Listeners in App.tsx own that UX.
+          // Round 63 turn-28 — pass `provider` through so the banner can
+          // show provider-specific copy ("Anthropic session expired"
+          // instead of always "Codex session expired").
           if (typeof window !== "undefined" && envelope?.code) {
             window.dispatchEvent(
               new CustomEvent("wotann:error", {
@@ -257,6 +260,7 @@ export function useStreamListener() {
                   message: clamped,
                   detail: envelope.detail,
                   recoverable: envelope.recoverable === true,
+                  provider: typeof provider === "string" ? provider : undefined,
                 },
               }),
             );
