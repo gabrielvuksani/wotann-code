@@ -164,7 +164,7 @@ struct QRCameraPreview: UIViewRepresentable {
 
         // iOS 17+ rotation handling. `AVCaptureVideoOrientation` was
         // deprecated in iOS 17.0; the Apple-recommended replacement is
-        // `AVCaptureDeviceRotationCoordinator`, which observes the
+        // `AVCaptureDevice.RotationCoordinator`, which observes the
         // device's physical orientation against the preview view and
         // emits KVO updates whenever the rotation angle for either the
         // preview or the captured video changes.
@@ -181,7 +181,7 @@ struct QRCameraPreview: UIViewRepresentable {
         // reporting instead of by SwiftUI's `updateUIView` cadence — in
         // practice this is strictly better (no rotation lag during
         // animation) but the user-visible result is identical.
-        private var rotationCoordinator: AVCaptureDeviceRotationCoordinator?
+        private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
         private var rotationObservation: NSKeyValueObservation?
 
         init(onScan: @escaping (String) -> Void) {
@@ -255,7 +255,7 @@ struct QRCameraPreview: UIViewRepresentable {
             startSessionIfNeeded()
         }
 
-        /// Set up `AVCaptureDeviceRotationCoordinator` for the active
+        /// Set up `AVCaptureDevice.RotationCoordinator` for the active
         /// camera and start observing its preview-rotation angle. Each
         /// emitted change is pushed onto the preview connection so the
         /// camera frame stays right-side-up regardless of device pose.
@@ -268,7 +268,7 @@ struct QRCameraPreview: UIViewRepresentable {
             rotationObservation?.invalidate()
             rotationObservation = nil
 
-            let coordinator = AVCaptureDeviceRotationCoordinator(
+            let coordinator = AVCaptureDevice.RotationCoordinator(
                 device: device,
                 previewLayer: previewView.previewLayer
             )

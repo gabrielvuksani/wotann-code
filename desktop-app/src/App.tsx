@@ -147,8 +147,15 @@ export function App() {
   type ErrorEventDetail = {
     code: string;
     message: string;
+    /** Provider-specific re-auth instruction emitted by the daemon's
+     *  reauthHintForProvider() registry. Vendor-agnostic across all
+     *  the harness's adapter providers. */
     detail?: string;
     recoverable?: boolean;
+    /** Provider name from the failing chunk. Used for provider-aware
+     *  banner copy ("Anthropic session expired" vs "Codex session
+     *  expired"). */
+    provider?: string;
   };
   const [streamError, setStreamError] = useState<ErrorEventDetail | null>(null);
   useEffect(() => {
@@ -430,16 +437,35 @@ export function App() {
             <span style={{ fontSize: 16, lineHeight: 1 }}>⚠</span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontWeight: 600, marginBottom: 2 }}>
-                {streamError.code === "auth_expired"
-                  ? "Codex session expired"
-                  : streamError.code === "rate_limited"
-                    ? "Provider rate-limited"
-                    : "Provider error"}
+                {(() => {
+                  // Round 63 turn-28 — vendor-agnostic title. The banner
+                  // surfaces auth/rate-limit/error from ANY provider, not
+                  // just codex. Capitalize the provider name for human
+                  // readability ("Anthropic" not "anthropic", "OpenAI"
+                  // not "openai").
+                  const rawProvider = (streamError.provider ?? "").trim();
+                  const providerLabel = rawProvider
+                    ? rawProvider === "openai"
+                      ? "OpenAI"
+                      : rawProvider === "huggingface"
+                        ? "Hugging Face"
+                        : rawProvider === "openrouter"
+                          ? "OpenRouter"
+                          : rawProvider === "deepseek"
+                            ? "DeepSeek"
+                            : rawProvider === "xai"
+                              ? "xAI"
+                              : rawProvider.charAt(0).toUpperCase() + rawProvider.slice(1)
+                    : "Provider";
+                  if (streamError.code === "auth_expired") return `${providerLabel} session expired`;
+                  if (streamError.code === "rate_limited") return `${providerLabel} rate-limited`;
+                  return `${providerLabel} error`;
+                })()}
               </div>
               <div style={{ opacity: 0.9 }}>{streamError.message}</div>
-              {streamError.code === "auth_expired" && (
+              {streamError.detail && streamError.code === "auth_expired" && (
                 <div style={{ marginTop: 6, fontSize: 12, opacity: 0.8 }}>
-                  Run <code style={{ background: "rgba(255,255,255,0.08)", padding: "1px 6px", borderRadius: 4 }}>codex login</code> in your terminal, then retry the message.
+                  {streamError.detail}
                 </div>
               )}
             </div>
