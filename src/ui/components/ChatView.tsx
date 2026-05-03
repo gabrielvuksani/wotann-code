@@ -103,6 +103,324 @@ function BlinkingTail({ tone }: { readonly tone: Tone }): React.ReactElement {
 }
 
 /**
+ * Hand-rolled fenced-block highlighter — three-pass tokenizer over
+ * each line: comments → muted, string literals → success-green,
+ * keywords → primaryMuted bold. No external dep. Languages with
+ * keyword tables: typescript / javascript / python / bash / rust /
+ * go / json. Unknown langs fall back to "strings + comments only".
+ *
+ * Note: `RegExp.prototype.exec` is the standard JavaScript regex
+ * matching API — entirely unrelated to `child_process.exec` shell
+ * spawning. There's no shell invocation in this module.
+ */
+const LANG_KEYWORDS: Record<string, readonly string[]> = {
+  typescript: [
+    "const",
+    "let",
+    "var",
+    "function",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "new",
+    "this",
+    "super",
+    "class",
+    "extends",
+    "implements",
+    "interface",
+    "type",
+    "enum",
+    "import",
+    "from",
+    "export",
+    "default",
+    "async",
+    "await",
+    "yield",
+    "of",
+    "in",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "void",
+    "typeof",
+    "instanceof",
+    "as",
+    "is",
+    "readonly",
+    "private",
+    "protected",
+    "public",
+    "static",
+    "abstract",
+    "namespace",
+  ],
+  javascript: [
+    "const",
+    "let",
+    "var",
+    "function",
+    "return",
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "new",
+    "this",
+    "super",
+    "class",
+    "extends",
+    "import",
+    "from",
+    "export",
+    "default",
+    "async",
+    "await",
+    "yield",
+    "of",
+    "in",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "typeof",
+    "instanceof",
+  ],
+  python: [
+    "def",
+    "class",
+    "return",
+    "if",
+    "elif",
+    "else",
+    "for",
+    "while",
+    "break",
+    "continue",
+    "try",
+    "except",
+    "finally",
+    "raise",
+    "with",
+    "as",
+    "import",
+    "from",
+    "lambda",
+    "True",
+    "False",
+    "None",
+    "and",
+    "or",
+    "not",
+    "is",
+    "in",
+    "pass",
+    "yield",
+    "global",
+    "nonlocal",
+    "async",
+    "await",
+  ],
+  bash: [
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "in",
+    "do",
+    "done",
+    "while",
+    "case",
+    "esac",
+    "function",
+    "return",
+    "echo",
+    "export",
+    "local",
+    "readonly",
+    "set",
+    "unset",
+  ],
+  sh: ["if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "case", "esac"],
+  rust: [
+    "fn",
+    "let",
+    "mut",
+    "const",
+    "static",
+    "if",
+    "else",
+    "match",
+    "for",
+    "while",
+    "loop",
+    "return",
+    "break",
+    "continue",
+    "struct",
+    "enum",
+    "trait",
+    "impl",
+    "pub",
+    "use",
+    "mod",
+    "as",
+    "in",
+    "self",
+    "Self",
+    "super",
+    "where",
+    "async",
+    "await",
+    "move",
+    "ref",
+    "true",
+    "false",
+  ],
+  go: [
+    "func",
+    "var",
+    "const",
+    "type",
+    "struct",
+    "interface",
+    "package",
+    "import",
+    "if",
+    "else",
+    "for",
+    "range",
+    "switch",
+    "case",
+    "default",
+    "break",
+    "continue",
+    "return",
+    "go",
+    "defer",
+    "select",
+    "chan",
+    "map",
+    "true",
+    "false",
+    "nil",
+  ],
+  json: ["true", "false", "null"],
+};
+
+const CODE_KEYWORD_RX_CACHE = new Map<string, RegExp>();
+function keywordRegex(lang: string): RegExp | null {
+  const keywords = LANG_KEYWORDS[lang.toLowerCase()];
+  if (!keywords || keywords.length === 0) return null;
+  const cached = CODE_KEYWORD_RX_CACHE.get(lang);
+  if (cached) return cached;
+  const rx = new RegExp(`\\b(${keywords.join("|")})\\b`, "g");
+  CODE_KEYWORD_RX_CACHE.set(lang, rx);
+  return rx;
+}
+
+function highlightCodeBlock(code: string, lang: string, tone: Tone): React.ReactNode {
+  const lines = code.split("\n");
+  const kwRx = keywordRegex(lang);
+  const out: React.ReactNode[] = [];
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx] ?? "";
+    const lineKey = `cb-${lineIdx}`;
+    const trailingNewline = lineIdx < lines.length - 1 ? "\n" : "";
+    const trimmed = line.trimStart();
+    const isComment =
+      trimmed.startsWith("//") ||
+      (trimmed.startsWith("#") &&
+        ["bash", "sh", "zsh", "python", "yaml", "ruby"].includes(lang.toLowerCase()));
+    if (isComment) {
+      out.push(
+        <Text key={lineKey} color={tone.muted} dimColor>
+          {line}
+          {trailingNewline}
+        </Text>,
+      );
+      continue;
+    }
+    // String spans first so quoted text doesn't get mid-word colored
+    // by the keyword pass — i.e. `"return"` stays a string, doesn't
+    // light up the bare-word "return" inside.
+    const stringRx = /(['"`])(?:\\.|(?!\1)[^\\])*\1/g;
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+    let tokenIdx = 0;
+    while ((m = stringRx.exec(line)) !== null) {
+      const before = line.slice(cursor, m.index);
+      if (before) out.push(highlightKeywords(before, kwRx, tone, `${lineKey}-pre-${tokenIdx}`));
+      out.push(
+        <Text key={`${lineKey}-str-${tokenIdx}`} color={tone.success}>
+          {m[0]}
+        </Text>,
+      );
+      cursor = m.index + m[0].length;
+      tokenIdx++;
+    }
+    const tail = line.slice(cursor);
+    if (tail) out.push(highlightKeywords(tail, kwRx, tone, `${lineKey}-tail`));
+    if (trailingNewline) out.push(<Text key={`${lineKey}-nl`}>{trailingNewline}</Text>);
+  }
+  return out;
+}
+
+function highlightKeywords(
+  text: string,
+  rx: RegExp | null,
+  tone: Tone,
+  keyPrefix: string,
+): React.ReactNode {
+  if (!rx) return <Text key={keyPrefix}>{text}</Text>;
+  rx.lastIndex = 0;
+  const out: React.ReactNode[] = [];
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  let i = 0;
+  while ((m = rx.exec(text)) !== null) {
+    const before = text.slice(cursor, m.index);
+    if (before) out.push(<Text key={`${keyPrefix}-pre-${i}`}>{before}</Text>);
+    out.push(
+      <Text key={`${keyPrefix}-kw-${i}`} color={tone.primaryMuted} bold>
+        {m[0]}
+      </Text>,
+    );
+    cursor = m.index + m[0].length;
+    i++;
+  }
+  const tail = text.slice(cursor);
+  if (tail) out.push(<Text key={`${keyPrefix}-tail`}>{tail}</Text>);
+  return out;
+}
+
+/**
  * `renderInlineCode(text)` — splits a string by single-backtick spans
  * and renders the inside with the muted-primary tone so inline code
  * (like `setActiveProvider`) stands out from prose without needing a
@@ -201,7 +519,7 @@ function formatContent(content: string, role: string, tone: Tone): React.ReactEl
             </Box>
           )}
           <Box flexDirection="column" paddingX={1} borderStyle="round" borderColor={tone.border}>
-            <Text color={tone.text}>{code}</Text>
+            <Text color={tone.text}>{highlightCodeBlock(code, lang, tone)}</Text>
           </Box>
         </Box>,
       );
