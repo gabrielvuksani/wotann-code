@@ -380,6 +380,11 @@ export function WotannApp({
     runtime?.getCurrentMode() ?? "default",
   );
   const [currentModel, setCurrentModel] = useState(initialModel);
+  // Mirror of runtime.session.provider so the picker, status bar, and
+  // routing all agree on which provider is active. Initialized to the
+  // bootstrap-detected provider; updated in lock-step with currentModel
+  // whenever the user picks a new provider/model pair.
+  const [currentProvider, setCurrentProvider] = useState(initialProvider);
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(
     runtime?.getThinkingEffort() ?? "medium",
   );
@@ -3607,7 +3612,7 @@ export function WotannApp({
         let tokensUsed = 0;
         const errors: string[] = [];
         let responseModel = currentModel;
-        let responseProvider = initialProvider;
+        let responseProvider = currentProvider;
         const abort = new AbortController();
         abortRef.current = abort;
 
@@ -3616,7 +3621,12 @@ export function WotannApp({
             prompt: runtimePrompt,
             context: messages,
             model: currentModel,
-            provider: initialProvider,
+            // Pass currentProvider so a Ctrl+O picker switch is honoured
+            // immediately. The runtime's options.provider takes precedence
+            // over session.provider, so without this update the routing
+            // layer would still hit the bootstrap provider's adapter even
+            // after setActiveProvider() updated the session.
+            provider: currentProvider,
           })) {
             if (abort.signal.aborted) break;
 
@@ -3696,7 +3706,7 @@ export function WotannApp({
     },
     [
       currentModel,
-      initialProvider,
+      currentProvider,
       runtime,
       messages,
       handleSlashCommand,
@@ -3729,7 +3739,15 @@ export function WotannApp({
     return sources;
   }, [runtime, messages.length]);
 
-  const activeProvider = providers.find((p) => p.available);
+  // Prefer the user's explicit pick (currentProvider) over a "first
+  // available" fallback. If currentProvider isn't (yet) in the providers
+  // array (e.g. bootstrap is still detecting it), fall back to the
+  // initialProvider record; finally fall back to first-available so the
+  // status bar always has something to show.
+  const activeProvider =
+    providers.find((p) => p.provider === currentProvider) ??
+    providers.find((p) => p.provider === initialProvider) ??
+    providers.find((p) => p.available);
   const runtimeStatus = runtime?.getStatus();
   const currentTheme = themeManagerRef.current.getCurrent();
   // contextUsagePercent removed — UnifiedStatusBar derives the percent
@@ -3856,11 +3874,16 @@ export function WotannApp({
           currentModel={currentModel}
           onSelect={(provider, model) => {
             setShowModelPicker(false);
+            // Provider-agnostic atomic switch: the runtime's
+            // setActiveProvider updates session.provider AND session.model
+            // together AND refits context-intelligence + system-prompt
+            // resending. Without this, picking e.g. "codex/gpt-5.5" only
+            // updates currentModel — the runtime keeps routing through
+            // the previously-active provider's adapter, producing
+            // "unknown model" errors on the next turn.
+            setCurrentProvider(provider);
             setCurrentModel(model);
-            // Note: provider is captured for completeness (the routing
-            // layer infers provider from model id, but a future
-            // setActiveProvider hook can use it directly without
-            // touching this call site).
+            runtime?.setActiveProvider(provider, model);
             setMessages((prev) => [
               ...prev,
               {
