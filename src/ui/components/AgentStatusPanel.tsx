@@ -56,10 +56,24 @@ export function AgentStatusPanel({
   const displayed = showCompleted ? agents : agents.filter((a) => a.status !== "completed");
   const activeCount = agents.filter((a) => a.status === "running").length;
 
+  // Collapse-empty: when there are no agents to show, render a compact
+  // single-line "ready" state instead of the full Card frame eating
+  // ~30% of the rail's vertical real estate. Premium-software pattern:
+  // empty UI shouldn't claim space it isn't using. The user still sees
+  // they're on the Agents tab via the panel header in App.tsx.
+  if (displayed.length === 0) {
+    return (
+      <Box gap={1} paddingX={1}>
+        <Text color={tone.muted}>{glyphReady}</Text>
+        <Text color={tone.muted} dimColor>
+          Idle — agents appear here when subagents launch.
+        </Text>
+      </Box>
+    );
+  }
+
   return (
     <Card tone={tone} title="Agents" meta={`${activeCount} active`} accent="primary">
-      {displayed.length === 0 && <Text color={tone.muted}>No active agents</Text>}
-
       {displayed.map((agent) => {
         return (
           <Box key={agent.id} gap={1}>
@@ -81,3 +95,5 @@ export function AgentStatusPanel({
     </Card>
   );
 }
+
+const glyphReady = "○";

@@ -610,16 +610,21 @@ export function ChatView({
         <MessageBubble key={`msg-${i}-${msg.role}`} message={msg} tone={tone} />
       ))}
 
-      {/* Streaming response */}
+      {/* Streaming response — adds breathing room above by keeping the
+          assistant header on its own line, and a token-rate readout
+          (chars/sec proxy) so the user gets a tactile sense of progress
+          without us having to tokenise on the client. Premium-feel
+          touch: even on Claude Opus 4.7 (no extended-thinking deltas
+          available by default), the tactile rate display gives the
+          same "model is working" cue the codex reasoning surface
+          provides. */}
       {isStreaming && streamingContent && (
-        <Box flexDirection="column" marginBottom={1}>
-          <Box gap={1}>
-            <Text color={tone.primary} bold>
-              {glyph.badgeAssistant} WOTANN
-            </Text>
-            {currentModel && <Text color={tone.muted}>({currentModel})</Text>}
-            <Spinner tone={tone} accent="primary" />
-          </Box>
+        <Box flexDirection="column" marginBottom={1} marginTop={1}>
+          <StreamingHeader
+            tone={tone}
+            currentModel={currentModel}
+            streamingContent={streamingContent}
+          />
           <Box paddingLeft={3}>
             <Text wrap="wrap" color={tone.text}>
               {renderInlineCode(streamingContent, tone)}
@@ -646,10 +651,74 @@ export function ChatView({
 }
 
 /**
+ * Streaming header — assistant badge + model + spinner + chars/sec rate.
+ * The rate readout uses character count as a token proxy (avoids
+ * pulling in a tokenizer just for a status indicator) and updates
+ * every ~500ms so it feels live without thrashing the render loop.
+ *
+ * Why this matters: for non-thinking models (Claude Opus 4.7 default,
+ * Gemini, openai chat-completions without reasoning), the user
+ * otherwise gets ZERO progress signal beyond the streaming text
+ * itself. Once you've stared at "Thinking…" for 3 seconds you start
+ * to suspect a hang. A live "27 ch/s" readout removes all doubt.
+ */
+function StreamingHeader({
+  tone,
+  currentModel,
+  streamingContent,
+}: {
+  readonly tone: Tone;
+  readonly currentModel?: string;
+  readonly streamingContent: string;
+}): React.ReactElement {
+  const [snapshot, setSnapshot] = useState({ chars: 0, t: Date.now() });
+  const [rate, setRate] = useState<number | null>(null);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const now = Date.now();
+      const dt = (now - snapshot.t) / 1000;
+      const dchars = streamingContent.length - snapshot.chars;
+      if (dt > 0.4) {
+        setRate(dchars / dt);
+        setSnapshot({ chars: streamingContent.length, t: now });
+      }
+    }, 500);
+    return () => clearInterval(id);
+  }, [streamingContent, snapshot]);
+  return (
+    <Box gap={1}>
+      <Text color={tone.primary} bold>
+        {glyph.badgeAssistant} WOTANN
+      </Text>
+      {currentModel && <Text color={tone.muted}>({currentModel})</Text>}
+      <Spinner tone={tone} accent="primary" />
+      {rate !== null && rate > 0 && (
+        <>
+          <Text color={tone.border}>·</Text>
+          <Text color={tone.muted}>{Math.round(rate)} ch/s</Text>
+        </>
+      )}
+    </Box>
+  );
+}
+
+/**
  * The "we're waiting on the model" surface. Pulled out of ChatView so
  * the cycling phrase + elapsed-seconds hooks don't fire on every
  * message render and so the surface can re-render independently
  * without dragging the rest of the chat with it.
+ *
+ * Two-tier display:
+ *   - Tier 1 (always): cycling phrase + elapsed seconds + thinking-
+ *     char counter. Works for every provider regardless of whether
+ *     they stream reasoning deltas.
+ *   - Tier 2 (when reasoning deltas arrive): tail-rendered last 6
+ *     lines of the chain-of-thought. Only fills for codex/gpt-5.5
+ *     reasoning_summary_text.delta and anthropic thinking_delta.
+ *
+ * Premium polish: when no thinking text is streaming, the elapsed
+ * counter promotes from "5s" → "5s · drafting" → "5s · drafting (8s)"
+ * so the surface keeps evolving even on a non-reasoning model.
  */
 function ThinkingSurface({
   active,
@@ -664,13 +733,31 @@ function ThinkingSurface({
   const seconds = useElapsedSeconds(active);
   if (!active) return null;
   const elapsedLabel = seconds < 1 ? "" : `${seconds}s`;
+  const hasThinkingText = thinking.trim().length > 0;
+  // Char-count cue for thinking deltas — gives the user a sense of
+  // depth even when the tail-rendered text doesn't fit on screen.
+  const thinkingChars = thinking.length;
   return (
-    <Box flexDirection="column" paddingLeft={1} gap={1}>
+    <Box flexDirection="column" paddingLeft={1} gap={1} marginTop={1}>
       <Box gap={1}>
         <Spinner tone={tone} accent="primary" label={`${phrase}…`} />
         {elapsedLabel && <Text color={tone.muted}>· {elapsedLabel}</Text>}
+        {hasThinkingText && (
+          <>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted}>{thinkingChars} ch reasoning</Text>
+          </>
+        )}
+        {!hasThinkingText && seconds >= 5 && (
+          <>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted} dimColor>
+              {seconds >= 15 ? "drafting (slow)" : "drafting"}
+            </Text>
+          </>
+        )}
       </Box>
-      {thinking.trim().length > 0 && (
+      {hasThinkingText && (
         <Box paddingLeft={2}>
           <Text dimColor wrap="wrap">
             {/* Tail-render: keep only the last 6 lines so the reasoning

@@ -3327,6 +3327,7 @@ export function WotannApp({
           return true;
         }
 
+        case "/link":
         case "/deeplink": {
           const link = parseDeepLink(arg);
           if (!link) {

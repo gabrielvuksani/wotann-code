@@ -98,7 +98,7 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   { cmd: "/freeze", desc: "Freeze file" },
   { cmd: "/healing", desc: "Self-healing pipeline" },
   { cmd: "/canvas", desc: "Hunk-level editor" },
-  { cmd: "/deeplink", desc: "Deep link handler" },
+  { cmd: "/link", desc: "Open a wotann:// deep link (alias /deeplink)" },
   // Execution
   { cmd: "/arena", desc: "Blind model arena" },
   { cmd: "/branch", desc: "Conversation branch" },
