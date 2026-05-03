@@ -63,9 +63,12 @@ export function StartupScreen({
   const hasWorkspace = existsSync(join(process.cwd(), ".wotann"));
 
   return (
-    <Box flexDirection="column" paddingX={1} paddingY={1}>
-      {/* Logo with gradient colors */}
-      <Box flexDirection="column">
+    <Box flexDirection="column" paddingX={2} paddingY={1}>
+      {/* Hero band: logo with extra vertical breathing room. Premium
+          terminal apps front-load brand presence with negative space —
+          padding the gradient logo from the chat below makes the splash
+          feel intentional rather than cramped. */}
+      <Box flexDirection="column" marginBottom={1}>
         {LOGO_LINES.map((line, i) => (
           <Text key={`logo-${i}`} color={GRADIENT_COLORS[i % GRADIENT_COLORS.length]}>
             {line}
@@ -73,8 +76,10 @@ export function StartupScreen({
         ))}
       </Box>
 
-      {/* Runic tagline + version meta */}
-      <Box marginTop={1} justifyContent="space-between">
+      {/* Runic tagline + version meta — separated from logo by a blank
+          line above (marginBottom on the logo block) so the eye reads
+          them as two distinct hero rows, not one cramped block. */}
+      <Box justifyContent="space-between" marginBottom={1}>
         <Box gap={2}>
           <Text color={tone.rune} bold>
             {RUNIC_TAGLINE}
@@ -89,30 +94,50 @@ export function StartupScreen({
         </Box>
       </Box>
 
-      {/* Provider status — palette-aware badges replace literal colors */}
-      <Box flexDirection="column" marginTop={1}>
-        <Text color={tone.text} bold>
-          Providers
+      {/* Subtle separator — a single dim border-character row before
+          the providers section so the brand band feels capped. */}
+      <Box marginBottom={1}>
+        <Text color={tone.border} dimColor>
+          {DIVIDER}
         </Text>
-        {activeProviders.map((p) => (
-          <Box key={`${p.provider}-${p.authMethod}`} gap={1}>
-            <StatusBadge tone={tone} variant="ok" />
-            <Text color={tone.text}>{p.label}</Text>
-            <Text color={tone.muted}>({p.billing})</Text>
-            <Text color={tone.muted}>
-              {glyph.bullet} {p.models.slice(0, 3).join(", ")}
-            </Text>
-          </Box>
-        ))}
-        {inactiveProviders.length > 0 && (
-          <Box gap={1}>
-            <StatusBadge tone={tone} variant="idle" />
-            <Text color={tone.muted}>
-              {inactiveProviders.length} provider{inactiveProviders.length > 1 ? "s" : ""} not
-              configured
-            </Text>
-          </Box>
-        )}
+      </Box>
+
+      {/* Provider status — keeps the existing badge convention but with
+          a tighter "Ready" vs "Idle" header that reads as confidence
+          instead of a bare list label. */}
+      <Box flexDirection="column" marginBottom={1}>
+        <Box gap={1}>
+          <Text color={tone.text} bold>
+            {activeProviders.length > 0 ? "Ready" : "Setup"}
+          </Text>
+          <Text color={tone.muted}>
+            {glyph.bullet}{" "}
+            {activeProviders.length > 0
+              ? `${activeProviders.length} provider${activeProviders.length > 1 ? "s" : ""} authenticated`
+              : "no providers yet"}
+          </Text>
+        </Box>
+        <Box flexDirection="column" marginTop={1}>
+          {activeProviders.map((p) => (
+            <Box key={`${p.provider}-${p.authMethod}`} gap={1}>
+              <StatusBadge tone={tone} variant="ok" />
+              <Text color={tone.text}>{p.label}</Text>
+              <Text color={tone.muted}>({p.billing})</Text>
+              <Text color={tone.muted} dimColor>
+                {glyph.bullet} {p.models.slice(0, 3).join(", ")}
+              </Text>
+            </Box>
+          ))}
+          {inactiveProviders.length > 0 && (
+            <Box gap={1}>
+              <StatusBadge tone={tone} variant="idle" />
+              <Text color={tone.muted} dimColor>
+                {inactiveProviders.length} provider{inactiveProviders.length > 1 ? "s" : ""} not
+                configured (run `wotann login &lt;name&gt;`)
+              </Text>
+            </Box>
+          )}
+        </Box>
       </Box>
 
       {activeProviders.length === 0 && (
@@ -129,7 +154,7 @@ export function StartupScreen({
       {!hasWorkspace && (
         <Box marginTop={1}>
           <Card tone={tone} title="Welcome to WOTANN" rune={runes.ask} accent="primary">
-            <Box flexDirection="column">
+            <Box flexDirection="column" gap={1}>
               <Text color={tone.muted}>First time? Try one of these:</Text>
               <Box gap={1}>
                 <Text color={tone.primary} bold>
@@ -153,6 +178,42 @@ export function StartupScreen({
           </Card>
         </Box>
       )}
+
+      {/* Footer cue — premium feel calls for a soft "what now" hint
+          rather than a blank gap. Picks up the same border tone used
+          by the divider so the bottom feels capped, not cut off. */}
+      {hasWorkspace && activeProviders.length > 0 && (
+        <Box marginTop={1} flexDirection="column" gap={0}>
+          <Text color={tone.border} dimColor>
+            {DIVIDER}
+          </Text>
+          <Box marginTop={1} gap={1}>
+            <Text color={tone.muted} dimColor>
+              Type a message to begin
+            </Text>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted} dimColor>
+              {`/ for commands`}
+            </Text>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted} dimColor>
+              Tab cycles panels
+            </Text>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted} dimColor>
+              Ctrl+T thinking depth
+            </Text>
+          </Box>
+        </Box>
+      )}
     </Box>
   );
 }
+
+/**
+ * Soft horizontal divider — uses the box-drawing light horizontal so
+ * it reads as a hairline rather than a heavy bar. Width 60 keeps it
+ * from spanning the full screen on wide terminals (deliberately
+ * shorter than content to feel inset).
+ */
+const DIVIDER = "─".repeat(60);
