@@ -31,6 +31,14 @@
  */
 
 import type { MemoryStore } from "./store.js";
+import {
+  buildMemoryContext,
+  type MemoryHit,
+  type MemoryContextBudget,
+  type SpaceFile,
+} from "./context-builder.js";
+import type { Space } from "../context/spaces.js";
+import { estimateContextBudget, type ContextBudgetEstimate } from "../context/budget-estimator.js";
 
 export type MessageClass = "fact" | "preference" | "decision" | "question" | "other";
 
@@ -417,4 +425,147 @@ export class ActiveMemoryEngine {
 /** Convenience factory for callers that want a default engine. */
 export function createActiveMemoryEngine(memoryStore: MemoryStore | null): ActiveMemoryEngine {
   return new ActiveMemoryEngine(memoryStore);
+}
+
+// ── Enriched context-prefix (Round 63 Lane D) ──────────────────
+
+export interface EnrichedContextOptions {
+  /** Pre-classified user message — pass result of classifyMessage() to skip re-classification. */
+  readonly classification?: MessageClass;
+  /** Active Space (curated bundle). When supplied, folded signatures are injected. */
+  readonly space?: Space;
+  /** Source contents for the Space's files (caller fetches). */
+  readonly spaceFiles?: ReadonlyArray<SpaceFile>;
+  /** Whether to include core memory blocks (default: true). */
+  readonly includeBlocks?: boolean;
+  /** Budget overrides for the assembled context block. */
+  readonly budget?: MemoryContextBudget;
+  /**
+   * When set, the result includes a `staticBudget` snapshot of the
+   * workspace's bootstrap-file cost (WOTANN.md / identity.md / soul.md
+   * / .wotann/rules/*). Useful for the TUI's "you've used X% of context
+   * before this turn" meter — combine with `estimatedTokens` for the
+   * full per-turn cost projection.
+   */
+  readonly workspaceRoot?: string;
+  /** Max-context token cap for the static-budget fraction calc. */
+  readonly maxContextTokens?: number;
+}
+
+export interface EnrichedContextResult {
+  /**
+   * Full enriched context block (block memory + folded space + recall hits)
+   * ready for prompt injection. Empty string when no layer contributes
+   * anything.
+   */
+  readonly contextPrefix: string;
+  /** Estimated token cost for the rendered block (chars / 4). */
+  readonly estimatedTokens: number;
+  /** Layers that contributed at least one byte. */
+  readonly layers: readonly ("blocks" | "folded" | "hits")[];
+  /** Whether any layer was truncated by its budget. */
+  readonly truncated: boolean;
+  /**
+   * When `workspaceRoot` was supplied: snapshot of the static prompt-
+   * file budget so the caller can render "static + dynamic = total
+   * cost projection" without a second walk. Undefined otherwise.
+   */
+  readonly staticBudget?: ContextBudgetEstimate;
+}
+
+/**
+ * Round 63 Lane D — single entrypoint that combines active-memory recall
+ * with the broader memory pipeline (block memory + folded space). Callers
+ * pass the user message; the engine pulls recall hits, then composes
+ * everything via `buildMemoryContext()`.
+ *
+ * Distinct from `preprocess()`: this method does NOT write observations,
+ * does NOT mutate state. Pure read + render. Use it when you've already
+ * called preprocess() (or chose not to) and just want the assembled
+ * memory pack.
+ *
+ * QB#3 honest stub: returns empty string when no layer fires. Never
+ * fabricates a `<memory_context>` block from nothing.
+ */
+export function buildEnrichedContextPrefix(
+  userMessage: string,
+  memoryStore: MemoryStore | null,
+  options: EnrichedContextOptions = {},
+): EnrichedContextResult {
+  const classification = options.classification ?? classifyMessage(userMessage);
+
+  // Recall hits — only for questions. Same gate as preprocess().
+  const memoryHits: MemoryHit[] = [];
+  if (classification === "question" && memoryStore) {
+    try {
+      const q = toFtsQuery(userMessage);
+      if (q) {
+        const search = (
+          memoryStore as unknown as {
+            search?: (
+              q: string,
+              limit: number,
+            ) => ReadonlyArray<{
+              entry?: { id?: unknown; key?: unknown; value?: unknown };
+              score?: unknown;
+            }>;
+          }
+        ).search;
+        if (typeof search === "function") {
+          const results = search.call(memoryStore, q, 5) ?? [];
+          for (const r of results) {
+            const id = r?.entry?.id;
+            const key = r?.entry?.key;
+            const value = r?.entry?.value;
+            if (typeof id === "string" && typeof key === "string" && typeof value === "string") {
+              memoryHits.push({
+                id,
+                key,
+                value,
+                score: typeof r.score === "number" ? r.score : undefined,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      /* honest refusal: recall must never break the assembly */
+    }
+  }
+
+  const includeBlocks = options.includeBlocks !== false;
+  const buildResult = buildMemoryContext(
+    {
+      ...(options.space !== undefined ? { space: options.space } : {}),
+      ...(options.spaceFiles !== undefined ? { spaceFiles: options.spaceFiles } : {}),
+      memoryHits,
+      includeBlocks,
+    },
+    options.budget ?? {},
+  );
+
+  // Optional static-budget snapshot — wires the budget-estimator into
+  // the same pipeline so a TUI/iOS/Desktop caller can show pre-turn
+  // and per-turn cost in one round-trip.
+  let staticBudget: ContextBudgetEstimate | undefined;
+  if (options.workspaceRoot) {
+    try {
+      staticBudget = estimateContextBudget({
+        workspaceRoot: options.workspaceRoot,
+        ...(options.maxContextTokens !== undefined
+          ? { maxContextTokens: options.maxContextTokens }
+          : {}),
+      });
+    } catch {
+      /* honest refusal: estimator failure must never break recall */
+    }
+  }
+
+  return {
+    contextPrefix: buildResult.rendered,
+    estimatedTokens: buildResult.estimatedTokens,
+    layers: buildResult.layers,
+    truncated: buildResult.truncated,
+    ...(staticBudget !== undefined ? { staticBudget } : {}),
+  };
 }
