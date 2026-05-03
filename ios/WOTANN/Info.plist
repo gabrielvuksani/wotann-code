@@ -32,6 +32,37 @@
 		<string>com.wotann.conversation</string>
 		<string>com.wotann.pair</string>
 	</array>
+	<!--
+		User-facing privacy strings. Apple HARD-CRASHES the app on the
+		first call to mic/camera/Photos/HealthKit/Speech/NFC/local-network
+		if the matching "Why does this app need access?" string is missing.
+		App Store Review (2.5.1 + 5.1.1) rejects builds without these for
+		any API the binary references. See:
+		- Bonjour / NWBrowser → NSLocalNetworkUsageDescription
+		- AVCaptureDevice.requestAccess(.audio) → NSMicrophoneUsageDescription
+		- AVCaptureDevice.requestAccess(.video) → NSCameraUsageDescription
+		- SFSpeechRecognizer / DuplexVoiceSession → NSSpeechRecognitionUsageDescription
+		- PhotosUI / PhotosPicker → NSPhotoLibraryUsageDescription
+		- HKHealthStore in HealthKitService.swift → NSHealthShareUsageDescription
+		  + NSHealthUpdateUsageDescription
+		- NFCNDEFReaderSession (PairingManager NFC tap) → NFCReaderUsageDescription
+	-->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>WOTANN discovers your Mac on the local network via Bonjour to pair with the desktop app. The first time you tap "Start Pairing" iOS will ask permission; if you decline, pairing falls back to manual host:port entry.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>WOTANN uses your microphone for voice input — push-to-talk transcription and barge-in conversation. Audio is processed locally or via your configured provider; no recording is uploaded without your explicit action.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>WOTANN uses your camera to capture photos to attach to the chat (Composer + camera button) and to scan pairing QR codes from the desktop app. The camera is only active while you have a chat or QR scanner sheet open.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>WOTANN transcribes your voice locally on-device (or via your configured provider) to convert speech into chat input. Transcription is opt-in and only runs while you hold the mic button.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>WOTANN attaches images you pick from Photos to your conversation. Selection is per-image and stays on-device unless you send it to a provider.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>WOTANN reads recent activity, sleep, and HRV samples from Apple Health to give the agent context about your physical state when you ask wellness-related questions. Health data never leaves your device unless you explicitly send it to a provider in chat.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>WOTANN can write workout summaries and mindfulness sessions back to Apple Health when you complete an agent-led routine. Writes happen only on your explicit confirmation.</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>WOTANN uses NFC to pair with another WOTANN-installed device by tapping them together. The NFC reader only activates when you choose "Pair with NFC" on the Pairing screen.</string>
 	<key>NSUserNotificationsUsageDescription</key>
 	<string>WOTANN sends notifications when long-running tasks finish, when an approval is requested, or when a relayed task arrives from your desktop. You can disable any category in Settings.</string>
 	<key>UIApplicationSceneManifest</key>
