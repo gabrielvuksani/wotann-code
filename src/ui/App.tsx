@@ -3340,47 +3340,95 @@ export function WotannApp({
         }
 
         case "/link":
+        case "/pair":
         case "/deeplink": {
-          // Bare `/link` (no args) shows usage + examples instead of
-          // a generic "Invalid deep link" error. The user reported
-          // typing `/link` and seeing only a format hint with no
-          // actionable examples — fixed by surfacing supported actions
-          // up front. Real `wotann://...` URIs still parse + execute.
+          // Primary use: pair the iOS app to this WOTANN session.
+          // Mirrors the `wotann link` CLI command (src/index.ts:296)
+          // which calls into KAIROS daemon → companion.pairing → returns
+          // QR data URL + PIN + host/port + expiry. Surfacing this in
+          // the TUI lets the user pair without leaving the running
+          // session.
+          //
+          // Secondary use: when called with a `wotann://...` URL,
+          // execute the deep-link (mode/theme/channel-pair branches).
+          // Backwards-compat with the prior /deeplink semantics so
+          // muscle-memory and external triggers keep working.
           const trimmed = arg.trim();
-          if (!trimmed) {
-            sysMsg(
-              [
-                "Usage: /link wotann://<action>?<params>",
-                "",
-                "Examples:",
-                "  /link wotann://mode?name=plan",
-                "  /link wotann://theme?name=mimir",
-                "  /link wotann://pair?code=ABCD-1234",
-                "",
-                "Or paste a wotann:// URL directly into the prompt.",
-              ].join("\n"),
-            );
+
+          if (trimmed.startsWith("wotann://")) {
+            const link = parseDeepLink(trimmed);
+            if (!link) {
+              sysMsg(`Invalid deep link "${trimmed}". Expected: wotann://<action>?<params>.`);
+              return true;
+            }
+            const ctx: DeepLinkContext = {
+              workingDir,
+              setMode: (mode) => {
+                if (runtime) runtime.setMode(mode as WotannMode);
+                setCurrentMode(mode as WotannMode);
+              },
+              setTheme: (theme) => themeManagerRef.current.setTheme(theme),
+              verifyPairingCode: (code) =>
+                runtime?.getDispatchPlane()?.verifyPairingCode(code) ?? false,
+            };
+            const result = executeDeepLink(link, ctx);
+            sysMsg(result.success ? `✓ ${result.message}` : `✗ ${result.message}`);
             return true;
           }
-          const link = parseDeepLink(trimmed);
-          if (!link) {
-            sysMsg(
-              `Invalid deep link "${trimmed}". Expected: wotann://<action>?<params>. Type /link with no arg to see examples.`,
-            );
-            return true;
-          }
-          const ctx: DeepLinkContext = {
-            workingDir,
-            setMode: (mode) => {
-              if (runtime) runtime.setMode(mode as WotannMode);
-              setCurrentMode(mode as WotannMode);
-            },
-            setTheme: (theme) => themeManagerRef.current.setTheme(theme),
-            verifyPairingCode: (code) =>
-              runtime?.getDispatchPlane()?.verifyPairingCode(code) ?? false,
-          };
-          const result = executeDeepLink(link, ctx);
-          sysMsg(result.success ? `✓ ${result.message}` : `✗ ${result.message}`);
+
+          sysMsg("Generating pairing details from KAIROS daemon...");
+          void (async () => {
+            try {
+              const { KairosIPCClient } = await import("../daemon/kairos-ipc.js");
+              const client = new KairosIPCClient();
+              const ok = await client.connect();
+              if (!ok) {
+                appendSystemMessage(
+                  [
+                    "KAIROS daemon not running.",
+                    "",
+                    "  1. Open the WOTANN desktop app (auto-starts the daemon)",
+                    "  2. Or run: wotann daemon start",
+                    "  3. Then re-run /link",
+                  ].join("\n"),
+                );
+                return;
+              }
+              try {
+                const pairing = (await client.call("companion.pairing")) as {
+                  qrData: string;
+                  pin: string;
+                  expiresAt: string;
+                  host?: string;
+                  port?: number;
+                };
+                const expiresMs = Date.parse(pairing.expiresAt);
+                const expiresIn = Number.isFinite(expiresMs)
+                  ? `${Math.max(0, Math.round((expiresMs - Date.now()) / 1000))}s`
+                  : pairing.expiresAt;
+                appendSystemMessage(
+                  [
+                    "WOTANN ↔ iOS pairing",
+                    "",
+                    `  PIN:      ${pairing.pin}`,
+                    `  Host:     ${pairing.host ?? "unknown"}`,
+                    `  Port:     ${pairing.port ?? 3849}`,
+                    `  Expires:  in ${expiresIn}`,
+                    "",
+                    `  Deep-link URL (paste / scan):`,
+                    `  ${pairing.qrData}`,
+                    "",
+                    "  In the WOTANN iOS app: Settings → Pair Device → scan QR or enter PIN.",
+                    "  Run `wotann link` from a separate shell for an inline ASCII QR.",
+                  ].join("\n"),
+                );
+              } finally {
+                client.disconnect();
+              }
+            } catch (err) {
+              appendSystemMessage(`Pairing failed: ${(err as Error).message ?? "unknown error"}`);
+            }
+          })();
           return true;
         }
 

@@ -99,7 +99,8 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   { cmd: "/freeze", desc: "Freeze file" },
   { cmd: "/healing", desc: "Self-healing pipeline" },
   { cmd: "/canvas", desc: "Hunk-level editor" },
-  { cmd: "/link", desc: "Open a wotann:// deep link (alias /deeplink)" },
+  { cmd: "/link", desc: "Pair iOS app (QR + PIN); also accepts wotann:// URLs" },
+  { cmd: "/pair", desc: "Alias of /link — generate iOS pairing details" },
   // Execution
   { cmd: "/arena", desc: "Blind model arena" },
   { cmd: "/branch", desc: "Conversation branch" },
@@ -413,11 +414,7 @@ export function PromptInput({
  * doesn't re-render the whole PromptInput every 2.4s. Only the row
  * itself flips when the verb changes.
  */
-function StreamingStatusRow({
-  tone,
-}: {
-  readonly tone: Tone;
-}): React.ReactElement {
+function StreamingStatusRow({ tone }: { readonly tone: Tone }): React.ReactElement {
   const verb = useStreamingVerb(true);
   return (
     <Box gap={1}>
