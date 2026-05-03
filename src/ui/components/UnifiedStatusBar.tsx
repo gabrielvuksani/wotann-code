@@ -83,6 +83,18 @@ function severityFromContextPct(pct: number, tone: ReturnType<typeof buildTone>)
   return tone.error;
 }
 
+/**
+ * Cost coloring should reflect spend severity, not "success". Going up
+ * is bad. Mirrors the context-pct ladder so users can scan all colors
+ * with the same mental model.
+ */
+function severityFromCost(cost: number, tone: ReturnType<typeof buildTone>): string {
+  if (cost < 0.1) return tone.muted;
+  if (cost < 1) return tone.text;
+  if (cost < 5) return tone.warning;
+  return tone.error;
+}
+
 function modeVariant(mode: string): StatusVariant {
   switch (mode) {
     case "plan":
@@ -161,7 +173,7 @@ export function UnifiedStatusBar(props: UnifiedStatusBarProps): React.ReactEleme
         </Text>
       </Box>
 
-      {/* ── Center cluster: identity (rune + model + provider + mode) ── */}
+      {/* ── Center cluster: identity (rune + model · provider · mode) ── */}
       <Box gap={1}>
         {isStreaming ? (
           <Text color={tone.success} bold>
@@ -175,8 +187,9 @@ export function UnifiedStatusBar(props: UnifiedStatusBarProps): React.ReactEleme
         <Text color={tone.primary} bold>
           {compactModel}
         </Text>
-        <Text color={tone.muted}>via</Text>
+        <Text color={tone.border}>·</Text>
         <Text color={tone.text}>{provider}</Text>
+        <Text color={tone.border}>·</Text>
         <Pill tone={tone} label={mode} variant={variant} />
         {mode === "guardrails-off" && roeSessionActive && (
           <Pill tone={tone} label="ROE" variant="warn" />
@@ -186,25 +199,41 @@ export function UnifiedStatusBar(props: UnifiedStatusBarProps): React.ReactEleme
         )}
       </Box>
 
-      {/* ── Right cluster: cost + tool counts + counters + cache ── */}
+      {/* ── Right cluster: cost · tool counts · counters · cache ── */}
       <Box gap={1}>
-        <Text color={tone.success}>${costUsd.toFixed(3)}</Text>
+        <Text color={severityFromCost(costUsd, tone)} bold={costUsd >= 1}>
+          ${costUsd.toFixed(costUsd >= 10 ? 2 : 3)}
+        </Text>
         {hasToolActivity && (
-          <Text color={tone.muted}>
-            R{reads}·E{edits}·B{bashCalls}
-          </Text>
+          <>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted}>
+              R{reads}·E{edits}·B{bashCalls}
+            </Text>
+          </>
         )}
-        {turnCount > 0 && <Text color={tone.muted}>T{turnCount}</Text>}
+        {turnCount > 0 && (
+          <>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted}>T{turnCount}</Text>
+          </>
+        )}
         {skillCount !== undefined && skillCount > 0 && (
-          <Text color={tone.muted}>S{skillCount}</Text>
+          <>
+            <Text color={tone.border}>·</Text>
+            <Text color={tone.muted}>S{skillCount}</Text>
+          </>
         )}
         {hasCache && (
-          <Box gap={0}>
-            <Text color={tone.muted}>{glyph.statusActive}</Text>
-            <Text color={tone.success} bold>
-              {Math.round((cacheHitRate ?? 0) * 100)}%
-            </Text>
-          </Box>
+          <>
+            <Text color={tone.border}>·</Text>
+            <Box gap={0}>
+              <Text color={tone.muted}>{glyph.statusActive}</Text>
+              <Text color={tone.success} bold>
+                {Math.round((cacheHitRate ?? 0) * 100)}%
+              </Text>
+            </Box>
+          </>
         )}
       </Box>
     </Box>
