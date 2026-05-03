@@ -35,7 +35,14 @@ on:
           - major
 
 permissions:
+  # contents:write - push the bump commit + tag back to main
+  # actions:write  - dispatch release.yml via `gh workflow run`. The
+  #                  default GITHUB_TOKEN lacks this scope; without it
+  #                  the dispatch fails with HTTP 403 "Resource not
+  #                  accessible by integration" (verified on the
+  #                  v0.5.2 chain).
   contents: write
+  actions: write
 
 # Serialise auto-release runs so two near-simultaneous CI completions
 # can't race on the version bump.
