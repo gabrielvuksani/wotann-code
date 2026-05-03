@@ -26,6 +26,14 @@ interface ChatViewProps {
   readonly messages: readonly AgentMessage[];
   readonly isStreaming: boolean;
   readonly streamingContent?: string;
+  /**
+   * Reasoning-tier providers (codex/gpt-5.5, anthropic extended
+   * thinking) emit reasoning deltas BEFORE any answer text. Render
+   * them under the "Thinking..." spinner so the user sees the model
+   * is actively working — without this, a 5–15s reasoning window
+   * looks identical to a hung stream.
+   */
+  readonly streamingThinking?: string;
   readonly currentModel?: string;
 }
 
@@ -125,6 +133,7 @@ export function ChatView({
   messages,
   isStreaming,
   streamingContent,
+  streamingThinking,
   currentModel,
 }: ChatViewProps): React.ReactElement {
   const tone = buildTone(PALETTES.dark);
@@ -174,10 +183,26 @@ export function ChatView({
         </Box>
       )}
 
-      {/* Waiting for first token */}
+      {/* Waiting for first text token. When the provider streams
+          reasoning deltas first (codex/gpt-5.5, anthropic extended
+          thinking), surface them under the spinner so the user sees
+          the model is actively working — without this, a 5–15s
+          reasoning window is indistinguishable from a hang. */}
       {isStreaming && !streamingContent && (
-        <Box gap={1} paddingLeft={1}>
-          <Spinner tone={tone} accent="primary" label="Thinking..." />
+        <Box flexDirection="column" paddingLeft={1} gap={1}>
+          <Box gap={1}>
+            <Spinner tone={tone} accent="primary" label="Thinking..." />
+          </Box>
+          {streamingThinking && streamingThinking.trim().length > 0 && (
+            <Box paddingLeft={2}>
+              <Text dimColor wrap="wrap">
+                {/* Tail-render: keep only the last ~6 lines so the
+                    reasoning trail doesn't push the rest of the chat
+                    off-screen on a long chain-of-thought. */}
+                {streamingThinking.split("\n").slice(-6).join("\n")}
+              </Text>
+            </Box>
+          )}
         </Box>
       )}
     </Box>
