@@ -14,6 +14,7 @@ import { Box, Text, useApp, useInput } from "ink";
 import { StartupScreen } from "./components/StartupScreen.js";
 import { ChatView } from "./components/ChatView.js";
 import { PromptInput } from "./components/PromptInput.js";
+import { ThemeProvider } from "./theme/context.js";
 import { UnifiedStatusBar } from "./components/UnifiedStatusBar.js";
 import { DiffViewer, type DiffHunk } from "./components/DiffViewer.js";
 import { AgentStatusPanel, type SubagentStatus } from "./components/AgentStatusPanel.js";
@@ -3329,9 +3330,32 @@ export function WotannApp({
 
         case "/link":
         case "/deeplink": {
-          const link = parseDeepLink(arg);
+          // Bare `/link` (no args) shows usage + examples instead of
+          // a generic "Invalid deep link" error. The user reported
+          // typing `/link` and seeing only a format hint with no
+          // actionable examples — fixed by surfacing supported actions
+          // up front. Real `wotann://...` URIs still parse + execute.
+          const trimmed = arg.trim();
+          if (!trimmed) {
+            sysMsg(
+              [
+                "Usage: /link wotann://<action>?<params>",
+                "",
+                "Examples:",
+                "  /link wotann://mode?name=plan",
+                "  /link wotann://theme?name=mimir",
+                "  /link wotann://pair?code=ABCD-1234",
+                "",
+                "Or paste a wotann:// URL directly into the prompt.",
+              ].join("\n"),
+            );
+            return true;
+          }
+          const link = parseDeepLink(trimmed);
           if (!link) {
-            sysMsg("Invalid deep link. Format: wotann://action?params");
+            sysMsg(
+              `Invalid deep link "${trimmed}". Expected: wotann://<action>?<params>. Type /link with no arg to see examples.`,
+            );
             return true;
           }
           const ctx: DeepLinkContext = {
@@ -4513,31 +4537,32 @@ export function WotannApp({
   const diffPanel = diffEntries[0];
 
   return (
-    <Box flexDirection="column" height="100%">
-      {showStartup && (
-        <StartupScreen version={version} providers={providers} palette={currentTheme.colors} />
-      )}
+    <ThemeProvider palette={currentTheme.colors}>
+      <Box flexDirection="column" height="100%">
+        {showStartup && (
+          <StartupScreen version={version} providers={providers} palette={currentTheme.colors} />
+        )}
 
-      {needsOnboarding && (
-        <Box
-          flexDirection="column"
-          paddingX={2}
-          paddingY={1}
-          borderStyle="round"
-          borderColor={currentTheme.colors.warning}
-          marginBottom={1}
-        >
-          <Text bold color={currentTheme.colors.warning}>
-            ⚠ No providers configured
-          </Text>
-          <Text color={currentTheme.colors.muted}>
-            Run `wotann init` to set up a provider, or run `wotann login &lt;provider&gt;` to add
-            one. Free options: Ollama (local), Google Gemini (free tier), Groq (free tier).
-          </Text>
-        </Box>
-      )}
+        {needsOnboarding && (
+          <Box
+            flexDirection="column"
+            paddingX={2}
+            paddingY={1}
+            borderStyle="round"
+            borderColor={currentTheme.colors.warning}
+            marginBottom={1}
+          >
+            <Text bold color={currentTheme.colors.warning}>
+              ⚠ No providers configured
+            </Text>
+            <Text color={currentTheme.colors.muted}>
+              Run `wotann init` to set up a provider, or run `wotann login &lt;provider&gt;` to add
+              one. Free options: Ollama (local), Google Gemini (free tier), Groq (free tier).
+            </Text>
+          </Box>
+        )}
 
-      {/*
+        {/*
         UnifiedStatusBar replaces the prior ContextHUD + StatusBar pair
         that stacked redundant info (both showed model/provider/cost).
         Single dense top row with three zones: context gauge | identity
@@ -4545,23 +4570,23 @@ export function WotannApp({
         the input prompt — saves ~3-4 lines of vertical space and
         eliminates the visual noise from the user's screenshot session.
       */}
-      <UnifiedStatusBar
-        model={currentModel}
-        provider={activeProvider?.provider ?? initialProvider}
-        mode={currentMode}
-        usedTokens={runtimeStatus?.totalTokens ?? 0}
-        maxTokens={runtime?.getMaxContextTokens() ?? 200_000}
-        costUsd={runtimeStatus?.totalCost ?? stats.cost}
-        reads={stats.reads}
-        edits={stats.edits}
-        bashCalls={stats.bashCalls}
-        turnCount={turnCount}
-        skillCount={runtimeStatus?.skillCount}
-        isStreaming={isStreaming}
-        roeSessionActive={runtime?.getActiveROESessionId() !== undefined}
-      />
+        <UnifiedStatusBar
+          model={currentModel}
+          provider={activeProvider?.provider ?? initialProvider}
+          mode={currentMode}
+          usedTokens={runtimeStatus?.totalTokens ?? 0}
+          maxTokens={runtime?.getMaxContextTokens() ?? 200_000}
+          costUsd={runtimeStatus?.totalCost ?? stats.cost}
+          reads={stats.reads}
+          edits={stats.edits}
+          bashCalls={stats.bashCalls}
+          turnCount={turnCount}
+          skillCount={runtimeStatus?.skillCount}
+          isStreaming={isStreaming}
+          roeSessionActive={runtime?.getActiveROESessionId() !== undefined}
+        />
 
-      {/*
+        {/*
         V9 T14.1 — Main scene wrapped in a memoized subcomponent. When
         `CLAUDE_CODE_NO_FLICKER=1` (or `--no-flicker`) is set, MainScene's
         custom equality predicate skips re-renders whose props haven't
@@ -4570,176 +4595,182 @@ export function WotannApp({
         flag is unset, the equality predicate returns false unconditionally
         so behaviour matches the original full-redraw path exactly.
       */}
-      <MainScene
-        messages={messages}
-        isStreaming={isStreaming}
-        streamingContent={streamingContent}
-        streamingThinking={streamingThinking}
-        currentModel={currentModel}
-        activePanel={activePanel}
-        diffPanel={diffPanel ? { filePath: diffPanel.filePath, hunks: diffPanel.hunks } : undefined}
-        agentStatuses={agentStatuses}
-        thinkingEffort={thinkingEffort}
-        history={history}
-        currentThemeBorder={currentTheme.colors.border}
-        // `accent` is the canonical brand-tint slot; `primary` is its
-        // deprecated alias (see src/ui/themes.ts ThemeColors). Use
-        // accent so theme-cycle keeps working when palettes drop the
-        // legacy property entirely.
-        currentThemePrimary={currentTheme.colors.accent}
-        currentThemeInfo={currentTheme.colors.info}
-      />
-
-      {/* ── Overlay Panels ─────────────────────────────────── */}
-      {showHistoryPicker && (
-        <HistoryPicker
+        <MainScene
+          messages={messages}
+          isStreaming={isStreaming}
+          streamingContent={streamingContent}
+          streamingThinking={streamingThinking}
+          currentModel={currentModel}
+          activePanel={activePanel}
+          diffPanel={
+            diffPanel ? { filePath: diffPanel.filePath, hunks: diffPanel.hunks } : undefined
+          }
+          agentStatuses={agentStatuses}
+          thinkingEffort={thinkingEffort}
           history={history}
-          onSelect={handleHistorySelect}
-          onCancel={handleHistoryCancel}
+          currentThemeBorder={currentTheme.colors.border}
+          // `accent` is the canonical brand-tint slot; `primary` is its
+          // deprecated alias (see src/ui/themes.ts ThemeColors). Use
+          // accent so theme-cycle keeps working when palettes drop the
+          // legacy property entirely.
+          currentThemePrimary={currentTheme.colors.accent}
+          currentThemeInfo={currentTheme.colors.info}
         />
-      )}
 
-      {showCommandPalette && (
-        <CommandPalette
-          registry={commandRegistryRef.current}
-          onClose={handleCommandPaletteClose}
-          onError={handleCommandPaletteError}
-          palette={currentTheme.colors}
-        />
-      )}
+        {/* ── Overlay Panels ─────────────────────────────────── */}
+        {showHistoryPicker && (
+          <HistoryPicker
+            history={history}
+            onSelect={handleHistorySelect}
+            onCancel={handleHistoryCancel}
+          />
+        )}
 
-      {/*
+        {showCommandPalette && (
+          <CommandPalette
+            registry={commandRegistryRef.current}
+            onClose={handleCommandPaletteClose}
+            onError={handleCommandPaletteError}
+            palette={currentTheme.colors}
+          />
+        )}
+
+        {/*
         Generic OptionPicker — driven by `optionPicker` state. Used
         by /mode, /theme, /thinking. Esc closes via close-overlay
         action. The triad of pickers (history / commands / options /
         model) shares one visual language so users learn it once.
       */}
-      {optionPicker && (
-        <OptionPicker
-          title={optionPicker.title}
-          options={optionPicker.options}
-          currentValue={optionPicker.currentValue}
-          onSelect={optionPicker.onSelect}
-          onCancel={() => setOptionPicker(null)}
-        />
-      )}
+        {optionPicker && (
+          <OptionPicker
+            title={optionPicker.title}
+            options={optionPicker.options}
+            currentValue={optionPicker.currentValue}
+            onSelect={optionPicker.onSelect}
+            onCancel={() => setOptionPicker(null)}
+          />
+        )}
 
-      {showModelPicker && (
-        <ModelPicker
-          providers={providers}
-          currentProvider={activeProvider?.provider ?? initialProvider}
-          currentModel={currentModel}
-          onSelect={(provider, model) => {
-            setShowModelPicker(false);
-            // Provider-agnostic atomic switch: the runtime's
-            // setActiveProvider updates session.provider AND session.model
-            // together AND refits context-intelligence + system-prompt
-            // resending. Without this, picking e.g. "codex/gpt-5.5" only
-            // updates currentModel — the runtime keeps routing through
-            // the previously-active provider's adapter, producing
-            // "unknown model" errors on the next turn.
-            setCurrentProvider(provider);
-            setCurrentModel(model);
-            runtime?.setActiveProvider(provider, model);
-            setMessages((prev) => [
-              ...prev,
-              {
-                role: "system",
-                content: `Switched to ${provider}/${model}.`,
-              },
-            ]);
-          }}
-          onCancel={() => setShowModelPicker(false)}
-          onRefresh={() => {
-            // Force-refresh every provider's model catalog. Lazy-load
-            // the discoverer so the import isn't paid on first render.
-            void import("../providers/model-discovery.js").then(({ discoverModelsForProvider }) => {
-              for (const auth of providers) {
-                if (!auth.available) continue;
-                void discoverModelsForProvider({
-                  provider: auth.provider,
-                  fallback: auth.models,
-                  forceRefresh: true,
-                });
-              }
+        {showModelPicker && (
+          <ModelPicker
+            providers={providers}
+            currentProvider={activeProvider?.provider ?? initialProvider}
+            currentModel={currentModel}
+            onSelect={(provider, model) => {
+              setShowModelPicker(false);
+              // Provider-agnostic atomic switch: the runtime's
+              // setActiveProvider updates session.provider AND session.model
+              // together AND refits context-intelligence + system-prompt
+              // resending. Without this, picking e.g. "codex/gpt-5.5" only
+              // updates currentModel — the runtime keeps routing through
+              // the previously-active provider's adapter, producing
+              // "unknown model" errors on the next turn.
+              setCurrentProvider(provider);
+              setCurrentModel(model);
+              runtime?.setActiveProvider(provider, model);
               setMessages((prev) => [
                 ...prev,
                 {
                   role: "system",
-                  content:
-                    "Model catalogs refreshing in the background. The picker " +
-                    "will reflect new entries on the next open (cache TTL: 5 min).",
+                  content: `Switched to ${provider}/${model}.`,
                 },
               ]);
-            });
-          }}
-        />
-      )}
+            }}
+            onCancel={() => setShowModelPicker(false)}
+            onRefresh={() => {
+              // Force-refresh every provider's model catalog. Lazy-load
+              // the discoverer so the import isn't paid on first render.
+              void import("../providers/model-discovery.js").then(
+                ({ discoverModelsForProvider }) => {
+                  for (const auth of providers) {
+                    if (!auth.available) continue;
+                    void discoverModelsForProvider({
+                      provider: auth.provider,
+                      fallback: auth.models,
+                      forceRefresh: true,
+                    });
+                  }
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      role: "system",
+                      content:
+                        "Model catalogs refreshing in the background. The picker " +
+                        "will reflect new entries on the next open (cache TTL: 5 min).",
+                    },
+                  ]);
+                },
+              );
+            }}
+          />
+        )}
 
-      {showTrustPanel && (
-        <TrustPanel workingDir={workingDir} onClose={() => setShowTrustPanel(false)} />
-      )}
+        {showTrustPanel && (
+          <TrustPanel workingDir={workingDir} onClose={() => setShowTrustPanel(false)} />
+        )}
 
-      {showGdprPanel && <GdprPanel onClose={() => setShowGdprPanel(false)} />}
+        {showGdprPanel && <GdprPanel onClose={() => setShowGdprPanel(false)} />}
 
-      {showAuditPanel && <AuditLogPanel onClose={() => setShowAuditPanel(false)} />}
+        {showAuditPanel && <AuditLogPanel onClose={() => setShowAuditPanel(false)} />}
 
-      {showAutomationsPanel && <AutomationsPanel onClose={() => setShowAutomationsPanel(false)} />}
+        {showAutomationsPanel && (
+          <AutomationsPanel onClose={() => setShowAutomationsPanel(false)} />
+        )}
 
-      {showContextPanel && runtime && (
-        <ContextSourcePanel
-          sources={contextSources}
-          totalTokens={runtimeStatus?.totalTokens ?? 0}
-          maxTokens={runtime.getMaxContextTokens()}
-        />
-      )}
+        {showContextPanel && runtime && (
+          <ContextSourcePanel
+            sources={contextSources}
+            totalTokens={runtimeStatus?.totalTokens ?? 0}
+            maxTokens={runtime.getMaxContextTokens()}
+          />
+        )}
 
-      {showTerminalBlocks && <TerminalBlocksView blocks={terminalBlocks} />}
+        {showTerminalBlocks && <TerminalBlocksView blocks={terminalBlocks} />}
 
-      {showMessageActions &&
-        messages.length > 0 &&
-        (() => {
-          const lastIdx = messages.length - 1;
-          const lastMsg = messages[lastIdx]!;
-          const role =
-            lastMsg.role === "user" || lastMsg.role === "assistant" ? lastMsg.role : "assistant";
-          return (
-            <MessageActions
-              messageId={String(lastIdx)}
-              content={lastMsg.content}
-              role={role}
-              onAction={handleMessageAction}
-            />
-          );
-        })()}
+        {showMessageActions &&
+          messages.length > 0 &&
+          (() => {
+            const lastIdx = messages.length - 1;
+            const lastMsg = messages[lastIdx]!;
+            const role =
+              lastMsg.role === "user" || lastMsg.role === "assistant" ? lastMsg.role : "assistant";
+            return (
+              <MessageActions
+                messageId={String(lastIdx)}
+                content={lastMsg.content}
+                role={role}
+                onAction={handleMessageAction}
+              />
+            );
+          })()}
 
-      {isIncognito && (
-        <Box paddingX={1} gap={1}>
-          <Text color={currentTheme.colors.warning} bold>
-            ◐ INCOGNITO
-          </Text>
-          <Text color={currentTheme.colors.muted}>
-            · memory capture paused · all messages local
-          </Text>
-        </Box>
-      )}
+        {isIncognito && (
+          <Box paddingX={1} gap={1}>
+            <Text color={currentTheme.colors.warning} bold>
+              ◐ INCOGNITO
+            </Text>
+            <Text color={currentTheme.colors.muted}>
+              · memory capture paused · all messages local
+            </Text>
+          </Box>
+        )}
 
-      {/*
+        {/*
         Mid-stream message-queue indicator. Surfaces when the user has
         typed messages while a model turn was streaming so they can see
         the queue depth before the next turn begins. Inspired by
         langchain-ai/open-swe agent/middleware/check_message_queue.py.
       */}
-      {queueDepth > 0 && (
-        <Box paddingX={1} gap={1}>
-          <Text color={currentTheme.colors.info} bold>
-            📨 {queueDepth} message{queueDepth === 1 ? "" : "s"} queued
-          </Text>
-          <Text color={currentTheme.colors.muted}>· will prepend on next turn</Text>
-        </Box>
-      )}
+        {queueDepth > 0 && (
+          <Box paddingX={1} gap={1}>
+            <Text color={currentTheme.colors.info} bold>
+              📨 {queueDepth} message{queueDepth === 1 ? "" : "s"} queued
+            </Text>
+            <Text color={currentTheme.colors.muted}>· will prepend on next turn</Text>
+          </Box>
+        )}
 
-      {/*
+        {/*
         Bottom-of-screen StatusBar removed — UnifiedStatusBar at the
         top of the layout subsumes everything it used to show, and
         eliminates the prior duplicate-info problem flagged in the
@@ -4747,16 +4778,17 @@ export function WotannApp({
         the chat scroll, matching Codex/Hermes "fixed input pinned
         at bottom" pattern.
       */}
-      <PromptInput
-        onSubmit={handleSubmit}
-        onChange={setPromptValue}
-        onAbort={handleAbort}
-        disabled={isStreaming}
-        isStreaming={isStreaming}
-        history={history as string[]}
-        mode={currentMode}
-        value={promptValue}
-      />
-    </Box>
+        <PromptInput
+          onSubmit={handleSubmit}
+          onChange={setPromptValue}
+          onAbort={handleAbort}
+          disabled={isStreaming}
+          isStreaming={isStreaming}
+          history={history as string[]}
+          mode={currentMode}
+          value={promptValue}
+        />
+      </Box>
+    </ThemeProvider>
   );
 }

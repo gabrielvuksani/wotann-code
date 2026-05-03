@@ -29,6 +29,14 @@ strip = true
 codegen-units = 1
 
 [target.aarch64-apple-darwin]
-# Apple Silicon specific: use the system linker
+# Apple Silicon specific: use the system linker.
 linker = "clang"
-rustflags = ["-C", "target-cpu=native"]
+# Pre-2026-05-03: rustflags used `target-cpu=native`, which on GitHub
+# Actions macos-15-arm64 runners produces a CPU identifier ring
+# 0.17.14's compile-time feature table doesn't recognise. The
+# resulting baseline lacks aes/sha2/pmull, and ring's
+# MIN_STATIC_FEATURES assertion at darwin.rs:44 panics during build —
+# breaking every release-step DMG build (run 25286037136). Pinning to
+# `apple-m1` is a stable cross-runner-safe baseline that ring DOES
+# recognise; every Apple Silicon chip M1+ has these features.
+rustflags = ["-C", "target-cpu=apple-m1"]

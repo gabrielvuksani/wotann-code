@@ -19,8 +19,8 @@
 
 import React, { useCallback, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar } from "./primitives/index.js";
 
 export interface OptionPickerEntry {
@@ -93,7 +93,7 @@ export function OptionPicker({
   onCancel,
   maxVisible = DEFAULT_MAX_VISIBLE,
 }: OptionPickerProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
 

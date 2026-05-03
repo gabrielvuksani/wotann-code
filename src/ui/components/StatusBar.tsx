@@ -16,8 +16,8 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { ProviderName } from "../../core/types.js";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph, rune } from "../theme/tokens.js";
+import { glyph, rune } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { GradientBar, Pill, type StatusVariant } from "./primitives/index.js";
 
 interface StatusBarProps {
@@ -147,7 +147,7 @@ export function StatusBar({
   tokensPerMinute,
   costPerHour,
 }: StatusBarProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const borderColor = isStreaming ? tone.success : tone.border;
   const variant = modeVariant(mode);
   const decorativeRune = modeRune(mode);

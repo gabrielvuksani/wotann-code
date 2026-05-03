@@ -44,8 +44,8 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { ProviderName } from "../../core/types.js";
-import { PALETTES } from "../themes.js";
-import { buildTone, glyph, rune, type Tone } from "../theme/tokens.js";
+import { glyph, rune, type Tone } from "../theme/tokens.js";
+import { useThemeTone } from "../theme/context.js";
 import { GradientBar, Pill, type StatusVariant } from "./primitives/index.js";
 
 /**
@@ -137,7 +137,7 @@ function modeVariant(mode: string): StatusVariant {
 }
 
 export function UnifiedStatusBar(props: UnifiedStatusBarProps): React.ReactElement {
-  const tone = buildTone(PALETTES.dark);
+  const { tone } = useThemeTone();
   const {
     model,
     provider,
