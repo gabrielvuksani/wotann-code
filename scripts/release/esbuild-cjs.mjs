@@ -242,6 +242,16 @@ try {
     // getter covers both forms.
     define: {
       "import.meta": "__wotann_import_meta",
+      // Round 63 turn-32 — inject package.json version at build time.
+      // src/index.ts has a runtime fallback that reads package.json
+      // adjacent to the bundle, but SEA binaries have no adjacent
+      // package.json so the fallback returns "0.0.0-unknown" and
+      // release.yml's smoke test fails (it greps for the expected
+      // version string in `wotann --version` output). Injecting the
+      // version literal here makes the bundled binary self-describing.
+      __WOTANN_VERSION__: JSON.stringify(
+        JSON.parse(await readFile(resolve(ROOT, "package.json"), "utf8")).version,
+      ),
     },
     metafile: true,
   });
