@@ -1643,7 +1643,12 @@ export class KairosRPCHandler {
         /* ignore */
       }
     }
-    if (!targetModel) targetModel = "gemma4"; // Ultimate fallback to local model
+    // Round 63 turn-26: removed `targetModel = "gemma4"` hardcode (vendor
+    // lock-in violation flagged in real-device test 2026-05-02). When the
+    // user explicitly picks a model in the UI we use it; when neither
+    // request nor codex config supplies one, we leave the field empty and
+    // the runtime / fallback chain picks based on actually-installed
+    // providers, not a hardcoded Gemma default.
 
     // Try the runtime's query pipeline first
     let runtimeHasProviders = false;
@@ -1774,10 +1779,24 @@ export class KairosRPCHandler {
           return;
         }
       } catch (codexErr) {
-        // Codex failed — fall through to Ollama
+        // Codex failed — fall through to Ollama. Round 63 turn-26: surface
+        // the fallback to the user via a stream.text chunk so the chat UI
+        // doesn't silently claim "codex | gpt-5.5" while the response is
+        // actually coming from a local Ollama model. Honest stub (QB#3) +
+        // fail-loud (QB#10): user sees the substitution decision.
         const errMsg = codexErr instanceof Error ? codexErr.message : "Unknown error";
-        // Log the error but don't show it to the user — just fall through silently to Ollama
         console.error(`[WOTANN] Codex CLI failed: ${errMsg}. Falling back to local model.`);
+        yield {
+          jsonrpc: "2.0",
+          method: "stream.text",
+          params: {
+            type: "text",
+            content: `[Codex unavailable: ${errMsg}. Falling back to local Ollama model.]\n\n`,
+            sessionId,
+            provider: "system",
+            model: "fallback-notice",
+          },
+        };
       }
     }
 
@@ -1841,7 +1860,12 @@ export class KairosRPCHandler {
                       content: chunk.message.content,
                       sessionId,
                       provider: "ollama",
-                      model: "gemma4",
+                      // Round 63 turn-26: report the ACTUAL Ollama model
+                      // we just spawned, not a hardcoded "gemma4". The
+                      // previous hardcode produced dishonest UX where
+                      // chunks said "gemma4" even when Ollama was running
+                      // qwen / phi / llama / etc.
+                      model: ollamaModel,
                     },
                   };
                 }
@@ -1854,7 +1878,7 @@ export class KairosRPCHandler {
                       content: "",
                       sessionId,
                       provider: "ollama",
-                      model: "gemma4",
+                      model: ollamaModel,
                     },
                   };
                 }
