@@ -158,6 +158,7 @@ interface MainSceneProps {
   readonly messages: readonly AgentMessage[];
   readonly isStreaming: boolean;
   readonly streamingContent: string;
+  readonly streamingThinking: string;
   readonly currentModel: string;
   readonly activePanel: UIPanel;
   readonly diffPanel:
@@ -185,6 +186,7 @@ const MainScene = memo(
       messages,
       isStreaming,
       streamingContent,
+      streamingThinking,
       currentModel,
       activePanel,
       diffPanel,
@@ -202,6 +204,7 @@ const MainScene = memo(
             messages={messages}
             isStreaming={isStreaming}
             streamingContent={streamingContent}
+            streamingThinking={streamingThinking}
             currentModel={currentModel}
           />
         </Box>
@@ -334,6 +337,7 @@ const MainScene = memo(
     if (!NO_FLICKER_MODE) return false; // memoization disabled in legacy mode
     if (prev.isStreaming !== next.isStreaming) return false;
     if (prev.streamingContent !== next.streamingContent) return false;
+    if (prev.streamingThinking !== next.streamingThinking) return false;
     if (prev.currentModel !== next.currentModel) return false;
     if (prev.activePanel !== next.activePanel) return false;
     if (prev.diffPanel !== next.diffPanel) return false;
@@ -373,6 +377,14 @@ export function WotannApp({
   const [messages, setMessages] = useState<readonly AgentMessage[]>(() => [...initialMessages]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
+  const [streamingThinking, setStreamingThinking] = useState("");
+  // Synchronous guard against React state-update races: setIsStreaming
+  // is async, so a second Enter pressed within a render window sees the
+  // old false value and takes the regular path again — pushing a duplicate
+  // user message AND opening a parallel runtime.query. The ref flips
+  // synchronously inside handleSubmit so subsequent calls in the same
+  // tick see the in-flight state and route to the queue path.
+  const streamingGuardRef = useRef(false);
   const [promptValue, setPromptValue] = useState("");
   const [history, setHistory] = useState<readonly string[]>(() =>
     [...initialMessages]
@@ -3647,7 +3659,14 @@ export function WotannApp({
       // Slash commands and deep links remain immediate even mid-stream:
       // they're local TUI affordances, not model input, so queuing them
       // would be surprising.
-      if (isStreaming && !input.startsWith("/") && !input.trimStart().startsWith("wotann://")) {
+      // Use BOTH the React state and the synchronous ref so a second
+      // Enter pressed within the same render tick still routes to the
+      // queue (state alone has a 1-frame delay).
+      if (
+        (isStreaming || streamingGuardRef.current) &&
+        !input.startsWith("/") &&
+        !input.trimStart().startsWith("wotann://")
+      ) {
         const trimmed = input.trim();
         if (trimmed.length === 0) return;
         messageQueueRef.current.enqueue(trimmed);
@@ -3711,8 +3730,14 @@ export function WotannApp({
         ]);
       }
       setHistory((prev) => [input, ...prev.slice(0, 49)]);
+      // Synchronous flip — the ref is the FIRST guard subsequent submits
+      // see, even before React's re-render. Without this, two Enter presses
+      // within a render window both take the regular path and emit
+      // duplicate user messages + parallel runtime.query calls.
+      streamingGuardRef.current = true;
       setIsStreaming(true);
       setStreamingContent("");
+      setStreamingThinking("");
       setPromptValue("");
       setTurnCount((t) => t + 1);
       // Queued messages are drained inside `runtime.query()` BEFORE the
@@ -3729,12 +3754,29 @@ export function WotannApp({
         // → After-hooks → Memory capture → Cost tracking
         // ═══════════════════════════════════════════════════════════
         let fullContent = "";
+        let fullThinking = "";
         let tokensUsed = 0;
         const errors: string[] = [];
         let responseModel = currentModel;
         let responseProvider = currentProvider;
+        let lastChunkAt = Date.now();
         const abort = new AbortController();
         abortRef.current = abort;
+
+        // Watchdog: if no chunk arrives for 90s, abort with a clear
+        // error. Provider-agnostic — applies to every adapter. Without
+        // this, a hung SSE stream (network drop, provider stall) leaves
+        // the user staring at "Thinking..." indefinitely with no signal.
+        const watchdog = setInterval(() => {
+          if (Date.now() - lastChunkAt > 90_000) {
+            errors.push(
+              `Provider unresponsive — no chunks received for 90s. ` +
+                `Aborting. Try /provider to switch, or check network/auth.`,
+            );
+            abort.abort();
+            clearInterval(watchdog);
+          }
+        }, 5_000);
 
         try {
           for await (const chunk of runtime.query({
@@ -3749,18 +3791,45 @@ export function WotannApp({
             provider: currentProvider,
           })) {
             if (abort.signal.aborted) break;
+            lastChunkAt = Date.now();
 
             if (chunk.type === "text") {
               fullContent += chunk.content;
               setStreamingContent(fullContent);
+            } else if (chunk.type === "thinking") {
+              // Reasoning-tier providers (codex/gpt-5.5, anthropic
+              // extended thinking, etc.) stream reasoning deltas BEFORE
+              // any text. Render them so the user sees progress instead
+              // of a blank "Thinking..." spinner; without this, the UI
+              // looks identical to a hang for the entire 5–15s reasoning
+              // window the model spends thinking through "who are you?".
+              fullThinking += chunk.content;
+              setStreamingThinking(fullThinking);
             } else if (chunk.type === "error") {
               // NEVER mix errors into content — show as separate system message
               errors.push(chunk.content);
+            } else if (chunk.type === "tool_use") {
+              // Tool calls show up as a system breadcrumb so users see
+              // when the agent decides to read a file, run bash, etc.
+              // The tool result lands as a follow-up text chunk after
+              // the tool runs, so just announce here.
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "system",
+                  content: `🔧 ${chunk.toolName ?? "tool"}(${
+                    typeof chunk.toolInput === "object"
+                      ? JSON.stringify(chunk.toolInput).slice(0, 80)
+                      : String(chunk.content).slice(0, 80)
+                  })`,
+                },
+              ]);
             }
             if (chunk.tokensUsed) tokensUsed = chunk.tokensUsed;
             if (chunk.model) responseModel = chunk.model;
             if (chunk.provider) responseProvider = chunk.provider;
           }
+          clearInterval(watchdog);
 
           if (!abort.signal.aborted) {
             // Show errors as system messages (not mixed into assistant response)
@@ -3784,18 +3853,36 @@ export function WotannApp({
                 },
               ]);
               void voiceControllerRef.current.speakAssistantReply(fullContent);
+            } else if (fullThinking.trim() && errors.length === 0) {
+              // Reasoning-only response — provider thought but never
+              // emitted a text answer (codex sometimes does this for
+              // overlong reasoning chains). Surface the thinking so
+              // the user has something rather than a silent close.
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: `[reasoning, no answer]\n${fullThinking.slice(0, 2000)}`,
+                  model: responseModel,
+                  provider: responseProvider,
+                  tokensUsed,
+                },
+              ]);
             } else if (errors.length === 0) {
               setMessages((prev) => [
                 ...prev,
                 {
                   role: "system",
-                  content: "No response received from provider.",
+                  content:
+                    `Empty response from ${responseProvider}/${responseModel}. ` +
+                    `Try /provider to switch or re-send.`,
                 },
               ]);
             }
             syncStatsFromRuntime();
           }
         } catch (error) {
+          clearInterval(watchdog);
           if (!abort.signal.aborted) {
             const msg = error instanceof Error ? error.message : "Unknown error";
             setMessages((prev) => [...prev, { role: "system", content: `Error: ${msg}` }]);
@@ -3822,6 +3909,8 @@ export function WotannApp({
 
       setIsStreaming(false);
       setStreamingContent("");
+      setStreamingThinking("");
+      streamingGuardRef.current = false;
       abortRef.current = null;
     },
     [
@@ -3938,6 +4027,7 @@ export function WotannApp({
         messages={messages}
         isStreaming={isStreaming}
         streamingContent={streamingContent}
+        streamingThinking={streamingThinking}
         currentModel={currentModel}
         activePanel={activePanel}
         diffPanel={diffPanel ? { filePath: diffPanel.filePath, hunks: diffPanel.hunks } : undefined}
