@@ -1382,7 +1382,7 @@ export class WotannRuntime {
     // / channel-message / companion-paired events to desktop + iOS.
     this.notificationManager = new NotificationManager();
 
-    // Context source inspector: shows exactly what's in the context window (Ctrl+I)
+    // Context source inspector: shows exactly what's in the context window (Ctrl+X)
     this.contextInspector = new ContextSourceInspector();
 
     // Persona manager: 8-file bootstrap, dynamic persona stacking

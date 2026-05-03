@@ -1,17 +1,20 @@
 /**
- * Model picker — interactive provider/model overlay (Ctrl+M).
+ * Model picker — interactive provider/model overlay (Ctrl+O).
  *
- * Replaces the prior `cycleModel` round-robin behaviour where Ctrl+M
- * advanced one slot through a flattened list. The cycle pattern works
- * for two providers but breaks down at five+ — users have no idea where
- * in the cycle they are and can never reach a specific model
+ * Replaces the prior `cycleModel` round-robin behaviour where the model
+ * binding advanced one slot through a flattened list. The cycle pattern
+ * works for two providers but breaks down at five+ — users have no idea
+ * where in the cycle they are and can never reach a specific model
  * predictably.
+ *
+ * (Originally bound to Ctrl+M, but terminals can't distinguish Ctrl+M
+ * from Enter — see src/ui/keybindings.ts header. Now Ctrl+O.)
  *
  * UX (modeled on OpenClaw's `Ctrl+L` picker, Hermes' overlay pattern,
  * and HistoryPicker's existing fuzzy-search idiom so muscle memory
  * carries over):
  *
- *   - Triggered by Ctrl+M from App.tsx when `model-switch` action fires.
+ *   - Triggered by Ctrl+O from App.tsx when `model-switch` action fires.
  *   - Renders as a Card overlay over the chat, mirroring HistoryPicker
  *     and CommandPalette dimensions so the visual rhythm holds.
  *   - Entries are derived from the live `providers[]` auth state, NOT
