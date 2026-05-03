@@ -16,12 +16,15 @@
 // Implementation notes:
 //
 // 1. Top-Level Await (TLA)
-//    CJS output cannot contain TLA. src/index.ts has two TLA sites near the
-//    bottom: `await import("./core/deep-link.js")` (inside an if-block) and
-//    `await program.parseAsync()` (final line). The on-load plugin below
-//    wraps both — everything from the "// ── Parse ─" marker onward — in an
-//    async IIFE. Import statements at the top remain untouched so esbuild
-//    can still hoist them into require() calls.
+//    CJS output cannot contain TLA. src/index.ts grew several TLA sites
+//    over rounds (60-63): `await import("./cli/commands/exploit.js")`,
+//    `./cli/commands/grep.js`, `./cli/commands/magic.js`, `./core/deep-
+//    link.js`, plus the final `await program.parseAsync()`. The on-load
+//    plugin scans the source for the FIRST top-level `await` and wraps
+//    everything from that line onward in an async IIFE — so newly-added
+//    TLA sites don't break the build the moment they land. Import
+//    statements above the first TLA stay untouched so esbuild can still
+//    hoist them into require() calls.
 //
 // 2. import.meta.url
 //    In CJS, `import.meta` is empty. A few source files reference
@@ -110,10 +113,27 @@ const EXTERNAL = [
 ];
 
 // ── TLA wrap plugin ──────────────────────────────────────────────────
-// Transforms src/index.ts at load time: keeps all `import` statements at
-// top (so esbuild can still hoist them to require() calls), wraps the
-// trailing "// ── Parse ─" section in an async IIFE so TLA becomes legal.
-const TLA_MARKER = "// ── Parse ─";
+// Transforms src/index.ts at load time: keeps all top-level `import`
+// statements verbatim (so esbuild can hoist them into require() calls
+// at bundle time), then wraps EVERYTHING ELSE in a single async IIFE.
+//
+// Why "everything else": top-level await sites in src/index.ts include
+// `{ const x = await import(...); register(x); }` blocks. The bare
+// `{}` is a block-statement, not a function — so the `await` inside
+// is still top-level for TLA purposes. Trying to detect "first
+// top-level await" via bracket-depth tracking misses these because
+// the depth IS > 0 when scanning into the block. The simpler robust
+// approach is to wrap from "after the last top-level import" to EOF
+// in an async IIFE: every TLA in the file body becomes legal because
+// it's now lexically inside an `async () =>` function.
+//
+// Side effects of this approach: top-level `const` / `let` / `function`
+// declarations after the imports are now scoped to the IIFE rather
+// than the module. That's fine for src/index.ts — it has no consumers
+// of its top-level exports (it's the CLI entry point; bundling
+// produces an executable, not a library).
+
+const IMPORT_RE = /^\s*import\s+(?:type\s+)?[^;]*;[\s\r]*$/;
 
 const wrapTlaPlugin = {
   name: "wrap-entry-tla",
@@ -122,19 +142,62 @@ const wrapTlaPlugin = {
       let src = await readFile(args.path, "utf8");
       // Strip shebang — banner will emit a fresh one for the bundle.
       src = src.replace(/^#![^\n]*\n/, "");
-      const idx = src.indexOf(TLA_MARKER);
-      if (idx === -1) {
-        throw new Error(
-          `wrap-entry-tla: marker "${TLA_MARKER}" not found in ${args.path}. ` +
-            `Entry was refactored — update the marker in esbuild-cjs.mjs to match the new TLA boundary, ` +
-            `or wrap the new TLA sites manually in an async IIFE.`,
-        );
+
+      const lines = src.split("\n");
+
+      // Find the index of the LAST line that is part of a top-level
+      // `import ... from "..."` statement. Multi-line imports use a
+      // trailing semicolon — we detect "import-block" boundaries by
+      // walking forward from the start, collecting any line that
+      // belongs to an import (starts with "import" or is a continuation
+      // of one). Once we hit a line that is NOT part of an import
+      // and NOT blank/comment, we record the previous in-import line
+      // as the boundary.
+      let lastImportLine = -1;
+      let inImport = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (inImport) {
+          // Continuation of a multi-line import. End when we hit ';'.
+          if (trimmed.endsWith(";")) {
+            inImport = false;
+            lastImportLine = i;
+          }
+          continue;
+        }
+        if (trimmed.startsWith("import ")) {
+          if (IMPORT_RE.test(line)) {
+            // single-line import
+            lastImportLine = i;
+          } else {
+            // multi-line import — keep going until we hit ';'
+            inImport = true;
+          }
+          continue;
+        }
+        // Skip comments + blank lines (they sit between import groups).
+        if (trimmed === "" || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+          continue;
+        }
+        // First non-import non-comment non-blank line — break.
+        break;
       }
-      const head = src.slice(0, idx);
-      const tail = src.slice(idx);
+
+      if (lastImportLine === -1) {
+        // No imports — entire file body needs wrapping.
+        const wrapped =
+          "(async () => {\n" +
+          src +
+          '\n})().catch((e) => { console.error(e); process.exit(1); });\n';
+        return { contents: wrapped, loader: "ts" };
+      }
+
+      const head = lines.slice(0, lastImportLine + 1).join("\n");
+      const tail = lines.slice(lastImportLine + 1).join("\n");
       const wrapped =
         head +
-        "(async () => {\n" +
+        "\n\n(async () => {\n" +
         tail +
         '\n})().catch((e) => { console.error(e); process.exit(1); });\n';
       return { contents: wrapped, loader: "ts" };
