@@ -44,6 +44,10 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   // Session
   { cmd: "/help", desc: "Show commands" },
   { cmd: "/clear", desc: "Clear conversation + reset" },
+  { cmd: "/save", desc: "Save conversation to disk" },
+  { cmd: "/recall", desc: "Recall a saved conversation" },
+  { cmd: "/share", desc: "Copy conversation to clipboard" },
+  { cmd: "/agents", desc: "Browse the agent registry" },
   { cmd: "/exit", desc: "Exit WOTANN" },
   { cmd: "/quit", desc: "Quit (alias)" },
   { cmd: "/history", desc: "Show recent prompts" },
