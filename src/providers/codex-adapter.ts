@@ -276,13 +276,41 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
       return "low";
     })();
 
+    // Stable cache key per session — chatgpt-backend supports prompt
+    // caching keyed by this field. Hermes-agent (`run_agent.py:6736`)
+    // sets it to `session_id`. WOTANN is single-session per process,
+    // so a process-stable id is sufficient. Without this the backend
+    // re-tokenises the entire WOTANN system prompt + 116 skills + 40
+    // tool schemas on every turn, which is what makes "test" take 30+s
+    // to first token (prefill latency, not reasoning latency — even
+    // `effort: "low"` can't save you when prefill is the bottleneck).
+    const promptCacheKey =
+      process.env["WOTANN_CODEX_CACHE_KEY"] ??
+      `wotann-${process.pid}-${creds.accountId.slice(0, 8) || "anon"}`;
+
     const body = JSON.stringify({
       model,
       instructions: options.systemPrompt ?? "",
       input,
       stream: true,
       store: false,
+      // Reasoning. `summary: "auto"` asks the chatgpt-backend to emit
+      // `response.reasoning_summary_text.delta` events so the user
+      // sees thinking text under the spinner.
       reasoning: { effort: codexEffort, summary: "auto" },
+      // Match hermes-agent's body shape (run_agent.py:6725-6753) — the
+      // chatgpt-backend wants these fields and silently behaves worse
+      // without them:
+      //   - tool_choice: "auto"           → don't force a tool call
+      //   - parallel_tool_calls: true     → allow concurrent tool calls
+      //   - prompt_cache_key              → 80%+ cache hit on repeat turns
+      //   - include: reasoning.encrypted_content → required for
+      //                                            multi-turn reasoning
+      //                                            roundtrip on store=false
+      tool_choice: "auto",
+      parallel_tool_calls: true,
+      prompt_cache_key: promptCacheKey,
+      include: ["reasoning.encrypted_content"],
       ...(codexTools ? { tools: codexTools } : {}),
     });
 
@@ -510,7 +538,16 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
                 state.emitted = true;
                 stopReason = "tool_calls";
               }
-            } else if (eventType === "response.completed" || eventType === "response.done") {
+            } else if (
+              eventType === "response.completed" ||
+              eventType === "response.done" ||
+              // Some chatgpt-backend turns emit `response.incomplete` instead
+              // of `response.completed` (per hermes-agent run_agent.py:4839).
+              // Treat as terminal so usage tokens flow through and the stream
+              // exits cleanly instead of waiting for a `completed` that never
+              // arrives.
+              eventType === "response.incomplete"
+            ) {
               const resp = event["response"] as Record<string, unknown> | undefined;
               const usage = (resp?.["usage"] ?? event["usage"]) as
                 | Record<string, number>
