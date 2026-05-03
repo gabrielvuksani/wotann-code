@@ -9,10 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  buildEnrichedContextPrefix,
-  type EnrichedContextOptions,
-} from "../../src/memory/active-memory.js";
+import { buildEnrichedContextPrefix } from "../../src/memory/active-memory.js";
 import { createSpace } from "../../src/context/spaces.js";
 import type { SpaceFile } from "../../src/memory/context-builder.js";
 

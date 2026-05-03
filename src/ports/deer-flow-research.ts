@@ -155,7 +155,7 @@ export function fixturePipeline(): ResearchPipeline {
       summary: `[fixture-summary] ${sq.text}`,
       error: null,
     }),
-    reporter: (query, subQuestions, findings) => ({
+    reporter: (query, _subQuestions, findings) => ({
       synthesis: `[fixture-reporter] ${query.question} (${findings.length} sub-questions)`,
       citations: findings.flatMap((f) => f.evidence),
     }),
