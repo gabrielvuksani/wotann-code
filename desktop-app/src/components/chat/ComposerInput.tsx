@@ -544,7 +544,14 @@ export function ComposerInput({
           fontFamily: "inherit",
           fontSize: 15,
           lineHeight: `${ROW_HEIGHT_PX}px`,
-          color: "transparent",
+          // Round 63 turn-26 fix: textarea was `color: "transparent"`,
+          // and the overlay's non-chip text spans were ALSO transparent
+          // — so user-typed text rendered nowhere visible (only chips
+          // showed up via the overlay's ChipPill cells). The textarea
+          // is the canonical visible text layer; the overlay only
+          // PAINTS chip pills on top of it. Reverting to the live token
+          // color makes the text readable on dark theme.
+          color: tokenColor("text"),
           caretColor: tokenColor("text"),
           whiteSpace: "pre-wrap",
           wordWrap: "break-word",

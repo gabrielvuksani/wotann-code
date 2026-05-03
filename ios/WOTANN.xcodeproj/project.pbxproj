@@ -15,6 +15,7 @@
 		06D00631F8972325EE52B326 /* WotannTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D2ABF287165B0CD0E71BB0F /* WotannTokens.swift */; };
 		06F959DB4461DE45ABF3CF0B /* HeroAsk.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0B5B7E2D8D66209D1CBA27 /* HeroAsk.swift */; };
 		076E0F0599458A931AAEE041 /* ViewModifiers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B8A2E47A7D1FD56830C0BC1 /* ViewModifiers.swift */; };
+		0886A5C3437CBB9B4699D6B1 /* KeyframeExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACE3D90BE95F602DCAAB0FD2 /* KeyframeExtractor.swift */; };
 		0AA2DE9B6C1138BFE8CCC4BB /* EmptyState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 905C2C8B236BC13E840A7AAE /* EmptyState.swift */; };
 		0BAFE41F3D034AB1971E9B08 /* MCPListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E2F50683D2C4BBE89E48A3A /* MCPListView.swift */; };
 		0BEB0054D8005EE7B2485126 /* IntentDonationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 827060EA745218457ACB003B /* IntentDonationService.swift */; };
@@ -77,6 +78,7 @@
 		3DEC1C5EB1265F934EC04273 /* ProviderBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F025A4946358EB8D1FEA23 /* ProviderBadge.swift */; };
 		3E63E5F35145C9ABABB760C4 /* DocReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEAE8CB8D6E23E1A8D80D312 /* DocReader.swift */; };
 		406704D6B31A083DC6E4526F /* EditorMinimap.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED26AC1220458FBD3F572ECF /* EditorMinimap.swift */; };
+		4175C1F4B74D9F206E3C7F5C /* CameraSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B822BA22EEEFC743516A2232 /* CameraSheet.swift */; };
 		418A37A17B04D896EF876A21 /* ChannelStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31A3722B056BCD7AD34687F /* ChannelStatusView.swift */; };
 		4265C8FA93D8E2FB730D8D8D /* WOTANNIntents.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		42F5170B64F5447C38E3BDCD /* AutopilotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610EF178DA5E748C345B1DED /* AutopilotView.swift */; };
@@ -338,7 +340,7 @@
 		09855C29973798472692575A /* IntelligenceDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntelligenceDashboardView.swift; sourceTree = "<group>"; };
 		0B71A549F1B1CF80DA2FCC16 /* LocalSendService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSendService.swift; sourceTree = "<group>"; };
 		0C15FCB52E102C803EB082B5 /* PairingViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingViewModel.swift; sourceTree = "<group>"; };
-		0C79EAE15678770DA497F0A0 /* WOTANNWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WOTANNWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		0C79EAE15678770DA497F0A0 /* WOTANNWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WOTANNWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		0CF3ECE69388945A604D88F3 /* ControlWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlWidgets.swift; sourceTree = "<group>"; };
 		0D2841CE2B1B3A5500D3B19C /* ActiveWorkStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveWorkStrip.swift; sourceTree = "<group>"; };
 		0E39BCBD812900AB19754199 /* AgentTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTask.swift; sourceTree = "<group>"; };
@@ -372,7 +374,7 @@
 		2CC2B8091D92CA0A89A803B4 /* EditorDocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDocumentPicker.swift; sourceTree = "<group>"; };
 		2E75044FBE1D670D8A9CC7A8 /* ErrorBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorBanner.swift; sourceTree = "<group>"; };
 		2E83842536E65E46408B77A0 /* VoiceService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceService.swift; sourceTree = "<group>"; };
-		2EADFE9D5682ED5AE7E73229 /* WOTANNUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = WOTANNUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		2EADFE9D5682ED5AE7E73229 /* WOTANNUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WOTANNUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2ED3CBAA2B0A59B353A07492 /* ArenaView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArenaView.swift; sourceTree = "<group>"; };
 		2F185871EFBC6630B7745D21 /* TaskListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskListView.swift; sourceTree = "<group>"; };
 		3061F59CE68677C13F467CDB /* TaskProgressActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskProgressActivity.swift; sourceTree = "<group>"; };
@@ -393,7 +395,7 @@
 		3D74E59EA026DC7D0B9D7B2F /* CrossDevice.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrossDevice.swift; sourceTree = "<group>"; };
 		41DDB21E5F6589205D37FB04 /* BuildView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BuildView.swift; sourceTree = "<group>"; };
 		4309FC2C3B524EA48DBCA047 /* NorseSoundCues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NorseSoundCues.swift; sourceTree = "<group>"; };
-		43A84DF0B729ED60922A2B55 /* WOTANN.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = WOTANN.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		43A84DF0B729ED60922A2B55 /* WOTANN.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WOTANN.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		45B4F959E45A9D3B79E30889 /* HandoffView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffView.swift; sourceTree = "<group>"; };
 		47FE4319C176ED7030945350 /* EditorStatusBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusBar.swift; sourceTree = "<group>"; };
 		4868A174D15C91CFE7E7A14D /* PrivacySettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PrivacySettingsView.swift; sourceTree = "<group>"; };
@@ -407,7 +409,7 @@
 		4EEA12DDC8F97D420CF68F55 /* AgentListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentListView.swift; sourceTree = "<group>"; };
 		55F9F08A74260C35D8F897B8 /* AggregateVerdict.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AggregateVerdict.swift; sourceTree = "<group>"; };
 		56AF325DD086EFD6F26C3C66 /* AmbientCrossDeviceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbientCrossDeviceView.swift; sourceTree = "<group>"; };
-		57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WOTANNIntents.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		57CF1DDF537E4D151BB26FD0 /* WOTANNIntents.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WOTANNIntents.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		58391B0AE930D6688D799000 /* EditorHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHoverCard.swift; sourceTree = "<group>"; };
 		595256C0E55C3A3725A6466F /* ConversationRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationRow.swift; sourceTree = "<group>"; };
 		5A007D4F3BEDFA29BA1DF0D2 /* Skeleton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Skeleton.swift; sourceTree = "<group>"; };
@@ -487,6 +489,7 @@
 		A8DF872270329BF2E11EBC0A /* FileSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileSearchView.swift; sourceTree = "<group>"; };
 		AA62BAD6C0847A83D3AF66CB /* WatchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchService.swift; sourceTree = "<group>"; };
 		AB504C234CA34F16A03ABB4C /* ScheduleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleView.swift; sourceTree = "<group>"; };
+		ACE3D90BE95F602DCAAB0FD2 /* KeyframeExtractor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = KeyframeExtractor.swift; sourceTree = "<group>"; };
 		ADD5836F07E1C1BE75980F43 /* WOTANN.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WOTANN.entitlements; sourceTree = "<group>"; };
 		AF0ACFFDB1363321ECD7F790 /* RunestoneEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunestoneEditorView.swift; sourceTree = "<group>"; };
 		B2901E175D942A163F3E0637 /* NodeCapabilityService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeCapabilityService.swift; sourceTree = "<group>"; };
@@ -497,6 +500,7 @@
 		B5A6E2B15C788B7A3B7A3376 /* Teams.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Teams.swift; sourceTree = "<group>"; };
 		B6609439B44645E24E2B4360 /* GitPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitPanelView.swift; sourceTree = "<group>"; };
 		B7F330FF7A2C403D8248DC86 /* BackgroundTaskCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTaskCoordinator.swift; sourceTree = "<group>"; };
+		B822BA22EEEFC743516A2232 /* CameraSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CameraSheet.swift; sourceTree = "<group>"; };
 		B9F53FC677404A7A92EC0DA5 /* ComputerSessionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputerSessionService.swift; sourceTree = "<group>"; };
 		BA6AFCFB793FD11DF147F9C3 /* PairingState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingState.swift; sourceTree = "<group>"; };
 		BEEF22937DD902CE14C86941 /* AgentReplayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentReplayView.swift; sourceTree = "<group>"; };
@@ -539,7 +543,7 @@
 		EAB3A4D972FF429F30DBDA45 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		EC65EC1A3C805E2E49DCE4D3 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		ED26AC1220458FBD3F572ECF /* EditorMinimap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorMinimap.swift; sourceTree = "<group>"; };
-		EE06820BB3F570376F5A8042 /* WOTANNShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WOTANNShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		EE06820BB3F570376F5A8042 /* WOTANNShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WOTANNShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		EE7C84C303A55BAB2AF32993 /* ControlWidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlWidgetIntents.swift; sourceTree = "<group>"; };
 		EEDEFF86ED0D1D206C647A00 /* AppearanceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettings.swift; sourceTree = "<group>"; };
 		F07191AA06DB1EBD470BC3C6 /* WOTANNWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WOTANNWidgetBundle.swift; sourceTree = "<group>"; };
@@ -651,6 +655,7 @@
 				14F01B247623B4F04EA41FD6 /* WOTANNWatch */,
 				3EF14D6DE5DAC26F5509ED0B /* WOTANNWidgets */,
 				3F7295AD78E6B01E782B45A0 /* Products */,
+				B5F2A0652FA6CB1E00492991 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -686,6 +691,7 @@
 				C8AD8628EEF43D2366116211 /* VoiceInlineSheet.swift */,
 				C07A7020E2A074CD8685F4A7 /* ResearchSheet.swift */,
 				F75683A98BFD1FF7913B6D8E /* StuckSheet.swift */,
+				B822BA22EEEFC743516A2232 /* CameraSheet.swift */,
 			);
 			path = Chat;
 			sourceTree = "<group>";
@@ -745,6 +751,7 @@
 				F9A710340FD9555B23051765 /* WotannStingService.swift */,
 				C32FC48C5971461987F7ACD4 /* DuplexVoiceSession.swift */,
 				4309FC2C3B524EA48DBCA047 /* NorseSoundCues.swift */,
+				ACE3D90BE95F602DCAAB0FD2 /* KeyframeExtractor.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -976,7 +983,6 @@
 			children = (
 				61F4B6280E665511CFEDBE2E /* RecipesView.swift */,
 			);
-			name = Recipes;
 			path = Recipes;
 			sourceTree = "<group>";
 		};
@@ -985,7 +991,6 @@
 			children = (
 				390CDCFA12EE4A71612C6CA0 /* DocReaderView.swift */,
 			);
-			name = DocReader;
 			path = DocReader;
 			sourceTree = "<group>";
 		};
@@ -1011,7 +1016,6 @@
 				DA4E1208F1CBCB356DFE089B /* VerifierBadgeView.swift */,
 				7EB0F79819393812C46F6BEA /* VerifierBadgeViewModel.swift */,
 			);
-			name = Verifier;
 			path = Verifier;
 			sourceTree = "<group>";
 		};
@@ -1107,7 +1111,6 @@
 				9FE87472507F50A1F71B8A1F /* OperationsView.swift */,
 				D94F11679EB5835110D5BE7E /* PipelinesView.swift */,
 			);
-			name = Operations;
 			path = Operations;
 			sourceTree = "<group>";
 		};
@@ -1117,7 +1120,6 @@
 				DDAA8B494D7CEB7C8785FA41 /* LoginView.swift */,
 				1109C8C2F50EA5131AFBFB9B /* AuthViewModel.swift */,
 			);
-			name = Auth;
 			path = Auth;
 			sourceTree = "<group>";
 		};
@@ -1218,6 +1220,14 @@
 			path = Dispatch;
 			sourceTree = "<group>";
 		};
+		B5F2A0652FA6CB1E00492991 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				TEMP_F3A6507D-B6C3-4B51-9D9A-5D48085DF186 /* Local.xcconfig */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
 		B6BA126DED8DC97E8F223AF0 /* Workflows */ = {
 			isa = PBXGroup;
 			children = (
@@ -1241,7 +1251,6 @@
 				8E339C996E0954D5ECF6B7ED /* ClipboardSyncView.swift */,
 				29B2B3E54DB904D3CFE5BBF4 /* InboxView.swift */,
 			);
-			name = CrossDevice;
 			path = CrossDevice;
 			sourceTree = "<group>";
 		};
@@ -1269,7 +1278,6 @@
 			children = (
 				41DDB21E5F6589205D37FB04 /* BuildView.swift */,
 			);
-			name = Build;
 			path = Build;
 			sourceTree = "<group>";
 		};
@@ -1315,7 +1323,6 @@
 			children = (
 				7D6864246D4628EF37DC9B32 /* TeamsView.swift */,
 			);
-			name = Teams;
 			path = Teams;
 			sourceTree = "<group>";
 		};
@@ -1453,7 +1460,6 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					4AA05FB79F11644DCEF35297 = {
-						DevelopmentTeam = NR4NKYBZ95;
 						ProvisioningStyle = Automatic;
 					};
 					4FD20671B55D4180CA6C9C38 = {
@@ -1461,11 +1467,9 @@
 						ProvisioningStyle = Automatic;
 					};
 					8D63C446098A941773904477 = {
-						DevelopmentTeam = NR4NKYBZ95;
 						ProvisioningStyle = Automatic;
 					};
 					9994611A4FEA35394C416EF1 = {
-						DevelopmentTeam = NR4NKYBZ95;
 						ProvisioningStyle = Automatic;
 					};
 					D81F79A382113BD7EBEA0648 = {
@@ -1474,7 +1478,6 @@
 						TestTargetID = 8D63C446098A941773904477;
 					};
 					E84547DFBB1E22DB65F26E2F = {
-						DevelopmentTeam = NR4NKYBZ95;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -1810,6 +1813,8 @@
 				C2613E04B4A902E24EB87B1F /* AggregateVerdict.swift in Sources */,
 				48AF132CFE80F0EF9E158EE2 /* VerifierBadgeView.swift in Sources */,
 				D914A070D30890A8D0406C48 /* VerifierBadgeViewModel.swift in Sources */,
+				4175C1F4B74D9F206E3C7F5C /* CameraSheet.swift in Sources */,
+				0886A5C3437CBB9B4699D6B1 /* KeyframeExtractor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1851,6 +1856,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNIntents/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1858,7 +1864,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.intents;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.intents;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -1872,6 +1878,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1879,7 +1886,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.share;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.share;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -1893,6 +1900,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNShareExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1900,7 +1908,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.share;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.share;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -1916,21 +1924,26 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = WOTANN/Info.plist;
 				INFOPLIST_GENERATION_MODE = GeneratedByXcode;
+				INFOPLIST_KEY_NFCReaderUsageDescription = "WOTANN can pair with your desktop via an NFC tap. The NFC reader only activates when you choose \"Pair with NFC\" on the Pairing screen.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "WOTANN needs calendar access to help manage your schedule";
-				INFOPLIST_KEY_NSCameraUsageDescription = "WOTANN uses the camera for QR code scanning and photo-to-code features";
-				INFOPLIST_KEY_NSContactsUsageDescription = "WOTANN can search your contacts when asked by the AI agent";
+				INFOPLIST_KEY_NSCameraUsageDescription = "WOTANN uses the camera to scan pairing QR codes from your desktop. The camera only activates on the Pairing screen.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "WOTANN can look up contacts when you mention someone by name in a prompt — used only when you explicitly opt in to \"Contact mentions\" in Settings.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "WOTANN uses Face ID to protect your sessions";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "WOTANN reads step count, sleep, and active energy data to correlate health trends with your coding sessions";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "WOTANN reads optional Health metrics (sleep, activity, focus session length) so the agent can adapt its workload to your current capacity. Sharing is opt-in per metric.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "WOTANN can write completed focus sessions back to Health when you opt in — purely for your own records, never shared off-device.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WOTANN discovers your desktop on the local network for pairing";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "WOTANN uses your location for location-triggered automations";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WOTANN uses the microphone for voice input and dictation";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "WOTANN uses your location only when you opt in to location-aware automations (e.g. \"remind me when I'm home\"). Location is never sent off-device.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WOTANN uses your microphone for voice input — push-to-talk transcription and barge-in conversation. Audio is processed locally or via your configured provider; no recording is uploaded without your explicit action.";
 				INFOPLIST_KEY_NSNFCReaderUsageDescription = "WOTANN uses NFC for quick device pairing";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "WOTANN attaches images you pick from Photos to your conversation. Selection is per-image and stays on-device unless you send it to a provider.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "WOTANN needs reminders access to create task reminders";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "WOTANN uses speech recognition for voice input and real-time transcription";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "WOTANN uses on-device speech recognition to transcribe your voice prompts. Transcripts stay on your device unless you choose to send them to a configured provider.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
@@ -1940,7 +1953,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -1989,6 +2002,7 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = YOUR_TEAM_ID_HERE;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -2073,6 +2087,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNIntents/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -2080,7 +2095,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.intents;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.intents;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -2095,6 +2110,7 @@
 			buildSettings = {
 				APP_GROUP_IDENTIFIER = group.com.wotann.shared;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -2102,7 +2118,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.widgets;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -2134,21 +2150,26 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = WOTANN/Info.plist;
 				INFOPLIST_GENERATION_MODE = GeneratedByXcode;
+				INFOPLIST_KEY_NFCReaderUsageDescription = "WOTANN can pair with your desktop via an NFC tap. The NFC reader only activates when you choose \"Pair with NFC\" on the Pairing screen.";
 				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "WOTANN needs calendar access to help manage your schedule";
-				INFOPLIST_KEY_NSCameraUsageDescription = "WOTANN uses the camera for QR code scanning and photo-to-code features";
-				INFOPLIST_KEY_NSContactsUsageDescription = "WOTANN can search your contacts when asked by the AI agent";
+				INFOPLIST_KEY_NSCameraUsageDescription = "WOTANN uses the camera to scan pairing QR codes from your desktop. The camera only activates on the Pairing screen.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "WOTANN can look up contacts when you mention someone by name in a prompt — used only when you explicitly opt in to \"Contact mentions\" in Settings.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "WOTANN uses Face ID to protect your sessions";
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "WOTANN reads step count, sleep, and active energy data to correlate health trends with your coding sessions";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "WOTANN reads optional Health metrics (sleep, activity, focus session length) so the agent can adapt its workload to your current capacity. Sharing is opt-in per metric.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "WOTANN can write completed focus sessions back to Health when you opt in — purely for your own records, never shared off-device.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WOTANN discovers your desktop on the local network for pairing";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "WOTANN uses your location for location-triggered automations";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WOTANN uses the microphone for voice input and dictation";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "WOTANN uses your location only when you opt in to location-aware automations (e.g. \"remind me when I'm home\"). Location is never sent off-device.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WOTANN uses your microphone for voice input — push-to-talk transcription and barge-in conversation. Audio is processed locally or via your configured provider; no recording is uploaded without your explicit action.";
 				INFOPLIST_KEY_NSNFCReaderUsageDescription = "WOTANN uses NFC for quick device pairing";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "WOTANN attaches images you pick from Photos to your conversation. Selection is per-image and stays on-device unless you send it to a provider.";
 				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "WOTANN needs reminders access to create task reminders";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "WOTANN uses speech recognition for voice input and real-time transcription";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "WOTANN uses on-device speech recognition to transcribe your voice prompts. Transcripts stay on your device unless you choose to send them to a configured provider.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
+				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
@@ -2158,7 +2179,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;
@@ -2207,6 +2228,7 @@
 				COPY_PHASE_STRIP = NO;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = YOUR_TEAM_ID_HERE;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -2242,6 +2264,7 @@
 			buildSettings = {
 				APP_GROUP_IDENTIFIER = group.com.wotann.shared;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = NR4NKYBZ95;
 				INFOPLIST_FILE = WOTANNWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -2249,7 +2272,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios.widgets;
+				PRODUCT_BUNDLE_IDENTIFIER = com.wotann.ios2.widgets;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
 				SUPPORTS_MACCATALYST = NO;

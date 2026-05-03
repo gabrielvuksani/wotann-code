@@ -115,14 +115,41 @@ if [ "$INSTALL_MODE" = "local" ]; then
 else
   echo -e "${CYAN}Installing WOTANN from npm...${NC}"
   if ! npm install -g wotann 2>/dev/null; then
-    if [ -f "package.json" ]; then
-      echo -e "${DIM}npm registry install failed — falling back to local build.${NC}"
+    # npm registry install failed (likely because wotann isn't published yet
+    # — verified 2026-05-02: 404). Two recovery paths:
+    #   (1) cwd IS the wotann repo (developer running `./install.sh` locally)
+    #   (2) cwd is NOT the wotann repo (user ran `curl … | bash` from $HOME).
+    # Detect via a strict check (package.json exists AND its name is wotann)
+    # so we don't blindly run `npm run build` in some unrelated package.json
+    # the user happens to have at cwd — which is the bug we hit on the first
+    # round of this script when an unrelated cwd shadowed the build path.
+    LOCAL_REPO=0
+    if [ -f "package.json" ] && grep -q '"name"[[:space:]]*:[[:space:]]*"wotann"' package.json 2>/dev/null; then
+      LOCAL_REPO=1
+    fi
+    if [ "$LOCAL_REPO" = "1" ]; then
+      echo -e "${DIM}npm registry install failed — building from local wotann repo at cwd.${NC}"
       npm install
       npm run build
       npm install -g .
     else
-      echo -e "${YELLOW}wotann not on npm yet. Re-run with --local from the repo root.${NC}"
-      exit 1
+      # We're being run via `curl … | bash`. Clone wotann into a temp dir
+      # and install from there. Requires git on PATH.
+      if ! command -v git >/dev/null 2>&1; then
+        echo -e "${RED}wotann not on npm yet AND git not found on PATH.${NC}"
+        echo -e "${DIM}  Install git first, OR clone the repo manually and re-run with --local:${NC}"
+        echo -e "${DIM}    git clone https://github.com/gabrielvuksani/wotann.git${NC}"
+        echo -e "${DIM}    cd wotann && ./install.sh --local${NC}"
+        exit 1
+      fi
+      echo -e "${DIM}npm registry install failed — cloning repo to temp dir for build.${NC}"
+      WOTANN_TMP="$(mktemp -d -t wotann-install.XXXXXX)"
+      cleanup() { rm -rf "$WOTANN_TMP"; }
+      trap cleanup EXIT
+      git clone --depth=1 https://github.com/gabrielvuksani/wotann.git "$WOTANN_TMP/repo" \
+        || { echo -e "${RED}git clone failed.${NC}"; exit 1; }
+      (cd "$WOTANN_TMP/repo" && npm install && npm run build && npm install -g .) \
+        || { echo -e "${RED}Build from cloned repo failed.${NC}"; exit 1; }
     fi
   fi
 fi
