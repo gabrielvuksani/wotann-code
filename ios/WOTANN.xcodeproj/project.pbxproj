@@ -46,6 +46,7 @@
 		1EC18C190FAB42B876CFC445 /* SnippetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016757F115DA85328948D5D4 /* SnippetIntents.swift */; };
 		2011416DD966342A47EF1027 /* DiagnosticLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17BE0EC43A77717E763C2310 /* DiagnosticLogger.swift */; };
 		21C6F764ABDF58935CE189D7 /* TaskApprovalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13F72B52D66CA749AE5EB74 /* TaskApprovalView.swift */; };
+		22374C8111714A844B7212DA /* LocalNetworkPermission.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CA79DB42EFFA4AD036158F5 /* LocalNetworkPermission.swift */; };
 		22ED6439ADEF01BBFCB2014D /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDAA8B494D7CEB7C8785FA41 /* LoginView.swift */; };
 		235ADEE270DCB81BCE3F2058 /* Snippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64037688FCC3E6EA2B6253F2 /* Snippets.swift */; };
 		23A7F86B00A7849DBD5969F7 /* AutoDetectedCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = F65F7C041405B0992A27A764 /* AutoDetectedCard.swift */; };
@@ -404,6 +405,7 @@
 		4A75380AA0684C081EB6D23C /* OfflineQueueService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineQueueService.swift; sourceTree = "<group>"; };
 		4B51AA79482C2489AC5AEAA5 /* HitTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HitTarget.swift; sourceTree = "<group>"; };
 		4C56C340F9DDD344E0CBCE44 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		4CA79DB42EFFA4AD036158F5 /* LocalNetworkPermission.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LocalNetworkPermission.swift; sourceTree = "<group>"; };
 		4E2F50683D2C4BBE89E48A3A /* MCPListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPListView.swift; sourceTree = "<group>"; };
 		4E80A34FF0260230786838F6 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		4EEA12DDC8F97D420CF68F55 /* AgentListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentListView.swift; sourceTree = "<group>"; };
@@ -752,6 +754,7 @@
 				C32FC48C5971461987F7ACD4 /* DuplexVoiceSession.swift */,
 				4309FC2C3B524EA48DBCA047 /* NorseSoundCues.swift */,
 				ACE3D90BE95F602DCAAB0FD2 /* KeyframeExtractor.swift */,
+				4CA79DB42EFFA4AD036158F5 /* LocalNetworkPermission.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -1815,6 +1818,7 @@
 				D914A070D30890A8D0406C48 /* VerifierBadgeViewModel.swift in Sources */,
 				4175C1F4B74D9F206E3C7F5C /* CameraSheet.swift in Sources */,
 				0886A5C3437CBB9B4699D6B1 /* KeyframeExtractor.swift in Sources */,
+				22374C8111714A844B7212DA /* LocalNetworkPermission.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

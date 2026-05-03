@@ -1,6 +1,7 @@
 import SwiftUI
 @preconcurrency import AVFoundation
 import UserNotifications
+import UIKit
 
 // MARK: - OnboardingView
 
@@ -167,7 +168,8 @@ private struct PermissionsScreen: View {
 
     @State private var notificationsGranted: Bool?
     @State private var microphoneGranted: Bool?
-    @State private var localNetworkTriggered = false
+    @State private var localNetworkGranted: Bool?
+    @State private var localNetworkProbing = false
 
     var body: some View {
         VStack(spacing: WTheme.Spacing.lg) {
@@ -210,7 +212,7 @@ private struct PermissionsScreen: View {
                     icon: "network",
                     title: "Local Network",
                     subtitle: "Discover your Mac automatically",
-                    isGranted: localNetworkTriggered ? true : nil,
+                    isGranted: localNetworkGranted,
                     onEnable: triggerLocalNetwork
                 )
             }
@@ -242,6 +244,16 @@ private struct PermissionsScreen: View {
             .padding(.bottom, WTheme.Spacing.lg)
         }
         .onAppear(perform: refreshStatuses)
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIApplication.willEnterForegroundNotification,
+            ),
+        ) { _ in
+            // The user may have gone to Settings, toggled Local Network ON
+            // or OFF, and returned. Re-probe so the row's status reflects
+            // the new system answer rather than the stale cached state.
+            refreshStatuses()
+        }
     }
 
     // MARK: - Permission Requests
@@ -277,19 +289,35 @@ private struct PermissionsScreen: View {
         }
     }
 
-    /// Local Network has no explicit request API — a Bonjour browse triggers the
-    /// system prompt. This is fired once; the state reflects that we've asked.
+    /// Local Network has no explicit request API — a Bonjour browse triggers
+    /// the system prompt the first time, and on subsequent calls we infer
+    /// the user's answer by watching `NWBrowser.state` (`.waiting` → denied,
+    /// `.ready` w/o failure → granted). The probe is idempotent: re-running
+    /// it never reshows the system sheet once it's been answered.
     private func triggerLocalNetwork() {
-        guard !localNetworkTriggered else { return }
-        localNetworkTriggered = true
-        // Kick a short-lived Bonjour browse to surface the prompt.
+        guard !localNetworkProbing else { return }
+        localNetworkProbing = true
+
         Task { @MainActor in
+            // Kick a short-lived Bonjour browse to surface the prompt on
+            // first call. On subsequent calls this is a no-op as far as the
+            // user is concerned (no prompt) but still primes the OS.
             let discovery = BonjourDiscovery()
             discovery.startDiscovery()
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             discovery.stopDiscovery()
+
+            // Then probe the answer.
+            let status = await LocalNetworkPermission.probe()
+            withAnimation(WTheme.Animation.bouncy) {
+                switch status {
+                case .granted: localNetworkGranted = true
+                case .denied:  localNetworkGranted = false
+                case .unknown: localNetworkGranted = nil
+                }
+            }
+            localNetworkProbing = false
         }
-        withAnimation(WTheme.Animation.bouncy) { /* state already updated */ }
     }
 
     private func refreshStatuses() {
@@ -312,6 +340,29 @@ private struct PermissionsScreen: View {
         case .authorized: microphoneGranted = true
         case .denied, .restricted: microphoneGranted = false
         default: microphoneGranted = nil
+        }
+
+        // Local Network — Apple doesn't expose a sync API, so we probe
+        // asynchronously. The probe is safe to call repeatedly; it won't
+        // reshow the system sheet once the user has answered it.
+        guard !localNetworkProbing else { return }
+        localNetworkProbing = true
+        Task { @MainActor in
+            let status = await LocalNetworkPermission.probe()
+            withAnimation(WTheme.Animation.bouncy) {
+                switch status {
+                case .granted: localNetworkGranted = true
+                case .denied:  localNetworkGranted = false
+                case .unknown:
+                    // Only fall back to nil if we still haven't seen any
+                    // answer — preserves a previously-known good state
+                    // across transient probe failures.
+                    if localNetworkGranted == nil {
+                        localNetworkGranted = nil
+                    }
+                }
+            }
+            localNetworkProbing = false
         }
     }
 }
