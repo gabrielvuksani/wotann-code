@@ -82,6 +82,51 @@ function useCyclingPhrase(active: boolean, intervalMs = 2200): string {
   return THINKING_PHRASES[index] ?? "Thinking";
 }
 
+/**
+ * BlinkingTail — cursor-style trailing glyph that toggles visibility
+ * every ~500ms. The streaming-text trail used to be a static `▌` that
+ * looked dead even though new tokens were arriving every few hundred
+ * ms; the blink + bold-on/dim-off rhythm matches a real typing cursor
+ * and gives the eye a "this is alive" anchor while text streams.
+ */
+function BlinkingTail({ tone }: { readonly tone: Tone }): React.ReactElement {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const id = setInterval(() => setVisible((v) => !v), 500);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <Text color={tone.primary} bold={visible} dimColor={!visible}>
+      {visible ? "▌" : " "}
+    </Text>
+  );
+}
+
+/**
+ * `renderInlineCode(text)` — splits a string by single-backtick spans
+ * and renders the inside with the muted-primary tone so inline code
+ * (like `setActiveProvider`) stands out from prose without needing a
+ * full syntax highlighter. Falls through to a plain Text node when
+ * the input has zero backticks (the common case) so we don't pay
+ * the split-cost on every chunk.
+ */
+function renderInlineCode(text: string, tone: Tone): React.ReactNode {
+  if (!text.includes("`")) return text;
+  // Only single-backtick spans; ChatView's outer formatContent already
+  // peeled off triple-backtick fenced blocks.
+  const parts = text.split(/(`[^`\n]+`)/g);
+  return parts.map((segment, i) => {
+    if (segment.startsWith("`") && segment.endsWith("`") && segment.length > 2) {
+      return (
+        <Text key={`code-${i}`} color={tone.primaryMuted} bold>
+          {segment.slice(1, -1)}
+        </Text>
+      );
+    }
+    return <Text key={`txt-${i}`}>{segment}</Text>;
+  });
+}
+
 interface ChatViewProps {
   readonly messages: readonly AgentMessage[];
   readonly isStreaming: boolean;
@@ -162,12 +207,12 @@ function formatContent(content: string, role: string, tone: Tone): React.ReactEl
       );
     } else if (segment.trim()) {
       // Regular text — render in primary text color for assistant
-      // messages, role-default for others. Inline backticks keep their
-      // raw rendering for now; a future polish pass could highlight
-      // them with `tone.primaryMuted`.
+      // messages, role-default for others. Inline `backticks` get
+      // highlighted via renderInlineCode so terms like `setActiveProvider`
+      // visually pop without needing full syntax highlighting.
       parts.push(
         <Text key={i} wrap="wrap" color={role === "assistant" ? tone.text : undefined}>
-          {segment}
+          {renderInlineCode(segment, tone)}
         </Text>,
       );
     }
@@ -259,9 +304,9 @@ export function ChatView({
           </Box>
           <Box paddingLeft={3}>
             <Text wrap="wrap" color={tone.text}>
-              {streamingContent}
+              {renderInlineCode(streamingContent, tone)}
             </Text>
-            <Text color={tone.primary}>{glyph.streamingTail}</Text>
+            <BlinkingTail tone={tone} />
           </Box>
         </Box>
       )}

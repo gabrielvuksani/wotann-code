@@ -4139,7 +4139,14 @@ export function WotannApp({
         let responseProvider = currentProvider;
         const queryStartedAt = Date.now();
         let lastChunkAt = Date.now();
-        let receivedAnyChunk = false;
+        // Tracks whether the *provider* has produced visible content
+        // (text or thinking). The runtime middleware can yield its own
+        // metadata chunks (TTSR retry banners, context-pressure hints,
+        // tool_use breadcrumbs) which we need to NOT count toward "the
+        // provider responded". Otherwise the 30s no-content timeout
+        // never fires because the runtime "spoke" first. The user's
+        // 54s-no-output screenshot was hitting exactly this gap.
+        let receivedAnyContent = false;
         const abort = new AbortController();
         abortRef.current = abort;
 
@@ -4166,15 +4173,15 @@ export function WotannApp({
         const watchdog = setInterval(() => {
           const elapsed = Date.now() - lastChunkAt;
           const totalElapsed = Date.now() - queryStartedAt;
-          if (!receivedAnyChunk && totalElapsed > 30_000) {
+          if (!receivedAnyContent && totalElapsed > 30_000) {
             watchdogErrors.push(
-              `${currentProvider}/${currentModel} produced no output in 30s. ` +
+              `${currentProvider}/${currentModel} produced no content in 30s. ` +
                 `Likely a stale auth token, network issue, or provider stall. ` +
                 `Try \`/provider\` to switch providers, or \`wotann login ${currentProvider}\` to re-authenticate.`,
             );
             abort.abort();
             clearInterval(watchdog);
-          } else if (receivedAnyChunk && elapsed > 90_000) {
+          } else if (receivedAnyContent && elapsed > 90_000) {
             watchdogErrors.push(
               `${currentProvider} stream stalled for 90s mid-response. ` +
                 `Aborting. Try \`/provider\` to switch.`,
@@ -4198,11 +4205,11 @@ export function WotannApp({
           })) {
             if (abort.signal.aborted) break;
             lastChunkAt = Date.now();
-            receivedAnyChunk = true;
 
             if (chunk.type === "text") {
               fullContent += chunk.content;
               setStreamingContent(fullContent);
+              receivedAnyContent = true;
             } else if (chunk.type === "thinking") {
               // Reasoning-tier providers (codex/gpt-5.5, anthropic
               // extended thinking, etc.) stream reasoning deltas BEFORE
@@ -4212,6 +4219,7 @@ export function WotannApp({
               // window the model spends thinking through "who are you?".
               fullThinking += chunk.content;
               setStreamingThinking(fullThinking);
+              receivedAnyContent = true;
             } else if (chunk.type === "error") {
               // NEVER mix errors into content — show as separate system message
               errors.push(chunk.content);
@@ -4250,7 +4258,7 @@ export function WotannApp({
           // Auto-suggest a fallback provider when the active one
           // produced zero output. Picks the first available provider
           // that ISN'T the currently-failing one.
-          if (!receivedAnyChunk && watchdogErrors.length > 0) {
+          if (!receivedAnyContent && watchdogErrors.length > 0) {
             const fallback = providers.find((p) => p.available && p.provider !== currentProvider);
             if (fallback) {
               setMessages((prev) => [

@@ -41,12 +41,31 @@
  *   - Turn / skill counts omitted when 0 to keep the line tight.
  */
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import type { ProviderName } from "../../core/types.js";
 import { PALETTES } from "../themes.js";
-import { buildTone, glyph, rune } from "../theme/tokens.js";
+import { buildTone, glyph, rune, type Tone } from "../theme/tokens.js";
 import { GradientBar, Pill, type StatusVariant } from "./primitives/index.js";
+
+/**
+ * PulsingDot — toggles between bold-bright and dim-faded every ~700ms
+ * while streaming, so the streaming indicator in the status bar
+ * actually feels alive instead of being a static `●`. Pure visual
+ * rhythm; carries no semantic state.
+ */
+function PulsingDot({ tone }: { readonly tone: Tone }): React.ReactElement {
+  const [bright, setBright] = useState(true);
+  useEffect(() => {
+    const id = setInterval(() => setBright((b) => !b), 700);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <Text color={tone.success} bold={bright} dimColor={!bright}>
+      {glyph.statusActive}
+    </Text>
+  );
+}
 
 interface UnifiedStatusBarProps {
   // Identity
@@ -176,9 +195,7 @@ export function UnifiedStatusBar(props: UnifiedStatusBarProps): React.ReactEleme
       {/* ── Center cluster: identity (rune + model · provider · mode) ── */}
       <Box gap={1}>
         {isStreaming ? (
-          <Text color={tone.success} bold>
-            {glyph.statusActive}
-          </Text>
+          <PulsingDot tone={tone} />
         ) : (
           <Text color={tone.rune} bold>
             {rune.ask}
