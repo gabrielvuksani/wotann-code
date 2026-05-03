@@ -45,7 +45,30 @@ installProcessHandlers({ tag: "wotann-cli" });
 // No-op when no proxy env var is set; never crashes startup on bad proxy URLs.
 setupProxyFromEnv();
 
+// Round 63 turn-32 — version resolution that survives SEA bundling.
+//
+// The prior implementation read `package.json` adjacent to the CJS
+// bundle at runtime via `dirname(fileURLToPath(import.meta.url))`. That
+// works when wotann runs as a Node module in node_modules/, but the
+// SEA (Single Executable Application) binary has NO adjacent
+// package.json — the bundle is embedded inside the executable. The
+// fallback fired silently and `wotann --version` returned
+// `0.0.0-unknown`, causing release.yml's smoke test to fail.
+//
+// Build-time injection via esbuild's `define` is the standard fix.
+// When bundling, `__WOTANN_VERSION__` is replaced with a string
+// literal carrying the package.json version verbatim. When running
+// from source under tsx (no bundler), the placeholder remains and
+// the `typeof` guard falls back to runtime resolution.
+declare const __WOTANN_VERSION__: string | undefined;
+
 const VERSION: string = (() => {
+  // Prefer build-time injection (SEA, dev builds, anything bundled).
+  if (typeof __WOTANN_VERSION__ === "string" && __WOTANN_VERSION__.length > 0) {
+    return __WOTANN_VERSION__;
+  }
+  // Runtime fallback — node_modules install where `import.meta.url`
+  // resolves correctly relative to package.json.
   try {
     const here = dirname(fileURLToPath(import.meta.url));
     const pkgPath = resolve(here, "..", "package.json");
