@@ -74,8 +74,7 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   { cmd: "/compact", desc: "Compact context window" },
   // Configuration
   { cmd: "/config", desc: "View/edit config" },
-  { cmd: "/providers", desc: "Auth status" },
-  { cmd: "/provider", desc: "Switch provider (keeps model)" },
+  { cmd: "/provider", desc: "Switch / list providers (`status` for auth list)" },
   { cmd: "/model", desc: "Switch model (interactive picker)" },
   { cmd: "/mode", desc: "Switch mode" },
   { cmd: "/thinking", desc: "Reasoning effort" },
@@ -101,7 +100,6 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   { cmd: "/canvas", desc: "Hunk-level editor" },
   { cmd: "/deeplink", desc: "Deep link handler" },
   // Execution
-  { cmd: "/autonomous", desc: "Autonomous mode" },
   { cmd: "/arena", desc: "Blind model arena" },
   { cmd: "/branch", desc: "Conversation branch" },
   { cmd: "/merge", desc: "Merge branch" },

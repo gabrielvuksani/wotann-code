@@ -606,8 +606,10 @@ export function WotannApp({
       }
     })();
     // Mount-only — no deps. Re-running on every render would spam the
-    // chat with the same warning.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // chat with the same warning. The `react-hooks/exhaustive-deps`
+    // rule isn't loaded in eslint.config.js, so a disable-comment for
+    // it is itself a lint error ("rule not found") — see CI failure
+    // 25271249471. Closures here are mount-stable by design.
   }, []);
 
   // Sync stats from runtime after each query
@@ -1463,17 +1465,40 @@ export function WotannApp({
           );
           return true;
 
-        case "/provider": {
-          // Provider-only switch: keeps the current model id but reroutes
-          // routing to a different authed provider. Useful when the same
-          // model id (e.g. claude-sonnet-4-7) is reachable via both
-          // anthropic-direct and a subscription bridge — user wants to
-          // toggle WHICH path is hot without paging through models.
+        case "/provider":
+        case "/providers": {
+          // Unified provider command. Pre-2026-05-03 there were TWO
+          // commands (/provider for switch, /providers for status);
+          // duplicate surface area. Now one command does both:
+          //   /provider               → inline picker
+          //   /provider <name>        → switch immediately
+          //   /provider status        → list all providers + auth state
+          //   /providers              → alias of /provider status (legacy)
           const availableProviders = providers.filter((p) => p.available);
+          const showStatus =
+            cmd === "/providers" || arg === "status" || arg === "ls" || arg === "list";
+
+          if (showStatus) {
+            const lines = providers.map((p) => {
+              const icon = p.available ? "●" : "○";
+              const active = p.provider === currentProvider ? " ← active" : "";
+              const models =
+                p.available && p.models.length > 0 ? `  ${p.models.slice(0, 3).join(", ")}` : "";
+              return `  ${icon} ${p.provider}${p.available ? "" : " (not configured)"}${active}${models}`;
+            });
+            const activeCount = availableProviders.length;
+            sysMsg(
+              `Providers: ${activeCount}/${providers.length} active\n\n${lines.join("\n")}\n\n` +
+                `Switch: \`/provider <name>\` or just \`/provider\` for picker.`,
+            );
+            return true;
+          }
+
           if (availableProviders.length === 0) {
             sysMsg("No providers configured. Run `wotann onboard` to set one up.");
             return true;
           }
+
           if (arg) {
             const target = availableProviders.find((p) => p.provider === arg);
             if (!target) {
@@ -1493,6 +1518,7 @@ export function WotannApp({
             sysMsg(`Provider switched to: ${target.provider} (model: ${nextModel})`);
             return true;
           }
+
           setOptionPicker({
             title: "Switch provider",
             options: availableProviders.map((p) => ({
@@ -1519,18 +1545,6 @@ export function WotannApp({
               appendSystemMessage(`Provider switched to: ${target.provider} (model: ${nextModel})`);
             },
           });
-          return true;
-        }
-
-        case "/providers": {
-          const lines = providers.map((p) => {
-            const icon = p.available ? "●" : "○";
-            const models =
-              p.available && p.models.length > 0 ? `  ${p.models.slice(0, 3).join(", ")}` : "";
-            return `  ${icon} ${p.provider}${p.available ? "" : " (not configured)"}${models}`;
-          });
-          const active = providers.filter((p) => p.available).length;
-          sysMsg(`Providers: ${active}/${providers.length} active\n\n${lines.join("\n")}`);
           return true;
         }
 
