@@ -112,6 +112,7 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   // Training
   { cmd: "/train", desc: "Training pipeline" },
   // Diagnostics
+  { cmd: "/sizes", desc: "System prompt + skill count (find slow-turn causes)" },
   { cmd: "/stats", desc: "Session stats" },
   { cmd: "/cost", desc: "Cost tracking" },
   { cmd: "/doctor", desc: "Health check" },
