@@ -1076,13 +1076,54 @@ export function WotannApp({
           exit();
           return true;
 
-        case "/clear":
-          setMessages([]);
-          setShowStartup(true);
-          setTurnCount(0);
-          setPromptValue("");
-          setStats({ cost: 0, contextPercent: 0, reads: 0, edits: 0, bashCalls: 0 });
+        case "/clear": {
+          // Confirmation picker — wiping the conversation is destructive
+          // (no undo path) and a stray /clear costs the user the entire
+          // turn history. Skip the picker when the user types
+          // "/clear yes" or the message list is already empty.
+          if (arg === "yes" || arg === "force" || messages.length === 0) {
+            setMessages([]);
+            setShowStartup(true);
+            setTurnCount(0);
+            setPromptValue("");
+            setStats({ cost: 0, contextPercent: 0, reads: 0, edits: 0, bashCalls: 0 });
+            return true;
+          }
+          setOptionPicker({
+            title: `Clear ${messages.length} message${messages.length === 1 ? "" : "s"}?`,
+            options: [
+              {
+                value: "cancel",
+                label: "Cancel",
+                description: "Keep the conversation",
+              },
+              {
+                value: "confirm",
+                label: "Clear conversation",
+                description: "Delete all turns. Cost + edit stats also reset.",
+              },
+            ],
+            currentValue: "cancel",
+            onSelect: (value) => {
+              setOptionPicker(null);
+              if (value === "confirm") {
+                setMessages([]);
+                setShowStartup(true);
+                setTurnCount(0);
+                setPromptValue("");
+                setStats({
+                  cost: 0,
+                  contextPercent: 0,
+                  reads: 0,
+                  edits: 0,
+                  bashCalls: 0,
+                });
+                appendSystemMessage("Conversation cleared.");
+              }
+            },
+          });
           return true;
+        }
 
         case "/help":
           sysMsg(
@@ -1099,7 +1140,8 @@ export function WotannApp({
               "│  ── Configuration ──                                     │",
               "│  /config [key=val]   View/edit configuration              │",
               "│  /providers          List providers + auth status         │",
-              "│  /model [name]       Show or switch model                 │",
+              "│  /provider [name]    Switch provider (keeps model)        │",
+              "│  /model [name]       Open picker / switch model           │",
               "│  /mode [name]        Show or switch behavioral mode       │",
               "│  /thinking [level]   Set reasoning effort (low/med/high)  │",
               "│  /theme [name]       Show or switch persisted theme       │",
@@ -1166,6 +1208,65 @@ export function WotannApp({
             ].join("\n"),
           );
           return true;
+
+        case "/provider": {
+          // Provider-only switch: keeps the current model id but reroutes
+          // routing to a different authed provider. Useful when the same
+          // model id (e.g. claude-sonnet-4-7) is reachable via both
+          // anthropic-direct and a subscription bridge — user wants to
+          // toggle WHICH path is hot without paging through models.
+          const availableProviders = providers.filter((p) => p.available);
+          if (availableProviders.length === 0) {
+            sysMsg("No providers configured. Run `wotann onboard` to set one up.");
+            return true;
+          }
+          if (arg) {
+            const target = availableProviders.find((p) => p.provider === arg);
+            if (!target) {
+              sysMsg(
+                `Provider "${arg}" not authed. Available: ${availableProviders
+                  .map((p) => p.provider)
+                  .join(", ")}`,
+              );
+              return true;
+            }
+            const nextModel = target.models.includes(currentModel)
+              ? currentModel
+              : (target.models[0] ?? currentModel);
+            setCurrentProvider(target.provider);
+            setCurrentModel(nextModel);
+            runtime?.setActiveProvider(target.provider, nextModel);
+            sysMsg(`Provider switched to: ${target.provider} (model: ${nextModel})`);
+            return true;
+          }
+          setOptionPicker({
+            title: "Switch provider",
+            options: availableProviders.map((p) => ({
+              value: p.provider,
+              label: p.provider,
+              description:
+                p.billing === "subscription"
+                  ? `subscription · ${p.models.length} models`
+                  : p.billing === "free"
+                    ? `free · ${p.models.length} models`
+                    : `API key · ${p.models.length} models`,
+            })),
+            currentValue: currentProvider,
+            onSelect: (value) => {
+              setOptionPicker(null);
+              const target = availableProviders.find((p) => p.provider === value);
+              if (!target) return;
+              const nextModel = target.models.includes(currentModel)
+                ? currentModel
+                : (target.models[0] ?? currentModel);
+              setCurrentProvider(target.provider);
+              setCurrentModel(nextModel);
+              runtime?.setActiveProvider(target.provider, nextModel);
+              appendSystemMessage(`Provider switched to: ${target.provider} (model: ${nextModel})`);
+            },
+          });
+          return true;
+        }
 
         case "/providers": {
           const lines = providers.map((p) => {
@@ -1344,16 +1445,16 @@ export function WotannApp({
           }
 
           if (!arg) {
-            // Condensed system message — the picker is the primary path
-            // for switching models, so the slash command's job here is
-            // to point at Ctrl+O and surface the current model in one
-            // tight line. Long enumerations of every provider's model
-            // list belong in /model status, not the bare command output.
-            sysMsg(
-              providerModels.size === 0
-                ? `Current: ${currentModel} (no providers configured — run \`wotann login <provider>\`)`
-                : `Current: ${currentModel}. Press Ctrl+O to switch · /model <name> · /model status`,
-            );
+            // Open the searchable model picker inline. Skips the static
+            // hint text the user complained about — typing /model now
+            // does the same thing as Ctrl+O, no extra keystroke.
+            if (providerModels.size === 0) {
+              sysMsg(
+                `Current: ${currentModel} (no providers configured — run \`wotann login <provider>\`)`,
+              );
+            } else {
+              setShowModelPicker(true);
+            }
           } else {
             // Validate model is available on some provider
             if (allModels.includes(arg) || allModels.length === 0) {
