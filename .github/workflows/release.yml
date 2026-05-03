@@ -664,6 +664,13 @@ jobs:
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Round 63 turn-30 — npm OIDC Trusted Publishing replaces NPM_TOKEN.
+    # id-token:write is required so npm 11+ can mint a short-lived OIDC
+    # token; npmjs.com verifies the claims against the trusted-publisher
+    # policy registered at npmjs.com/package/wotann/access.
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -674,13 +681,22 @@ jobs:
       - run: npm run build
       - name: Pre-publish bundle-health gates
         run: node scripts/release/prepublish-check.mjs
-      - name: npm publish
-        # TODO: requires secret NPM_TOKEN (Automation token from npmjs.com).
-        # If NPM_TOKEN is unset, this step will fail — that's intentional so
-        # a broken npm publish blocks the release visibly.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+      - name: Verify npm CLI version supports trusted publishing
+        run: |
+          NPM_VERSION=$(npm --version)
+          MIN_VERSION="11.5.1"
+          if [ "$(printf '%s\n%s\n' "$MIN_VERSION" "$NPM_VERSION" | sort -V | head -n1)" != "$MIN_VERSION" ]; then
+            echo "::error::npm $NPM_VERSION is older than $MIN_VERSION; OIDC trusted publishing requires 11.5.1+. Upgrade with 'npm install -g npm@latest'."
+            exit 1
+          fi
+          echo "npm $NPM_VERSION supports OIDC trusted publishing."
+      - name: npm publish (OIDC trusted publishing + provenance)
+        # No NODE_AUTH_TOKEN env — npm 11+ mints the OIDC token from
+        # ACTIONS_ID_TOKEN_REQUEST_TOKEN/URL automatically when the job
+        # has id-token:write. --provenance emits a verifiable supply-
+        # chain attestation linking the published version to this exact
+        # workflow run + commit SHA, displayed at npmjs.com/package/wotann.
+        run: npm publish --access public --provenance
 
   # ───────────────────────────────────────────────────────────────────────
   # Job 7 (optional, post-publish): verify-aasa-deployment (SB-N5)
