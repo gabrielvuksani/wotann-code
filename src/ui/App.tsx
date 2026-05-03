@@ -1137,6 +1137,210 @@ export function WotannApp({
           return true;
         }
 
+        case "/save": {
+          // Save the current conversation to ~/.wotann/conversations/<name>.md
+          // for later /recall. Uses the user-supplied name (slug-cleaned) or
+          // the active session id when no name given.
+          (async () => {
+            try {
+              const slug = arg
+                ? arg
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/^-+|-+$/g, "")
+                    .slice(0, 60)
+                : `session-${Date.now()}`;
+              const fs = await import("node:fs/promises");
+              const fsSync = await import("node:fs");
+              const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
+              const dir = resolveWotannHomeSubdir("conversations");
+              if (!fsSync.existsSync(dir)) {
+                fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
+              }
+              const path = `${dir}/${slug}.md`;
+              const lines = [
+                `# WOTANN conversation: ${slug}`,
+                ``,
+                `Saved: ${new Date().toISOString()}`,
+                `Provider: ${currentProvider} · Model: ${currentModel} · Mode: ${currentMode}`,
+                ``,
+                ...messages.map((m) => {
+                  const role =
+                    m.role === "user" ? "You" : m.role === "assistant" ? "WOTANN" : "System";
+                  return `## ${role}\n\n${m.content}\n`;
+                }),
+              ];
+              await fs.writeFile(path, lines.join("\n"), "utf-8");
+              sysMsg(
+                `Saved ${messages.length} message${messages.length === 1 ? "" : "s"} to ${path}`,
+              );
+            } catch (err) {
+              sysMsg(`/save failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          })();
+          return true;
+        }
+
+        case "/recall": {
+          // List or fuzzy-search saved conversations from
+          // ~/.wotann/conversations/. With no arg, opens an inline picker
+          // of every saved file. With an arg, fuzzy-matches names and
+          // opens that file (read-only — replays into the chat as
+          // historical context, doesn't resume the live session).
+          (async () => {
+            try {
+              const fs = await import("node:fs/promises");
+              const fsSync = await import("node:fs");
+              const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
+              const dir = resolveWotannHomeSubdir("conversations");
+              if (!fsSync.existsSync(dir)) {
+                sysMsg("No saved conversations yet. /save [name] to create one.");
+                return;
+              }
+              const files = (await fs.readdir(dir))
+                .filter((f) => f.endsWith(".md"))
+                .sort()
+                .reverse();
+              if (files.length === 0) {
+                sysMsg("No saved conversations. /save [name] to create one.");
+                return;
+              }
+              if (arg) {
+                const match = files.find((f) => f === `${arg}.md` || f.includes(arg)) ?? null;
+                if (!match) {
+                  sysMsg(
+                    `No conversation matching "${arg}". Available: ${files.slice(0, 5).join(", ")}`,
+                  );
+                  return;
+                }
+                const body = await fs.readFile(`${dir}/${match}`, "utf-8");
+                sysMsg(
+                  `── ${match} ──\n${body.slice(0, 4000)}${body.length > 4000 ? "\n[truncated]" : ""}`,
+                );
+                return;
+              }
+              setOptionPicker({
+                title: `Recall conversation (${files.length} saved)`,
+                options: files.slice(0, 20).map((f) => ({
+                  value: f,
+                  label: f.replace(/\.md$/, ""),
+                  description: `${dir}/${f}`,
+                })),
+                onSelect: (value) => {
+                  setOptionPicker(null);
+                  void (async () => {
+                    try {
+                      const body = await (
+                        await import("node:fs/promises")
+                      ).readFile(`${dir}/${value}`, "utf-8");
+                      appendSystemMessage(
+                        `── ${value} ──\n${body.slice(0, 4000)}${body.length > 4000 ? "\n[truncated]" : ""}`,
+                      );
+                    } catch (err) {
+                      appendSystemMessage(
+                        `Failed to read ${value}: ${err instanceof Error ? err.message : String(err)}`,
+                      );
+                    }
+                  })();
+                },
+              });
+            } catch (err) {
+              sysMsg(`/recall failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          })();
+          return true;
+        }
+
+        case "/share": {
+          // Copy the conversation as markdown to the clipboard. macOS
+          // pbcopy is the only platform we can rely on without adding a
+          // dep — Linux users can paste from the system message preview.
+          if (messages.length === 0) {
+            sysMsg("No conversation to share.");
+            return true;
+          }
+          const md = [
+            `# WOTANN conversation`,
+            ``,
+            `${new Date().toISOString()} · ${currentProvider}/${currentModel} · mode: ${currentMode}`,
+            ``,
+            ...messages.map((m) => {
+              const role = m.role === "user" ? "You" : m.role === "assistant" ? "WOTANN" : "System";
+              return `## ${role}\n\n${m.content}\n`;
+            }),
+          ].join("\n");
+          try {
+            execFileSync("pbcopy", [], { input: md, timeout: 2000 });
+            sysMsg(
+              `Copied ${messages.length} message${messages.length === 1 ? "" : "s"} (${md.length} chars) to clipboard.`,
+            );
+          } catch {
+            // pbcopy unavailable — paste a preview into the chat so the
+            // user can copy from the terminal's scrollback.
+            sysMsg(
+              `pbcopy unavailable. Markdown preview:\n${md.slice(0, 2000)}${md.length > 2000 ? "\n[truncated — /save to write to disk]" : ""}`,
+            );
+          }
+          return true;
+        }
+
+        case "/agents": {
+          // List or pick from registered orchestration agents. The
+          // registry is populated at runtime startup with planning /
+          // implementation / utility / specialist tiers; /agents
+          // surfaces them without forcing the user to remember the
+          // catalog. Selecting a row prints a short profile (tier,
+          // model, description) — actual dispatch goes through
+          // /dispatch since it needs a task arg.
+          if (!runtime) {
+            sysMsg("Agents require WotannRuntime.");
+            return true;
+          }
+          const registry = runtime.getAgentRegistry();
+          const all = registry.getAll();
+          if (all.length === 0) {
+            sysMsg("No agents registered. Add YAML in .wotann/agents/ to populate.");
+            return true;
+          }
+          if (arg === "list") {
+            sysMsg(
+              [
+                `${all.length} registered agents:`,
+                ...all.map((a) => `  ${a.id.padEnd(28)} ${a.model.padEnd(10)} ${a.name}`),
+              ].join("\n"),
+            );
+            return true;
+          }
+          setOptionPicker({
+            title: `Agent registry (${all.length} agents)`,
+            options: all.slice(0, 30).map((a) => ({
+              value: a.id,
+              label: a.id,
+              description: `${a.model} · ${a.name}`,
+            })),
+            onSelect: (value) => {
+              setOptionPicker(null);
+              const def = registry.get(value);
+              if (!def) {
+                appendSystemMessage(`Agent "${value}" not found.`);
+                return;
+              }
+              appendSystemMessage(
+                [
+                  `╭─ Agent: ${def.id} ─`,
+                  `│  Name:           ${def.name}`,
+                  `│  Model:          ${def.model}`,
+                  `│  Allowed tools:  ${def.allowedTools.length}`,
+                  `│  Denied tools:   ${def.deniedTools.length}`,
+                  `│  Max turns:      ${def.maxTurns}`,
+                  `╰─ Use /dispatch ${def.id} <task> to invoke ─`,
+                ].join("\n"),
+              );
+            },
+          });
+          return true;
+        }
+
         case "/help":
           sysMsg(
             [
@@ -1145,6 +1349,10 @@ export function WotannApp({
               "│  ── Session ──                                           │",
               "│  /help               Show this help                      │",
               "│  /clear              Clear conversation + reset           │",
+              "│  /save [name]        Save conversation to .wotann/         │",
+              "│  /recall [name]      Pick a saved conversation to view     │",
+              "│  /share              Copy current conversation to clipboard│",
+              "│  /agents             Browse registered agents (picker)     │",
               "│  /exit               Exit WOTANN                           │",
               "│  /history            Show recent prompts                  │",
               "│  /compact            Compact context window               │",
