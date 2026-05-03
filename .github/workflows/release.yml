@@ -246,6 +246,26 @@ jobs:
         working-directory: desktop-app
         run: npm ci
 
+      # Round 64 turn-1: the Tauri bundler's beforeBuildCommand runs
+      # `bundle-daemon-for-tauri.mjs`, which copies <repo>/dist/ into
+      # src-tauri/wotann-runtime/ as the embedded KAIROS daemon. Without
+      # the CLI build, that script aborts with "FATAL: dist does not
+      # exist" and the .dmg never assembles.
+      #
+      # SEA jobs don't need this step — `scripts/release/build-all.sh`
+      # already runs `npm run build` first. The Tauri job uses Tauri's
+      # own bundler chain instead, so we have to do the equivalent here.
+      - name: Install root deps + build CLI dist for embedded daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f dist/daemon/start.js || {
+            echo "::error::dist/daemon/start.js missing after npm run build"
+            exit 1
+          }
+
       - name: Derive release version from tag
         id: ver
         shell: bash
