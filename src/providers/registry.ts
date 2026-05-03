@@ -306,6 +306,12 @@ export function createProviderInfrastructure(
                   })),
                 }
               : {}),
+            // Forward the wire-level reasoning-effort hint so the
+            // OpenCode SST proxy honours `/thinking minimal` the same
+            // as codex/anthropic/openai-compat do directly.
+            ...(options.reasoningEffort !== undefined
+              ? { reasoningEffort: options.reasoningEffort }
+              : {}),
           };
           for await (const chunk of inner.query(queryOptions)) {
             yield {

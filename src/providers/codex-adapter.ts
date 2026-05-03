@@ -254,13 +254,35 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
     const codexTools =
       options.tools && options.tools.length > 0 ? toCodexTools(options.tools) : undefined;
 
+    // Reasoning effort plumbing. Without an explicit `reasoning.effort`
+    // the chatgpt-backend defaults gpt-5.5 to `xhigh` (per `codex-tui.log`
+    // entries showing `Selected effort: xhigh`), turning trivial prompts
+    // into 60–90s inference. Map the runtime's user-facing tier names
+    // onto codex's wire enum:
+    //
+    //   low/medium/high  → pass through verbatim
+    //   xhigh            → pass through (codex supports it natively)
+    //   max              → cap at xhigh (codex's ceiling)
+    //
+    // The legacy `codexplan` alias keeps high-effort behaviour for
+    // backward compat — anything else honours the caller's hint.
+    // Default: `low`. Trivial prompts ("test, who are you?") deserve
+    // sub-5s answers, not 75s.
+    const codexEffort = (() => {
+      const requested = options.reasoningEffort;
+      if (requested === "max") return "xhigh";
+      if (requested) return requested;
+      if (inputModel === "codexplan") return "high";
+      return "low";
+    })();
+
     const body = JSON.stringify({
       model,
       instructions: options.systemPrompt ?? "",
       input,
       stream: true,
       store: false,
-      ...(inputModel === "codexplan" ? { reasoning: { effort: "high" } } : {}),
+      reasoning: { effort: codexEffort, summary: "auto" },
       ...(codexTools ? { tools: codexTools } : {}),
     });
 
@@ -391,11 +413,40 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
               if (delta) {
                 yield { type: "text", content: delta, model: inputModel, provider: "codex" };
               }
-            } else if (eventType === "response.reasoning.delta") {
+            } else if (
+              // Multiple reasoning event variants because the
+              // chatgpt-backend (where ChatGPT OAuth tokens land) emits
+              // `reasoning_summary_text.delta` for the SUMMARIZED chain-
+              // of-thought, not the raw `reasoning.delta` the
+              // OpenAI Platform API uses. Decode all known shapes:
+              //
+              //   response.reasoning.delta              (raw, dev/internal)
+              //   response.reasoning_summary_text.delta (summary text — chatgpt backend)
+              //   response.reasoning_text.delta         (some responses-API endpoints)
+              //
+              // Without these decoders the user stares at "Reasoning…"
+              // for 75s with zero text, because `summary: "auto"` in
+              // the request body tells the backend to send summaries
+              // and we'd silently drop every event.
+              eventType === "response.reasoning.delta" ||
+              eventType === "response.reasoning_summary_text.delta" ||
+              eventType === "response.reasoning_text.delta"
+            ) {
               const delta = event["delta"] as string | undefined;
               if (delta) {
                 yield { type: "thinking", content: delta, model: inputModel, provider: "codex" };
               }
+            } else if (eventType === "response.reasoning_summary_part.added") {
+              // New reasoning summary section. Emit a soft separator so
+              // multi-section summaries don't run together in the UI's
+              // tail-rendered ThinkingSurface. Empty content keeps it
+              // out of the receivedAnyContent watchdog gate.
+              yield {
+                type: "thinking",
+                content: "\n",
+                model: inputModel,
+                provider: "codex",
+              };
             } else if (eventType === "response.output_item.added") {
               const item = event["item"] as Record<string, unknown> | undefined;
               if (item && item["type"] === "function_call") {
@@ -405,6 +456,14 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
                 if (id) {
                   codexToolState.set(id, { name, callId, args: "", emitted: false });
                 }
+              }
+              // Also handle `reasoning` items here — the chatgpt-backend
+              // sends `output_item.added` with type "reasoning" before
+              // emitting summary deltas. Surfacing the breadcrumb
+              // (single newline) gives the UI an early signal that
+              // reasoning has started.
+              if (item && item["type"] === "reasoning") {
+                yield { type: "thinking", content: "", model: inputModel, provider: "codex" };
               }
             } else if (eventType === "response.function_call_arguments.delta") {
               const itemId = (event["item_id"] as string) ?? "";

@@ -228,6 +228,17 @@ export class AgentBridge {
       // doesn't surface as a noisy `media: undefined` field on the
       // wire.
       ...(options.media !== undefined && options.media.length > 0 ? { media: options.media } : {}),
+      // Reasoning-effort plumbing. Codex/gpt-5.5, anthropic extended
+      // thinking, and openai gpt-5/o-series all accept a per-request
+      // effort hint. Without this thread-through the runtime's
+      // `/thinking` setting never reaches the wire format, and the
+      // server defaults to `xhigh` (codex) or `medium` (openai) —
+      // which makes "test, who are you?" take 75s. Each adapter
+      // translates the agnostic enum into its native shape; non-
+      // reasoning adapters silently ignore.
+      ...(options.reasoningEffort !== undefined
+        ? { reasoningEffort: options.reasoningEffort }
+        : {}),
     };
 
     // Walk the fallback chain until one succeeds
