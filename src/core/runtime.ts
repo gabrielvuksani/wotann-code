@@ -4840,6 +4840,48 @@ export class WotannRuntime {
   }
 
   /**
+   * Atomically switch the active provider AND model for subsequent
+   * `query()` calls. Without this hook, the TUI's model picker would
+   * update React state but `this.session.provider` would still point at
+   * the original auth — so e.g. picking codex/gpt-5.5 routed the model
+   * through Anthropic and produced "unknown model" errors. Provider-
+   * agnostic by design: any provider in the registry is acceptable; we
+   * don't gate on a hardcoded list.
+   *
+   * Side effects: re-fits ContextIntelligence to the new provider's
+   * context window, resets the first-turn flag so the new system prompt
+   * gets resent, and emits a status update so observers (cost tracker,
+   * UI status bar) see the switch immediately.
+   */
+  setActiveProvider(provider: ProviderName, model: string): void {
+    const previousProvider = this.session.provider;
+    const previousModel = this.session.model;
+    if (previousProvider === provider && previousModel === model) return;
+
+    this.session = {
+      ...this.session,
+      provider,
+      model,
+    };
+
+    // Refit context intelligence to the new provider's context window
+    // and tokenization heuristics. Without this, token-budget warnings
+    // and compaction triggers stay tuned to the old provider.
+    this.contextIntelligence.adaptToProvider(provider, model);
+
+    // Reset first-turn so the system prompt gets resent. Some providers
+    // (codex via the Codex CLI bridge, claude via the Agent SDK bridge)
+    // use the system prompt to wire up their respective harnesses on
+    // every conversation start; failing to resend after a switch leaves
+    // the new bridge unconfigured.
+    this.isFirstTurn = true;
+
+    // Reasoning sandwich windowing depends on provider thinking-tier
+    // semantics — clear so the next turn is judged fresh.
+    this.reasoningSandwich.reset();
+  }
+
+  /**
    * Get the current mode name.
    */
   getCurrentMode(): WotannMode {
