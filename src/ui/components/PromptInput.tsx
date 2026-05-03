@@ -56,7 +56,8 @@ const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[]
   { cmd: "/mode", desc: "Switch mode" },
   { cmd: "/thinking", desc: "Reasoning effort" },
   { cmd: "/theme", desc: "Switch theme" },
-  { cmd: "/permission", desc: "Approval mode" },
+  { cmd: "/permission", desc: "Approval mode (smart / autonomous / ...)" },
+  { cmd: "/verifier", desc: "Toggle secondary AI judge" },
   // Intelligence
   { cmd: "/context", desc: "Context budget" },
   { cmd: "/inspect", desc: "Context inspector" },

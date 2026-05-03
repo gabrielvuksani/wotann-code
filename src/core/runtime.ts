@@ -447,6 +447,24 @@ import {
  */
 export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/**
+ * Runtime permission modes — distinct from the Claude-Agent-SDK
+ * PermissionMode type in core/types.ts. The runtime owns its own
+ * graduated approval ladder:
+ *
+ *   ask-always   → prompt before EVERY tool call (max safety,
+ *                  development mode, code review checks, etc.)
+ *   smart        → prompt for destructive ops only (default — read,
+ *                  list, search auto-approve; bash, write, edit ask)
+ *   auto-approve → skip approval prompts. Errors still escalate to
+ *                  the user; permanent failures break the agent loop.
+ *   autonomous   → full agent autonomy. Skip every prompt, retry on
+ *                  recoverable errors, only break to the user on hard
+ *                  blocks (auth, missing files, network down). Pairs
+ *                  with long-running tasks where the user is afk.
+ */
+export type RuntimePermissionMode = "ask-always" | "smart" | "auto-approve" | "autonomous";
+
 export interface RuntimeConfig {
   readonly workingDir: string;
   readonly hookProfile?: "minimal" | "standard" | "strict";
@@ -985,7 +1003,10 @@ export class WotannRuntime {
   // post-response turn that has non-empty content). Null when verifier
   // is disabled OR when instantiation hasn't happened yet.
   private verifierEngine: import("../verification/types.js").VerifierEngine | null = null;
-  private readonly verifierEnabled: boolean;
+  // Mutable: setVerifierEnabled() toggles this at runtime so the user
+  // can flip the secondary judge on/off via /verifier without restarting
+  // WOTANN. Initial value comes from config.enableVerifier or env.
+  private verifierEnabled: boolean;
   // Ring buffer of recent verdicts so the daemon RPC surface
   // (verifier.history / verifier.lastVerdict) can answer "what did the
   // verifier say on the last N turns?" Capped at VERIFIER_HISTORY_CAP;
@@ -5609,15 +5630,46 @@ export class WotannRuntime {
   }
 
   // ── Permission Mode Control ────────────────────────────────
+  //
+  // Four modes, ordered by user-interruption:
+  //   ask-always   → prompt for every tool call (max safety)
+  //   smart        → prompt for destructive ops only (default)
+  //   auto-approve → skip approval prompts, still escalate on errors
+  //   autonomous   → full agent autonomy. Skip every prompt, retry on
+  //                  recoverable errors, only break to the user on hard
+  //                  blocks (auth, missing files, network down). Pairs
+  //                  with a long-running task where the user is afk.
 
-  private permissionMode: "auto-approve" | "ask-always" | "smart" = "smart";
+  private permissionMode: RuntimePermissionMode = "smart";
 
-  getPermissionMode(): "auto-approve" | "ask-always" | "smart" {
+  getPermissionMode(): RuntimePermissionMode {
     return this.permissionMode;
   }
 
-  setPermissionMode(mode: "auto-approve" | "ask-always" | "smart"): void {
+  setPermissionMode(mode: RuntimePermissionMode): void {
     this.permissionMode = mode;
+  }
+
+  // ── Verifier (Secondary AI Judge) ──────────────────────────
+  //
+  // The verifier is a separate model that audits the primary response
+  // before it lands in the user's chat (Round 63). When enabled, every
+  // streamed completion goes through `verifierEngine.judge(...)` which
+  // returns an AggregateVerdict; if the decision is "fail" or "needs
+  // revision", the runtime can re-prompt the primary or surface the
+  // verdict to the user. Opt-in to limit token cost — verifier doubles
+  // per-turn provider spend. (`isVerifierEnabled()` getter is declared
+  // farther down with the other "is*" status methods; this is the
+  // matching mutator.)
+
+  setVerifierEnabled(enabled: boolean): void {
+    this.verifierEnabled = enabled;
+    if (!enabled) {
+      // Drop the lazy-instantiated engine on disable so a re-enable
+      // gets a fresh one tuned to the current provider/model. Cheap
+      // because the engine is just a config + judge callback.
+      this.verifierEngine = null;
+    }
   }
 
   // ── Manual Compaction ─────────────────────────────────────
