@@ -15,11 +15,31 @@
  *     the mode prompt visually agrees with the StatusBar's mode pill.
  */
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import { Box, Text, useInput } from "ink";
 import { PALETTES } from "../themes.js";
 import { buildTone, glyph, rune } from "../theme/tokens.js";
 import { Pill, Spinner } from "./primitives/index.js";
+
+/**
+ * Streaming-state phrase rotation — same idea as ChatView's
+ * THINKING_PHRASES. Visual life on the bottom status row so the
+ * streaming indicator doesn't read static when output is slow.
+ */
+const STREAMING_VERBS = ["Streaming", "Receiving", "Generating", "Composing", "Writing"] as const;
+
+function useStreamingVerb(active: boolean): string {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (!active) {
+      setI(0);
+      return undefined;
+    }
+    const id = setInterval(() => setI((n) => (n + 1) % STREAMING_VERBS.length), 2400);
+    return () => clearInterval(id);
+  }, [active]);
+  return STREAMING_VERBS[i] ?? "Streaming";
+}
 
 /**
  * Slash popup row cap — Codex CLI uses similar bound. Keeping the
@@ -344,16 +364,7 @@ export function PromptInput({
           live input so users can queue a next-turn message via the
           open-swe check_message_queue port. */}
       <Box borderStyle="round" borderColor={borderTone} paddingX={1} flexDirection="column">
-        {isStreaming && (
-          <Box gap={1}>
-            <Spinner tone={tone} accent="success" />
-            <Text color={tone.muted}>Streaming —</Text>
-            <Text color={tone.warning} bold>
-              Ctrl+C
-            </Text>
-            <Text color={tone.muted}>aborts; typing queues for next turn</Text>
-          </Box>
-        )}
+        {isStreaming && <StreamingStatusRow tone={tone} />}
         <Box>
           {mode === "default" ? (
             <Box gap={1}>
@@ -392,6 +403,29 @@ export function PromptInput({
           )}
         </Box>
       </Box>
+    </Box>
+  );
+}
+
+/**
+ * Streaming-state bottom bar — pulled out so the cycling-verb hook
+ * doesn't re-render the whole PromptInput every 2.4s. Only the row
+ * itself flips when the verb changes.
+ */
+function StreamingStatusRow({
+  tone,
+}: {
+  readonly tone: ReturnType<typeof buildTone>;
+}): React.ReactElement {
+  const verb = useStreamingVerb(true);
+  return (
+    <Box gap={1}>
+      <Spinner tone={tone} accent="success" />
+      <Text color={tone.muted}>{verb} —</Text>
+      <Text color={tone.warning} bold>
+        Ctrl+C
+      </Text>
+      <Text color={tone.muted}>aborts; typing queues for next turn</Text>
     </Box>
   );
 }
