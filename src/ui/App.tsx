@@ -210,23 +210,34 @@ const MainScene = memo(
           />
         </Box>
 
+        {/* Right rail: 44→36 col width gives the chat ~12 extra cols
+            of horizontal breathing room on typical terminals. Switched
+            from `borderStyle="round"` (heavy 1990s-style box drawing)
+            to `borderStyle="single"` with a dim border tone — premium
+            terminal apps use minimal chrome and let the content
+            breathe. The header gains an accent bar (leading "│") and
+            slimmer "↵ tab" hint replacing "tab to cycle" so the chrome
+            reads as polish rather than instruction. */}
         <Box
-          width={44}
+          width={36}
           marginLeft={1}
-          borderStyle="round"
+          borderStyle="single"
           borderColor={currentThemeBorder}
           flexDirection="column"
           paddingX={1}
         >
           <Box justifyContent="space-between" marginBottom={1}>
-            <Text bold color={currentThemePrimary}>
-              {activePanel === "diff"
-                ? "◆ Diff"
-                : activePanel === "agents"
-                  ? "◆ Agents"
-                  : "◆ Tasks"}
+            <Box gap={1}>
+              <Text color={currentThemePrimary} bold>
+                ▍
+              </Text>
+              <Text bold color={currentThemePrimary}>
+                {activePanel === "diff" ? "Diff" : activePanel === "agents" ? "Agents" : "Tasks"}
+              </Text>
+            </Box>
+            <Text color={currentThemeInfo} dimColor>
+              ↵ tab
             </Text>
-            <Text color={currentThemeInfo}>tab to cycle</Text>
           </Box>
           {activePanel === "diff" && diffPanel && (
             <DiffViewer
