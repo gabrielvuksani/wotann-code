@@ -24,7 +24,7 @@ import type {
 import { extractTrackedFilePath } from "./tool-path-extractor.js";
 import { applyBoundToolFilter } from "./runtime/bound-tool-filter.js";
 import { MessageQueue, type PendingMessage } from "./message-queue.js";
-import type { StreamChunk } from "../providers/types.js";
+import type { ReasoningEffort, StreamChunk } from "../providers/types.js";
 import { discoverProviders } from "../providers/discovery.js";
 import { discoverModelsForProvider } from "../providers/model-discovery.js";
 import type { ProviderAuth } from "./types.js";
@@ -3213,6 +3213,16 @@ export class WotannRuntime {
         : (providerForSecurityMode ?? arbitrageRoute.provider);
 
       // ── Step 7: Query with amplified prompt ──
+      // Reasoning-effort plumbing. Without this, every reasoning-tier
+      // adapter (codex/gpt-5.5, anthropic extended thinking, openai
+      // gpt-5/o-series) runs at the SERVER default — for codex/gpt-5.5
+      // that's `xhigh`, which makes "test, who are you?" take 75s.
+      // Forward the runtime's user-facing `/thinking` setting as the
+      // wire-level hint. A caller-supplied options.reasoningEffort
+      // wins (so `/thinking xhigh` overrides the runtime default).
+      const reasoningEffortHint =
+        (options as { readonly reasoningEffort?: ReasoningEffort }).reasoningEffort ??
+        this.thinkingEffort;
       const queryOptions: WotannQueryOptions = {
         ...options,
         provider: arbitrageProvider,
@@ -3220,6 +3230,7 @@ export class WotannRuntime {
         prompt: sanitizedPrompt,
         systemPrompt: fullSystemPrompt,
         tools: effectiveTools,
+        reasoningEffort: reasoningEffortHint,
         ...(turboQuantOllamaParams ? { ollamaParams: turboQuantOllamaParams } : {}),
       };
 
@@ -5697,7 +5708,14 @@ export class WotannRuntime {
 
   // ── Thinking Effort Control (like Cursor) ─────────────────
 
-  private thinkingEffort: ThinkingEffort = "medium";
+  // Default `low` for snappy interactive UX. Reasoning-tier models
+  // (codex/gpt-5.5, anthropic extended thinking, openai gpt-5/o-series)
+  // respond in <5s at low effort vs 60–90s at the server default
+  // (`xhigh` for codex). Users escalate via `/thinking medium` or
+  // `/thinking high` when a prompt actually warrants deep reasoning.
+  // Pre-2026-05-03 default was `medium`, which the user reported as
+  // making "test, who are you?" take 75s on codex/gpt-5.5.
+  private thinkingEffort: ThinkingEffort = "low";
 
   setThinkingEffort(effort: ThinkingEffort): void {
     this.thinkingEffort = effort;

@@ -354,6 +354,37 @@ export function createAnthropicAdapter(
     const anthropicTools =
       options.tools && options.tools.length > 0 ? toAnthropicTools(options.tools) : undefined;
 
+    // Extended-thinking budget translation. Anthropic charges thinking
+    // tokens against `max_tokens`, so the budget MUST be < max_tokens
+    // (the SDK rejects equality). Each tier maps to a token budget the
+    // model can spend reasoning before emitting visible output:
+    //
+    //   low / undefined → no extended thinking (instant responses)
+    //   medium          → 4k tokens  (light reasoning)
+    //   high            → 16k tokens (deep reasoning)
+    //   xhigh           → 32k tokens (Opus 4.7 sweet spot)
+    //   max             → 64k tokens (full Opus extended-thinking budget)
+    //
+    // This mirrors V9 T14.1a's xhigh tier (Claude Code v2.1.111 parity)
+    // so /thinking xhigh produces the same depth as Claude Code.
+    // Provider-agnostic: the runtime hands every adapter the same
+    // `reasoningEffort` knob and each translates to its native shape.
+    const thinkingParam = (() => {
+      const effort = options.reasoningEffort;
+      if (!effort || effort === "low") return undefined;
+      const budgetByEffort: Record<string, number> = {
+        medium: 4_000,
+        high: 16_000,
+        xhigh: 32_000,
+        max: 64_000,
+      };
+      const budget = budgetByEffort[effort];
+      if (!budget) return undefined;
+      // Cap budget at max_tokens - 1024 so visible-output budget remains.
+      const cappedBudget = Math.min(budget, Math.max(1024, maxTokens - 1024));
+      return { type: "enabled" as const, budget_tokens: cappedBudget };
+    })();
+
     // V9 Wave 6-MM — wrap stream construction in a helper so a
     // mid-stream 401 can transparently rotate to the next configured
     // credential (one retry only) before surfacing auth_expired.
@@ -366,6 +397,7 @@ export function createAnthropicAdapter(
         messages,
         temperature: options.temperature,
         ...(anthropicTools ? { tools: anthropicTools as unknown as never } : {}),
+        ...(thinkingParam ? { thinking: thinkingParam as unknown as never } : {}),
         // V9 T14.1b — opt into the 1h cache TTL by surfacing the Anthropic
         // beta flag. Harmless to include when ttl=5m too, but we only emit
         // it on the 1h path so the request stays minimal otherwise.

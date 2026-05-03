@@ -3988,9 +3988,47 @@ export function WotannApp({
         }
 
         case "/login": {
-          sysMsg(
-            "Run `wotann login [provider]` from your shell. Supported: anthropic, openai, codex, copilot, gemini, ollama, deepseek, etc.",
-          );
+          // Provider-aware re-auth instructions. The TUI can't spawn an
+          // interactive OAuth/PKCE flow without breaking Ink's screen,
+          // so we direct the user to run the login in another terminal
+          // — but the runtime auto-picks-up the new credentials on the
+          // very next request (the codex adapter re-reads
+          // ~/.codex/auth.json per query; anthropic/copilot/gemini
+          // similarly re-read their token stores). No restart needed.
+          const target = (arg.trim() || currentProvider).toLowerCase();
+          const instructions: Record<string, string> = {
+            codex:
+              "1. Open a new terminal\n" +
+              "2. Run: `codex login`  (or `wotann login codex` for guided flow)\n" +
+              "3. Complete the browser flow\n" +
+              "4. Come back here — your next message will use the refreshed token automatically.",
+            anthropic:
+              "1. Open a new terminal\n" +
+              "2. Run: `wotann login anthropic`\n" +
+              "3. Complete the browser flow\n" +
+              "4. Come back here — your next message will use the refreshed credentials.",
+            copilot:
+              "1. Open a new terminal\n" +
+              "2. Run: `wotann login copilot`\n" +
+              "3. Enter the device code at github.com\n" +
+              "4. Come back here — your next message uses the new token.",
+            gemini:
+              "1. Open a new terminal\n" +
+              "2. Run: `wotann login gemini`\n" +
+              "3. Paste your AI Studio API key when prompted\n" +
+              "4. Come back here — your next message uses the new key.",
+            ollama:
+              "Ollama is local — no login required. Just run `ollama serve` and `ollama pull <model>`.",
+            openai:
+              "1. Open a new terminal\n" +
+              "2. Run: `wotann login openai`\n" +
+              "3. Paste your OpenAI API key (sk-...)\n" +
+              "4. Come back here — your next message uses the new key.",
+          };
+          const text =
+            instructions[target] ??
+            `Run \`wotann login ${target}\` from your shell. Supported: anthropic, openai, codex, copilot, gemini, ollama. The runtime picks up new credentials on the next request — no restart needed.`;
+          sysMsg(`Re-auth ${target}:\n${text}`);
           return true;
         }
 
@@ -4209,7 +4247,16 @@ export function WotannApp({
             if (chunk.type === "text") {
               fullContent += chunk.content;
               setStreamingContent(fullContent);
-              receivedAnyContent = true;
+              // Only flip the receivedAnyContent gate on REAL content —
+              // whitespace-only middleware preambles (TTSR retry markers,
+              // empty newlines) shouldn't suppress the 30s no-content
+              // watchdog. The user's repeated "75s with nothing visible"
+              // hits were the runtime emitting empty/whitespace text
+              // chunks, flipping the gate true, and silencing the
+              // diagnostic.
+              if (chunk.content.trim().length > 0) {
+                receivedAnyContent = true;
+              }
             } else if (chunk.type === "thinking") {
               // Reasoning-tier providers (codex/gpt-5.5, anthropic
               // extended thinking, etc.) stream reasoning deltas BEFORE
@@ -4219,7 +4266,9 @@ export function WotannApp({
               // window the model spends thinking through "who are you?".
               fullThinking += chunk.content;
               setStreamingThinking(fullThinking);
-              receivedAnyContent = true;
+              if (chunk.content.trim().length > 0) {
+                receivedAnyContent = true;
+              }
             } else if (chunk.type === "error") {
               // NEVER mix errors into content — show as separate system message
               errors.push(chunk.content);
@@ -4255,22 +4304,36 @@ export function WotannApp({
             setMessages((prev) => [...prev, { role: "system" as const, content: `⚠ ${err}` }]);
           }
 
-          // Auto-suggest a fallback provider when the active one
-          // produced zero output. Picks the first available provider
-          // that ISN'T the currently-failing one.
+          // Auto-suggest fast recovery options when the active provider
+          // produced zero output. Two-prong: (1) drop reasoning effort
+          // — most "stalled" cases on codex/gpt-5.5 are actually 60-90s
+          // of `xhigh` reasoning that we never see deltas for, and
+          // dropping to `low`/`minimal` returns instantly; (2) switch
+          // provider as the fallback if the user is on a different
+          // provider that still works.
           if (!receivedAnyContent && watchdogErrors.length > 0) {
+            const tips: string[] = [];
+            // Always offer the effort drop first — it's the most common
+            // root cause and the cheapest to try (one slash command).
+            tips.push(
+              `Try \`/thinking low\` (or \`/thinking medium\`) — most ${currentProvider} stalls are over-eager reasoning, not auth or network.`,
+            );
             const fallback = providers.find((p) => p.available && p.provider !== currentProvider);
             if (fallback) {
-              setMessages((prev) => [
-                ...prev,
-                {
-                  role: "system" as const,
-                  content:
-                    `Tip: \`/provider ${fallback.provider}\` switches to a working provider; ` +
-                    `your last message stays in scrollback so you can re-send.`,
-                },
-              ]);
+              tips.push(
+                `Or \`/provider ${fallback.provider}\` to switch providers; your last message stays in scrollback so you can re-send.`,
+              );
             }
+            tips.push(
+              `Or \`wotann login ${currentProvider}\` to re-authenticate (rare; usually the issue above).`,
+            );
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: "system" as const,
+                content: tips.join("\n"),
+              },
+            ]);
           }
 
           if (!abort.signal.aborted) {

@@ -14,6 +14,25 @@ export interface ProviderCapabilities {
   readonly maxContextWindow: number;
 }
 
+/**
+ * Wire-level reasoning effort knob — provider-agnostic. Each adapter
+ * translates this into its native shape:
+ *
+ *   - Codex Responses API:   `reasoning: { effort }` (low/medium/high/xhigh)
+ *   - OpenAI Chat Completions (gpt-5/o-series): `reasoning_effort`
+ *   - Anthropic Messages API: `thinking: { type, budget_tokens }`
+ *
+ * Without this hint the SERVER picks the default — for codex/gpt-5.5
+ * that's `xhigh` (per the official codex CLI logs at
+ * `~/.codex/log/codex-tui.log`), which makes a 5-word prompt take 75s.
+ * Surface it as a real wire-level knob so the user's `/thinking`
+ * setting actually changes inference time.
+ *
+ * Values mirror runtime's `ThinkingEffort` so no translation needed.
+ * `low` is the agnostic default for conversational prompts.
+ */
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface UnifiedQueryOptions {
   readonly prompt: string;
   readonly systemPrompt?: string;
@@ -24,6 +43,13 @@ export interface UnifiedQueryOptions {
   readonly temperature?: number;
   readonly stream?: boolean;
   readonly tools?: readonly ToolSchema[];
+  /**
+   * Reasoning-effort hint for reasoning-tier models. See `ReasoningEffort`
+   * docs above. Adapters that don't support reasoning ignore this field.
+   * When omitted, the server's default is used (often `high`/`xhigh`),
+   * which is why `low` should be set explicitly for conversational use.
+   */
+  readonly reasoningEffort?: ReasoningEffort;
   /** TurboQuant KV cache compression params for Ollama (injected by runtime). */
   readonly ollamaParams?: {
     readonly numCtx: number;

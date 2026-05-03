@@ -236,12 +236,36 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
     const openAITools =
       options.tools && options.tools.length > 0 ? toOpenAITools(options.tools) : undefined;
 
+    // OpenAI-compat reasoning_effort plumbing. gpt-5 + o-series accept
+    // `reasoning_effort: "low" | "medium" | "high"` on the Chat Completions
+    // endpoint; without it the server picks "medium" by default which
+    // makes a 5-word prompt take 30+s. The runtime hands every adapter
+    // the same `reasoningEffort` knob (provider-agnostic) and each
+    // adapter translates to its native shape:
+    //
+    //   low    → "low"
+    //   medium → "medium"
+    //   high   → "high"
+    //   xhigh  → "high"   (Chat Completions caps at high; codex Responses
+    //                       API supports xhigh natively)
+    //   max    → "high"
+    //
+    // Non-reasoning models silently ignore the field, so it's safe to
+    // send unconditionally.
+    const reasoningEffortField = (() => {
+      const effort = options.reasoningEffort;
+      if (!effort || effort === "low") return "low";
+      if (effort === "medium") return "medium";
+      return "high";
+    })();
+
     const body: Record<string, unknown> = {
       model,
       messages,
       max_tokens: options.maxTokens ?? 4096,
       temperature: options.temperature ?? 0.7,
       stream: true,
+      reasoning_effort: reasoningEffortField,
       // S1-26: Ask the server to include token usage in the final stream chunk.
       // Without this, OpenAI-compat and Copilot always report tokensUsed=0.
       stream_options: { include_usage: true },
