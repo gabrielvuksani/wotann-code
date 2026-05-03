@@ -430,10 +430,21 @@ program
         return;
       }
 
-      // V9 T6.2 — opt-in to the Ink TUI wizard via `--wizard`. The
-      // legacy chalk flow remains the default until the wizard is
-      // proven on real users.
-      if (options.wizard) {
+      // Interactive Ink wizard is now the default for `wotann init`
+      // (with no flags). The legacy chalk flow runs only when the user
+      // passes an explicit mode flag (--free, --minimal, --advanced,
+      // --reset) — those flags imply the user knows what they want and
+      // the report-style output is more useful as a confirmation than
+      // as a hand-holding wizard. `--wizard` is kept as a no-op alias.
+      const hasExplicitMode = Boolean(
+        options.free ||
+        options.minimal ||
+        options.advanced ||
+        options.reset ||
+        options.tdd ||
+        options.extendedContext,
+      );
+      if (!hasExplicitMode || options.wizard) {
         const { runOnboardingWizard } = await import("./cli/run-onboarding-wizard.js");
         await runOnboardingWizard();
         return;
@@ -5313,103 +5324,38 @@ function parseBudgetToMs(spec: string): number {
 }
 
 // ── wotann onboard ──────────────────────────────────────────
+//
+// `onboard` and `init` both route to the same interactive wizard now —
+// having two near-identical static-text reports was confusing (the user
+// flagged "wtf is this" on init's report, then independently flagged the
+// same thing on onboard's). One source of truth: the Ink wizard at
+// src/cli/onboarding-screens.tsx, invoked via runOnboardingWizard().
+// `onboard` stays as a discoverable verb but is structurally an alias.
 
 program
   .command("onboard")
-  .description("Interactive provider setup — guides through configuring all available providers")
-  .action(async () => {
-    console.log(chalk.bold("\nWOTANN Provider Onboarding\n"));
-    console.log(chalk.dim("  Checking for available providers...\n"));
-
-    const { discoverProviders, formatFullStatus } = await import("./providers/discovery.js");
-    const providers = await discoverProviders();
-    const statuses = formatFullStatus(providers);
-
-    const SETUP_GUIDE: ReadonlyArray<{ provider: string; label: string; instructions: string[] }> =
-      [
-        {
-          provider: "anthropic",
-          label: "Anthropic Claude",
-          instructions: [
-            "Option A (Subscription): Install Claude Code CLI and log in:",
-            "  npm install -g @anthropic-ai/claude-code && claude login",
-            "Option B (API Key): Set ANTHROPIC_API_KEY in your shell:",
-            "  export ANTHROPIC_API_KEY=sk-ant-...",
-          ],
-        },
-        {
-          provider: "codex",
-          label: "OpenAI Codex (ChatGPT subscription)",
-          instructions: [
-            "Authenticate via Codex CLI (uses your ChatGPT Plus/Pro subscription):",
-            '  npx @openai/codex --full-auto "hello"',
-            "This creates ~/.codex/auth.json with your OAuth tokens.",
-          ],
-        },
-        {
-          provider: "openai",
-          label: "OpenAI API",
-          instructions: [
-            "Set OPENAI_API_KEY in your shell:",
-            "  export OPENAI_API_KEY=sk-...",
-            "Get a key at: https://platform.openai.com/api-keys",
-          ],
-        },
-        {
-          provider: "copilot",
-          label: "GitHub Copilot",
-          instructions: [
-            "Set GH_TOKEN with Copilot access:",
-            "  export GH_TOKEN=$(gh auth token)",
-            "Requires GitHub Copilot subscription: https://github.com/settings/copilot",
-          ],
-        },
-        {
-          provider: "gemini",
-          label: "Google Gemini (free tier: 1.5M tokens/day)",
-          instructions: [
-            "Get a free API key at: https://aistudio.google.com/app/apikey",
-            "  export GEMINI_API_KEY=AI...",
-          ],
-        },
-        {
-          provider: "ollama",
-          label: "Ollama (local, free, private)",
-          instructions: [
-            "Install Ollama: https://ollama.ai",
-            "  ollama serve",
-            "  ollama pull qwen3.5:27b      # best for 24GB+ VRAM",
-            "  ollama pull qwen3.5:9b       # for 8GB VRAM",
-          ],
-        },
-      ];
-
-    for (const guide of SETUP_GUIDE) {
-      const status = statuses.find((s) => s.provider === guide.provider);
-      const active = status?.available ?? false;
-      const icon = active ? chalk.green("ok") : chalk.yellow("--");
-      const label = active ? chalk.green(guide.label) : chalk.white(guide.label);
-
-      console.log(`  ${icon} ${label}`);
-      if (active) {
-        console.log(
-          chalk.dim(`    Active (${status?.billing}) — ${status?.models.slice(0, 2).join(", ")}`),
-        );
-      } else {
-        for (const line of guide.instructions) {
-          console.log(chalk.dim(`    ${line}`));
-        }
+  .description("Interactive provider setup wizard (alias of `wotann init`)")
+  .option("--print", "Print a static report instead of launching the wizard")
+  .action(async (options: { print?: boolean }) => {
+    if (options.print) {
+      // Headless / scripted path — write a machine-friendly status
+      // report and exit. Useful for CI / dotfile bootstrap scripts that
+      // want to verify provider setup without opening a TUI.
+      const { discoverProviders, formatFullStatus } = await import("./providers/discovery.js");
+      const providers = await discoverProviders();
+      const statuses = formatFullStatus(providers);
+      const active = statuses.filter((s) => s.available);
+      console.log(
+        `${active.length} providers active, ${statuses.length - active.length} available to configure`,
+      );
+      for (const s of statuses) {
+        const tag = s.available ? "ACTIVE" : "MISSING";
+        console.log(`${tag}\t${s.provider}\t${s.billing ?? ""}\t${s.models.slice(0, 3).join(",")}`);
       }
-      console.log();
+      return;
     }
-
-    const active = statuses.filter((s) => s.available);
-    console.log(
-      chalk.bold(
-        `  ${active.length} providers active, ${statuses.length - active.length} available to configure`,
-      ),
-    );
-    console.log(chalk.dim("  Re-run `wotann onboard` after configuration to verify.\n"));
+    const { runOnboardingWizard } = await import("./cli/run-onboarding-wizard.js");
+    await runOnboardingWizard();
   });
 
 // ── wotann serve ────────────────────────────────────────────
