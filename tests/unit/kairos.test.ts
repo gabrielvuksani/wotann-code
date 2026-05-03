@@ -73,7 +73,7 @@ describe("KAIROS Daemon (Phase 10)", () => {
       expect(daemon.getStatus().status).toBe("stopped");
     });
 
-    it("tracks tick count", async () => {
+    it("tracks tick count", { timeout: 60_000 }, async () => {
       vi.useFakeTimers();
       const daemon = new KairosDaemon(join(tempDir, "logs"));
       daemon.start(100);
@@ -87,6 +87,13 @@ describe("KAIROS Daemon (Phase 10)", () => {
       // the test hangs at the 10s vitest default. The async variant
       // awaits microtasks between each fake-timer tick, matching how
       // real timers interleave with the event loop.
+      //
+      // Round 10: bumped per-test timeout to 60s. The dynamic-import
+      // chain inside daemon.start() can spend 5-15s on loaded CI
+      // runners (Linux x64, parallel vitest workers) before the
+      // microtask backlog clears — well within 60s but blowing the
+      // suite-wide 20s testTimeout. Locally this still completes in
+      // ~50ms (no parallel pressure).
       await vi.advanceTimersByTimeAsync(350);
       expect(daemon.getStatus().tickCount).toBe(3);
 
