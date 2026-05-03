@@ -1723,3 +1723,94 @@ export {
   buildDefaultPublicTierChain,
   createPublicTierFallbackChain,
 } from "./providers/public-tier/fallback-chain.js";
+
+// Round 63 lane-B ports (src/ports/*) — surfaced via the public barrel
+// so external consumers and the CLI orphan-wires can discover them
+// without spelunking the ports/ folder. Each export keeps its full
+// public contract (interfaces + functions) — adding new exports only,
+// never modifying or removing existing ones.
+
+// mem0 graph-memory: entity/relationship extraction + in-memory graph
+// store, complementing the existing mem0-add-only vector layer. The
+// entity/edge types are namespaced with `Mem0` prefix to avoid colliding
+// with the orchestration GraphEdge/GraphNode shape exported above.
+export {
+  extractTriples,
+  persistTriples,
+  ingestText,
+  neighborhood,
+  createInMemoryGraphStore,
+  type GraphEntity as Mem0GraphEntity,
+  type GraphEdge as Mem0GraphEdge,
+  type ExtractedTriple,
+  type ExtractionOutcome,
+  type ExtractTriplesOptions,
+  type GraphStore as Mem0GraphStore,
+  type TripleExtractorLLM,
+} from "./ports/mem0-graph-memory.js";
+
+// promptfoo-style assertion engine: declarative assertions over LLM
+// outputs (contains, regex, equals, cost, latency, llm-rubric, etc.)
+// with weighted pass/fail aggregation.
+export {
+  evaluateAssertion,
+  evaluateCase,
+  evaluateCases,
+  type Assertion,
+  type AssertionCase,
+  type AssertionContext,
+  type AssertionResult,
+  type CaseResult,
+  type LlmRubricGrader,
+} from "./ports/promptfoo-assertions.js";
+
+// scrapling-style adaptive selectors: structural fingerprinting + walk-
+// based relocate so scrape pipelines survive DOM refactors.
+export {
+  fingerprint,
+  similarity,
+  relocate,
+  adaptiveLocate,
+  createInMemoryFingerprintStore,
+  type DomAdapter,
+  type Fingerprint,
+  type FingerprintStore,
+  type RelocateResult,
+  type RelocateOptions,
+} from "./ports/scrapling-adaptive.js";
+
+// deer-flow research pipeline: planner -> parallel researchers -> reporter
+// with fixture stages so the shape works end-to-end without LLMs.
+export {
+  runResearch,
+  fixturePipeline,
+  countErrors,
+  distinctSources,
+  type ResearchQuery,
+  type SubQuestion,
+  type Evidence,
+  type Findings,
+  type ResearchReport,
+  type ResearchOutcome,
+  type ResearchPipeline,
+  type Planner,
+  type Researcher,
+  type Reporter,
+} from "./ports/deer-flow-research.js";
+
+// ChatDev waterfall: typed role-pair phases (Demand -> Design ->
+// Implement -> Review -> Test) with artifact threading + phase-gate.
+export {
+  DEFAULT_ROLES,
+  fixtureConverse,
+  defaultWaterfall,
+  runWaterfall,
+  flattenTranscripts,
+  type Role,
+  type Phase,
+  type PhaseTurn,
+  type PhaseOutcome,
+  type WaterfallResult,
+  type WaterfallOptions,
+  type ConverseFn,
+} from "./ports/chatdev-waterfall.js";
