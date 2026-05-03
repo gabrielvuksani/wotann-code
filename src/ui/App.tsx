@@ -2409,8 +2409,57 @@ export function WotannApp({
                 ? `Loaded personas (${personas.length}):\n${personas.map((p) => `  • ${p}`).join("\n")}`
                 : "No personas loaded. Create YAML files in .wotann/identity/personas/ or run /persona init.",
             );
+          } else if (personaSub === "switch" || personaSub.startsWith("switch ")) {
+            const manager = runtime.getPersonaManager();
+            const personas = manager.list();
+            const argName = personaSub.startsWith("switch ")
+              ? personaSub.slice("switch ".length).trim()
+              : "";
+            if (personas.length === 0) {
+              sysMsg(
+                "No personas to switch to. Create YAML files in .wotann/identity/personas/ first.",
+              );
+              return true;
+            }
+            if (argName) {
+              if (!personas.includes(argName)) {
+                sysMsg(`Persona "${argName}" not found. Available: ${personas.join(", ")}`);
+                return true;
+              }
+              const setActive = (manager as unknown as { setActive?: (n: string) => void })
+                .setActive;
+              if (typeof setActive === "function") {
+                setActive.call(manager, argName);
+                sysMsg(`Persona switched to: ${argName}`);
+              } else {
+                sysMsg(`Persona switching not supported by this build.`);
+              }
+              return true;
+            }
+            // Inline picker — same pattern as /mode, /theme, /thinking,
+            // /permission. Lists every loaded persona; selecting applies.
+            setOptionPicker({
+              title: "Switch persona",
+              options: personas.map((p) => ({
+                value: p,
+                description: `.wotann/identity/personas/${p}`,
+              })),
+              onSelect: (value) => {
+                setOptionPicker(null);
+                const setActive = (manager as unknown as { setActive?: (n: string) => void })
+                  .setActive;
+                if (typeof setActive === "function") {
+                  setActive.call(manager, value);
+                  appendSystemMessage(`Persona switched to: ${value}`);
+                } else {
+                  appendSystemMessage(`Persona switching not supported by this build.`);
+                }
+              },
+            });
           } else {
-            sysMsg(`Persona command: ${personaSub}`);
+            sysMsg(
+              `Unknown persona sub-command: ${personaSub}\nUsage: /persona [list|init|switch [name]]`,
+            );
           }
           return true;
         }
@@ -2418,19 +2467,40 @@ export function WotannApp({
         case "/permission": {
           const permMode = rest.trim();
           const validModes = ["auto-approve", "ask-always", "smart"] as const;
-          if (!permMode || !validModes.includes(permMode as (typeof validModes)[number])) {
-            const currentPerm = runtime?.getPermissionMode() ?? "smart";
-            sysMsg(
-              [
-                "╭─ Permission Mode ─────────────────────────────────────────╮",
-                `│  Current: ${currentPerm.padEnd(45)}│`,
-                "├──────────────────────────────────────────────────────────┤",
-                "│  auto-approve   Skip all approval prompts               │",
-                "│  ask-always     Ask before every tool call               │",
-                "│  smart          Ask for destructive ops only (default)   │",
-                "╰──────────────────────────────────────────────────────────╯",
-              ].join("\n"),
-            );
+          const currentPerm = runtime?.getPermissionMode() ?? "smart";
+          if (!permMode) {
+            // Inline picker — same pattern as /mode, /theme, /thinking.
+            // Selecting a row applies the mode immediately + appends a
+            // confirmation system message; Esc cancels with no change.
+            setOptionPicker({
+              title: "Permission mode",
+              options: [
+                {
+                  value: "smart",
+                  description: "Ask for destructive ops only (default)",
+                },
+                {
+                  value: "ask-always",
+                  description: "Ask before every tool call (max safety)",
+                },
+                {
+                  value: "auto-approve",
+                  description: "Skip all approval prompts (trusted contexts)",
+                },
+              ],
+              currentValue: currentPerm,
+              onSelect: (value) => {
+                setOptionPicker(null);
+                if (validModes.includes(value as (typeof validModes)[number])) {
+                  runtime?.setPermissionMode(value as (typeof validModes)[number]);
+                  appendSystemMessage(`Permission mode set to: ${value}`);
+                }
+              },
+            });
+            return true;
+          }
+          if (!validModes.includes(permMode as (typeof validModes)[number])) {
+            sysMsg(`Unknown permission mode: ${permMode}\nValid: ${validModes.join(", ")}`);
             return true;
           }
           if (runtime) {
