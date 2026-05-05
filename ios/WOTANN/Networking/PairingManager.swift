@@ -113,25 +113,8 @@ final class PairingManager {
     // MARK: - Manual Connection
 
     func connectManually(host: String, port: Int) async {
-        state = .exchangingKeys
-        reportProgress("Connecting to \(host):\(port)")
-
-        let info = ConnectionManager.PairingInfo(
-            id: "manual-\(UUID().uuidString.prefix(8))",
-            pin: "000000",
-            host: host,
-            port: port
-        )
-
-        do {
-            reportProgress("Exchanging keys")
-            try await connectionManager.pair(with: info)
-            reportProgress("Connected")
-            state = .paired(deviceName: connectionManager.pairedDevice?.name ?? "Desktop")
-        } catch {
-            reportProgress("Connection failed")
-            state = .error("Connection failed: \(error.localizedDescription)")
-        }
+        reportProgress("Ready to pair with \(host):\(port)")
+        state = .error("Manual host entry needs the pairing QR or wotann:// link from `wotann link`.")
     }
 
     // MARK: - Unpair

@@ -15,12 +15,24 @@
  * in a dead screen.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 
 const IPC_SOCKET_PATH = resolveWotannHomeSubdir("kairos.sock");
+const SESSION_TOKEN_PATH = "session-token.json";
+const STREAMING_METHODS = new Set(["chat.send", "query", "autonomous.run"]);
+
+function readSessionToken(): string | undefined {
+  try {
+    const raw = readFileSync(resolveWotannHomeSubdir(SESSION_TOKEN_PATH), "utf-8");
+    const parsed = JSON.parse(raw) as { token?: unknown };
+    return typeof parsed.token === "string" && parsed.token.length > 0 ? parsed.token : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface ThinClientOptions {
   readonly socketPath?: string;
@@ -43,13 +55,21 @@ export interface ThinRPCResponse {
 
 export interface ThinStreamEvent {
   readonly jsonrpc: "2.0";
-  readonly method: "stream";
+  readonly method:
+    | "stream.text"
+    | "stream.thinking"
+    | "stream.tool_use"
+    | "stream.done"
+    | "stream.error";
   readonly params: {
     readonly type: "text" | "thinking" | "tool_use" | "done" | "error";
     readonly content: string;
     readonly sessionId?: string;
     readonly provider?: string;
     readonly model?: string;
+    readonly toolName?: string;
+    readonly toolInput?: Record<string, unknown>;
+    readonly toolCallId?: string;
   };
 }
 
@@ -82,7 +102,7 @@ export class ThinRPCClient {
   private nextId = 1;
   private pending = new Map<
     string | number,
-    { resolve: (r: ThinRPCResponse) => void; reject: (err: Error) => void }
+    { method: string; resolve: (r: ThinRPCResponse) => void; reject: (err: Error) => void }
   >();
   private streamListeners = new Set<(ev: ThinStreamEvent) => void>();
 
@@ -109,6 +129,7 @@ export class ThinRPCClient {
   disconnect(): void {
     if (this.socket) {
       this.socket.end();
+      this.socket.destroy();
       this.socket = null;
     }
     for (const { reject } of this.pending.values()) {
@@ -126,12 +147,14 @@ export class ThinRPCClient {
   async call(method: string, params?: Record<string, unknown>): Promise<unknown> {
     if (!this.socket) throw new Error("Not connected");
     const id = this.nextId++;
-    const frame: Record<string, unknown> = { jsonrpc: "2.0", method, params, id };
-    if (this.options.token) {
-      frame["_meta"] = { token: this.options.token };
+    const mergedParams: Record<string, unknown> = { ...(params ?? {}) };
+    const token = this.options.token ?? readSessionToken();
+    if (token && mergedParams["authToken"] === undefined) {
+      mergedParams["authToken"] = token;
     }
+    const frame: Record<string, unknown> = { jsonrpc: "2.0", method, params: mergedParams, id };
     const promise = new Promise<ThinRPCResponse>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { method, resolve, reject });
     });
     this.socket.write(JSON.stringify(frame) + "\n");
     const response = await promise;
@@ -160,8 +183,11 @@ export class ThinRPCClient {
   private processFrame(raw: string): void {
     try {
       const msg = JSON.parse(raw) as ThinRPCResponse | ThinStreamEvent;
-      if ("method" in msg && msg.method === "stream") {
+      if ("method" in msg && typeof msg.method === "string" && msg.method.startsWith("stream.")) {
         for (const listener of this.streamListeners) listener(msg);
+        if (msg.method === "stream.done" || msg.method === "stream.error") {
+          this.resolveOldestStreamingCall(msg.method === "stream.error");
+        }
         return;
       }
       const response = msg as ThinRPCResponse;
@@ -172,6 +198,19 @@ export class ThinRPCClient {
       }
     } catch {
       // Malformed frame — ignore
+    }
+  }
+
+  private resolveOldestStreamingCall(asError: boolean): void {
+    for (const [id, pending] of this.pending) {
+      if (!STREAMING_METHODS.has(pending.method)) continue;
+      this.pending.delete(id);
+      if (asError) {
+        pending.reject(new Error("Streaming RPC failed"));
+      } else {
+        pending.resolve({ jsonrpc: "2.0", id, result: { ok: true, done: true } });
+      }
+      return;
     }
   }
 

@@ -491,15 +491,33 @@ export class KairosDaemon {
     try {
       const config = loadConfig(this.workingDir);
       this.runtime = new WotannRuntime({ ...config, workingDir: this.workingDir });
+      const runtimeReady = this.runtime.initialize().then(() => {
+        const status = this.runtime?.getStatus();
+        const providers = status?.providers ?? [];
+        this.appendLog({
+          type: "start",
+          message:
+            providers.length > 0
+              ? `Runtime initialized with providers: ${providers.join(", ")}`
+              : "Runtime initialized with no discovered providers",
+        });
+      });
+      void runtimeReady.catch((err) => {
+        this.appendLog({
+          type: "error",
+          message: `Runtime initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      });
 
       // Phase A2: Create RPC handler wired to daemon and runtime
       this.rpcHandler = new KairosRPCHandler();
       this.rpcHandler.setDaemon(this);
-      this.rpcHandler.setRuntime(this.runtime);
+      this.rpcHandler.setRuntime(this.runtime, runtimeReady);
 
       // Wire WorkflowDAGEngine to route agent calls through runtime.query()
       const runtimeRef = this.runtime;
       this.workflowEngine.setAgentExecutor(async (prompt: string, context: string) => {
+        await runtimeReady;
         const fullPrompt = context ? `${context}\n\n${prompt}` : prompt;
         let output = "";
         for await (const chunk of runtimeRef.query({ prompt: fullPrompt })) {
@@ -552,8 +570,15 @@ export class KairosDaemon {
       // 3849. Same cwd → same port across launches; WOTANN_COMPANION_PORT
       // env var is a hard override.
       const companionPort = resolveCompanionPort(this.workingDir);
-      this.companionServer = new CompanionServer({ port: companionPort });
-      this.companionServer.setRuntime(this.runtime);
+      const companionHostEnv = (process.env["WOTANN_COMPANION_HOST"] ?? "").trim();
+      this.companionServer = new CompanionServer({
+        port: companionPort,
+        // The daemon-hosted companion exists for phone pairing. If left on
+        // loopback, QR scans advertise 127.0.0.1 and iOS times out because
+        // that points at the phone itself. Explicit env still wins.
+        ...(companionHostEnv.length === 0 ? { host: "0.0.0.0" } : {}),
+      });
+      this.companionServer.setRuntime(this.runtime, runtimeReady);
       this.companionServer.setBridgeRPCHandler(this.rpcHandler);
       this.companionServer.start();
 

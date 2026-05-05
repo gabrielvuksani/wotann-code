@@ -18,6 +18,8 @@ final class StreamHandler {
     var currentText = ""
     var isStreaming = false
     var artifacts: [Artifact] = []
+    var provider: String?
+    var model: String?
 
     @ObservationIgnored
     private var onTextChunk: ((String) -> Void)?
@@ -34,6 +36,8 @@ final class StreamHandler {
         isStreaming = true
         currentText = ""
         artifacts = []
+        provider = nil
+        model = nil
         self.onTextChunk = onText
         self.onComplete = onComplete
         self.onError = onError
@@ -41,6 +45,14 @@ final class StreamHandler {
 
     func handleEvent(_ event: RPCEvent) {
         guard let params = event.params else { return }
+        if case .object(let obj) = params {
+            if let provider = obj["provider"]?.stringValue, !provider.isEmpty {
+                self.provider = provider
+            }
+            if let model = obj["model"]?.stringValue, !model.isEmpty {
+                self.model = model
+            }
+        }
 
         switch event.method {
         case "stream.text":

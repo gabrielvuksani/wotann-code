@@ -78,14 +78,21 @@ struct ConversationListView: View {
                 }
             }
             .navigationDestination(item: $navigateToChat) { target in
-                ChatViewContent(
-                    viewModel: ChatViewModel(
-                        conversationId: target.id,
-                        appState: appState,
-                        connectionManager: connectionManager,
-                        onDeviceModelService: onDeviceModelService
-                    )
+                ChatView(
+                    conversationId: target.id,
+                    appState: appState,
+                    connectionManager: connectionManager,
+                    onDeviceModelService: onDeviceModelService
                 )
+            }
+            .onAppear {
+                routeToRequestedConversation()
+            }
+            .onChange(of: appState.pendingDispatch) { _, _ in
+                routeToRequestedConversation()
+            }
+            .onChange(of: appState.deepLinkDestination) { _, _ in
+                routeToRequestedConversation()
             }
         }
     }
@@ -154,6 +161,18 @@ struct ConversationListView: View {
         appState.addConversation(conv)
         navigateToChat = NavigationTarget(id: conv.id)
         HapticService.shared.trigger(.buttonTap)
+    }
+
+    private func routeToRequestedConversation() {
+        if let pending = appState.pendingDispatch {
+            navigateToChat = NavigationTarget(id: pending.conversationId)
+            return
+        }
+
+        guard appState.deepLinkDestination == "chat",
+              let activeId = appState.activeConversationId else { return }
+        navigateToChat = NavigationTarget(id: activeId)
+        appState.deepLinkDestination = nil
     }
 }
 

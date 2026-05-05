@@ -331,4 +331,42 @@ describe("Codex adapter — multi-turn tool-loop shape (8d78efe)", () => {
     expect(fnOutput?.["call_id"]).toBe("call_xyz");
     expect(fnOutput?.["output"]).toBe("10:42 UTC");
   });
+
+  it("does not emit orphan function_call_output items without matching function_call", async () => {
+    const adapter = createCodexAdapter("fake_codex_token");
+    const messages: AgentMessage[] = [
+      { role: "user", content: "Search the repo" },
+      {
+        role: "tool",
+        content: "src/ui/App.tsx:1:match",
+        toolCallId: "call_orphan",
+        toolName: "Grep",
+      },
+    ];
+    const opts: UnifiedQueryOptions = {
+      prompt: "Continue",
+      model: "gpt-5.5",
+      messages,
+      maxTokens: 50,
+      stream: true,
+    };
+
+    for await (const _chunk of adapter.query(opts)) {
+      // consume stream
+    }
+
+    const body = lastRequestBody as { input?: Array<Record<string, unknown>> };
+    const orphanOutputs = (body.input ?? []).filter(
+      (item) => item["type"] === "function_call_output",
+    );
+    expect(orphanOutputs).toHaveLength(0);
+    expect(
+      (body.input ?? []).some(
+        (item) =>
+          item["type"] === "message" &&
+          item["role"] === "user" &&
+          JSON.stringify(item).includes("Tool result: Grep"),
+      ),
+    ).toBe(true);
+  });
 });

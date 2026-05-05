@@ -3,7 +3,7 @@ import { AgentBridge } from "../../src/core/agent-bridge.js";
 import { ModelRouter } from "../../src/providers/model-router.js";
 import { RateLimitManager } from "../../src/providers/rate-limiter.js";
 import { AccountPool } from "../../src/providers/account-pool.js";
-import type { ProviderAdapter } from "../../src/providers/types.js";
+import type { ProviderAdapter, StreamChunk } from "../../src/providers/types.js";
 
 describe("AgentBridge", () => {
   it("rotates to the next account on rate limit before leaving the provider", async () => {
@@ -88,5 +88,512 @@ describe("AgentBridge", () => {
     expect(chunks.some((chunk) => chunk.type === "text" && chunk.content.includes("second key"))).toBe(true);
     expect(accountPool.getHealth("openai-1")?.rateLimitedUntil ?? 0).toBeGreaterThan(0);
     expect(accountPool.getHealth("openai-2")?.requestCount).toBe(1);
+  });
+
+  it("does not silently fall back when the caller explicitly selected a provider", async () => {
+    let anthropicCalls = 0;
+    const codexAdapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield {
+          type: "error",
+          content: "Codex API error (400): No tool call found for function call output",
+          provider: "codex",
+          stopReason: "error",
+        };
+      },
+      async listModels() {
+        return ["gpt-5.5"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const anthropicAdapter: ProviderAdapter = {
+      id: "anthropic",
+      name: "anthropic",
+      transport: "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        anthropicCalls += 1;
+        yield { type: "text", content: "fallback text", provider: "anthropic" };
+      },
+      async listModels() {
+        return ["claude-sonnet-4-7"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["codex", codexAdapter],
+        ["anthropic", anthropicAdapter],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex", "anthropic"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex", "anthropic"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "use codex only",
+      provider: "codex",
+      model: "gpt-5.5",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(anthropicCalls).toBe(0);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.type).toBe("error");
+    expect(chunks[0]?.provider).toBe("codex");
+  });
+
+  it("falls back from an explicitly selected provider when quota text says the provider is limited", async () => {
+    let anthropicCalls = 0;
+    const codexAdapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield {
+          type: "text",
+          content: "You've hit your limit · resets May 7 at 11am",
+          provider: "codex",
+        };
+      },
+      async listModels() {
+        return ["gpt-5.5"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const anthropicAdapter: ProviderAdapter = {
+      id: "anthropic",
+      name: "anthropic",
+      transport: "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        anthropicCalls += 1;
+        yield { type: "text", content: "fallback answer", provider: "anthropic" };
+        yield { type: "done", content: "", provider: "anthropic", model: "claude-sonnet-4-7" };
+      },
+      async listModels() {
+        return ["claude-sonnet-4-7"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["codex", codexAdapter],
+        ["anthropic", anthropicAdapter],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex", "anthropic"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex", "anthropic"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "use codex unless it is limited",
+      provider: "codex",
+      model: "gpt-5.5",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(anthropicCalls).toBe(1);
+    expect(chunks.some((chunk) => chunk.content.includes("hit your limit"))).toBe(false);
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.provider === "anthropic")).toBe(true);
+  });
+
+  it("does not send another provider's routed model to an explicit provider with no model", async () => {
+    const seenModels: Array<string | undefined> = [];
+    const anthropicAdapter: ProviderAdapter = {
+      id: "anthropic",
+      name: "anthropic",
+      transport: "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield { type: "text", content: "wrong provider", provider: "anthropic" };
+      },
+      async listModels() {
+        return ["claude-sonnet-4-7"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const ollamaAdapter: ProviderAdapter = {
+      id: "ollama",
+      name: "ollama",
+      transport: "chat_completions",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 128_000,
+      },
+      async *query(options) {
+        seenModels.push(options.model);
+        yield {
+          type: "text",
+          content: "local answer",
+          provider: "ollama",
+          model: "gemma4:latest",
+        };
+      },
+      async listModels() {
+        return ["gemma4:latest"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["anthropic", anthropicAdapter],
+        ["ollama", ollamaAdapter],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["anthropic", "ollama"]),
+        ollamaModels: ["gemma4:latest"],
+      }),
+      rateLimiter: new RateLimitManager(["anthropic", "ollama"]),
+    });
+
+    for await (const _ of bridge.query({
+      prompt: "Implement the smallest possible function",
+      provider: "ollama",
+    })) {
+      // Drain stream.
+    }
+
+    expect(seenModels).toEqual([undefined]);
+  });
+
+  it("falls back from an explicitly selected provider when it times out", async () => {
+    let anthropicCalls = 0;
+    const ollamaAdapter: ProviderAdapter = {
+      id: "ollama",
+      name: "ollama",
+      transport: "chat_completions",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 128_000,
+      },
+      async *query() {
+        yield {
+          type: "error",
+          content: "Ollama error: request timeout after 30000ms",
+          provider: "ollama",
+          model: "gemma4:latest",
+        };
+      },
+      async listModels() {
+        return ["gemma4:latest"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const anthropicAdapter: ProviderAdapter = {
+      id: "anthropic",
+      name: "anthropic",
+      transport: "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        anthropicCalls += 1;
+        yield {
+          type: "text",
+          content: "fallback after outage",
+          provider: "anthropic",
+          model: "claude-sonnet-4-7",
+        };
+      },
+      async listModels() {
+        return ["claude-sonnet-4-7"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["ollama", ollamaAdapter],
+        ["anthropic", anthropicAdapter],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["ollama", "anthropic"]),
+        ollamaModels: ["gemma4:latest"],
+      }),
+      rateLimiter: new RateLimitManager(["ollama", "anthropic"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "use selected provider unless it is unavailable",
+      provider: "ollama",
+      model: "gemma4:latest",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(anthropicCalls).toBe(1);
+    expect(chunks.some((chunk) => chunk.content.includes("timeout"))).toBe(false);
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.provider === "anthropic")).toBe(true);
+  });
+
+  it("converts textual tool calls from native tool providers into structured tool_use chunks", async () => {
+    const adapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield {
+          type: "text",
+          content:
+            "I will do that.\n<tool_call><name>Bash</name><args><command>open ~/Downloads</command><timeout>120000</timeout></args></tool_call>\nDone.",
+          provider: "codex",
+          model: "gpt-5.3-codex",
+        };
+        yield {
+          type: "done",
+          content: "",
+          provider: "codex",
+          model: "gpt-5.3-codex",
+        };
+      },
+      async listModels() {
+        return ["gpt-5.3-codex"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([["codex", adapter]]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "Open Downloads",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      tools: [
+        {
+          name: "Bash",
+          description: "Run a shell command",
+          inputSchema: {
+            type: "object",
+            properties: { command: { type: "string" } },
+            required: ["command"],
+          },
+        },
+      ],
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.content.includes("<tool_call>"))).toBe(false);
+    const tool = chunks.find((chunk) => chunk.type === "tool_use");
+    expect(tool?.toolName).toBe("Bash");
+    expect(tool?.toolInput).toEqual({ command: "open ~/Downloads", timeout: "120000" });
+    expect(chunks.at(-1)?.stopReason).toBe("tool_calls");
+  });
+
+  it("does not leak textual tool XML when the marker is split across text deltas", async () => {
+    const text =
+      "I will open your Downloads folder.\n<tool_call>\n  <name>Bash</name>\n  <args>\n    <command>open ~/Downloads</command>\n    <timeout>120000</timeout>\n  </args>\n</tool_call>\nDone.";
+    const adapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        for (const char of text) {
+          yield { type: "text", content: char, provider: "codex", model: "gpt-5.3-codex" };
+        }
+        yield { type: "done", content: "", provider: "codex", model: "gpt-5.3-codex" };
+      },
+      async listModels() {
+        return ["gpt-5.3-codex"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([["codex", adapter]]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "Open Downloads",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      tools: [
+        {
+          name: "Bash",
+          description: "Run a shell command",
+          inputSchema: {
+            type: "object",
+            properties: { command: { type: "string" } },
+            required: ["command"],
+          },
+        },
+      ],
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.content.includes("<"))).toBe(false);
+    expect(chunks.find((chunk) => chunk.type === "tool_use")?.toolName).toBe("Bash");
+  });
+
+  it("parses explicit textual tool XML even when provider tools were not registered", async () => {
+    const adapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield {
+          type: "text",
+          content:
+            "<tool_call><name>Bash</name><args><command>open ~/Downloads</command></args></tool_call>",
+          provider: "codex",
+          model: "gpt-5.3-codex",
+        };
+        yield { type: "done", content: "", provider: "codex", model: "gpt-5.3-codex" };
+      },
+      async listModels() {
+        return ["gpt-5.3-codex"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([["codex", adapter]]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "Open Downloads",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.content.includes("<tool_call>"))).toBe(false);
+    expect(chunks.find((chunk) => chunk.type === "tool_use")?.toolInput).toEqual({
+      command: "open ~/Downloads",
+    });
   });
 });

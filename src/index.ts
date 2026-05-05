@@ -298,11 +298,25 @@ program
   .description("Generate iOS pairing details from the running daemon")
   .action(async () => {
     const { KairosIPCClient } = await import("./daemon/kairos-ipc.js");
-    const ipcClient = new KairosIPCClient();
-    const daemonAvailable = await ipcClient.connect();
+    let ipcClient = new KairosIPCClient();
+    let daemonAvailable = await ipcClient.connect();
 
     if (!daemonAvailable) {
-      console.error(chalk.red.bold("\n  KAIROS daemon is not running.\n"));
+      ipcClient.disconnect();
+      const repaired = await ensureDaemonIpcForCommand({
+        label: "KAIROS daemon",
+        announce: "KAIROS daemon IPC is unavailable; starting or repairing the daemon...",
+      });
+      if (repaired) {
+        ipcClient = new KairosIPCClient();
+        daemonAvailable = await ipcClient.connect();
+      }
+    }
+
+    if (!daemonAvailable) {
+      console.error(chalk.red.bold("\n  KAIROS daemon IPC is not reachable.\n"));
+      console.error(chalk.dim(await formatDaemonHealthDiagnostic("  ")));
+      console.error();
       console.error(chalk.yellow("  To fix, do ONE of these:\n"));
       console.error(chalk.dim("    1. Open the WOTANN desktop app (auto-starts daemon)"));
       console.error(chalk.dim("    2. Run: ") + chalk.white("wotann daemon start"));
@@ -1830,7 +1844,7 @@ daemonCmd
   .option("-v, --verbose", "Stream daemon log output to the terminal for the startup window")
   .action(async (opts: { verbose?: boolean }) => {
     const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
-    const { pidPath } = getDaemonPaths();
+    const { pidPath, statusPath } = getDaemonPaths();
     const wotannDir = join(process.cwd(), ".wotann");
     // TIER 4 fix: 0o700 perms — .wotann/ holds memory DBs, conversation cache,
     // potentially OAuth tokens. Other-user-readable could leak credentials.
@@ -1839,8 +1853,26 @@ daemonCmd
     if (existsSync(pidPath)) {
       const existingPid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
       if (isProcessAlive(existingPid)) {
-        console.log(chalk.yellow(`KAIROS daemon already running (PID ${existingPid}).`));
-        return;
+        const ipcReachable = await isDaemonIpcReachable();
+        if (ipcReachable) {
+          console.log(chalk.yellow(`KAIROS daemon already running (PID ${existingPid}).`));
+          return;
+        } else {
+          console.log(
+            chalk.yellow(
+              `KAIROS daemon PID ${existingPid} is alive, but the IPC socket is not reachable.`,
+            ),
+          );
+          console.log(chalk.dim("Repairing by restarting the daemon process..."));
+          const stopped = await stopDaemonProcess(existingPid, "KAIROS daemon");
+          if (!stopped) {
+            console.error(chalk.red(`Could not stop KAIROS daemon PID ${existingPid}.`));
+            process.exit(1);
+          }
+          await cleanupDaemonStateFiles(pidPath, statusPath);
+        }
+      } else {
+        await cleanupDaemonStateFiles(pidPath, statusPath);
       }
     }
 
@@ -1864,7 +1896,7 @@ daemonCmd
       });
     }
 
-    const ready = await waitForDaemonReady(pidPath, 6_000);
+    const ready = await waitForDaemonReady(pidPath, 15_000);
 
     if (!ready) {
       console.error(chalk.red("KAIROS daemon failed to start."));
@@ -1930,7 +1962,17 @@ daemonCmd
     if (existsSync(pidPath)) {
       const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
       if (isProcessAlive(pid)) {
-        console.log(chalk.green(`KAIROS daemon running (PID ${pid})`));
+        const ipcReachable = await isDaemonIpcReachable();
+        if (ipcReachable) {
+          console.log(chalk.green(`KAIROS daemon running (PID ${pid})`));
+          console.log(chalk.dim("  IPC: reachable"));
+        } else {
+          console.log(
+            chalk.yellow(`KAIROS daemon process alive (PID ${pid}), but IPC is unreachable`),
+          );
+          console.log(chalk.dim("  IPC: not reachable"));
+          console.log(chalk.dim("  Run `wotann daemon start` to repair it."));
+        }
         if (existsSync(statusPath)) {
           try {
             const status = JSON.parse(readFileSync(statusPath, "utf-8")) as {
@@ -1966,7 +2008,7 @@ engineCmd
   .description("Start the WOTANN engine (background daemon with runtime hosting)")
   .action(async () => {
     const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
-    const { pidPath } = getDaemonPaths();
+    const { pidPath, statusPath } = getDaemonPaths();
     const wotannDir = join(process.cwd(), ".wotann");
     // TIER 4 fix: 0o700 perms — .wotann/ holds memory DBs, conversation cache,
     // potentially OAuth tokens. Other-user-readable could leak credentials.
@@ -1975,8 +2017,26 @@ engineCmd
     if (existsSync(pidPath)) {
       const existingPid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
       if (isProcessAlive(existingPid)) {
-        console.log(chalk.yellow(`WOTANN engine already running (PID ${existingPid}).`));
-        return;
+        const ipcReachable = await isDaemonIpcReachable();
+        if (ipcReachable) {
+          console.log(chalk.yellow(`WOTANN engine already running (PID ${existingPid}).`));
+          return;
+        } else {
+          console.log(
+            chalk.yellow(
+              `WOTANN engine PID ${existingPid} is alive, but the IPC socket is not reachable.`,
+            ),
+          );
+          console.log(chalk.dim("Repairing by restarting the engine process..."));
+          const stopped = await stopDaemonProcess(existingPid, "WOTANN engine");
+          if (!stopped) {
+            console.error(chalk.red(`Could not stop WOTANN engine PID ${existingPid}.`));
+            process.exit(1);
+          }
+          await cleanupDaemonStateFiles(pidPath, statusPath);
+        }
+      } else {
+        await cleanupDaemonStateFiles(pidPath, statusPath);
       }
     }
 
@@ -1985,7 +2045,7 @@ engineCmd
     // daemon runs independently. `void` marks the discard explicitly so
     // future readers don't think the handle was forgotten by accident.
     void spawnDaemonWorker(entryPath, process.cwd());
-    const ready = await waitForDaemonReady(pidPath, 6_000);
+    const ready = await waitForDaemonReady(pidPath, 15_000);
 
     if (!ready) {
       console.error(chalk.red("WOTANN engine failed to start."));
@@ -2073,7 +2133,17 @@ engineCmd
     if (existsSync(pidPath)) {
       const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
       if (isProcessAlive(pid)) {
-        console.log(chalk.green(`WOTANN engine running (PID ${pid})`));
+        const ipcReachable = await isDaemonIpcReachable();
+        if (ipcReachable) {
+          console.log(chalk.green(`WOTANN engine running (PID ${pid})`));
+          console.log(chalk.dim("  IPC: reachable"));
+        } else {
+          console.log(
+            chalk.yellow(`WOTANN engine process alive (PID ${pid}), but IPC is unreachable`),
+          );
+          console.log(chalk.dim("  IPC: not reachable"));
+          console.log(chalk.dim("  Run `wotann engine start` to repair it."));
+        }
         if (existsSync(statusPath)) {
           try {
             // Wave 4F: richer telemetry emitted every 30s by the
@@ -2200,7 +2270,7 @@ engineCmd
 
     const entryPath = fileURLToPath(import.meta.url);
     void spawnDaemonWorker(entryPath, process.cwd());
-    const ready = await waitForDaemonReady(pidPath, 6_000);
+    const ready = await waitForDaemonReady(pidPath, 15_000);
 
     if (!ready) {
       console.error(chalk.red("WOTANN engine failed to restart."));
@@ -5917,7 +5987,7 @@ function partitionFiles(files: readonly string[], groups: number): string[][] {
   return partitions.filter((group) => group.length > 0);
 }
 
-function getDaemonPaths(): { pidPath: string; statusPath: string } {
+function getDaemonPaths(): { pidPath: string; statusPath: string; socketPath: string } {
   // Daemon state lives in ~/.wotann/ regardless of cwd — the prior
   // signature took a `workingDir` arg but ignored it, confusing
   // readers and failing lint. Removed session-5.
@@ -5925,7 +5995,134 @@ function getDaemonPaths(): { pidPath: string; statusPath: string } {
   return {
     pidPath: join(wotannDir, "daemon.pid"),
     statusPath: join(wotannDir, "daemon.status.json"),
+    socketPath: join(wotannDir, "kairos.sock"),
   };
+}
+
+async function isDaemonIpcReachable(timeoutMs: number = 750): Promise<boolean> {
+  const { socketPath } = getDaemonPaths();
+  if (!existsSync(socketPath)) return false;
+
+  const { createConnection } = await import("node:net");
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const client = createConnection(socketPath, () => {
+      client.end();
+      finish(true);
+    });
+    client.setTimeout(timeoutMs, () => {
+      client.destroy();
+      finish(false);
+    });
+    client.on("error", () => finish(false));
+    client.on("close", () => finish(false));
+  });
+}
+
+async function ensureDaemonIpcForCommand(options: {
+  readonly label: string;
+  readonly announce?: string;
+}): Promise<boolean> {
+  if (await isDaemonIpcReachable()) return true;
+
+  if (options.announce) {
+    console.error(chalk.yellow(options.announce));
+  }
+
+  const { pidPath, statusPath } = getDaemonPaths();
+  const { existsSync, readFileSync } = await import("node:fs");
+
+  if (existsSync(pidPath)) {
+    const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
+    if (isProcessAlive(pid)) {
+      console.error(
+        chalk.dim(`${options.label} PID ${pid} is alive, but its IPC socket is not reachable.`),
+      );
+      console.error(chalk.dim("Repairing by restarting the process..."));
+      const stopped = await stopDaemonProcess(pid, options.label);
+      if (!stopped) return false;
+    }
+    await cleanupDaemonStateFiles(pidPath, statusPath);
+  }
+
+  const entryPath = fileURLToPath(import.meta.url);
+  void spawnDaemonWorker(entryPath, process.cwd());
+  return (await waitForDaemonReady(pidPath, 15_000)) !== null;
+}
+
+async function stopDaemonProcess(pid: number, label: string): Promise<boolean> {
+  if (!isProcessAlive(pid)) return true;
+
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return false;
+  }
+
+  await waitForProcessExit(pid, 5_000);
+  if (!isProcessAlive(pid)) return true;
+
+  console.error(
+    chalk.yellow(`${label} PID ${pid} did not exit after SIGTERM; escalating to SIGKILL.`),
+  );
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    return false;
+  }
+  await waitForProcessExit(pid, 2_000);
+  return !isProcessAlive(pid);
+}
+
+async function cleanupDaemonStateFiles(pidPath: string, statusPath: string): Promise<void> {
+  const { unlinkSync } = await import("node:fs");
+  for (const path of [pidPath, statusPath]) {
+    try {
+      unlinkSync(path);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function formatDaemonHealthDiagnostic(indent: string = ""): Promise<string> {
+  const { pidPath, socketPath, statusPath } = getDaemonPaths();
+  const { existsSync, readFileSync } = await import("node:fs");
+  const lines: string[] = [];
+
+  if (!existsSync(pidPath)) {
+    lines.push(`${indent}No daemon PID file found at ${pidPath}.`);
+  } else {
+    const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
+    lines.push(
+      isProcessAlive(pid)
+        ? `${indent}Daemon PID file exists (${pid}), and the process is alive.`
+        : `${indent}Daemon PID file exists (${pid}), but the process is not alive.`,
+    );
+  }
+
+  lines.push(
+    existsSync(socketPath)
+      ? `${indent}IPC socket exists at ${socketPath}, but connection failed.`
+      : `${indent}IPC socket is missing at ${socketPath}.`,
+  );
+
+  if (existsSync(statusPath)) {
+    try {
+      const status = JSON.parse(readFileSync(statusPath, "utf-8")) as { status?: string };
+      if (typeof status.status === "string")
+        lines.push(`${indent}Status file says: ${status.status}.`);
+    } catch {
+      lines.push(`${indent}Status file is present but malformed.`);
+    }
+  }
+
+  return lines.join("\n");
 }
 
 function formatTokenCount(tokens: number): string {
@@ -5975,7 +6172,7 @@ async function waitForDaemonReady(pidPath: string, timeoutMs: number): Promise<n
   while (Date.now() < deadline) {
     if (existsSync(pidPath)) {
       const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
-      if (Number.isFinite(pid) && isProcessAlive(pid)) {
+      if (Number.isFinite(pid) && isProcessAlive(pid) && (await isDaemonIpcReachable(250))) {
         return pid;
       }
     }
@@ -5998,7 +6195,10 @@ function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === "ESRCH") return false;
+    if (code === "EPERM") return true;
     // Best-effort path — caller gets a safe fallback, no user-facing error.
     return false;
   }

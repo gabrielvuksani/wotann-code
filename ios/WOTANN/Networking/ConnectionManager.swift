@@ -36,6 +36,8 @@ final class ConnectionManager: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var latencyTimer: Timer?
     private var consecutiveLatencyFailures = 0
+    private var authorizationRecoveryTask: Task<Bool, Never>?
+    private var encryptionNegotiationTask: Task<Void, Never>?
 
     /// Whether outbound/inbound messages are being encrypted.
     /// Derives from the RPC client's ECDH state — single source of truth.
@@ -76,6 +78,9 @@ final class ConnectionManager: ObservableObject {
         let port: Int
     }
 
+    private static let pairingConnectTimeoutSeconds: TimeInterval = 12
+    private static let pairingConnectPollNanoseconds: UInt64 = 200_000_000
+
     init() {
         // Observe RPCClient connection state
         rpcClient.$isConnected
@@ -96,8 +101,8 @@ final class ConnectionManager: ObservableObject {
                             await self.syncConfigFromDesktop()
                         }
                     } else {
-                        // Not yet paired — only sync config (best-effort)
-                        Task { await self.syncConfigFromDesktop() }
+                        // Not yet paired. Do not call authenticated RPCs until
+                        // pair/pair.local returns a session auth token.
                     }
                 } else if self.supabaseRelay.isConnected {
                     // Local dropped but relay is still up
@@ -139,6 +144,7 @@ final class ConnectionManager: ObservableObject {
             .store(in: &cancellables)
 
         // Restore pairing from keychain
+        rpcClient.authToken = keychainManager.read(.sessionToken)
         if let data = keychainManager.read(.pairingData),
            let deviceData = data.data(using: .utf8),
            let device = try? JSONDecoder().decode(PairedDevice.self, from: deviceData) {
@@ -192,23 +198,31 @@ final class ConnectionManager: ObservableObject {
     }
 
     /// Complete pairing with the desktop.
+    func pair(with host: BonjourDiscovery.DiscoveredHost) async throws {
+        if host.hasUsablePairingOffer,
+           let requestId = host.requestId,
+           let pin = host.pin {
+            try await pair(
+                with: PairingInfo(
+                    id: requestId,
+                    pin: pin,
+                    host: host.host,
+                    port: Int(host.port)
+                )
+            )
+            return
+        }
+
+        let info = try await requestPairingOffer(host: host.host, port: Int(host.port))
+        try await pair(with: info)
+    }
+
     func pair(with info: PairingInfo) async throws {
         connectionStatus = .pairing
         let devicePairId = keychainManager.getDeviceId()
 
         rpcClient.connect(host: info.host, port: info.port)
-
-        for _ in 0..<10 {
-            if rpcClient.isConnected {
-                break
-            }
-            try? await Task.sleep(nanoseconds: 200_000_000)
-        }
-
-        guard rpcClient.isConnected else {
-            connectionStatus = .error
-            throw ConnectionError.timeout
-        }
+        try await waitForPairingSocket()
 
         // QR and deep-link pairing carry a one-time request ID in `info.id`.
         // Bonjour/manual flows register a direct local session instead.
@@ -220,31 +234,24 @@ final class ConnectionManager: ObservableObject {
                 "deviceId": .string(devicePairId),
             ])
 
-            guard response.error == nil else {
+            guard response.error == nil, response.result?.objectValue?["success"]?.boolValue != false else {
                 connectionStatus = .error
                 throw ConnectionError.pairingFailed
             }
+            try storeAuthToken(from: response)
         } else {
             let response = try await rpcClient.send("pair.local", params: [
+                "requestId": .string(info.id),
+                "pin": .string(info.pin),
                 "deviceName": .string(deviceName),
                 "deviceId": .string(devicePairId),
             ])
 
-            guard response.error == nil else {
+            guard response.error == nil, response.result?.objectValue?["success"]?.boolValue != false else {
                 connectionStatus = .error
                 throw ConnectionError.pairingFailed
             }
-        }
-
-        // Await auth.handshake BEFORE negotiating encryption so the desktop's
-        // session is fully provisioned. Without this, the subsequent ECDH RPC
-        // may race with CompanionServer session setup and fail.
-        do {
-            _ = try await rpcClient.fetchSessionToken()
-        } catch {
-            // If the desktop doesn't implement auth.handshake yet, log and
-            // continue — negotiateEncryption has its own retry logic.
-            print("[WOTANN] auth.handshake failed (non-fatal, continuing): \(error.localizedDescription)")
+            try storeAuthToken(from: response)
         }
 
         // ECDH key exchange with exponential-backoff retry up to 30s
@@ -270,10 +277,60 @@ final class ConnectionManager: ObservableObject {
         connectionStatus = .connected
         connectionMode = .local
 
+        await syncConfigFromDesktop()
+
         // Auto-configure Supabase relay for remote access
         supabaseRelay.autoConfigureOnPair(devicePairId: devicePairId)
 
         HapticService.shared.trigger(.pairingSuccess)
+    }
+
+    private func requestPairingOffer(host: String, port: Int) async throws -> PairingInfo {
+        connectionStatus = .pairing
+        rpcClient.connect(host: host, port: port)
+        try await waitForPairingSocket()
+
+        let response = try await rpcClient.send("pair.offer")
+        guard response.error == nil,
+              let offer = response.result?.objectValue,
+              let requestId = offer["requestId"]?.stringValue ?? offer["id"]?.stringValue,
+              let pin = offer["pin"]?.stringValue,
+              !requestId.isEmpty,
+              !pin.isEmpty else {
+            connectionStatus = .error
+            throw ConnectionError.invalidPairingOffer
+        }
+
+        let offerHost = offer["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offerPort = offer["port"]?.intValue
+            ?? offer["port"]?.doubleValue.map(Int.init)
+            ?? port
+        let resolvedHost: String
+        if let offerHost, !offerHost.isEmpty {
+            resolvedHost = offerHost
+        } else {
+            resolvedHost = host
+        }
+
+        return PairingInfo(
+            id: requestId,
+            pin: pin,
+            host: resolvedHost,
+            port: offerPort
+        )
+    }
+
+    private func waitForPairingSocket() async throws {
+        let connectDeadline = Date().addingTimeInterval(Self.pairingConnectTimeoutSeconds)
+        while Date() < connectDeadline {
+            if rpcClient.isConnected {
+                return
+            }
+            try await Task.sleep(nanoseconds: Self.pairingConnectPollNanoseconds)
+        }
+
+        connectionStatus = .error
+        throw ConnectionError.timeout
     }
 
     // MARK: - Connection
@@ -293,6 +350,8 @@ final class ConnectionManager: ObservableObject {
         connectionSecurity = .unknown
         encryptionWarning = nil
         consecutiveLatencyFailures = 0
+        encryptionNegotiationTask?.cancel()
+        encryptionNegotiationTask = nil
     }
 
     /// Attempt to reconnect using saved pairing data.
@@ -328,6 +387,8 @@ final class ConnectionManager: ObservableObject {
         connectionSecurity = .unknown
         connectionMode = .offline
         ecdhManager.rotateKeys()
+        encryptionNegotiationTask?.cancel()
+        encryptionNegotiationTask = nil
     }
 
     // MARK: - ECDH Encryption Negotiation
@@ -340,18 +401,37 @@ final class ConnectionManager: ObservableObject {
     /// Base delay between ECDH attempts (doubles each attempt, capped at budget).
     private static let ecdhBaseDelaySeconds: Double = 0.5
 
+    /// Server-side encrypted WebSocket framing is not implemented yet. Keep the
+    /// key exchange diagnostic path live, but do not flip RPCClient into binary
+    /// AES-GCM frames until the daemon can decrypt requests and encrypt replies.
+    private static let encryptedRPCFramingEnabled = false
+
     /// Attempt ECDH key exchange with the desktop, retrying with exponential
-    /// backoff until the 30-second budget is exhausted. Only after the full
-    /// budget has elapsed without success do we mark the connection as
-    /// unencrypted. Because desktops sometimes need a moment to finish their
-    /// auth.handshake bookkeeping, short-circuiting after 3 attempts can flap
-    /// the security state.
+    /// backoff until the 30-second budget is exhausted. If the daemon returns
+    /// a valid peer key before encrypted framing is implemented on both sides,
+    /// record the diagnostic success but keep RPC transport in plaintext.
     /// - Parameter deviceId: Optional device ID for the exchange. Uses paired device ID if nil.
     private func negotiateEncryption(deviceId: String? = nil) async {
+        if let existing = encryptionNegotiationTask {
+            await existing.value
+            return
+        }
+
+        let task = Task { @MainActor in
+            await self.performEncryptionNegotiation(deviceId: deviceId)
+        }
+        encryptionNegotiationTask = task
+        await task.value
+        encryptionNegotiationTask = nil
+    }
+
+    private func performEncryptionNegotiation(deviceId: String? = nil) async {
         let pairId = deviceId ?? pairedDevice?.id ?? keychainManager.getDeviceId()
         var lastError: Error?
         let deadline = Date().addingTimeInterval(Self.ecdhTotalBudgetSeconds)
         var attempt = 1
+        rpcClient.clearEncryption()
+        _ = ecdhManager.rotateKeys()
 
         while Date() < deadline {
             do {
@@ -361,26 +441,64 @@ final class ConnectionManager: ObservableObject {
                     "deviceId": .string(pairId),
                 ])
 
-                if case .object(let obj) = keyExchangeResponse.result,
-                   let peerKeyBase64 = obj["publicKey"]?.stringValue,
-                   let peerKeyData = Data(base64Encoded: peerKeyBase64) {
-                    try ecdhManager.completeKeyExchange(peerPublicKeyData: peerKeyData)
+                guard case .object(let obj) = keyExchangeResponse.result else {
+                    lastError = NSError(
+                        domain: "WOTANN.ECDH",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "key exchange response did not contain a result object"]
+                    )
+                    print("[WOTANN] ECDH attempt \(attempt) failed: \(lastError?.localizedDescription ?? "invalid response")")
+                    continue
+                }
+
+                if let serverError = obj["error"]?.stringValue {
+                    lastError = NSError(
+                        domain: "WOTANN.ECDH",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: serverError]
+                    )
+                    print("[WOTANN] ECDH attempt \(attempt) failed: \(serverError)")
+                    continue
+                }
+
+                guard let peerKeyBase64 = obj["publicKey"]?.stringValue ?? obj["serverPublicKey"]?.stringValue else {
+                    lastError = NSError(
+                        domain: "WOTANN.ECDH",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "key exchange response missing publicKey"]
+                    )
+                    print("[WOTANN] ECDH attempt \(attempt) failed: missing publicKey")
+                    continue
+                }
+
+                guard let peerKeyData = Data(base64Encoded: peerKeyBase64) else {
+                    lastError = NSError(
+                        domain: "WOTANN.ECDH",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: "key exchange response publicKey was not valid base64"]
+                    )
+                    print("[WOTANN] ECDH attempt \(attempt) failed: invalid publicKey base64")
+                    continue
+                }
+
+                try ecdhManager.completeKeyExchange(peerPublicKeyData: peerKeyData)
+
+                if Self.encryptedRPCFramingEnabled {
                     rpcClient.setEncryption(ecdhManager)
                     connectionSecurity = .encrypted
                     encryptionWarning = nil
-                    // Persist the derived key so the Siri-intent extension
-                    // can rehydrate the same session without running its
-                    // own ECDH exchange. The key only lives on this device
-                    // (kSecAttrAccessibleWhenUnlockedThisDeviceOnly) and is
-                    // rotated whenever the main app re-pairs.
+                    // Persist the derived key so background clients can
+                    // rehydrate the same encrypted session.
                     if let keyData = ecdhManager.derivedKeyData {
-                        try? keychainManager.save(
-                            keyData.base64EncodedString(),
-                            for: .sharedSecret,
-                        )
+                        try? keychainManager.save(keyData.base64EncodedString(), for: .sharedSecret)
                     }
-                    return
+                } else {
+                    connectionSecurity = .unencrypted
+                    encryptionWarning = "Local RPC encryption is not enabled because this daemon build does not support encrypted WebSocket frames yet."
+                    keychainManager.delete(.sharedSecret)
+                    print("[WOTANN] ECDH key exchange succeeded, but encrypted RPC framing is disabled; continuing over plaintext local RPC.")
                 }
+                return
             } catch {
                 lastError = error
                 print("[WOTANN] ECDH attempt \(attempt) failed: \(error.localizedDescription)")
@@ -396,6 +514,8 @@ final class ConnectionManager: ObservableObject {
         }
 
         // Budget exhausted — fall back to unencrypted with a warning
+        rpcClient.clearEncryption()
+        keychainManager.delete(.sharedSecret)
         connectionSecurity = .unencrypted
         encryptionWarning = "Encryption unavailable -- connection is not secured. Data is transmitted in plaintext."
         print("[WOTANN] ECDH key exchange failed after \(attempt) attempts over \(Int(Self.ecdhTotalBudgetSeconds))s: \(lastError?.localizedDescription ?? "unknown"). Connection is unencrypted.")
@@ -445,9 +565,56 @@ final class ConnectionManager: ObservableObject {
 
             print("[WOTANN] Config synced from desktop: relay=\(supabaseRelay.isConfigured), provider=\(syncedProvider ?? "default")")
         } catch {
+            if await recoverFromUnauthorized(error) {
+                return
+            }
             // Config sync is best-effort — don't block connection
             print("[WOTANN] Config sync failed (non-fatal): \(error.localizedDescription)")
         }
+    }
+
+    /// Recover from a stale daemon session token without forcing the user back
+    /// through QR scanning. This happens after daemon restarts when the paired
+    /// device record survives but the old auth token no longer validates.
+    func recoverFromUnauthorized(_ error: Error) async -> Bool {
+        guard isUnauthorized(error), pairedDevice != nil else { return false }
+
+        if let existing = authorizationRecoveryTask {
+            return await existing.value
+        }
+
+        let task = Task { @MainActor in
+            defer { self.authorizationRecoveryTask = nil }
+            return await self.refreshPairingAfterUnauthorized()
+        }
+        authorizationRecoveryTask = task
+        return await task.value
+    }
+
+    private func refreshPairingAfterUnauthorized() async -> Bool {
+        guard let device = pairedDevice else { return false }
+
+        rpcClient.authToken = nil
+        keychainManager.delete(.sessionToken)
+        connectionStatus = .pairing
+
+        do {
+            let info = try await requestPairingOffer(host: device.host, port: device.port)
+            try await pair(with: info)
+            consecutiveLatencyFailures = 0
+            return true
+        } catch {
+            connectionStatus = .error
+            print("[WOTANN] Session refresh after unauthorized failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func isUnauthorized(_ error: Error) -> Bool {
+        if let rpcError = error as? RPCError {
+            return rpcError.message.lowercased() == "unauthorized"
+        }
+        return error.localizedDescription.lowercased().contains("unauthorized")
     }
 
     /// Provider synced from desktop (nil = use local default).
@@ -477,7 +644,7 @@ final class ConnectionManager: ObservableObject {
         bonjourDiscovery.$discoveredHosts
             .receive(on: DispatchQueue.main)
             .sink { [weak self] hosts in
-                guard let self, !self.isConnected, let first = hosts.first else { return }
+                guard let self, self.isPaired, !self.isConnected, let first = hosts.first else { return }
                 self.connect(host: first.host, port: Int(first.port))
             }
             .store(in: &cancellables)
@@ -510,6 +677,11 @@ final class ConnectionManager: ObservableObject {
             // Success resets the failure counter
             consecutiveLatencyFailures = 0
         } catch {
+            if await recoverFromUnauthorized(error) {
+                latencyMs = 0
+                consecutiveLatencyFailures = 0
+                return
+            }
             latencyMs = -1
             consecutiveLatencyFailures += 1
             print("[WOTANN] Latency check failed (\(consecutiveLatencyFailures)/\(Self.latencyFailureThreshold)): \(error.localizedDescription)")
@@ -534,15 +706,28 @@ final class ConnectionManager: ObservableObject {
         #endif
     }
 
+    private func storeAuthToken(from response: RPCResponse) throws {
+        guard let token = response.result?.objectValue?["authToken"]?.stringValue,
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ConnectionError.missingAuthToken
+        }
+        rpcClient.authToken = token
+        try? keychainManager.save(token, for: .sessionToken)
+    }
+
     enum ConnectionError: LocalizedError {
         case notConnected
         case pairingFailed
+        case missingAuthToken
+        case invalidPairingOffer
         case timeout
 
         var errorDescription: String? {
             switch self {
             case .notConnected:  return "Not connected to desktop"
             case .pairingFailed: return "Pairing failed"
+            case .missingAuthToken: return "Desktop paired but did not return a session token"
+            case .invalidPairingOffer: return "Desktop did not return a valid pairing offer"
             case .timeout:       return "Connection timed out"
             }
         }

@@ -1149,6 +1149,8 @@ const ARCHIVE_EXTENSIONS: readonly RegExp[] = [
 ];
 
 const EXTRACT_TOOLS: readonly string[] = ["unzip", "tar", "extract", "decompress", "gunzip"];
+const ARCHIVE_PATH_RE =
+  /(?:^|[\s"'`])([^\s"'`{}]+?\.(?:tar\.gz|tar\.bz2|tar\.xz|tar\.zst|tgz|zip|jar|war|tar))(?:$|[\s"'`,}])/i;
 
 export const archivePreflightGuard: HookHandler = {
   name: "ArchivePreflightGuard",
@@ -1160,12 +1162,15 @@ export const archivePreflightGuard: HookHandler = {
     const command = payload.content ?? JSON.stringify(payload.toolInput ?? "");
     const filePath = payload.filePath ?? "";
 
-    // Detect extraction operations
-    const isExtractTool = EXTRACT_TOOLS.some((t) => command.toLowerCase().includes(t));
-    if (!isExtractTool && toolName !== "Bash") return { action: "allow" };
+    // Detect extraction operations by command/tool token. A substring check
+    // treats "start" as "tar", which made `wotann daemon start` look like
+    // archive extraction.
+    const isExtractTool =
+      EXTRACT_TOOLS.includes(toolName.toLowerCase()) || commandHasExtractOperation(command);
+    if (!isExtractTool) return { action: "allow" };
 
     // Find archive file path in the command or file path
-    const archivePath = filePath || extractArchivePath(command);
+    const archivePath = looksLikeArchivePath(filePath) ? filePath : extractArchivePath(command);
     if (!archivePath) return { action: "allow" };
 
     // Validate the archive
@@ -1182,11 +1187,16 @@ export const archivePreflightGuard: HookHandler = {
 };
 
 function extractArchivePath(command: string): string | null {
-  for (const ext of ARCHIVE_EXTENSIONS) {
-    const match = command.match(new RegExp(`(\\S+${ext.source})`, "i"));
-    if (match?.[1]) return match[1];
-  }
-  return null;
+  return command.match(ARCHIVE_PATH_RE)?.[1] ?? null;
+}
+
+function looksLikeArchivePath(filePath: string): boolean {
+  return filePath.length > 0 && ARCHIVE_EXTENSIONS.some((ext) => ext.test(filePath));
+}
+
+function commandHasExtractOperation(command: string): boolean {
+  const tokens = command.toLowerCase().match(/[a-z0-9_.-]+/g) ?? [];
+  return tokens.some((token) => EXTRACT_TOOLS.includes(token));
 }
 
 // ── Focus Mode Toggle (standard) — detects /focus command, tracks state ──

@@ -101,6 +101,12 @@ export interface CompanionResponse {
   readonly id: string | number;
 }
 
+interface BonjourPairingOffer {
+  readonly requestId: string;
+  readonly pin: string;
+  readonly expiresAt: string;
+}
+
 /**
  * GA-11: stream events use a discriminator method name so iOS RPCClient
  * subscriptions on `stream.text`, `stream.done`, and `stream.error` (the
@@ -199,6 +205,7 @@ interface BridgeRPCHandler {
 
 export type CompanionRPCMethod =
   | "pair" // Complete pairing handshake
+  | "pair.offer" // Issue one-time pairing offer for Bonjour-detected clients
   | "pair.local" // Direct local pairing via Bonjour/manual connect
   | "unpair" // Remove device
   | "query" // Send a prompt
@@ -549,7 +556,13 @@ export class PairingManager {
    * Format: wotann://pair?id=<requestId>&pin=<pin>&host=<host>&port=<port>
    */
   generateQRData(requestId: string, pin: string, host: string, port: number): string {
-    return `wotann://pair?id=${requestId}&pin=${pin}&host=${host}&port=${port}`;
+    const params = new URLSearchParams({
+      id: requestId,
+      pin,
+      host,
+      port: String(port),
+    });
+    return `wotann://pair?${params.toString()}`;
   }
 }
 
@@ -605,6 +618,14 @@ export class CompanionRPCHandler {
 
 type RPCHandler = (params: Record<string, unknown>) => Promise<unknown>;
 
+function normalizeP256PublicKey(publicKey: Buffer): Buffer {
+  if (publicKey.length === 65 && publicKey[0] === 0x04) return publicKey;
+  if (publicKey.length === 64) return Buffer.concat([Buffer.from([0x04]), publicKey]);
+  throw new Error(
+    `Invalid P-256 public key: expected 64-byte raw X/Y or 65-byte X9.63, got ${publicKey.length} bytes`,
+  );
+}
+
 // ── Auth Token Store (B1) ───────────────────────────────
 //
 // After successful pairing (pair/pair.local), we issue a 32-byte random hex
@@ -620,6 +641,14 @@ export interface AuthTokenRecord {
   readonly expiresAt: number;
 }
 
+interface PersistedAuthTokenRecord {
+  readonly tokenHash: string;
+  readonly sessionId: string;
+  readonly deviceId: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+}
+
 /**
  * Methods that DO NOT require an authToken. These are either bootstrapping
  * (to obtain a token in the first place), health-check, or the ECDH key
@@ -627,6 +656,7 @@ export interface AuthTokenRecord {
  */
 export const AUTH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
   "pair",
+  "pair.offer",
   "pair.local",
   "security.keyExchange",
   "ping",
@@ -635,9 +665,61 @@ export const AUTH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
 export class AuthTokenStore {
   private readonly tokens: Map<string, AuthTokenRecord> = new Map();
   private readonly sessionTimeoutMs: number;
+  private readonly persistence: SQLiteKvStore | null;
 
-  constructor(sessionTimeoutMs: number = 24 * 60 * 60_000) {
+  constructor(sessionTimeoutMs: number = 24 * 60 * 60_000, persistPath?: string) {
     this.sessionTimeoutMs = sessionTimeoutMs;
+    const store = persistPath ? createSqliteKvStore(persistPath, "tokens") : null;
+    this.persistence = store?.usable ? store : null;
+
+    if (this.persistence) {
+      const now = Date.now();
+      for (const { key, value } of this.persistence.loadAll<
+        PersistedAuthTokenRecord | AuthTokenRecord
+      >()) {
+        const tokenHash =
+          typeof (value as PersistedAuthTokenRecord).tokenHash === "string"
+            ? (value as PersistedAuthTokenRecord).tokenHash
+            : typeof (value as AuthTokenRecord).token === "string"
+              ? AuthTokenStore.tokenHash((value as AuthTokenRecord).token)
+              : key;
+        if (
+          !tokenHash ||
+          typeof value.sessionId !== "string" ||
+          typeof value.deviceId !== "string" ||
+          typeof value.issuedAt !== "number" ||
+          typeof value.expiresAt !== "number"
+        ) {
+          this.persistence.delete(key);
+          continue;
+        }
+        if (now > value.expiresAt) {
+          this.persistence.delete(key);
+          continue;
+        }
+        this.tokens.set(tokenHash, {
+          token: "",
+          sessionId: value.sessionId,
+          deviceId: value.deviceId,
+          issuedAt: value.issuedAt,
+          expiresAt: value.expiresAt,
+        });
+      }
+    }
+  }
+
+  private static tokenHash(token: string): string {
+    return createHash("sha256").update(token).digest("hex");
+  }
+
+  private persist(key: string, record: AuthTokenRecord): void {
+    this.persistence?.put(key, {
+      tokenHash: key,
+      sessionId: record.sessionId,
+      deviceId: record.deviceId,
+      issuedAt: record.issuedAt,
+      expiresAt: record.expiresAt,
+    } satisfies PersistedAuthTokenRecord);
   }
 
   /**
@@ -647,14 +729,17 @@ export class AuthTokenStore {
    */
   issue(sessionId: string, deviceId: string): string {
     const token = randomBytes(32).toString("hex");
+    const key = AuthTokenStore.tokenHash(token);
     const now = Date.now();
-    this.tokens.set(token, {
+    const record: AuthTokenRecord = {
       token,
       sessionId,
       deviceId,
       issuedAt: now,
       expiresAt: now + this.sessionTimeoutMs,
-    });
+    };
+    this.tokens.set(key, record);
+    this.persist(key, record);
     return token;
   }
 
@@ -664,18 +749,23 @@ export class AuthTokenStore {
    */
   validate(token: string | undefined | null): AuthTokenRecord | null {
     if (!token || typeof token !== "string") return null;
-    const record = this.tokens.get(token);
+    const key = AuthTokenStore.tokenHash(token);
+    const record = this.tokens.get(key);
     if (!record) return null;
     if (Date.now() > record.expiresAt) {
-      this.tokens.delete(token);
+      this.tokens.delete(key);
+      this.persistence?.delete(key);
       return null;
     }
-    return record;
+    return { ...record, token };
   }
 
   /** Revoke a specific token (e.g. on unpair). */
   revoke(token: string): boolean {
-    return this.tokens.delete(token);
+    const key = AuthTokenStore.tokenHash(token);
+    const removed = this.tokens.delete(key);
+    this.persistence?.delete(key);
+    return removed;
   }
 
   /** Revoke all tokens for a given device (e.g. on unpair by deviceId). */
@@ -684,6 +774,7 @@ export class AuthTokenStore {
     for (const [tok, rec] of this.tokens) {
       if (rec.deviceId === deviceId) {
         this.tokens.delete(tok);
+        this.persistence?.delete(tok);
         count++;
       }
     }
@@ -742,6 +833,7 @@ export class CompanionServer {
   private readonly connectedClients: Set<unknown> = new Set();
   private running = false;
   private runtime: import("../core/runtime.js").WotannRuntime | null = null;
+  private runtimeReady: Promise<void> | null = null;
   private bridgeRpcHandler: BridgeRPCHandler | null = null;
   /** Per-device AES-256 symmetric keys derived from ECDH key exchange. */
   private readonly deviceEncryptionKeys: Map<string, Buffer> = new Map();
@@ -778,6 +870,13 @@ export class CompanionServer {
     readonly sourceIp: string;
     readonly outcome: "accepted" | "rejected_cross_origin";
   }> = [];
+  /**
+   * One-tap iOS pairing offer advertised through Bonjour TXT records.
+   * The offer is still verified by the same pending-request store as QR
+   * pairing; Bonjour only removes the need for the user to scan the code.
+   */
+  private bonjourPairingOffer: BonjourPairingOffer | null = null;
+  private bonjourRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(config?: Partial<CompanionServerConfig>) {
     // SECURITY (SB-3): default to loopback-only to prevent the companion
@@ -834,7 +933,10 @@ export class CompanionServer {
     );
     this.rpcHandler = new CompanionRPCHandler();
     this.secureAuth = new SecureAuthManager(this.config.sessionTimeoutMs);
-    this.authTokens = new AuthTokenStore(this.config.sessionTimeoutMs);
+    this.authTokens = new AuthTokenStore(
+      this.config.sessionTimeoutMs,
+      resolveWotannHomeSubdir("companion-auth-tokens.db"),
+    );
     this.conversationSync = new ConversationSyncHandler();
     this.mobileVoice = new MobileVoiceHandler();
     this.taskMonitor = new TaskMonitorHandler();
@@ -1064,6 +1166,7 @@ export class CompanionServer {
     const serviceName = `WOTANN (${hostname()})`;
     const serviceType = "_wotann._tcp";
     const port = String(this.config.port);
+    const txtRecords = this.getBonjourTxtRecords();
     const os = osPlatform();
 
     let proc: ReturnType<typeof spawn> | null = null;
@@ -1072,7 +1175,7 @@ export class CompanionServer {
     if (os === "darwin") {
       try {
         // dns-sd is built into macOS — no npm package needed.
-        proc = spawn("dns-sd", ["-R", serviceName, serviceType, "local", port], {
+        proc = spawn("dns-sd", ["-R", serviceName, serviceType, "local", port, ...txtRecords], {
           stdio: "ignore",
           detached: true,
         });
@@ -1085,7 +1188,7 @@ export class CompanionServer {
       // process; we detach so it survives daemon parent. Package is
       // typically `avahi-utils` (Debian/Ubuntu) or `avahi` (Arch/Fedora).
       try {
-        proc = spawn("avahi-publish-service", [serviceName, serviceType, port], {
+        proc = spawn("avahi-publish-service", [serviceName, serviceType, port, ...txtRecords], {
           stdio: "ignore",
           detached: true,
         });
@@ -1131,6 +1234,8 @@ export class CompanionServer {
         /* ignore write errors */
       }
     }
+
+    this.scheduleBonjourPairingRefresh();
   }
 
   stop(): void {
@@ -1151,17 +1256,7 @@ export class CompanionServer {
       this.httpServer = null;
     }
     this.wsServer = null;
-    // Kill Bonjour advertisement.
-    // CI runners restrict process.kill on subprocesses they didn't spawn,
-    // so swallow EPERM/ESRCH instead of letting it propagate.
-    const bonjourProc = (this as Record<string, unknown>)._bonjourProc as
-      | { kill?: () => void }
-      | undefined;
-    try {
-      bonjourProc?.kill?.();
-    } catch {
-      /* sandbox/CI may forbid kill() — non-fatal */
-    }
+    this.stopBonjourAdvertisement();
   }
 
   isRunning(): boolean {
@@ -1180,10 +1275,15 @@ export class CompanionServer {
    * pipeline — tasks resolve with { success, result } when the underlying
    * stream ends, or { success:false, result:"error…" } on exception.
    */
-  setRuntime(runtime: import("../core/runtime.js").WotannRuntime): void {
+  setRuntime(
+    runtime: import("../core/runtime.js").WotannRuntime,
+    ready?: Promise<void>,
+  ): void {
     this.runtime = runtime;
+    this.runtimeReady = ready ?? null;
     this.taskMonitor = new TaskMonitorHandler(async (prompt: string) => {
       try {
+        if (this.runtimeReady) await this.runtimeReady;
         let collected = "";
         for await (const chunk of runtime.query({ prompt })) {
           if (typeof chunk === "string") collected += chunk;
@@ -1236,20 +1336,112 @@ export class CompanionServer {
     return hostname();
   }
 
+  getBonjourTxtRecords(): string[] {
+    const offer = this.getOrCreateBonjourPairingOffer();
+    return [
+      `host=${this.getAdvertisedHost()}`,
+      `port=${this.config.port}`,
+      "scheme=ws",
+      `requestId=${offer.requestId}`,
+      `pin=${offer.pin}`,
+      `expiresAt=${offer.expiresAt}`,
+    ];
+  }
+
+  private getOrCreateBonjourPairingOffer(): BonjourPairingOffer {
+    const current = this.bonjourPairingOffer;
+    if (current) {
+      const expiresAtMs = Date.parse(current.expiresAt);
+      if (Number.isFinite(expiresAtMs) && expiresAtMs - Date.now() > 30_000) {
+        return current;
+      }
+    }
+
+    const request = this.pairingManager.generatePairingRequest();
+    this.bonjourPairingOffer = {
+      requestId: request.requestId,
+      pin: request.pin,
+      expiresAt: request.expiresAt,
+    };
+    return this.bonjourPairingOffer;
+  }
+
+  private setBonjourPairingOffer(offer: BonjourPairingOffer): void {
+    this.bonjourPairingOffer = offer;
+    if (this.running) {
+      this.restartBonjourAdvertisement({ regenerateOffer: false });
+    }
+  }
+
+  private scheduleBonjourPairingRefresh(): void {
+    if (this.bonjourRefreshTimer) {
+      clearTimeout(this.bonjourRefreshTimer);
+      this.bonjourRefreshTimer = null;
+    }
+
+    const offer = this.bonjourPairingOffer;
+    if (!offer) return;
+
+    const expiresAtMs = Date.parse(offer.expiresAt);
+    if (!Number.isFinite(expiresAtMs)) return;
+
+    const delayMs = Math.max(30_000, expiresAtMs - Date.now() - 30_000);
+    this.bonjourRefreshTimer = setTimeout(() => {
+      this.bonjourRefreshTimer = null;
+      this.restartBonjourAdvertisement({ regenerateOffer: true });
+    }, delayMs);
+    this.bonjourRefreshTimer.unref?.();
+  }
+
+  private restartBonjourAdvertisement(options: { regenerateOffer: boolean }): void {
+    if (options.regenerateOffer) {
+      this.bonjourPairingOffer = null;
+    }
+    this.stopBonjourAdvertisement();
+    if (this.running) {
+      this.advertiseBonjourService();
+    }
+  }
+
+  private stopBonjourAdvertisement(): void {
+    if (this.bonjourRefreshTimer) {
+      clearTimeout(this.bonjourRefreshTimer);
+      this.bonjourRefreshTimer = null;
+    }
+
+    const bonjourProc = (this as Record<string, unknown>)._bonjourProc as
+      | { kill?: () => void }
+      | undefined;
+    try {
+      bonjourProc?.kill?.();
+    } catch {
+      /* sandbox/CI may forbid kill() — non-fatal */
+    }
+    (this as Record<string, unknown>)._bonjourProc = undefined;
+
+    try {
+      unlinkSync(resolveWotannHomeSubdir("bonjour.pid"));
+    } catch {
+      /* ignore */
+    }
+  }
+
   /**
    * Generate a pairing QR code for iOS app connection.
    */
   generatePairingQR(): {
     qrData: string;
+    requestId: string;
     pin: string;
     expiresAt: string;
     host: string;
     port: number;
   } {
     const { pin, requestId, expiresAt } = this.pairingManager.generatePairingRequest();
+    this.setBonjourPairingOffer({ requestId, pin, expiresAt });
     const host = this.getAdvertisedHost();
     const qrData = this.pairingManager.generateQRData(requestId, pin, host, this.config.port);
-    return { qrData, pin, expiresAt, host, port: this.config.port };
+    return { qrData, requestId, pin, expiresAt, host, port: this.config.port };
   }
 
   getConversationSync(): ConversationSyncHandler {
@@ -1628,6 +1820,21 @@ export class CompanionServer {
       return;
     }
 
+    if (this.runtimeReady) {
+      try {
+        await this.runtimeReady;
+      } catch (err) {
+        this.sendRPCResponse(ws, message.method, {
+          error: {
+            code: -32000,
+            message: `Runtime initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+          },
+          id: message.id,
+        });
+        return;
+      }
+    }
+
     const prompt =
       (message.params["content"] as string | undefined) ??
       (message.params["prompt"] as string | undefined) ??
@@ -1835,8 +2042,9 @@ export class CompanionServer {
       }
 
       try {
-        // Decode client's base64 public key to raw bytes
-        const clientPubRaw = Buffer.from(clientPublicKeyB64, "base64");
+        // Decode client's base64 public key. CryptoKit may send raw X/Y
+        // bytes, while Node ECDH expects X9.63 with the 0x04 prefix.
+        const clientPubRaw = normalizeP256PublicKey(Buffer.from(clientPublicKeyB64, "base64"));
 
         // Generate server ECDH key pair on the same P-256 curve
         const ecdh = createECDH("prime256v1");
@@ -1860,6 +2068,7 @@ export class CompanionServer {
         return {
           success: true,
           publicKey: serverPubRaw.toString("base64"),
+          serverPublicKey: serverPubRaw.toString("base64"),
           algorithm: "ECDH-P256",
         };
       } catch (err) {
@@ -1888,6 +2097,13 @@ export class CompanionServer {
       }
 
       // Gather runtime status (provider, model, etc.)
+      if (this.runtimeReady) {
+        try {
+          await this.runtimeReady;
+        } catch {
+          /* status below honestly reflects whatever runtime has available */
+        }
+      }
       const status = this.runtime?.getStatus();
 
       // Gather user preferences from wotann.yaml if it exists
@@ -2103,22 +2319,9 @@ export class CompanionServer {
     });
 
     this.rpcHandler.register("briefing.daily", async () => {
-      const status = this.runtime?.getStatus();
       return {
-        ciPassed: 0,
-        ciTotal: 0,
-        prsMerged: 0,
-        issuesAssigned: 0,
-        yesterdayCost: status?.totalCost ?? 0,
-        agentsCompleted: this.pairingManager.getActiveSessions().length,
-        uptimeHours: 0,
-        highlights: status
-          ? [
-              `Provider: ${status.activeProvider ?? "none"}`,
-              `Mode: ${status.currentMode}`,
-              `Messages: ${status.messageCount}`,
-            ]
-          : [],
+        available: false,
+        error: "Daily briefing is not connected to real overnight activity yet.",
       };
     });
 
@@ -2570,6 +2773,18 @@ export class CompanionServer {
     // and return it to the client. The client includes this token as `authToken`
     // on every subsequent RPC call; requests without it (or with an expired
     // token) are rejected as unauthorized.
+    this.rpcHandler.register("pair.offer" as CompanionRPCMethod, async () => {
+      const pairing = this.generatePairingQR();
+      return {
+        requestId: pairing.requestId,
+        pin: pairing.pin,
+        expiresAt: pairing.expiresAt,
+        host: pairing.host,
+        port: pairing.port,
+        qrData: pairing.qrData,
+      };
+    });
+
     this.rpcHandler.register("pair" as CompanionRPCMethod, async (params) => {
       const requestId = params["requestId"] as string;
       const pin = params["pin"] as string;

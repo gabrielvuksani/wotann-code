@@ -158,6 +158,137 @@ describe("WotannRuntime", () => {
     expect(chunks[0]?.content).toContain("No providers configured");
   });
 
+  it("does not hard-stop repeated user prompts as a doom loop", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    mkdirSync(join(tempDir, ".wotann"), { recursive: true });
+
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    (runtime as unknown as {
+      infra: {
+        bridge: {
+          query: () => AsyncGenerator<
+            { type: "text"; content: string; provider: "anthropic" } |
+            { type: "done"; content: string; provider: "anthropic" }
+          >;
+        };
+      };
+    }).infra = {
+      bridge: {
+        async *query() {
+          yield { type: "text", content: "ok", provider: "anthropic" as const };
+          yield { type: "done", content: "", provider: "anthropic" as const };
+        },
+      },
+    };
+
+    const chunks: Array<{ type: string; content: string }> = [];
+    for (let i = 0; i < 3; i++) {
+      for await (const chunk of runtime.query({ prompt: "same prompt" })) {
+        chunks.push(chunk);
+      }
+    }
+
+    expect(chunks.filter((chunk) => chunk.type === "text" && chunk.content === "ok")).toHaveLength(
+      3,
+    );
+    expect(chunks.some((chunk) => chunk.content.includes("DoomLoop detected"))).toBe(false);
+    expect(chunks.some((chunk) => chunk.content.includes("[TrajectoryScorer]"))).toBe(false);
+  });
+
+  it("does not pass provider identifiers as model ids when auto-routing", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    mkdirSync(join(tempDir, ".wotann"), { recursive: true });
+
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    const attempts: Array<{ provider?: string; model?: string }> = [];
+    (runtime as unknown as {
+      infra: {
+        bridge: {
+          getAvailableProviders: () => readonly string[];
+          query: (options: { provider?: string; model?: string }) => AsyncGenerator<
+            { type: "text"; content: string; provider: "ollama"; model: "gemma4:latest" } |
+            { type: "done"; content: string; provider: "ollama"; model: "gemma4:latest" }
+          >;
+        };
+      };
+    }).infra = {
+      bridge: {
+        getAvailableProviders() {
+          return ["anthropic", "ollama"];
+        },
+        async *query(options: { provider?: string; model?: string }) {
+          attempts.push({ provider: options.provider, model: options.model });
+          yield {
+            type: "text",
+            content: "Auto routing produced a valid provider and model pair.",
+            provider: "ollama" as const,
+            model: "gemma4:latest" as const,
+          };
+          yield {
+            type: "done",
+            content: "",
+            provider: "ollama" as const,
+            model: "gemma4:latest" as const,
+          };
+        },
+      },
+    };
+
+    for await (const _ of runtime.query({ prompt: "Reply with exactly hello" })) {
+      // Drain stream.
+    }
+
+    expect(attempts[0]).toBeDefined();
+    expect(attempts[0]?.model).not.toBe("anthropic");
+    expect(attempts[0]?.model).not.toBe("ollama");
+  });
+
+  it("does not prepend daemon lifetime time-budget warnings to user prompts", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    mkdirSync(join(tempDir, ".wotann"), { recursive: true });
+
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    let promptSeenByBridge = "";
+    (runtime as unknown as {
+      wallClockBudget: { getSystemPromptOverride: () => string };
+      infra: {
+        bridge: {
+          query: (options: { prompt: string }) => AsyncGenerator<
+            { type: "text"; content: string; provider: "ollama"; model: "gemma4:latest" } |
+            { type: "done"; content: string; provider: "ollama"; model: "gemma4:latest" }
+          >;
+        };
+      };
+    }).wallClockBudget = {
+      getSystemPromptOverride: () => "TIME BUDGET CRITICAL: stale daemon budget",
+    };
+    (runtime as unknown as {
+      infra: {
+        bridge: {
+          query: (options: { prompt: string }) => AsyncGenerator<
+            { type: "text"; content: string; provider: "ollama"; model: "gemma4:latest" } |
+            { type: "done"; content: string; provider: "ollama"; model: "gemma4:latest" }
+          >;
+        };
+      };
+    }).infra = {
+      bridge: {
+        async *query(options: { prompt: string }) {
+          promptSeenByBridge = options.prompt;
+          yield { type: "text", content: "ok", provider: "ollama" as const, model: "gemma4:latest" };
+          yield { type: "done", content: "", provider: "ollama" as const, model: "gemma4:latest" };
+        },
+      },
+    };
+
+    for await (const _ of runtime.query({ prompt: "Reply with exactly hello" })) {
+      // Drain stream.
+    }
+
+    expect(promptSeenByBridge).toBe("Reply with exactly hello");
+    expect(promptSeenByBridge).not.toContain("TIME BUDGET");
+  });
+
   it("persists an interrupted stream checkpoint when consumption stops early", async () => {
     tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
     mkdirSync(join(tempDir, ".wotann"), { recursive: true });

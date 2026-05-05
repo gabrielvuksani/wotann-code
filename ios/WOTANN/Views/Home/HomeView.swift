@@ -97,15 +97,7 @@ struct HomeView: View {
             showVoiceSheet = false
             return
         }
-        appState.addConversation(
-            Conversation(
-                title: String(trimmed.prefix(48)),
-                messages: [Message(role: .user, content: trimmed)],
-                provider: appState.currentProvider,
-                model: appState.currentModel
-            )
-        )
-        appState.activeTab = 1
+        _ = appState.stagePromptDispatch(trimmed)
         showVoiceSheet = false
     }
 }
