@@ -105,24 +105,12 @@ struct PairingView: View {
                                 while Date() < deadline {
                                     try? await Task.sleep(nanoseconds: 500_000_000)
                                     if let found = discovery.discoveredHosts.first {
-                                        discoveredHost = found.host
+                                        discoveredHost = "\(found.host):\(found.port)"
+                                        manualHost = found.host
+                                        manualPort = "\(found.port)"
                                         isScanning = false
-                                        let info = ConnectionManager.PairingInfo(
-                                            id: "bonjour-\(UUID().uuidString.prefix(8))",
-                                            pin: "000000",
-                                            host: found.host,
-                                            port: Int(found.port)
-                                        )
-                                        isPairing = true
-                                        do {
-                                            try await connectionManager.pair(with: info)
-                                            HapticService.shared.trigger(.pairingSuccess)
-                                        } catch {
-                                            errorMessage = "Could not connect to \(found.host):\(found.port)"
-                                            HapticService.shared.trigger(.pairingFailed)
-                                        }
-                                        isPairing = false
                                         discovery.stopDiscovery()
+                                        pair(with: found)
                                         return
                                     }
                                 }
@@ -343,6 +331,10 @@ struct PairingView: View {
             return
         }
 
+        pair(with: info)
+    }
+
+    private func pair(with info: ConnectionManager.PairingInfo) {
         isPairing = true
         errorMessage = nil
 
@@ -351,6 +343,21 @@ struct PairingView: View {
                 try await connectionManager.pair(with: info)
             } catch {
                 errorMessage = "Pairing failed: \(error.localizedDescription)"
+            }
+            isPairing = false
+        }
+    }
+
+    private func pair(with host: BonjourDiscovery.DiscoveredHost) {
+        isPairing = true
+        errorMessage = nil
+
+        Task {
+            do {
+                try await connectionManager.pair(with: host)
+            } catch {
+                showManual = true
+                errorMessage = "Found WOTANN at \(host.host):\(host.port), but pairing failed: \(error.localizedDescription)"
             }
             isPairing = false
         }
@@ -388,23 +395,9 @@ struct PairingView: View {
             return
         }
 
-        isPairing = true
         errorMessage = nil
 
-        let info = ConnectionManager.PairingInfo(
-            id: "manual-\(UUID().uuidString.prefix(8))",
-            pin: "000000",
-            host: manualHost,
-            port: port
-        )
-
-        do {
-            try await connectionManager.pair(with: info)
-        } catch {
-            errorMessage = "Connection failed: \(error.localizedDescription)"
-        }
-
-        isPairing = false
+        errorMessage = "Host \(manualHost):\(port) is ready. Finish pairing by scanning the QR code from `wotann link`."
     }
 }
 

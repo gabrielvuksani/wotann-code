@@ -14,7 +14,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { platform, tmpdir } from "node:os";
+import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 
 // V9 T1.1 follow-up: keep CamoufoxBrowser as a type-only top-level
@@ -720,6 +720,19 @@ export type RouteResult = { readonly success: boolean; readonly output: string }
 
 type RouteHandler = (params: Record<string, string>) => RouteResult;
 
+function expandUserPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/")) return join(homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+function parseFiniteNumber(value: string | undefined): number | null {
+  if (value === undefined || !value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>([
   [
     "open-url",
@@ -738,6 +751,24 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
     },
   ],
   [
+    "open-path",
+    (p: Record<string, string>) => {
+      const rawPath = p["path"] ?? "";
+      if (!rawPath.trim()) return { success: false, output: "Path is required" };
+      const path = expandUserPath(rawPath);
+      try {
+        if (detectPlatform() === "darwin") {
+          execFileSync("open", [path], { stdio: "pipe", timeout: 5000 });
+        } else {
+          execFileSync("xdg-open", [path], { stdio: "pipe", timeout: 5000 });
+        }
+        return { success: true, output: `Opened ${path}` };
+      } catch {
+        return { success: false, output: `Failed to open ${path}` };
+      }
+    },
+  ],
+  [
     "open-app",
     (p: Record<string, string>) => {
       const app = p["app"] ?? "";
@@ -746,6 +777,34 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
         return { success: result !== null, output: result ?? "Failed" };
       }
       return { success: false, output: "Not supported on this platform" };
+    },
+  ],
+  [
+    "click",
+    (p: Record<string, string>) => {
+      const x = parseFiniteNumber(p["x"]);
+      const y = parseFiniteNumber(p["y"]);
+      if (x === null || y === null) {
+        return { success: false, output: "Valid x and y coordinates are required" };
+      }
+      const button = p["button"] === "right" || p["button"] === "middle" ? p["button"] : "left";
+      const clicks = parseFiniteNumber(p["clicks"]) ?? 1;
+      const ok = click({ x, y, button, clicks });
+      return ok
+        ? { success: true, output: `Clicked ${x}, ${y}` }
+        : { success: false, output: "Click failed" };
+    },
+  ],
+  [
+    "type",
+    (p: Record<string, string>) => {
+      const text = p["text"] ?? "";
+      if (!text) return { success: false, output: "Text is required" };
+      const delay = parseFiniteNumber(p["delay"]) ?? undefined;
+      const ok = typeText({ text, ...(delay !== undefined ? { delay } : {}) });
+      return ok
+        ? { success: true, output: "Typed text" }
+        : { success: false, output: "Typing failed" };
     },
   ],
   [

@@ -505,6 +505,9 @@ export interface RPCStreamEvent {
     readonly sessionId: string;
     readonly provider?: string;
     readonly model?: string;
+    readonly toolName?: string;
+    readonly toolInput?: Record<string, unknown>;
+    readonly toolCallId?: string;
   };
 }
 
@@ -991,6 +994,14 @@ interface ECDHSession {
   readonly createdAt: number;
 }
 
+function normalizeP256PublicKey(publicKey: Buffer): Buffer {
+  if (publicKey.length === 65 && publicKey[0] === 0x04) return publicKey;
+  if (publicKey.length === 64) return Buffer.concat([Buffer.from([0x04]), publicKey]);
+  throw new Error(
+    `Invalid P-256 public key: expected 64-byte raw X/Y or 65-byte X9.63, got ${publicKey.length} bytes`,
+  );
+}
+
 // ── Continuity Frame Buffer ──────────────────────────────
 
 interface ContinuityFrame {
@@ -1003,6 +1014,7 @@ const MAX_FRAME_BUFFER = 30;
 export class KairosRPCHandler {
   private readonly handlers: Map<string, RPCHandler> = new Map();
   private runtime: WotannRuntime | null = null;
+  private runtimeReady: Promise<void> | null = null;
   private daemon: KairosDaemon | null = null;
 
   // State for iOS surface handlers (node registry, ECDH keys, frame buffer).
@@ -1440,8 +1452,9 @@ export class KairosRPCHandler {
   /**
    * Attach a WotannRuntime instance to route RPC calls to.
    */
-  setRuntime(runtime: WotannRuntime): void {
+  setRuntime(runtime: WotannRuntime, ready?: Promise<void>): void {
     this.runtime = runtime;
+    this.runtimeReady = ready ?? null;
     // Register self-improvement handlers now that runtime and daemon are available
     this.registerSelfImprovementHandlers();
     this.registerSurfaceHandlers();
@@ -1637,6 +1650,23 @@ export class KairosRPCHandler {
       return;
     }
 
+    if (this.runtimeReady) {
+      try {
+        await this.runtimeReady;
+      } catch (err) {
+        yield {
+          jsonrpc: "2.0",
+          method: "stream.error",
+          params: {
+            type: "error",
+            content: `Runtime initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+            sessionId: "",
+          },
+        };
+        return;
+      }
+    }
+
     const prompt = (request.params?.prompt as string) ?? "";
     const sessionId = (request.params?.sessionId as string) ?? "default";
     const requestedModel = (request.params?.model as string) ?? "";
@@ -1739,6 +1769,9 @@ export class KairosRPCHandler {
             sessionId,
             provider: chunk.provider,
             model: chunk.model,
+            ...(chunk.toolName ? { toolName: chunk.toolName } : {}),
+            ...(chunk.toolInput ? { toolInput: chunk.toolInput } : {}),
+            ...(chunk.toolCallId ? { toolCallId: chunk.toolCallId } : {}),
           },
         };
       }
@@ -2102,6 +2135,23 @@ export class KairosRPCHandler {
       return;
     }
 
+    if (this.runtimeReady) {
+      try {
+        await this.runtimeReady;
+      } catch (err) {
+        yield {
+          jsonrpc: "2.0",
+          method: "stream.error",
+          params: {
+            type: "error",
+            content: `Runtime initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+            sessionId,
+          },
+        };
+        return;
+      }
+    }
+
     const requestedModel = (params["model"] as string | undefined) ?? "";
     const requestedProvider = (params["provider"] as string | undefined) ?? "";
 
@@ -2179,6 +2229,9 @@ export class KairosRPCHandler {
               sessionId,
               provider: chunk.provider,
               model: chunk.model,
+              ...(chunk.toolName ? { toolName: chunk.toolName } : {}),
+              ...(chunk.toolInput ? { toolInput: chunk.toolInput } : {}),
+              ...(chunk.toolCallId ? { toolCallId: chunk.toolCallId } : {}),
             },
           };
         }
@@ -2520,6 +2573,13 @@ export class KairosRPCHandler {
       const service = getProviderService();
       const force = (params as Record<string, unknown>)["force"] === true;
       const snapshot = await service.getSnapshot({ force });
+      if (this.runtimeReady) {
+        await this.runtimeReady;
+      }
+      const runtimeStatus = this.runtime?.getStatus();
+      const active = runtimeStatus
+        ? { provider: runtimeStatus.activeProvider, model: runtimeStatus.activeModel }
+        : snapshot.active;
       return {
         providers: snapshot.providers.map((p) => ({
           id: p.id,
@@ -2537,7 +2597,7 @@ export class KairosRPCHandler {
           envKeys: service.getSpec(p.id)?.envKeys ?? [],
           docsUrl: service.getSpec(p.id)?.docsUrl ?? null,
         })),
-        active: snapshot.active,
+        active,
         lastRefreshedAt: snapshot.lastRefreshedAt,
       };
     });
@@ -3022,7 +3082,14 @@ export class KairosRPCHandler {
       // a descriptive error if the provider is unconfigured or the model is
       // not available so the UI surfaces a clear message.
       const { getProviderService } = await import("../providers/provider-service.js");
+      if (this.runtimeReady) {
+        await this.runtimeReady;
+      }
       getProviderService().setActive(provider, model);
+      this.runtime?.setActiveProvider(
+        provider as import("../core/types.js").ProviderName,
+        model,
+      );
       return { success: true, provider, model };
     });
 
@@ -8651,19 +8718,9 @@ export class KairosRPCHandler {
           return { error: err instanceof Error ? err.message : String(err) };
         }
       }
-      // Fallback: assemble from available subsystems
-      const costTracker = this.runtime.getCostTracker();
-      const sessions = ext()?.getSessionManager?.()?.listRecent?.(5) ?? [];
       return {
-        date: new Date().toISOString().slice(0, 10),
-        cost: {
-          today: costTracker.getTodayCost(),
-          weekly: costTracker.getWeeklyCost(),
-        },
-        recentSessions: sessions,
-        weather: null,
-        calendar: [],
-        tasks: [],
+        available: false,
+        error: "Daily briefing is not connected to real overnight activity yet.",
       };
     });
 
@@ -8759,8 +8816,9 @@ export class KairosRPCHandler {
       try {
         // iOS sends its public key as base64 of the raw SEC 1 uncompressed
         // representation (65 bytes with 0x04 prefix). Buffer.from handles
-        // the base64 decode; createECDH accepts raw format directly.
-        const clientPubRaw = Buffer.from(publicKey, "base64");
+        // CryptoKit may send raw X/Y bytes; Node ECDH expects X9.63 with
+        // the 0x04 prefix.
+        const clientPubRaw = normalizeP256PublicKey(Buffer.from(publicKey, "base64"));
 
         const ecdh = createECDH("prime256v1");
         ecdh.generateKeys();
@@ -8779,6 +8837,7 @@ export class KairosRPCHandler {
           if (now - s.createdAt > 24 * 60 * 60 * 1000) this.ecdhSessions.delete(k);
         }
         return {
+          publicKey: serverPubRaw.toString("base64"),
           serverPublicKey: serverPubRaw.toString("base64"),
           sessionId: sid,
           keyFingerprint: derivedKey.subarray(0, 8).toString("hex"),

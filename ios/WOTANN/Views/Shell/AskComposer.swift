@@ -9,9 +9,9 @@ import SwiftUI
 /// - Bottom: prominent primary send button
 ///
 /// Behavior:
-/// - If `appState.activeConversationId` exists, the prompt is appended to it.
-/// - Otherwise, a new `Conversation` is created and becomes active.
-/// - After dispatch, the sheet dismisses and focus moves to the Chat tab.
+/// - Stages the prompt as a `PendingDispatch`.
+/// - ChatView consumes the dispatch and sends it through `ChatViewModel`.
+/// - After dispatch, the sheet dismisses and focus moves into the live chat.
 struct AskComposer: View {
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var connectionManager: ConnectionManager
@@ -20,6 +20,8 @@ struct AskComposer: View {
     @State private var promptText: String = ""
     @State private var compareMode: Bool = false
     @State private var councilMode: Bool = false
+    @State private var selectedProviderId: String = ""
+    @State private var selectedModelId: String = ""
     @FocusState private var promptFocused: Bool
     /// Optional initial text from a Writing Tools / Ask intent payload.
     /// Pre-fills the prompt so the user lands in the composer with their
@@ -52,6 +54,7 @@ struct AskComposer: View {
                 }
             }
             .onAppear {
+                syncSelectionFromAppState()
                 // Pre-fill prompt from a Writing Tools / Ask intent
                 // payload when present. The template (if provided) wraps
                 // the selection so the model sees a clear instruction
@@ -67,6 +70,15 @@ struct AskComposer: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     promptFocused = true
                 }
+            }
+            .onChange(of: appState.currentProvider) { _, _ in
+                syncSelectionFromAppState()
+            }
+            .onChange(of: appState.currentModel) { _, _ in
+                syncSelectionFromAppState()
+            }
+            .onChange(of: appState.availableProviders) { _, _ in
+                syncSelectionFromAppState()
             }
         }
     }
@@ -123,28 +135,84 @@ struct AskComposer: View {
     }
 
     private var providerChip: some View {
-        Text(appState.currentProvider.capitalized)
-            .font(WTheme.Typography.captionStd)
-            .tracking(WTheme.Tracking.caption)
-            .foregroundColor(WTheme.Colors.primary)
-            .padding(.horizontal, WTheme.Spacing.sm)
-            .padding(.vertical, WTheme.Spacing.xxs)
-            .background(WTheme.Colors.primary.opacity(0.12))
-            .clipShape(Capsule())
-            .accessibilityLabel("Provider: \(appState.currentProvider)")
+        Menu {
+            if selectableProviders.isEmpty {
+                Text("No providers")
+            } else {
+                ForEach(selectableProviders) { provider in
+                    Button {
+                        selectProvider(provider)
+                    } label: {
+                        if provider.id == effectiveProviderId {
+                            Label(provider.name, systemImage: "checkmark")
+                        } else {
+                            Text(provider.name)
+                        }
+                    }
+                }
+            }
+        } label: {
+            chipLabel(
+                text: providerLabel,
+                foreground: WTheme.Colors.primary,
+                background: WTheme.Colors.primary.opacity(0.12),
+                icon: "chevron.up.chevron.down"
+            )
+        }
+        .disabled(selectableProviders.isEmpty)
+        .accessibilityLabel("Provider: \(providerLabel)")
     }
 
     private var modelChip: some View {
-        Text(appState.currentModel)
-            .font(WTheme.Typography.captionStd)
-            .tracking(WTheme.Tracking.caption)
-            .foregroundColor(WTheme.Colors.textSecondary)
-            .padding(.horizontal, WTheme.Spacing.sm)
-            .padding(.vertical, WTheme.Spacing.xxs)
-            .background(WTheme.Colors.surfaceAlt)
-            .clipShape(Capsule())
-            .lineLimit(1)
-            .accessibilityLabel("Model: \(appState.currentModel)")
+        Menu {
+            if selectableModels.isEmpty {
+                Text("No models")
+            } else {
+                ForEach(selectableModels, id: \.self) { model in
+                    Button {
+                        selectModel(model)
+                    } label: {
+                        if model == effectiveModelId {
+                            Label(model, systemImage: "checkmark")
+                        } else {
+                            Text(model)
+                        }
+                    }
+                }
+            }
+        } label: {
+            chipLabel(
+                text: modelLabel,
+                foreground: WTheme.Colors.textSecondary,
+                background: WTheme.Colors.surfaceAlt,
+                icon: "chevron.up.chevron.down"
+            )
+        }
+        .disabled(selectableModels.isEmpty)
+        .accessibilityLabel("Model: \(modelLabel)")
+    }
+
+    private func chipLabel(
+        text: String,
+        foreground: Color,
+        background: Color,
+        icon: String
+    ) -> some View {
+        HStack(spacing: WTheme.Spacing.xxs) {
+            Text(text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Image(systemName: icon)
+                .font(.wotannScaled(size: 9, weight: .semibold))
+                .accessibilityHidden(true)
+        }
+        .font(WTheme.Typography.captionStd)
+        .tracking(WTheme.Tracking.caption)
+        .foregroundColor(foreground)
+        .padding(.horizontal, WTheme.Spacing.sm)
+        .padding(.vertical, WTheme.Spacing.xxs)
+        .background(background)
+        .clipShape(Capsule())
     }
 
     // MARK: - Send Bar
@@ -183,28 +251,130 @@ struct AskComposer: View {
         let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Append to active conversation if present, else create a new one.
-        if let activeId = appState.activeConversationId,
-           appState.conversations.contains(where: { $0.id == activeId }) {
-            appState.updateConversation(activeId) { conv in
-                conv.messages.append(Message(role: .user, content: trimmed))
-                conv.updatedAt = .now
-            }
-        } else {
-            let title = String(trimmed.prefix(48))
-            let conversation = Conversation(
-                title: title.isEmpty ? "New Chat" : title,
-                messages: [Message(role: .user, content: trimmed)],
-                provider: appState.currentProvider,
-                model: appState.currentModel
-            )
-            appState.addConversation(conversation)
-        }
-
-        // Switch focus to Chat tab so the user sees the response stream in.
-        appState.activeTab = 1
+        guard appState.stagePromptDispatch(
+            trimmed,
+            provider: nonEmpty(effectiveProviderId),
+            model: nonEmpty(effectiveModelId)
+        ) != nil else { return }
         Haptics.shared.success()
         dismiss()
+    }
+
+    // MARK: - Provider Selection
+
+    private var selectableProviders: [ProviderInfo] {
+        let configured = appState.availableProviders.filter(\.isConfigured)
+        return configured.isEmpty ? appState.availableProviders : configured
+    }
+
+    private var selectedProvider: ProviderInfo? {
+        if let match = selectableProviders.first(where: { $0.id == selectedProviderId }) {
+            return match
+        }
+        if let current = selectableProviders.first(where: { $0.id == appState.currentProvider }) {
+            return current
+        }
+        return selectableProviders.first
+    }
+
+    private var selectableModels: [String] {
+        selectedProvider?.models ?? []
+    }
+
+    private var effectiveProviderId: String {
+        selectedProvider?.id ?? selectedProviderId
+    }
+
+    private var effectiveModelId: String {
+        if selectableModels.contains(selectedModelId) {
+            return selectedModelId
+        }
+        if let provider = selectedProvider,
+           let preferred = preferredModel(for: provider) {
+            return preferred
+        }
+        return selectedModelId.isEmpty ? appState.currentModel : selectedModelId
+    }
+
+    private var providerLabel: String {
+        selectedProvider?.name ?? (effectiveProviderId.isEmpty ? "Provider" : effectiveProviderId)
+    }
+
+    private var modelLabel: String {
+        let model = effectiveModelId
+        return model.isEmpty ? "Model" : model
+    }
+
+    private func syncSelectionFromAppState() {
+        if selectedProviderId.isEmpty ||
+            !selectableProviders.contains(where: { $0.id == selectedProviderId }) {
+            selectedProviderId = selectableProviders.first(where: { $0.id == appState.currentProvider })?.id
+                ?? selectableProviders.first?.id
+                ?? appState.currentProvider
+        }
+
+        guard let provider = selectedProvider else {
+            selectedModelId = appState.currentModel
+            return
+        }
+
+        if selectedModelId.isEmpty || !provider.models.contains(selectedModelId) {
+            selectedModelId = preferredModel(for: provider) ?? appState.currentModel
+        }
+    }
+
+    private func preferredModel(for provider: ProviderInfo) -> String? {
+        if provider.models.contains(appState.currentModel) {
+            return appState.currentModel
+        }
+        if let defaultModel = provider.defaultModel,
+           !defaultModel.isEmpty {
+            return defaultModel
+        }
+        return provider.models.first
+    }
+
+    private func selectProvider(_ provider: ProviderInfo) {
+        Haptics.shared.buttonTap()
+        selectedProviderId = provider.id
+        selectedModelId = preferredModel(for: provider) ?? ""
+        applyProviderSelection()
+    }
+
+    private func selectModel(_ model: String) {
+        Haptics.shared.buttonTap()
+        selectedModelId = model
+        applyProviderSelection()
+    }
+
+    private func applyProviderSelection() {
+        let provider = effectiveProviderId
+        let model = effectiveModelId
+
+        if !provider.isEmpty {
+            appState.currentProvider = provider
+        }
+        if !model.isEmpty {
+            appState.currentModel = model
+        }
+
+        guard connectionManager.isConnected,
+              !provider.isEmpty,
+              !model.isEmpty else { return }
+
+        Task { @MainActor in
+            do {
+                try await connectionManager.rpcClient.switchProvider(provider, model: model)
+                await connectionManager.syncConfigFromDesktop()
+            } catch {
+                Haptics.shared.error()
+            }
+        }
+    }
+
+    private func nonEmpty(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

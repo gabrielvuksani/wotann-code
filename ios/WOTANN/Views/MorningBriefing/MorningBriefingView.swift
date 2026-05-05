@@ -238,7 +238,9 @@ struct MorningBriefingView: View {
 
         do {
             let response = try await connectionManager.rpcClient.send("briefing.daily")
+            guard response.error == nil else { return }
             guard let obj = response.result?.objectValue else { return }
+            if obj["available"]?.boolValue == false { return }
 
             let ciPassed = rpcInt(obj["ciPassed"])
             let ciTotal = rpcInt(obj["ciTotal"])
@@ -258,6 +260,7 @@ struct MorningBriefingView: View {
                 uptimeHours: uptimeHours,
                 highlights: highlights
             )
+            guard result.hasContent else { return }
             briefing = result
 
             // S5-11: surface the briefing on the Lock Screen so the user can
@@ -339,6 +342,16 @@ struct DailyBriefing {
     let agentsCompleted: Int
     let uptimeHours: Double
     let highlights: [String]
+
+    var hasContent: Bool {
+        ciStatus.total > 0 ||
+            prsMerged > 0 ||
+            issuesAssigned > 0 ||
+            yesterdayCost > 0 ||
+            agentsCompleted > 0 ||
+            uptimeHours > 0 ||
+            !highlights.isEmpty
+    }
 }
 
 struct CIStatus {
@@ -347,4 +360,3 @@ struct CIStatus {
 
     var allPassed: Bool { passed == total && total > 0 }
 }
-

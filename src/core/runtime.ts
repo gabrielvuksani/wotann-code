@@ -69,7 +69,6 @@ import {
   type CachePrefix,
   type CacheWarmupSendFn,
 } from "../providers/prompt-cache-warmup.js";
-import { DoomLoopDetector } from "../hooks/doom-loop-detector.js";
 import { createDefaultPipeline, type MiddlewarePipeline } from "../middleware/pipeline.js";
 import { assembleSystemPromptParts, wrapPromptWithThinkInCode } from "../prompt/engine.js";
 import { stripIsoTimestampsFromPrompt } from "../prompt/system-prompt.js";
@@ -316,6 +315,7 @@ import { PlanStore } from "../orchestration/plan-store.js";
 import { spawnMonitor } from "../tools/monitor.js";
 import { MONITOR_MAX_DURATION_MS, MONITOR_MAX_EVENTS_PER_RESULT } from "./runtime-tool-dispatch.js";
 import { SteeringServer, type SteeringCommand } from "./steering-server.js";
+import { executeDesktopAction } from "../computer-use/platform-bindings.js";
 
 // ── Wired orphan modules ────────────────────────────────────
 
@@ -517,6 +517,13 @@ export interface RuntimeConfig {
    */
   readonly enableVerifier?: boolean;
   /**
+   * Emit user-visible trajectory replan advice after repeated low-efficiency
+   * responses. Defaults off because ordinary chat and provider/tool errors
+   * can be intentionally short; autonomous runners can opt in via config or
+   * WOTANN_TRAJECTORY_REPLAN=1.
+   */
+  readonly enableTrajectoryReplan?: boolean;
+  /**
    * Round 63 — verifier engine config. Optional; defaults to "fast"
    * mode + samplingRate 0.3 + riskGate "high-only" when enabled.
    */
@@ -697,6 +704,129 @@ export interface RuntimeStatus {
   readonly messageCount: number;
 }
 
+interface SafeBashDesktopResult {
+  readonly success: boolean;
+  readonly content: string;
+}
+
+function unquoteShellToken(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const singleQuoted = trimmed.match(/^'([^']*)'$/);
+  if (singleQuoted) return singleQuoted[1] ?? "";
+  const doubleQuoted = trimmed.match(/^"([^"]*)"$/);
+  if (doubleQuoted) return doubleQuoted[1] ?? "";
+  if (/\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function parseSafeOpenCommand(command: string): { readonly action: "open-path" | "open-url"; readonly target: string } | null {
+  const trimmed = command.trim();
+  if (/[\r\n;]/.test(trimmed) || trimmed.includes("&&") || trimmed.includes("||") || trimmed.includes("`") || trimmed.includes("$(")) {
+    return null;
+  }
+  const match = trimmed.match(/^open\s+(.+)$/);
+  if (!match) return null;
+  const target = unquoteShellToken(match[1] ?? "");
+  if (!target || target.startsWith("-")) return null;
+  const action = /^https?:\/\//i.test(target) ? "open-url" : "open-path";
+  return { action, target };
+}
+
+function executeSafeBashDesktopCommand(command: string): SafeBashDesktopResult {
+  const parsed = parseSafeOpenCommand(command);
+  if (!parsed) {
+    return {
+      success: false,
+      content:
+        "\n[Bash] Error: remote Bash execution is limited to safe desktop open commands right now.\n",
+    };
+  }
+
+  const result = executeDesktopAction({
+    action: parsed.action,
+    params: parsed.action === "open-url" ? { url: parsed.target } : { path: parsed.target },
+  });
+  if (!result) {
+    return {
+      success: false,
+      content: `\n[Bash] Error: desktop route ${parsed.action} is not available.\n`,
+    };
+  }
+  return {
+    success: result.success,
+    content: `\n[Bash] ${result.output}\n`,
+  };
+}
+
+function scalarParam(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return undefined;
+}
+
+function executeComputerUseAction(input: Record<string, unknown>): SafeBashDesktopResult {
+  const action = typeof input["action"] === "string" ? input["action"] : "";
+  const normalized = action.replace(/_/g, "-");
+  const params: Record<string, string> = {};
+
+  if (normalized === "click") {
+    const x = scalarParam(input["x"]);
+    const y = scalarParam(input["y"]);
+    if (x !== undefined) params["x"] = x;
+    if (y !== undefined) params["y"] = y;
+    const button = scalarParam(input["button"]);
+    const clicks = scalarParam(input["clicks"]);
+    if (button !== undefined) params["button"] = button;
+    if (clicks !== undefined) params["clicks"] = clicks;
+  } else if (normalized === "type") {
+    const text = scalarParam(input["text"]);
+    const delay = scalarParam(input["delay"]);
+    if (text !== undefined) params["text"] = text;
+    if (delay !== undefined) params["delay"] = delay;
+  } else if (normalized === "screenshot") {
+    const path = scalarParam(input["path"]);
+    if (path !== undefined) params["path"] = path;
+  } else if (normalized === "read-screen") {
+    const result = executeDesktopAction({ action: "get-active-window", params: {} });
+    return {
+      success: result?.success ?? false,
+      content: `\n[computer_use] Active window: ${result?.output ?? "Unavailable"}\n`,
+    };
+  } else if (normalized === "open-path") {
+    const path = scalarParam(input["path"]);
+    if (path !== undefined) params["path"] = path;
+  } else if (normalized === "open-url") {
+    const url = scalarParam(input["url"]);
+    if (url !== undefined) params["url"] = url;
+  } else if (normalized === "open-app") {
+    const app = scalarParam(input["app"]);
+    if (app !== undefined) params["app"] = app;
+  }
+
+  const route =
+    normalized === "screenshot" ||
+    normalized === "click" ||
+    normalized === "type" ||
+    normalized === "open-path" ||
+    normalized === "open-url" ||
+    normalized === "open-app"
+      ? normalized
+      : "";
+  if (!route) {
+    return {
+      success: false,
+      content: `\n[computer_use] Error: unsupported action "${action || "unknown"}"\n`,
+    };
+  }
+
+  const result = executeDesktopAction({ action: route, params });
+  return {
+    success: result?.success ?? false,
+    content: `\n[computer_use] ${result?.output ?? `Route ${route} is not available`}\n`,
+  };
+}
+
 // ── Runtime ────────────────────────────────────────────────
 
 export class WotannRuntime {
@@ -715,8 +845,13 @@ export class WotannRuntime {
    * `shouldZeroForSubscription(provider, this.providerBilling.get(provider))`.
    */
   private readonly providerBilling = new Map<ProviderName, BillingType>();
+  /**
+   * Runtime-local provider -> model catalogue captured from provider discovery.
+   * This keeps model routing grounded in what the daemon actually discovered
+   * instead of treating provider identifiers as model identifiers.
+   */
+  private readonly providerModelCatalog = new Map<ProviderName, readonly string[]>();
   private hookEngine: HookEngine;
-  private doomLoop: DoomLoopDetector;
   private pipeline: MiddlewarePipeline;
   private costTracker: CostTracker;
   /**
@@ -1164,9 +1299,6 @@ export class WotannRuntime {
     // silently returns false).
     this.shadowGit = new ShadowGit(config.workingDir);
     registerBuiltinHooks(this.hookEngine, this.shadowGit);
-
-    // Initialize doom loop detector
-    this.doomLoop = new DoomLoopDetector();
 
     // Initialize middleware pipeline
     this.pipeline = createDefaultPipeline();
@@ -1832,6 +1964,71 @@ export class WotannRuntime {
     return this.mcpTier;
   }
 
+  private refreshProviderModelCatalog(providers: readonly ProviderAuth[]): void {
+    this.providerModelCatalog.clear();
+    for (const auth of providers) {
+      if (this.providerModelCatalog.has(auth.provider)) continue;
+      const models = [...new Set(auth.models.map((m) => m.trim()).filter((m) => this.isConcreteModelId(m)))];
+      this.providerModelCatalog.set(auth.provider, models);
+    }
+  }
+
+  private isConcreteModelId(model: string | undefined): model is string {
+    if (!model) return false;
+    const trimmed = model.trim();
+    return trimmed.length > 0 && trimmed !== "auto" && trimmed !== "unknown";
+  }
+
+  private isKnownProviderIdentifier(value: string | undefined): boolean {
+    if (!value) return false;
+    if (this.providerModelCatalog.has(value)) return true;
+    const available = this.infra?.bridge?.getAvailableProviders?.() ?? [];
+    return available.includes(value);
+  }
+
+  private getDiscoveredModelIds(): readonly string[] {
+    const seen = new Set<string>();
+    for (const models of this.providerModelCatalog.values()) {
+      for (const model of models) {
+        if (!seen.has(model)) seen.add(model);
+      }
+    }
+    return [...seen];
+  }
+
+  private providerHasModel(provider: ProviderName | undefined, model: string | undefined): boolean {
+    if (!provider || !this.isConcreteModelId(model)) return false;
+    const models = this.providerModelCatalog.get(provider);
+    return Boolean(models && models.includes(model));
+  }
+
+  private firstDiscoveredModelForProvider(provider: ProviderName | undefined): string | null {
+    if (!provider) return null;
+    const models = this.providerModelCatalog.get(provider);
+    return models?.[0] ?? null;
+  }
+
+  private isModelUsableForProvider(
+    provider: ProviderName | undefined,
+    model: string | undefined,
+  ): boolean {
+    if (!this.isConcreteModelId(model)) return false;
+    if (provider && this.providerModelCatalog.has(provider)) {
+      return this.providerHasModel(provider, model);
+    }
+    return !this.isKnownProviderIdentifier(model);
+  }
+
+  private shouldApplyTaskRouterModel(
+    model: string | undefined,
+    provider: ProviderName | undefined,
+  ): boolean {
+    if (!this.isConcreteModelId(model)) return false;
+    if (this.isKnownProviderIdentifier(model)) return false;
+    if (!provider || provider === "auto") return false;
+    return this.providerHasModel(provider, model);
+  }
+
   /**
    * Session-13: per-session Visual Diff Theater for hunk-level review.
    * Consumers (CLI `wotann review`, iOS diff viewer) read sessions,
@@ -2084,6 +2281,7 @@ export class WotannRuntime {
 
     // Discover providers
     const providers = await discoverProviders();
+    this.refreshProviderModelCatalog(providers);
 
     // Background model-catalog warmup: discoverProviders() returns a
     // synchronous list with hardcoded fallbacks (or 5-min cached
@@ -2352,14 +2550,13 @@ export class WotannRuntime {
    * 2. WASM bypass check (skip LLM for deterministic operations)
    * 3. Hook engine: UserPromptSubmit
    * 4. Middleware pipeline: before (all 16 layers)
-   * 5. DoomLoop check
-   * 6. Intelligence amplification (planning, verification, tool correction)
-   * 7. Reasoning sandwich (asymmetric budget: HIGH plan → LOW exec → HIGH verify)
-   * 8. Provider query via AgentBridge (with fallback chain)
-   * 9. Trace recording
-   * 10. Post-query hooks + middleware
-   * 11. Memory capture (SQLite + semantic index)
-   * 12. Cost tracking + session update
+   * 5. Intelligence amplification (planning, verification, tool correction)
+   * 6. Reasoning sandwich (asymmetric budget: HIGH plan → LOW exec → HIGH verify)
+   * 7. Provider query via AgentBridge (with fallback chain)
+   * 8. Trace recording
+   * 9. Post-query hooks + middleware
+   * 10. Memory capture (SQLite + semantic index)
+   * 11. Cost tracking + session update
    */
   async *query(options: WotannQueryOptions): AsyncGenerator<StreamChunk> {
     // S1-16: attribute errors to the actual targeted provider, falling back
@@ -2492,12 +2689,6 @@ export class WotannRuntime {
       // Active memory preprocessing must never block the main query.
     }
 
-    // WallClockBudget: inject time pressure prompt when approaching budget limit
-    const timePressure = this.wallClockBudget.getSystemPromptOverride();
-    if (timePressure) {
-      options = { ...options, prompt: `${timePressure}\n\n${options.prompt}` };
-    }
-
     // UserModel: update profile from each interaction
     this.userModelManager.recordExpertise(
       modeDetection.detectedMode,
@@ -2540,7 +2731,7 @@ export class WotannRuntime {
       if (!options.model || options.model === "auto") {
         try {
           const routing = this.classifyAndRoute(options.prompt);
-          if (routing.recommendedModel && routing.recommendedModel !== "auto") {
+          if (this.shouldApplyTaskRouterModel(routing.recommendedModel, options.provider)) {
             options = { ...options, model: routing.recommendedModel };
           }
         } catch {
@@ -2636,18 +2827,6 @@ export class WotannRuntime {
 
       // Reset TTSR fire counts for new query
       this.ttsrEngine.reset();
-
-      // ── Step 4: DoomLoop check ──
-      const doomResult = this.doomLoop.record("query", { prompt: options.prompt });
-      if (doomResult.detected) {
-        streamInterruptedReason = `DoomLoop detected (${doomResult.type ?? "repeated"}): Try a different approach.`;
-        yield {
-          type: "error",
-          content: streamInterruptedReason,
-          provider: attributedProvider,
-        };
-        return;
-      }
 
       // ── Step 4.5: Context pressure check + VirtualContext offload ──
       // Tiered warnings: 60% info, 80% warning + VirtualContext, 95% critical
@@ -2917,20 +3096,33 @@ export class WotannRuntime {
         description:
           "Control the desktop screen — take screenshots, click, type, read UI elements. Use when you need to interact with GUI applications.",
         inputSchema: {
-          type: "object",
-          properties: {
-            action: {
-              type: "string",
-              enum: ["screenshot", "click", "type", "read_screen"],
-              description: "The action to perform",
+              type: "object",
+              properties: {
+                action: {
+                  type: "string",
+                  enum: [
+                    "screenshot",
+                    "click",
+                    "type",
+                    "read_screen",
+                    "open_path",
+                    "open_url",
+                    "open_app",
+                  ],
+                  description: "The action to perform",
+                },
+                x: { type: "number", description: "X coordinate for click" },
+                y: { type: "number", description: "Y coordinate for click" },
+                text: { type: "string", description: "Text to type" },
+                path: { type: "string", description: "File or folder path to open" },
+                url: { type: "string", description: "URL to open" },
+                app: { type: "string", description: "Application name to activate" },
+                button: { type: "string", description: "Mouse button for click" },
+                clicks: { type: "number", description: "Number of click repetitions" },
+              },
+              required: ["action"],
             },
-            x: { type: "number", description: "X coordinate for click" },
-            y: { type: "number", description: "Y coordinate for click" },
-            text: { type: "string", description: "Text to type" },
-          },
-          required: ["action"],
-        },
-      };
+          };
       // ── Weak-model substitution: swap native `edit` for hash-anchored edit ──
       // For weak models (smaller context window, often worse at quoting large blocks
       // verbatim) we prefer `hash_anchored_edit` — it refuses the edit when the
@@ -3220,10 +3412,20 @@ export class WotannRuntime {
         options.prompt,
         minCapability,
       );
-      // Use arbitrage recommendation if no explicit provider was specified
+      // Use arbitrage only when it can supply a provider/model pair that
+      // exists in the daemon's discovered catalogue. Setting a provider alone
+      // lets a model from another provider leak into the adapter call.
+      const arbitragePair =
+        !options.provider && this.providerHasModel(arbitrageRoute.provider, arbitrageRoute.model)
+          ? arbitrageRoute
+          : null;
       const arbitrageProvider = options.provider
         ? (providerForSecurityMode ?? options.provider)
-        : (providerForSecurityMode ?? arbitrageRoute.provider);
+        : (providerForSecurityMode ?? arbitragePair?.provider);
+      const arbitrageModel =
+        !options.provider && (!options.model || options.model === "auto")
+          ? arbitragePair?.model
+          : undefined;
 
       // ── Step 7: Query with amplified prompt ──
       // Reasoning-effort plumbing. Without this, every reasoning-tier
@@ -3238,7 +3440,13 @@ export class WotannRuntime {
         this.thinkingEffort;
       const queryOptions: WotannQueryOptions = {
         ...options,
-        provider: arbitrageProvider,
+        ...(arbitrageModel ? { model: arbitrageModel } : {}),
+        ...(arbitrageProvider ? { provider: arbitrageProvider } : {}),
+        // The runtime materializes an auto-routed provider before
+        // calling AgentBridge. Preserve fallback for those auto-routed
+        // calls, but keep explicit user selections sticky unless the
+        // caller opted back in.
+        allowProviderFallback: options.allowProviderFallback ?? !options.provider,
         context: conversationContext,
         prompt: sanitizedPrompt,
         systemPrompt: fullSystemPrompt,
@@ -3343,8 +3551,17 @@ export class WotannRuntime {
         };
 
         for await (const chunk of this.infra.bridge.query(attemptQueryOptions)) {
+          const previousResponseProvider = responseProvider;
           if (chunk.provider) responseProvider = chunk.provider;
-          if (chunk.model) responseModel = chunk.model;
+          if (chunk.model && this.isModelUsableForProvider(responseProvider, chunk.model)) {
+            responseModel = chunk.model;
+          } else if (
+            chunk.provider &&
+            chunk.provider !== previousResponseProvider &&
+            !this.isModelUsableForProvider(responseProvider, responseModel)
+          ) {
+            responseModel = this.firstDiscoveredModelForProvider(responseProvider) ?? "auto";
+          }
 
           if (chunk.type === "tool_use") {
             const toolName = chunk.toolName?.toLowerCase() ?? "";
@@ -3612,6 +3829,51 @@ export class WotannRuntime {
             //   });
             //   if (dispatchResult) { yield dispatchResult; continue; }
             // }
+            if (toolName === "bash" && chunk.toolInput) {
+              const input = chunk.toolInput as Record<string, unknown>;
+              const command = typeof input["command"] === "string" ? (input["command"] as string) : "";
+              const result = executeSafeBashDesktopCommand(command);
+              const sanitised = await this.fireToolResultReceivedHook("Bash", result.content);
+              yield {
+                type: "text" as const,
+                content: sanitised.content,
+                provider: chunk.provider ?? responseProvider,
+                model: chunk.model ?? responseModel,
+              };
+              attemptContentParts.push(sanitised.content);
+              streamCheckpointStore.appendText(
+                streamCheckpoint.id,
+                sanitised.content,
+                chunk.provider ?? responseProvider,
+                chunk.model ?? responseModel,
+              );
+              recordToolTiming(result.success, result.success ? undefined : sanitised.content);
+              continue;
+            }
+
+            if (toolName === "computer_use" && chunk.toolInput) {
+              const result = executeComputerUseAction(chunk.toolInput as Record<string, unknown>);
+              const sanitised = await this.fireToolResultReceivedHook(
+                "computer_use",
+                result.content,
+              );
+              yield {
+                type: "text" as const,
+                content: sanitised.content,
+                provider: chunk.provider ?? responseProvider,
+                model: chunk.model ?? responseModel,
+              };
+              attemptContentParts.push(sanitised.content);
+              streamCheckpointStore.appendText(
+                streamCheckpoint.id,
+                sanitised.content,
+                chunk.provider ?? responseProvider,
+                chunk.model ?? responseModel,
+              );
+              recordToolTiming(result.success, result.success ? undefined : sanitised.content);
+              continue;
+            }
+
             if (toolName === "web_fetch" && chunk.toolInput) {
               const input = chunk.toolInput as Record<string, unknown>;
               const url = String(input["url"] ?? "");
@@ -4129,7 +4391,9 @@ export class WotannRuntime {
       // calls read that history, so we don't need to hold the return.
       const filesInContent = fullContent.match(/(?:src|lib|test)\/[\w\-./]+\.\w+/g) ?? [];
       this.trajectoryScorer.scoreTurn(fullContent.slice(0, 2000), options.prompt, filesInContent);
-      if (this.trajectoryScorer.shouldForceReplan()) {
+      const emitTrajectoryReplan =
+        this.config.enableTrajectoryReplan ?? process.env["WOTANN_TRAJECTORY_REPLAN"] === "1";
+      if (emitTrajectoryReplan && this.trajectoryScorer.shouldForceReplan()) {
         yield {
           type: "text" as const,
           content: `\n[TrajectoryScorer] ${this.trajectoryScorer.analyze().recommendation}\n`,
@@ -4707,6 +4971,15 @@ export class WotannRuntime {
       // ProviderArbitrage: record outcome for cost-per-quality tracking
       const querySuccess =
         truncationWarning === null && !fullContent.toLowerCase().startsWith("error");
+
+      if (
+        querySuccess &&
+        responseProvider.length > 0 &&
+        (responseProvider !== this.session.provider || responseModel !== this.session.model)
+      ) {
+        this.setActiveProvider(responseProvider, responseModel || this.session.model || "auto");
+      }
+
       this.providerArbitrage.recordOutcome(
         responseProvider,
         responseModel,
@@ -4899,20 +5172,23 @@ export class WotannRuntime {
    * UI status bar) see the switch immediately.
    */
   setActiveProvider(provider: ProviderName, model: string): void {
+    const resolvedModel = this.isModelUsableForProvider(provider, model)
+      ? model
+      : (this.firstDiscoveredModelForProvider(provider) ?? "auto");
     const previousProvider = this.session.provider;
     const previousModel = this.session.model;
-    if (previousProvider === provider && previousModel === model) return;
+    if (previousProvider === provider && previousModel === resolvedModel) return;
 
     this.session = {
       ...this.session,
       provider,
-      model,
+      model: resolvedModel,
     };
 
     // Refit context intelligence to the new provider's context window
     // and tokenization heuristics. Without this, token-budget warnings
     // and compaction triggers stay tuned to the old provider.
-    this.contextIntelligence.adaptToProvider(provider, model);
+    this.contextIntelligence.adaptToProvider(provider, resolvedModel);
 
     // Reset first-turn so the system prompt gets resent. Some providers
     // (codex via the Codex CLI bridge, claude via the Agent SDK bridge)
@@ -6536,8 +6812,7 @@ export class WotannRuntime {
     // classifier treats empty as "don't filter; return the general-best
     // recommendation" rather than forcing any one model. Previously
     // hardcoded ["claude-sonnet-4-6"] which silently biased the router.
-    const status = this.infra ? this.getStatus() : null;
-    const available = status?.providers ? status.providers.map(String) : [];
+    const available = this.getDiscoveredModelIds();
     const classification = this.taskRouter.classify(prompt, available);
     return {
       taskType: classification.type,

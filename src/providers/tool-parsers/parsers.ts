@@ -322,18 +322,31 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&amp;/g, "&");
 }
 
+function parseXmlChildArgs(raw: string): Record<string, unknown> {
+  const decoded = decodeXmlEntities(raw);
+  const json = tolerantJSONParse(decoded);
+  if (json && typeof json === "object" && !Array.isArray(json)) return asArgs(json);
+
+  const args: Record<string, unknown> = {};
+  const childPattern = /<([A-Za-z_][\w.-]*)>\s*([\s\S]*?)\s*<\/\1>/g;
+  for (const match of decoded.matchAll(childPattern)) {
+    const key = (match[1] ?? "").trim();
+    if (!key) continue;
+    args[key] = decodeXmlEntities(match[2] ?? "").trim();
+  }
+  return args;
+}
+
 export function parseJambaAll(text: string): ReadonlyArray<ParsedToolCall> {
   // Primary: nested-child format per AI21 spec. `matchAll` so multiple
   // calls in one wrapper don't silently drop after the first.
   const pattern =
-    /<tool_call>\s*<name>\s*([^<]+?)\s*<\/name>\s*<arguments>\s*([\s\S]*?)\s*<\/arguments>\s*<\/tool_call>/g;
+    /<tool_call>\s*<name>\s*([^<]+?)\s*<\/name>\s*<(arguments|args)>\s*([\s\S]*?)\s*<\/\2>\s*<\/tool_call>/g;
   const results: ParsedToolCall[] = [];
   for (const match of text.matchAll(pattern)) {
     const name = (match[1] ?? "").trim();
     if (!name) continue;
-    const rawJson = decodeXmlEntities(match[2] ?? "");
-    const json = tolerantJSONParse(rawJson);
-    results.push({ name, args: asArgs(json) });
+    results.push({ name, args: parseXmlChildArgs(match[3] ?? "") });
   }
   if (results.length > 0) return results;
   // Fallback: older attribute-on-tag format observed in some fine-tunes.

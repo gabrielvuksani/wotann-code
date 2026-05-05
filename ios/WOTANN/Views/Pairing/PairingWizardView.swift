@@ -352,13 +352,20 @@ struct PairingWizardView: View {
     }
 
     private func connectAutoDetected(_ host: BonjourDiscovery.DiscoveredHost) {
-        let info = ConnectionManager.PairingInfo(
-            id: "bonjour-\(UUID().uuidString.prefix(8))",
-            pin: "000000",
-            host: host.host,
-            port: Int(host.port)
-        )
-        performPairing(info)
+        isPairing = true
+        errorMessage = nil
+
+        Task {
+            do {
+                try await connectionManager.pair(with: host)
+                HapticService.shared.trigger(.pairingSuccess)
+                // showSuccess is flipped by the `isPaired` observer.
+            } catch {
+                HapticService.shared.trigger(.pairingFailed)
+                errorMessage = "Pairing failed: \(error.localizedDescription)"
+            }
+            isPairing = false
+        }
     }
 
     private func performPairing(_ info: ConnectionManager.PairingInfo) {

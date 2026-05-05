@@ -106,6 +106,20 @@ final class ChatViewModel: ObservableObject {
         conversation?.messages ?? []
     }
 
+    private func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private var requestProvider: String? {
+        nonEmpty(conversation?.provider) ?? nonEmpty(appState.currentProvider)
+    }
+
+    private var requestModel: String? {
+        nonEmpty(conversation?.model) ?? nonEmpty(appState.currentModel)
+    }
+
     // MARK: - Send Message
 
     func sendMessage() {
@@ -175,7 +189,7 @@ final class ChatViewModel: ObservableObject {
                     IntentDonationService.shared.donateAsk(prompt: text)
                 }
             } else {
-                offlineQueue.enqueue(prompt: text, provider: appState.currentProvider)
+                offlineQueue.enqueue(prompt: text, provider: requestProvider)
                 connectionManager.markQueued()
                 let queuedMessage = Message(
                     role: .assistant,
@@ -199,8 +213,8 @@ final class ChatViewModel: ObservableObject {
             id: assistantId,
             role: .assistant,
             content: "",
-            provider: appState.currentProvider,
-            model: appState.currentModel,
+            provider: requestProvider,
+            model: requestModel,
             isStreaming: true
         )
         appState.updateConversation(conversationId) { conv in
@@ -209,6 +223,9 @@ final class ChatViewModel: ObservableObject {
 
         // Send via RPC
         Task {
+            let imagesToSend: [Data] = attachedImagesData
+            attachedImagesData = []
+
             do {
                 streamHandler.startStream(
                     onText: { [weak self] chunk in
@@ -232,15 +249,31 @@ final class ChatViewModel: ObservableObject {
                         // metadata — otherwise the in-flight window could
                         // fire after our terminal write and clobber it.
                         self.appState.flushPendingConversationUpdates(id: self.conversationId)
+                        let completedProvider = self.nonEmpty(self.streamHandler.provider)
+                        let completedModel = self.nonEmpty(self.streamHandler.model)
                         self.appState.updateConversation(self.conversationId) { conv in
                             if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
                                 conv.messages[idx].isStreaming = false
                                 conv.messages[idx].tokensUsed = tokens
                                 conv.messages[idx].cost = cost
                                 conv.messages[idx].artifacts = self.streamHandler.artifacts
+                                if let provider = completedProvider {
+                                    conv.messages[idx].provider = provider
+                                    conv.provider = provider
+                                }
+                                if let model = completedModel {
+                                    conv.messages[idx].model = model
+                                    conv.model = model
+                                }
                             }
                             conv.cost += cost
                             conv.updatedAt = .now
+                        }
+                        if let completedProvider {
+                            self.appState.currentProvider = completedProvider
+                        }
+                        if let completedModel {
+                            self.appState.currentModel = completedModel
                         }
                         self.isStreaming = false
                         HapticService.shared.trigger(.responseComplete)
@@ -264,26 +297,7 @@ final class ChatViewModel: ObservableObject {
                     }
                 )
 
-                // Round 63 turn-25 — multimodal send (multi-image, camera,
-                // video keyframes all funnel through `attachedImagesData`).
-                // Capture and clear so the next user turn starts fresh.
-                // Daemon's chat.send validates + converts each entry to
-                // VisionInput via fromBuffer + threads them to
-                // runtime.query({media}).
-                let imagesToSend: [Data] = attachedImagesData
-                attachedImagesData = []
-                if imagesToSend.isEmpty {
-                    _ = try await connectionManager.rpcClient.sendMessage(
-                        conversationId: conversationId,
-                        prompt: text
-                    )
-                } else {
-                    _ = try await connectionManager.rpcClient.sendMessage(
-                        conversationId: conversationId,
-                        prompt: text,
-                        images: imagesToSend
-                    )
-                }
+                try await sendTurnToDaemon(text: text, images: imagesToSend)
                 // V9 T14.3 — Siri suggestion donation. Donate the
                 // intent AFTER the successful send so Siri only
                 // surfaces flows that actually completed. Failures
@@ -291,20 +305,54 @@ final class ChatViewModel: ObservableObject {
                 // honest.
                 IntentDonationService.shared.donateAsk(prompt: text)
             } catch {
+                var finalError = error
+                if await connectionManager.recoverFromUnauthorized(error) {
+                    do {
+                        try await sendTurnToDaemon(text: text, images: imagesToSend)
+                        IntentDonationService.shared.donateAsk(prompt: text)
+                        return
+                    } catch {
+                        finalError = error
+                    }
+                }
+
                 // If send fails, update the placeholder with error
                 appState.updateConversation(conversationId) { conv in
                     if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
-                        conv.messages[idx].content = "Failed to send: \(error.localizedDescription)"
+                        conv.messages[idx].content = "Failed to send: \(finalError.localizedDescription)"
                         conv.messages[idx].isStreaming = false
                     }
                 }
                 isStreaming = false
-                errorMessage = error.localizedDescription
+                errorMessage = finalError.localizedDescription
                 HapticService.shared.trigger(.error)
                 if #available(iOS 16.0, *) {
                     WotannStingService.shared.playError()
                 }
             }
+        }
+    }
+
+    private func sendTurnToDaemon(text: String, images: [Data]) async throws {
+        // Round 63 turn-25 — multimodal send (multi-image, camera,
+        // video keyframes all funnel through `attachedImagesData` before
+        // this call). Daemon's chat.send validates + converts each entry
+        // to VisionInput via fromBuffer + threads them to runtime.query.
+        if images.isEmpty {
+            _ = try await connectionManager.rpcClient.sendMessage(
+                conversationId: conversationId,
+                prompt: text,
+                provider: requestProvider,
+                model: requestModel
+            )
+        } else {
+            _ = try await connectionManager.rpcClient.sendMessage(
+                conversationId: conversationId,
+                prompt: text,
+                images: images,
+                provider: requestProvider,
+                model: requestModel
+            )
         }
     }
 

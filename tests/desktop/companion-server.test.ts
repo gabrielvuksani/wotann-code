@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  AUTH_EXEMPT_METHODS,
+  AuthTokenStore,
   CompanionServer,
   PairingManager,
   CompanionRPCHandler,
@@ -158,6 +163,30 @@ describe("CompanionRPCHandler", () => {
   });
 });
 
+describe("AuthTokenStore", () => {
+  it("persists session tokens across daemon restarts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-auth-tokens-"));
+    try {
+      const dbPath = join(dir, "tokens.db");
+      const firstStore = new AuthTokenStore(60_000, dbPath);
+      const token = firstStore.issue("session-1", "device-1");
+
+      expect(firstStore.validate(token)?.deviceId).toBe("device-1");
+
+      const restartedStore = new AuthTokenStore(60_000, dbPath);
+      const restored = restartedStore.validate(token);
+      expect(restored?.sessionId).toBe("session-1");
+      expect(restored?.deviceId).toBe("device-1");
+
+      expect(restartedStore.revoke(token)).toBe(true);
+      const afterRevoke = new AuthTokenStore(60_000, dbPath);
+      expect(afterRevoke.validate(token)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("CompanionServer", () => {
   it("should start and stop", () => {
     const server = new CompanionServer({ port: 3850 });
@@ -179,6 +208,67 @@ describe("CompanionServer", () => {
     expect(qr.expiresAt).toBeTruthy();
   });
 
+  it("advertises a reachable host when bound for LAN pairing", () => {
+    const server = new CompanionServer({ host: "0.0.0.0" });
+    const qr = server.generatePairingQR();
+    const parsed = new URL(qr.qrData);
+
+    expect(parsed.searchParams.get("host")).toBe(qr.host);
+    expect(qr.host).not.toBe("0.0.0.0");
+    expect(qr.host).not.toBe("127.0.0.1");
+  });
+
+  it("publishes LAN connection details in Bonjour TXT records", () => {
+    const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+    const records = server.getBonjourTxtRecords();
+    const hostRecord = records.find((record) => record.startsWith("host="));
+
+    expect(records).toContain("port=3888");
+    expect(records).toContain("scheme=ws");
+    expect(hostRecord).toBeTruthy();
+    expect(hostRecord).not.toBe("host=0.0.0.0");
+    expect(hostRecord).not.toBe("host=127.0.0.1");
+  });
+
+  it("publishes one-tap local pairing details in Bonjour TXT records", () => {
+    const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+    const records = server.getBonjourTxtRecords();
+
+    const values = new Map(records.map((record) => record.split("=", 2) as [string, string]));
+    expect(values.get("requestId")).toBeTruthy();
+    expect(values.get("pin")).toMatch(/^[0-9A-F]{6}$/);
+    expect(values.get("expiresAt")).toBeTruthy();
+
+    const result = server
+      .getPairingManager()
+      .completeLocalPairing(
+        values.get("requestId")!,
+        values.get("pin")!,
+        "iPhone",
+        "device-1",
+      );
+
+    expect(result.success).toBe(true);
+    expect(result.sessionId).toBeTruthy();
+  });
+
+  it("refreshes the Bonjour pairing offer when a CLI pairing link is generated", () => {
+    const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+    const before = new Map(
+      server.getBonjourTxtRecords().map((record) => record.split("=", 2) as [string, string]),
+    );
+
+    const qr = server.generatePairingQR();
+    const after = new Map(
+      server.getBonjourTxtRecords().map((record) => record.split("=", 2) as [string, string]),
+    );
+
+    const parsed = new URL(qr.qrData);
+    expect(after.get("requestId")).toBe(parsed.searchParams.get("id"));
+    expect(after.get("pin")).toBe(parsed.searchParams.get("pin"));
+    expect(after.get("requestId")).not.toBe(before.get("requestId"));
+  });
+
   it("should expose pairing manager", () => {
     const server = new CompanionServer();
     expect(server.getPairingManager()).toBeDefined();
@@ -194,6 +284,40 @@ describe("CompanionServer", () => {
       id: "test-1",
     });
     expect(pingResult.result).toHaveProperty("status", "ok");
+  });
+
+  it("exposes an auth-exempt one-tap pairing offer for detected iOS clients", async () => {
+    const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+    const handler = server.getRPCHandler();
+
+    expect(AUTH_EXEMPT_METHODS.has("pair.offer")).toBe(true);
+
+    const response = await handler.handle({
+      method: "pair.offer",
+      params: {},
+      id: "offer-1",
+    });
+
+    const result = response.result as {
+      requestId?: string;
+      pin?: string;
+      host?: string;
+      port?: number;
+      qrData?: string;
+    };
+
+    expect(result.requestId).toBeTruthy();
+    expect(result.pin).toMatch(/^[0-9A-F]{6}$/);
+    expect(result.host).not.toBe("0.0.0.0");
+    expect(result.port).toBe(3888);
+    expect(result.qrData).toContain(`id=${result.requestId}`);
+
+    const pairing = server
+      .getPairingManager()
+      .completePairing(result.requestId!, result.pin!, "iPhone", "device-offer");
+
+    expect(pairing.success).toBe(true);
+    expect(pairing.sessionId).toBeTruthy();
   });
 });
 

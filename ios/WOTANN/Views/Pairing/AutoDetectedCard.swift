@@ -3,8 +3,8 @@ import SwiftUI
 // MARK: - AutoDetectedCard
 
 /// 88pt card surfaced at the top of the pairing wizard when Bonjour discovers
-/// a WOTANN desktop on the local network. Tapping the CTA triggers a one-tap
-/// pair to the discovered host. The amber status dot pulses while pairing is
+/// a WOTANN desktop on the local network. Tapping the CTA pairs with the
+/// advertised one-time request. The amber status dot pulses while pairing is
 /// in progress, turning steady once paired or idle.
 ///
 /// Polish: tokenized to `WTheme.Colors.surface` so the card matches the rest

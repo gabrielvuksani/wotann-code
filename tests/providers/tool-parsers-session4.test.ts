@@ -79,6 +79,17 @@ describe("parser multi-call shape (Agent 3 CRITICAL #1)", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.args).toEqual({ text: "<tag>" });
     });
+
+    it("accepts Codex-style <args> child fields as tool arguments", () => {
+      const text =
+        "<tool_call><name>Bash</name><args><command>open ~/Downloads</command><timeout>120000</timeout></args></tool_call>";
+      const calls = parseJambaAll(text);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toEqual({
+        name: "Bash",
+        args: { command: "open ~/Downloads", timeout: "120000" },
+      });
+    });
   });
 
   describe("parseDeepSeekAll", () => {

@@ -57,7 +57,7 @@ import type { ROESessionType } from "../security/rules-of-engagement.js";
 import { SkillRegistry } from "../skills/loader.js";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { KeybindingManager } from "./keybindings.js";
 import {
   detectKeyboardProtocolSupport,
@@ -3384,9 +3384,15 @@ export function WotannApp({
               const client = new KairosIPCClient();
               const ok = await client.connect();
               if (!ok) {
+                const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
+                const pidPath = resolveWotannHomeSubdir("daemon.pid");
+                const pidHint = existsSync(pidPath)
+                  ? `Daemon PID file exists (${readFileSync(pidPath, "utf-8").trim()}), but the IPC socket is not reachable.`
+                  : "No daemon PID file was found.";
                 appendSystemMessage(
                   [
-                    "KAIROS daemon not running.",
+                    "KAIROS daemon IPC is not reachable.",
+                    pidHint,
                     "",
                     "  1. Open the WOTANN desktop app (auto-starts the daemon)",
                     "  2. Or run: wotann daemon start",
@@ -4086,6 +4092,127 @@ export function WotannApp({
           return true;
         }
 
+        // ── CLI parity: commands that mirror `wotann <verb>` ──────
+        // Each handler wraps the same module the CLI command does so
+        // power users don't have to drop to a shell mid-session.
+
+        case "/stuck": {
+          // Mirrors `wotann stuck` — diagnose why a model is stuck
+          // (recent traces, hook denials, file freezes, doom-loop
+          // fingerprints). Runs the same module the CLI invokes.
+          sysMsg("Running stuck diagnostic...");
+          void (async () => {
+            try {
+              const { runStuck, formatStuckReport } = await import("../cli/commands/stuck.js");
+              const report = await runStuck();
+              appendSystemMessage(formatStuckReport(report));
+            } catch (err) {
+              appendSystemMessage(
+                `Stuck diagnostic failed: ${err instanceof Error ? err.message : "unknown"}`,
+              );
+            }
+          })();
+          return true;
+        }
+
+        case "/git": {
+          // Mirrors `wotann git <verb>` — pass-through to git in the
+          // working directory. Args are split on whitespace and passed
+          // to execFile directly (no shell), so command-injection
+          // is impossible.
+          const verb = rest.trim();
+          if (!verb) {
+            sysMsg("Usage: /git <verb> [args]\nExamples: /git status, /git log -5, /git diff HEAD");
+            return true;
+          }
+          sysMsg(`Running: git ${verb}`);
+          void (async () => {
+            try {
+              // Direct execFile (NOT shell) — args split on whitespace,
+              // passed as array → no shell interpretation, no injection
+              // surface.
+              const { execFile } = await import("node:child_process");
+              const { promisify } = await import("node:util");
+              const exec = promisify(execFile);
+              const args = verb.split(/\s+/).filter(Boolean);
+              const result = await exec("git", args, {
+                cwd: workingDir,
+                timeout: 30_000,
+                maxBuffer: 8 * 1024 * 1024,
+              });
+              const out = (result.stdout || "").toString().trim();
+              appendSystemMessage(out.slice(0, 4000) || "(no output)");
+            } catch (err: unknown) {
+              const e = err as {
+                code?: number;
+                stdout?: Buffer | string;
+                stderr?: Buffer | string;
+              };
+              const out = (e.stdout?.toString() || "").trim();
+              const errOut = (e.stderr?.toString() || "").trim();
+              appendSystemMessage(
+                `git ${verb} → exit ${e.code ?? "?"}\n${(errOut || out).slice(0, 2000)}`,
+              );
+            }
+          })();
+          return true;
+        }
+
+        case "/worktree": {
+          // Mirrors `wotann worktree <action> [taskId]`. Heads-up:
+          // creating a worktree changes filesystem state outside the
+          // current cwd, so we surface the CLI command rather than
+          // exec it silently.
+          const sub = (parts[1] ?? "").toLowerCase();
+          if (!sub || !["create", "list", "abandon", "accept"].includes(sub)) {
+            sysMsg(
+              "Usage: /worktree <create|list|abandon|accept> [taskId]\n" +
+                "Run from a separate shell — worktree create alters filesystem state outside the TUI's cwd.",
+            );
+            return true;
+          }
+          sysMsg(
+            `Run from a separate shell: \`wotann worktree ${sub}${parts[2] ? ` ${parts[2]}` : ""}\``,
+          );
+          return true;
+        }
+
+        case "/architect": {
+          // `wotann architect <prompt>` runs an architecture-mode
+          // session. In the TUI we set the mode pill + forward the
+          // prompt so the rest of the streaming UX stays consistent.
+          const prompt = rest.trim();
+          if (!prompt) {
+            sysMsg(
+              "Usage: /architect <prompt>\nSwitches to plan mode + asks the model to design an architecture.",
+            );
+            return true;
+          }
+          if (runtime) runtime.setMode("plan" as WotannMode);
+          setCurrentMode("plan" as WotannMode);
+          sysMsg("Architect mode enabled — switched to plan mode for this turn.");
+          void handleSubmitRef.current(`Design the architecture for: ${prompt}`);
+          return true;
+        }
+
+        case "/init": {
+          // `wotann init` is interactive — running it inside Ink would
+          // corrupt the screen. Surface guidance instead.
+          sysMsg(
+            [
+              "/init runs the interactive setup wizard, which conflicts with the TUI.",
+              "",
+              "Open a separate terminal and run:",
+              "  wotann init        # interactive (default)",
+              "  wotann init --free # free-tier setup (Ollama + free APIs)",
+              "  wotann init --reset # reset workspace to defaults",
+              "",
+              "After init completes, re-launch `wotann` to see new providers.",
+            ].join("\n"),
+          );
+          return true;
+        }
+
         case "/sizes":
         case "/size": {
           // Diagnostic: show current system prompt + tool count + skill
@@ -4415,6 +4542,7 @@ export function WotannApp({
               // layer would still hit the bootstrap provider's adapter even
               // after setActiveProvider() updated the session.
               provider: currentProvider,
+              allowProviderFallback: false,
               // Real agent tools — see src/ui/agent-tools.ts. Without
               // these the model can only chat; with them it can read
               // files, run bash, edit code, search the repo, etc.
@@ -4510,6 +4638,27 @@ export function WotannApp({
                 },
               ];
             }
+
+            // Codex Responses API requires every tool result to be
+            // preceded by the assistant function_call item that created
+            // that call_id. The UI used to append only the tool-role
+            // result below; Codex then rejected the next request with
+            // "No tool call found for function call output". Preserve
+            // each requested call as an assistant message with
+            // toolCallId/toolName so codex-adapter serializes it back
+            // as a matching `function_call` item before the
+            // `function_call_output`.
+            agentMessages = [
+              ...agentMessages,
+              ...pendingToolCalls.map((call) => ({
+                role: "assistant" as const,
+                content: JSON.stringify(call.toolInput ?? {}),
+                toolCallId: call.toolCallId,
+                toolName: call.toolName,
+                model: responseModel,
+                provider: responseProvider,
+              })),
+            ];
 
             // Execute tools sequentially. (Parallel execution is doable
             // but most tool sequences depend on prior results; serial
