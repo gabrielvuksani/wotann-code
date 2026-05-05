@@ -298,8 +298,8 @@ struct MainShell: View {
 
     // MARK: - Voice Dispatch
 
-    /// Called when the voice sheet returns a transcript. Appends to the
-    /// active conversation or creates a new one, then switches to Chat.
+    /// Called when the voice sheet returns a transcript. Stages a real
+    /// ChatView dispatch instead of writing a local-only message.
     private func handleVoiceInput(_ transcript: String) {
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -307,25 +307,7 @@ struct MainShell: View {
             return
         }
 
-        if let activeId = appState.activeConversationId,
-           appState.conversations.contains(where: { $0.id == activeId }) {
-            appState.updateConversation(activeId) { conv in
-                conv.messages.append(Message(role: .user, content: trimmed))
-                conv.updatedAt = .now
-            }
-        } else {
-            let title = String(trimmed.prefix(48))
-            appState.addConversation(
-                Conversation(
-                    title: title.isEmpty ? "Voice" : title,
-                    messages: [Message(role: .user, content: trimmed)],
-                    provider: appState.currentProvider,
-                    model: appState.currentModel
-                )
-            )
-        }
-
-        appState.activeTab = 1
+        _ = appState.stagePromptDispatch(trimmed, title: "Voice")
         showVoiceSheet = false
     }
 }

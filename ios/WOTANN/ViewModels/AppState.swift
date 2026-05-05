@@ -219,6 +219,50 @@ final class AppState: ObservableObject {
         writeRecentConversationsToSharedDefaults()
     }
 
+    @discardableResult
+    func stagePromptDispatch(
+        _ prompt: String,
+        conversationId: UUID? = nil,
+        title explicitTitle: String? = nil,
+        provider: String? = nil,
+        model: String? = nil
+    ) -> UUID? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let conversationId,
+           conversations.contains(where: { $0.id == conversationId }) {
+            updateConversation(conversationId) { conversation in
+                if let provider, !provider.isEmpty {
+                    conversation.provider = provider
+                }
+                if let model, !model.isEmpty {
+                    conversation.model = model
+                }
+            }
+            activeConversationId = conversationId
+            pendingDispatch = PendingDispatch(conversationId: conversationId, text: trimmed)
+            activeTab = 1
+            deepLinkDestination = "chat"
+            return conversationId
+        }
+
+        let trimmedExplicitTitle = explicitTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackTitle = String(trimmed.prefix(48)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let conversation = Conversation(
+            title: trimmedExplicitTitle?.isEmpty == false
+                ? trimmedExplicitTitle!
+                : (fallbackTitle.isEmpty ? "New Chat" : fallbackTitle),
+            provider: provider ?? currentProvider,
+            model: model ?? currentModel
+        )
+        addConversation(conversation)
+        pendingDispatch = PendingDispatch(conversationId: conversation.id, text: trimmed)
+        activeTab = 1
+        deepLinkDestination = "chat"
+        return conversation.id
+    }
+
     // MARK: - Agent Mutations
 
     func updateAgent(_ id: UUID, transform: (inout AgentTask) -> Void) {
@@ -360,6 +404,7 @@ final class AppState: ObservableObject {
                 let name = obj["name"]?.stringValue ?? id.capitalized
                 let configured = obj["configured"]?.boolValue
                     ?? obj["isConfigured"]?.boolValue
+                    ?? obj["enabled"]?.boolValue
                     ?? false
                 let models = parseModels(obj["models"])
                 let defaultModel = obj["defaultModel"]?.stringValue
@@ -381,6 +426,7 @@ final class AppState: ObservableObject {
             let name = obj["name"]?.stringValue ?? key.capitalized
             let configured = obj["configured"]?.boolValue
                 ?? obj["isConfigured"]?.boolValue
+                ?? obj["enabled"]?.boolValue
                 ?? false
             let models = parseModels(obj["models"])
             let defaultModel = obj["defaultModel"]?.stringValue

@@ -78,6 +78,29 @@ function providerSupportsModel(provider: string, model: string | undefined): boo
   return prefixes.some((p) => lower.startsWith(p) || lower.includes(p));
 }
 
+function textLooksLikeToolCall(text: string): boolean {
+  return (
+    /<tool_call\b/i.test(text) ||
+    /<tool_use\b/i.test(text) ||
+    /\[TOOL_CALLS\]/i.test(text) ||
+    /<\|python_tag\|>/i.test(text) ||
+    /<\|recipient\|>/i.test(text) ||
+    /Action:\s*```/i.test(text) ||
+    /<[｜|]tool[▁_]/i.test(text)
+  );
+}
+
+function textMayBeToolCallPrefix(text: string): boolean {
+  const tail = text.slice(-96);
+  return (
+    /<(?:t|to|too|tool|tool_|tool_c|tool_ca|tool_cal|tool_call)?$/i.test(tail) ||
+    /<tool_(?:u|us|use)?$/i.test(tail) ||
+    /\[(?:T|TO|TOO|TOOL|TOOL_|TOOL_C|TOOL_CA|TOOL_CAL|TOOL_CALL|TOOL_CALLS)?$/i.test(tail) ||
+    /<\|python(?:_|_?t|_?ta|_?tag)?$/i.test(tail) ||
+    /<\|recipient?$/i.test(tail)
+  );
+}
+
 export interface AgentBridgeConfig {
   readonly adapters: ReadonlyMap<ProviderName, ProviderAdapter>;
   readonly router: ModelRouter;
@@ -157,9 +180,21 @@ export class AgentBridge {
     const routing = this.router.route(this.router.classifyIntent(options.prompt));
 
     const preferredProvider = options.provider ?? routing.provider;
-    // "auto" means let the adapter pick its default — don't pass it through
+    const providerLocked =
+      options.allowProviderFallback !== true &&
+      options.provider !== undefined &&
+      options.provider.trim().length > 0 &&
+      options.provider !== "auto";
+    // "auto" means let the adapter pick its default — don't pass it through.
+    // If the caller explicitly selected a provider but did not select a
+    // model, do not pair that provider with the router's model for another
+    // provider. The adapter can then choose its own discovered/default model.
     const routedModel = routing.model === "auto" ? undefined : routing.model;
-    const model = options.model ?? routedModel;
+    const requestedModel =
+      options.model && options.model !== "auto" ? options.model : undefined;
+    const model =
+      requestedModel ??
+      (providerSupportsModel(preferredProvider, routedModel) ? routedModel : undefined);
 
     // Pre-flight token + cost estimate (telemetry). Zero pricing is honest
     // — callers wire real pricing via onPreflightEstimate when they know
@@ -187,9 +222,10 @@ export class AgentBridge {
     }
 
     // Build full fallback chain: preferred → other paid → free
-    const chain = buildFallbackChain(preferredProvider, new Set(this.adapters.keys()), (p) =>
+    const fullChain = buildFallbackChain(preferredProvider, new Set(this.adapters.keys()), (p) =>
       this.rateLimiter.isRateLimited(p),
     );
+    const chain = fullChain;
 
     const queryOptions: UnifiedQueryOptions = {
       prompt: options.prompt,
@@ -243,12 +279,30 @@ export class AgentBridge {
 
     // Walk the fallback chain until one succeeds
     const triedProviders: ProviderName[] = [];
+    let sawSelectedProviderChunk = false;
+    let selectedProviderFailure: string | null = null;
+    let selectedProviderRateLimited = false;
 
     for (const entry of chain) {
-      if (entry.rateLimited) continue;
+      if (providerLocked && entry.provider !== preferredProvider && !selectedProviderRateLimited) {
+        continue;
+      }
+
+      if (entry.rateLimited) {
+        if (providerLocked && entry.provider === preferredProvider) {
+          selectedProviderRateLimited = true;
+          selectedProviderFailure = `Selected provider "${entry.provider}" is currently rate-limited.`;
+        }
+        continue;
+      }
 
       const adapter = this.adapters.get(entry.provider);
-      if (!adapter) continue;
+      if (!adapter) {
+        if (providerLocked) {
+          selectedProviderFailure = `Selected provider "${entry.provider}" is not configured in this runtime. Run /providers to inspect available providers.`;
+        }
+        continue;
+      }
 
       triedProviders.push(entry.provider);
 
@@ -294,43 +348,103 @@ export class AgentBridge {
           let gotContent = false;
           let lastErrorMessage: string | null = null;
           let hitRateLimit = false;
+          let rateLimitProbe = "";
 
-          // S1-2: When an adapter lacks native tool calling, capability-augmenter
-          // injects tool XML into the system prompt. The model responds in text
-          // containing <tool_use>...</tool_use>. We accumulate text across
-          // chunks so a partial XML block spanning multiple deltas can still be
-          // parsed into a structured tool_use chunk.
-          const canEmulateTools =
-            !adapter.capabilities.supportsToolCalling &&
-            Boolean(options.tools && options.tools.length > 0);
-          let emulatedTextBuffer = "";
-          let emulatedToolEmitted = false;
+          // Some providers advertise native tool calling but still emit
+          // tool-shaped XML/JSON as plain text when the model follows tool
+          // examples from training data. Treat those markers as executable
+          // tool calls whenever this query registered tools, regardless of
+          // the adapter's native capability flag.
+          const canParseTextTools = true;
+          let textToolBuffer = "";
+          let holdingTextTool = false;
+          let textToolEmitted = false;
 
           for await (const chunk of adapter.query(adapterOptions)) {
-            if (chunk.type === "text") gotContent = true;
-            if (chunk.type === "error") lastErrorMessage = chunk.content;
+            if (providerLocked) sawSelectedProviderChunk = true;
 
-            // For adapters with native tool calling, pass chunks through as-is.
-            if (!canEmulateTools) {
+            if (chunk.type === "text") {
+              rateLimitProbe = `${rateLimitProbe}${chunk.content}`.slice(0, 1_000);
+              if (isRateLimitError(rateLimitProbe)) {
+                lastErrorMessage = rateLimitProbe;
+                hitRateLimit = true;
+                if (account) this.accountPool?.recordRateLimit(account.id, 60_000);
+                if (
+                  remainingHealthyAccounts(entry.provider, triedAccountIds, this.accountPool) === 0
+                ) {
+                  this.rateLimiter.markRateLimited(entry.provider, 60_000);
+                }
+                if (providerLocked && entry.provider === preferredProvider) {
+                  selectedProviderRateLimited = true;
+                  selectedProviderFailure = rateLimitProbe;
+                }
+                gotContent = false;
+                break;
+              }
+              gotContent = true;
+            }
+
+            if (chunk.type === "tool_use") {
+              gotContent = true;
+            }
+
+            if (chunk.type === "error") {
+              lastErrorMessage = chunk.content;
+              if (providerLocked) selectedProviderFailure = chunk.content;
+              if (isRateLimitError(chunk.content) || isProviderUnavailableError(chunk.content)) {
+                hitRateLimit = true;
+                if (account) this.accountPool?.recordRateLimit(account.id, 60_000);
+                if (
+                  remainingHealthyAccounts(entry.provider, triedAccountIds, this.accountPool) === 0
+                ) {
+                  this.rateLimiter.markRateLimited(entry.provider, 60_000);
+                }
+                if (providerLocked && entry.provider === preferredProvider) {
+                  selectedProviderRateLimited = true;
+                  selectedProviderFailure = chunk.content;
+                }
+                gotContent = false;
+                break;
+              }
+            }
+
+            if (!canParseTextTools) {
               yield { ...chunk, provider: entry.provider };
             } else if (chunk.type === "text") {
-              emulatedTextBuffer += chunk.content;
-              if (!emulatedToolEmitted) {
-                // S3-2: pass model name so the parser can dispatch to the
-                // family-specific variant (Hermes / Mistral / Llama / Qwen /
-                // DeepSeek / Functionary / Jamba / Command R / ToolBench /
-                // Glaive). Without the model name the 11-parser dispatch
-                // is dead code and every call falls through to parseAny.
-                // Session-4: use the array-returning variant so multi-call
-                // responses (Mistral/Command-R+/Jamba/DeepSeek routinely
-                // emit 2-3 calls per turn) yield every call, not just the
-                // first. Prior single-return silently dropped tail calls.
-                const calls = parseToolCallsFromText(emulatedTextBuffer, adapterOptions.model);
+              textToolBuffer += chunk.content;
+              if (!textToolEmitted) {
+                const calls = parseToolCallsFromText(textToolBuffer, adapterOptions.model);
                 if (calls.length > 0) {
-                  // Synthesize structured tool_use chunks for each parsed
-                  // call. Suppress the raw XML text so downstream consumers
-                  // don't see it twice.
-                  emulatedToolEmitted = true;
+                  textToolEmitted = true;
+                  holdingTextTool = false;
+                  textToolBuffer = "";
+                  for (const parsed of calls) {
+                    yield {
+                      type: "tool_use",
+                      content: JSON.stringify(parsed.args),
+                      toolName: parsed.name,
+                      toolInput: parsed.args as Record<string, unknown>,
+                      provider: entry.provider,
+                      stopReason: "tool_calls",
+                    };
+                  }
+                } else if (
+                  holdingTextTool ||
+                  textLooksLikeToolCall(textToolBuffer) ||
+                  textMayBeToolCallPrefix(textToolBuffer)
+                ) {
+                  holdingTextTool = true;
+                } else {
+                  const content = textToolBuffer;
+                  textToolBuffer = "";
+                  yield { ...chunk, content, provider: entry.provider };
+                }
+              }
+            } else if (chunk.type === "done") {
+              if (!textToolEmitted && textToolBuffer) {
+                const calls = parseToolCallsFromText(textToolBuffer, adapterOptions.model);
+                if (calls.length > 0) {
+                  textToolEmitted = true;
                   for (const parsed of calls) {
                     yield {
                       type: "tool_use",
@@ -342,49 +456,23 @@ export class AgentBridge {
                     };
                   }
                 } else {
-                  yield { ...chunk, provider: entry.provider };
+                  yield {
+                    type: "text",
+                    content: textToolBuffer,
+                    provider: entry.provider,
+                    model: chunk.model,
+                  };
                 }
-              }
-              // If we already emitted the tool_use chunks, swallow any
-              // trailing text fragments from the same XML block.
-            } else if (chunk.type === "done") {
-              // Re-run the parser on the final buffer in case the tool XML
-              // only became complete on the last delta (rare but possible).
-              if (!emulatedToolEmitted) {
-                const calls = parseToolCallsFromText(emulatedTextBuffer, adapterOptions.model);
-                if (calls.length > 0) {
-                  emulatedToolEmitted = true;
-                  for (const parsed of calls) {
-                    yield {
-                      type: "tool_use",
-                      content: JSON.stringify(parsed.args),
-                      toolName: parsed.name,
-                      toolInput: parsed.args as Record<string, unknown>,
-                      provider: entry.provider,
-                      stopReason: "tool_calls",
-                    };
-                  }
-                }
+                textToolBuffer = "";
+                holdingTextTool = false;
               }
               yield {
                 ...chunk,
                 provider: entry.provider,
-                stopReason: chunk.stopReason ?? (emulatedToolEmitted ? "tool_calls" : "stop"),
+                stopReason: chunk.stopReason ?? (textToolEmitted ? "tool_calls" : "stop"),
               };
             } else {
               yield { ...chunk, provider: entry.provider };
-            }
-
-            if (chunk.type === "error" && isRateLimitError(chunk.content)) {
-              hitRateLimit = true;
-              if (account) this.accountPool?.recordRateLimit(account.id, 60_000);
-              if (
-                remainingHealthyAccounts(entry.provider, triedAccountIds, this.accountPool) === 0
-              ) {
-                this.rateLimiter.markRateLimited(entry.provider, 60_000);
-              }
-              gotContent = false;
-              break;
             }
           }
 
@@ -405,14 +493,37 @@ export class AgentBridge {
             // Try the next account for the same provider before cascading away.
             continue;
           }
+
+          if (providerLocked && !selectedProviderRateLimited && lastErrorMessage) {
+            this.router.recordResult(entry.provider, false, Date.now() - startTime);
+            return;
+          }
+
+          if (providerLocked && !selectedProviderRateLimited && !gotContent && !hitRateLimit) {
+            selectedProviderFailure =
+              selectedProviderFailure ??
+              `Selected provider "${entry.provider}" returned no content. Use /provider to switch explicitly, or retry this provider.`;
+            yield {
+              type: "error",
+              content: selectedProviderFailure,
+              provider: entry.provider,
+              model,
+              stopReason: "error",
+            };
+            return;
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : "Unknown error";
           this.router.recordResult(entry.provider, false, Date.now() - startTime);
 
-          if (isRateLimitError(message)) {
+          if (isRateLimitError(message) || isProviderUnavailableError(message)) {
             if (account) this.accountPool?.recordRateLimit(account.id, 60_000);
             if (remainingHealthyAccounts(entry.provider, triedAccountIds, this.accountPool) === 0) {
               this.rateLimiter.markRateLimited(entry.provider, 60_000);
+            }
+            if (providerLocked && entry.provider === preferredProvider) {
+              selectedProviderRateLimited = true;
+              selectedProviderFailure = message;
             }
             continue;
           }
@@ -421,10 +532,29 @@ export class AgentBridge {
             this.accountPool?.recordBillingFailure(account.id);
           }
 
+          if (providerLocked && !selectedProviderRateLimited) {
+            selectedProviderFailure = message;
+          }
+
           // Non-rate-limit error — stop trying this provider and fall through.
           break;
         }
       }
+    }
+
+    if (providerLocked && !selectedProviderRateLimited) {
+      if (!sawSelectedProviderChunk) {
+        yield {
+          type: "error",
+          content:
+            selectedProviderFailure ??
+            `Selected provider "${preferredProvider}" did not produce a response. Use /providers to inspect availability or switch with /provider <name>.`,
+          provider: preferredProvider,
+          model,
+          stopReason: "error",
+        };
+      }
+      return;
     }
 
     // If we get here, ALL providers (including free) failed or are rate-limited.
@@ -532,10 +662,30 @@ function isRateLimitError(message: string): boolean {
   const lower = message.toLowerCase();
   return (
     lower.includes("rate limit") ||
+    lower.includes("rate-limit") ||
     lower.includes("429") ||
     lower.includes("too many requests") ||
     lower.includes("quota exceeded") ||
-    lower.includes("usage limit")
+    lower.includes("usage limit") ||
+    lower.includes("hit your limit") ||
+    lower.includes("reached your limit") ||
+    lower.includes("limit resets") ||
+    lower.includes("limit reached")
+  );
+}
+
+function isProviderUnavailableError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("aborted") ||
+    lower.includes("econnrefused") ||
+    lower.includes("econnreset") ||
+    lower.includes("socket hang up") ||
+    lower.includes("fetch failed") ||
+    lower.includes("network error") ||
+    lower.includes("no response body")
   );
 }
 

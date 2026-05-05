@@ -50,6 +50,11 @@ final class RPCClient: ObservableObject {
         ecdhManager = manager
     }
 
+    /// Disable application-layer encryption for subsequent messages.
+    func clearEncryption() {
+        ecdhManager = nil
+    }
+
     /// Whether outbound/inbound messages are being encrypted.
     var isEncryptionActive: Bool {
         ecdhManager?.isKeyExchangeComplete ?? false
@@ -62,19 +67,24 @@ final class RPCClient: ObservableObject {
     /// `useTLS` defaults to `false` because the bridge runs over the local
     /// network (Bonjour-discovered IP, typically 192.168.x.x or fe80::/10).
     /// Provisioning a publicly-trusted certificate for an ephemeral LAN
-    /// peer is impractical, so we instead rely on:
-    ///   1. NSAllowsLocalNetworking in Info.plist (SB-18 fix) which is
-    ///      Apple's documented escape hatch for ATS on the local network.
-    ///   2. Application-layer end-to-end encryption via ECDHManager — every
-    ///      RPC payload is wrapped in ChaCha20-Poly1305 once
-    ///      `ecdhManager.isKeyExchangeComplete` is true (see sendOnce / handleIncoming).
+    /// peer is impractical, so local networking relies on
+    /// NSAllowsLocalNetworking in Info.plist. Application-layer encryption is
+    /// only enabled when `setEncryption` is called after a daemon build that
+    /// supports encrypted WebSocket framing on both request and response paths.
     /// Callers MAY set `useTLS: true` when the desktop is reachable over a
     /// trusted FQDN (e.g. via a Tailscale exit node with a valid cert);
     /// in that case the WebSocket layer will validate the chain normally.
     func connect(host: String, port: Int, useTLS: Bool = false) {
         let scheme = useTLS ? "wss" : "ws"
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedHost: String
+        if let percentIndex = trimmedHost.firstIndex(of: "%") {
+            normalizedHost = String(trimmedHost[..<percentIndex])
+        } else {
+            normalizedHost = trimmedHost
+        }
         // Wrap IPv6 addresses in brackets for valid URL construction
-        let safeHost = host.contains(":") ? "[\(host)]" : host
+        let safeHost = normalizedHost.contains(":") ? "[\(normalizedHost)]" : normalizedHost
         guard let url = URL(string: "\(scheme)://\(safeHost):\(port)") else {
             print("[WOTANN RPC] Invalid WebSocket URL: \(scheme)://\(safeHost):\(port)")
             return
@@ -95,10 +105,9 @@ final class RPCClient: ObservableObject {
 
     func send(_ method: String, params: [String: RPCValue]? = nil) async throws -> RPCResponse {
         // S4-14: refuse to dispatch if the device reports no usable network.
-        // Exempt the ping method so latency polling can still attempt a
-        // heartbeat if the OS is briefly uncertain about reachability (the
-        // websocket layer will itself time out if the path is truly down).
-        if method != "ping" {
+        // Bootstrapping methods are exempt because they are the operations
+        // that prove the freshly-discovered local WebSocket is reachable.
+        if !Self.bootstrapExemptMethods.contains(method) {
             try ConnectivityMonitor.shared.assertConnected(label: method)
         }
 
@@ -140,17 +149,25 @@ final class RPCClient: ObservableObject {
     /// Default timeout in seconds for RPC calls.
     private static let defaultTimeout: UInt64 = 30
 
+    private static let bootstrapExemptMethods: Set<String> = [
+        "pair",
+        "pair.offer",
+        "pair.local",
+        "security.keyExchange",
+        "ping",
+        "auth.handshake",
+    ]
+
     private func sendOnce(_ method: String, params: [String: RPCValue]? = nil) async throws -> RPCResponse {
         let id = nextId
         nextId += 1
 
         // SECURITY (B1): attach authToken to every non-exempt request so the
         // desktop CompanionServer accepts it. Methods that run before the
-        // handshake (pair, pair.local, security.keyExchange, ping, auth.handshake)
+        // handshake (pair, pair.offer, pair.local, security.keyExchange, ping, auth.handshake)
         // skip injection since they bootstrap the session.
-        let exempt: Set<String> = ["pair", "pair.local", "security.keyExchange", "ping", "auth.handshake"]
         var augmentedParams = params ?? [:]
-        if let token = authToken, !exempt.contains(method), augmentedParams["authToken"] == nil {
+        if let token = authToken, !Self.bootstrapExemptMethods.contains(method), augmentedParams["authToken"] == nil {
             augmentedParams["authToken"] = .string(token)
         }
         let finalParams: [String: RPCValue]? = augmentedParams.isEmpty ? params : augmentedParams
@@ -310,11 +327,23 @@ final class RPCClient: ObservableObject {
 
     // MARK: Convenience Methods
 
-    func sendMessage(conversationId: UUID, prompt: String) async throws -> RPCResponse {
-        try await send("chat.send", params: [
+    func sendMessage(
+        conversationId: UUID,
+        prompt: String,
+        provider: String? = nil,
+        model: String? = nil
+    ) async throws -> RPCResponse {
+        var params: [String: RPCValue] = [
             "conversationId": .string(conversationId.uuidString),
             "content": .string(prompt),
-        ])
+        ]
+        if let provider, !provider.isEmpty {
+            params["provider"] = .string(provider)
+        }
+        if let model, !model.isEmpty {
+            params["model"] = .string(model)
+        }
+        return try await send("chat.send", params: params)
     }
 
     /// Round 63 turn-24 — multimodal `chat.send` with image attachments.
@@ -333,17 +362,31 @@ final class RPCClient: ObservableObject {
     func sendMessage(
         conversationId: UUID,
         prompt: String,
-        images: [Data]
+        images: [Data],
+        provider: String? = nil,
+        model: String? = nil
     ) async throws -> RPCResponse {
         if images.isEmpty {
-            return try await sendMessage(conversationId: conversationId, prompt: prompt)
+            return try await sendMessage(
+                conversationId: conversationId,
+                prompt: prompt,
+                provider: provider,
+                model: model
+            )
         }
         let imageValues: [RPCValue] = images.map { .string($0.base64EncodedString()) }
-        return try await send("chat.send", params: [
+        var params: [String: RPCValue] = [
             "conversationId": .string(conversationId.uuidString),
             "content": .string(prompt),
             "images": .array(imageValues),
-        ])
+        ]
+        if let provider, !provider.isEmpty {
+            params["provider"] = .string(provider)
+        }
+        if let model, !model.isEmpty {
+            params["model"] = .string(model)
+        }
+        return try await send("chat.send", params: params)
     }
 
     func getConversations() async throws -> [Conversation] {

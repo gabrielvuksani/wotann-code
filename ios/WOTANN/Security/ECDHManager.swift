@@ -59,7 +59,7 @@ final class ECDHManager {
 
     /// Raw representation of the local public key for sending to the peer.
     var publicKeyData: Data {
-        privateKey.publicKey.rawRepresentation
+        privateKey.publicKey.x963Representation
     }
 
     // MARK: - Key Agreement
@@ -70,7 +70,11 @@ final class ECDHManager {
     func deriveSharedSecret(peerPublicKeyData: Data) throws -> SharedSecret {
         let peerKey: P256.KeyAgreement.PublicKey
         do {
-            peerKey = try P256.KeyAgreement.PublicKey(rawRepresentation: peerPublicKeyData)
+            if peerPublicKeyData.first == 0x04 {
+                peerKey = try P256.KeyAgreement.PublicKey(x963Representation: peerPublicKeyData)
+            } else {
+                peerKey = try P256.KeyAgreement.PublicKey(rawRepresentation: peerPublicKeyData)
+            }
         } catch {
             throw ECDHError.invalidPeerPublicKey
         }

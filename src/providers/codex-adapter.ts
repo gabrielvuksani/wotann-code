@@ -206,10 +206,12 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
     //   matching call_id and the tool's output string
     // - everything else keeps the current `{type: "message", ...}` shape
     const input: Array<Record<string, unknown>> = [];
+    const seenFunctionCallIds = new Set<string>();
 
     if (options.messages) {
       for (const msg of options.messages) {
         if (msg.role === "assistant" && msg.toolCallId) {
+          seenFunctionCallIds.add(msg.toolCallId);
           input.push({
             type: "function_call",
             call_id: msg.toolCallId,
@@ -219,9 +221,23 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
           continue;
         }
         if (msg.role === "tool") {
+          const callId = msg.toolCallId ?? "";
+          if (!callId || !seenFunctionCallIds.has(callId)) {
+            input.push({
+              type: "message",
+              role: "user",
+              content: [
+                {
+                  type: "input_text",
+                  text: `[Tool result${msg.toolName ? `: ${msg.toolName}` : ""}${callId ? ` (${callId})` : ""}]\n${msg.content}`,
+                },
+              ],
+            });
+            continue;
+          }
           input.push({
             type: "function_call_output",
-            call_id: msg.toolCallId ?? "",
+            call_id: callId,
             output: msg.content,
           });
           continue;

@@ -546,23 +546,16 @@ struct ContentView: View {
                   let content = payload["content"], !content.isEmpty else { continue }
 
             // H-J1: route into an existing conversation when the share extension
-            // included a `conversation` UUID; otherwise create a new one.
+            // included a `conversation` UUID; otherwise create a new one. Stage
+            // as PendingDispatch so ChatView sends it to the daemon instead of
+            // writing a local-only user message.
             let conversationIdString = payload["conversation"]
             let conversationId = conversationIdString.flatMap(UUID.init(uuidString:))
-            if let cid = conversationId,
-               appState.conversations.contains(where: { $0.id == cid }) {
-                appState.updateConversation(cid) { existing in
-                    existing.messages.append(Message(role: .user, content: content))
-                    existing.updatedAt = Date()
-                }
-            } else {
-                let title = String(content.prefix(50))
-                let conversation = Conversation(
-                    title: title,
-                    messages: [Message(role: .user, content: content)]
-                )
-                appState.addConversation(conversation)
-            }
+            _ = appState.stagePromptDispatch(
+                content,
+                conversationId: conversationId,
+                title: String(content.prefix(50))
+            )
         }
 
         // Clear the queue after processing

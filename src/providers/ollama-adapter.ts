@@ -67,6 +67,15 @@ interface OllamaChatChunk {
   readonly done_reason?: string;
 }
 
+const DEFAULT_OLLAMA_CHAT_TIMEOUT_MS = 30_000;
+
+function resolveOllamaChatTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env["WOTANN_OLLAMA_CHAT_TIMEOUT_MS"];
+  if (!raw) return DEFAULT_OLLAMA_CHAT_TIMEOUT_MS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_OLLAMA_CHAT_TIMEOUT_MS;
+}
+
 /**
  * Translate Ollama's `done_reason` into the runtime's canonical
  * StopReason vocabulary. Kept small and explicit — unknown values
@@ -315,11 +324,16 @@ export function createOllamaAdapter(
       body["tools"] = toOllamaTools(options.tools);
     }
 
+    const timeoutMs = resolveOllamaChatTimeoutMs();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -497,8 +511,15 @@ export function createOllamaAdapter(
         ...(accumulatedThinking.length > 0 ? { thinking: accumulatedThinking } : {}),
       };
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown error";
+      const aborted = error instanceof Error && error.name === "AbortError";
+      const message = aborted
+        ? `request timeout after ${timeoutMs}ms`
+        : error instanceof Error
+          ? error.message
+          : "Unknown error";
       yield { type: "error", content: `Ollama error: ${message}`, model, provider: "ollama" };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 

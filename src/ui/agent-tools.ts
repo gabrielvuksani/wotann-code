@@ -39,7 +39,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { promises as fs, existsSync, statSync } from "node:fs";
-import { resolve as resolvePath, relative as relativePath, isAbsolute } from "node:path";
+import { basename, resolve as resolvePath, relative as relativePath, isAbsolute } from "node:path";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +47,9 @@ const BASH_OUTPUT_LIMIT = 8 * 1024;
 const READ_LINE_LIMIT = 200;
 const GREP_MATCH_LIMIT = 100;
 const DEFAULT_BASH_TIMEOUT_MS = 120_000;
+const NODE_WALK_FILE_LIMIT = 20_000;
+const NODE_GLOB_RESULT_LIMIT = 200;
+const SKIPPED_WALK_DIRS = new Set([".git", "node_modules", "dist", "dist-cjs", "coverage"]);
 
 export interface AgentToolContext {
   readonly workingDir: string;
@@ -310,6 +313,7 @@ async function execGrep(input: Record<string, unknown>, ctx: AgentToolContext): 
   } catch (err: unknown) {
     const e = err as { code?: number; stdout?: Buffer | string };
     if (e.code === 1) return "[Grep] no matches";
+    if (isMissingExecutableError(err)) return await execGrepNode(pattern, path, glob, ctx);
     return `[Error] Grep failed: ${(err as Error).message ?? "unknown"}`;
   }
 }
@@ -332,6 +336,7 @@ async function execGlob(input: Record<string, unknown>, ctx: AgentToolContext): 
     const suffix = files.length > 200 ? `\n[…${files.length - 200} more]` : "";
     return truncated.join("\n") + suffix;
   } catch (err) {
+    if (isMissingExecutableError(err)) return await execGlobNode(pattern, baseDir, ctx);
     return `[Error] Glob failed: ${(err as Error).message ?? "unknown"}`;
   }
 }
@@ -354,6 +359,141 @@ function truncateOutput(text: string, limit: number): string {
   return `${head}\n[…${droppedBytes.toLocaleString()} bytes truncated…]\n${tail}`;
 }
 
-// Suppress unused-helper warning when the file is type-checked but
-// callers haven't yet used relativePath (kept for future pretty-print).
-void relativePath;
+function isMissingExecutableError(err: unknown): boolean {
+  const code = (err as { code?: unknown }).code;
+  return code === "ENOENT";
+}
+
+async function execGrepNode(
+  pattern: string,
+  rootPath: string,
+  glob: string,
+  ctx: AgentToolContext,
+): Promise<string> {
+  let regex: RegExp;
+  try {
+    regex = new RegExp(pattern);
+  } catch (err) {
+    return `[Error] Grep: invalid regex: ${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  const files = await collectFiles(rootPath);
+  const matches: string[] = [];
+  for (const file of files) {
+    if (glob && !matchesGlob(relativeForMatch(file, ctx.workingDir), glob)) continue;
+    let raw = "";
+    try {
+      raw = await fs.readFile(file, "utf-8");
+    } catch {
+      continue;
+    }
+    const lines = raw.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (regex.test(lines[i] ?? "")) {
+        matches.push(`${file}:${i + 1}:${lines[i]}`);
+        regex.lastIndex = 0;
+        if (matches.length >= GREP_MATCH_LIMIT) {
+          return `${matches.join("\n")}\n[using node-fallback; ripgrep not found]`;
+        }
+      }
+    }
+  }
+  return matches.length > 0
+    ? `${matches.join("\n")}\n[using node-fallback; ripgrep not found]`
+    : "[Grep] no matches";
+}
+
+async function execGlobNode(
+  pattern: string,
+  baseDir: string,
+  ctx: AgentToolContext,
+): Promise<string> {
+  const files = await collectFiles(baseDir);
+  const matches = files.filter((file) =>
+    matchesGlob(relativeForMatch(file, ctx.workingDir), pattern),
+  );
+  if (matches.length === 0) return "[Glob] no files match";
+  const truncated = matches.slice(0, NODE_GLOB_RESULT_LIMIT);
+  const suffix =
+    matches.length > NODE_GLOB_RESULT_LIMIT
+      ? `\n[…${matches.length - NODE_GLOB_RESULT_LIMIT} more]`
+      : "";
+  return `${truncated.join("\n")}${suffix}\n[using node-fallback; ripgrep not found]`;
+}
+
+async function collectFiles(rootPath: string): Promise<string[]> {
+  const out: string[] = [];
+  const visit = async (path: string): Promise<void> => {
+    if (out.length >= NODE_WALK_FILE_LIMIT) return;
+    let stat;
+    try {
+      stat = statSync(path);
+    } catch {
+      return;
+    }
+    if (stat.isFile()) {
+      out.push(path);
+      return;
+    }
+    if (!stat.isDirectory()) return;
+
+    let entries;
+    try {
+      entries = await fs.readdir(path, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (out.length >= NODE_WALK_FILE_LIMIT) break;
+      if (entry.isDirectory() && SKIPPED_WALK_DIRS.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
+      await visit(resolvePath(path, entry.name));
+    }
+  };
+
+  await visit(rootPath);
+  return out;
+}
+
+function relativeForMatch(filePath: string, workingDir: string): string {
+  const rel = relativePath(workingDir, filePath);
+  return normalizeSlashes(rel.startsWith("..") ? filePath : rel);
+}
+
+function matchesGlob(relativeFile: string, pattern: string): boolean {
+  const normalizedPattern = normalizeSlashes(pattern);
+  const target = normalizeSlashes(relativeFile);
+  const regex = globToRegExp(normalizedPattern);
+  if (regex.test(target)) return true;
+  return !normalizedPattern.includes("/") && regex.test(basename(target));
+}
+
+function normalizeSlashes(value: string): string {
+  return value.replace(/\\/g, "/");
+}
+
+function globToRegExp(pattern: string): RegExp {
+  const segments = pattern.split("/").filter((segment) => segment.length > 0);
+  let source = "^";
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]!;
+    if (i > 0 && segments[i - 1] !== "**") source += "/";
+    if (segment === "**") {
+      source += "(?:[^/]+/)*";
+      continue;
+    }
+    source += segmentToRegex(segment);
+  }
+  source += "$";
+  return new RegExp(source);
+}
+
+function segmentToRegex(segment: string): string {
+  let out = "";
+  for (const ch of segment) {
+    if (ch === "*") out += "[^/]*";
+    else if (ch === "?") out += "[^/]";
+    else out += ch.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
+  }
+  return out;
+}

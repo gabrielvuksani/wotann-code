@@ -24,6 +24,9 @@ describe("Computer Use Platform Bindings", () => {
   it("lists desktop actions", () => {
     const actions = listDesktopActions();
     expect(actions).toContain("open-url");
+    expect(actions).toContain("open-path");
+    expect(actions).toContain("click");
+    expect(actions).toContain("type");
     expect(actions).toContain("screenshot");
     expect(actions).toContain("get-clipboard");
     expect(actions).toContain("set-clipboard");
@@ -52,5 +55,20 @@ describe("Computer Use Platform Bindings", () => {
     const result = executeDesktopAction({ action: "get-clipboard", params: {} });
     expect(result).not.toBeNull();
     expect(typeof result?.success).toBe("boolean");
+  });
+
+  it("rejects open-path without a path before invoking the platform opener", () => {
+    const result = executeDesktopAction({ action: "open-path", params: { path: "" } });
+    expect(result).toEqual({ success: false, output: "Path is required" });
+  });
+
+  it("rejects click without numeric coordinates before invoking pointer control", () => {
+    const result = executeDesktopAction({ action: "click", params: { x: "", y: "nope" } });
+    expect(result).toEqual({ success: false, output: "Valid x and y coordinates are required" });
+  });
+
+  it("rejects type without text before invoking keyboard control", () => {
+    const result = executeDesktopAction({ action: "type", params: { text: "" } });
+    expect(result).toEqual({ success: false, output: "Text is required" });
   });
 });

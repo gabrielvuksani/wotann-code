@@ -129,24 +129,13 @@ struct FirstRunSuccessView: View {
 
     // MARK: - Seed + Transition
 
-    /// Seeds the chat composer with the prompt and routes into MainShell.
-    /// Creates a fresh conversation with the prompt as the first user message
-    /// so the transition feels immediate even before the desktop streams a reply.
+    /// Stages the prompt for ChatView so the first action is a real daemon
+    /// dispatch, not a local-only conversation row.
     private func seed(_ prompt: String) {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            let title = String(trimmed.prefix(48))
-            appState.addConversation(
-                Conversation(
-                    title: title,
-                    messages: [Message(role: .user, content: trimmed)],
-                    provider: appState.currentProvider,
-                    model: appState.currentModel
-                )
-            )
+            _ = appState.stagePromptDispatch(trimmed)
         }
-        appState.activeTab = 1
-        appState.deepLinkDestination = "chat"
         onDone()
     }
 }

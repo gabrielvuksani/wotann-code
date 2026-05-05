@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   KairosRPCHandler,
   type RPCResponse,
@@ -52,9 +55,23 @@ function isRPCResponse(val: unknown): val is RPCResponse {
 
 describe("KairosRPCHandler", () => {
   let handler: KairosRPCHandler;
+  let previousWotannHome: string | undefined;
+  let testWotannHome: string;
 
   beforeEach(() => {
+    previousWotannHome = process.env["WOTANN_HOME"];
+    testWotannHome = mkdtempSync(join(tmpdir(), "wotann-rpc-test-"));
+    process.env["WOTANN_HOME"] = testWotannHome;
     handler = new KairosRPCHandler();
+  });
+
+  afterEach(() => {
+    if (previousWotannHome === undefined) {
+      delete process.env["WOTANN_HOME"];
+    } else {
+      process.env["WOTANN_HOME"] = previousWotannHome;
+    }
+    rmSync(testWotannHome, { recursive: true, force: true });
   });
 
   describe("handleMessage — parsing", () => {
@@ -386,6 +403,61 @@ describe("KairosRPCHandler", () => {
       expect(events[0]!.params.content).toBe("hello");
       expect(events[0]!.params.sessionId).toBe("sess-1");
       expect(events[1]!.params.type).toBe("done");
+    });
+
+    it("preserves structured tool metadata in runtime query streams", async () => {
+      handler.setRuntime({
+        getStatus: vi.fn(() => ({
+          providers: ["codex"],
+          activeProvider: "codex",
+          activeModel: "gpt-5.3-codex",
+          hookCount: 5,
+          middlewareLayers: 25,
+          memoryEnabled: true,
+          sessionId: "session-123",
+          totalTokens: 1000,
+          totalCost: 0.05,
+          currentMode: "default",
+          traceEntries: 10,
+          semanticIndexSize: 50,
+          skillCount: 3,
+          contextPercent: 0,
+          messageCount: 0,
+        })),
+        query: vi.fn(async function* () {
+          yield {
+            type: "tool_use",
+            content: "{\"command\":\"open ~/Downloads\"}",
+            provider: "codex",
+            model: "gpt-5.3-codex",
+            toolName: "Bash",
+            toolInput: { command: "open ~/Downloads" },
+            toolCallId: "call-1",
+          };
+          yield { type: "done", content: "", provider: "codex", model: "gpt-5.3-codex" };
+        }),
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("query", { prompt: "open downloads", sessionId: "sess-tools" }),
+      );
+
+      const events: RPCStreamEvent[] = [];
+      for await (const event of result as AsyncGenerator<RPCStreamEvent>) {
+        events.push(event);
+      }
+
+      expect(events[0]!.method).toBe("stream.tool_use");
+      expect(events[0]!.params).toMatchObject({
+        type: "tool_use",
+        content: "{\"command\":\"open ~/Downloads\"}",
+        sessionId: "sess-tools",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        toolName: "Bash",
+        toolInput: { command: "open ~/Downloads" },
+        toolCallId: "call-1",
+      });
     });
   });
 

@@ -114,6 +114,14 @@ export interface WotannQueryOptions {
   readonly systemPrompt?: string;
   readonly model?: string;
   readonly provider?: ProviderName;
+  /**
+   * When true, AgentBridge may cascade from the selected/routed provider
+   * to the normal fallback chain. Default is false when `provider` is
+   * explicitly set, and true for auto-routed calls. This keeps a user's
+   * TUI provider pick sticky: selecting `codex` must not silently move a
+   * failed turn to `anthropic`.
+   */
+  readonly allowProviderFallback?: boolean;
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly tools?: readonly ToolDefinition[];
