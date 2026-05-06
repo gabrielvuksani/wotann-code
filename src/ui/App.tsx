@@ -80,6 +80,7 @@ import {
   expandPromptWithReferences,
 } from "./context-references.js";
 import { parseDeepLink, executeDeepLink, type DeepLinkContext } from "../core/deep-link.js";
+import { detectAvailableTools, listDesktopActions } from "../computer-use/platform-bindings.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -169,6 +170,8 @@ interface MainSceneProps {
   readonly agentStatuses: readonly SubagentStatus[];
   readonly thinkingEffort: ThinkingEffort;
   readonly history: readonly string[];
+  readonly computerTools: readonly string[];
+  readonly computerActions: readonly string[];
   readonly currentThemeBorder: string;
   readonly currentThemePrimary: string;
   readonly currentThemeInfo: string;
@@ -195,6 +198,8 @@ const MainScene = memo(
       agentStatuses,
       thinkingEffort,
       history,
+      computerTools,
+      computerActions,
       currentThemeBorder,
       currentThemePrimary,
       currentThemeInfo,
@@ -233,7 +238,13 @@ const MainScene = memo(
                 ▍
               </Text>
               <Text bold color={currentThemePrimary}>
-                {activePanel === "diff" ? "Diff" : activePanel === "agents" ? "Agents" : "Tasks"}
+                {activePanel === "diff"
+                  ? "Diff"
+                  : activePanel === "agents"
+                    ? "Agents"
+                    : activePanel === "computer"
+                      ? "Computer"
+                      : "Tasks"}
               </Text>
             </Box>
             <Text color={currentThemeInfo} dimColor>
@@ -338,6 +349,34 @@ const MainScene = memo(
               ))}
             </Box>
           )}
+          {activePanel === "computer" && (
+            <Box flexDirection="column" gap={1}>
+              <Text color={currentThemePrimary} bold>
+                Desktop control
+              </Text>
+              <Box gap={1}>
+                <Text color={computerTools.length > 0 ? "green" : "yellow"} bold>
+                  {computerTools.length > 0 ? "Ready" : "Setup"}
+                </Text>
+                <Text dimColor>
+                  {computerTools.length > 0 ? computerTools.join(", ") : "install cliclick/xdotool"}
+                </Text>
+              </Box>
+              <Text bold dimColor>
+                Actions
+              </Text>
+              {computerActions.slice(0, 10).map((action) => (
+                <Box key={action} gap={1}>
+                  <Text color={currentThemeInfo}>•</Text>
+                  <Text>{action}</Text>
+                </Box>
+              ))}
+              <Box marginTop={1} flexDirection="column">
+                <Text dimColor>/computer opens this panel</Text>
+                <Text dimColor>iOS Desktop Control uses the same daemon RPCs.</Text>
+              </Box>
+            </Box>
+          )}
         </Box>
       </Box>
     );
@@ -357,6 +396,8 @@ const MainScene = memo(
     if (prev.agentStatuses !== next.agentStatuses) return false;
     if (prev.thinkingEffort !== next.thinkingEffort) return false;
     if (prev.history !== next.history) return false;
+    if (prev.computerTools !== next.computerTools) return false;
+    if (prev.computerActions !== next.computerActions) return false;
     if (prev.currentThemeBorder !== next.currentThemeBorder) return false;
     if (prev.currentThemePrimary !== next.currentThemePrimary) return false;
     if (prev.currentThemeInfo !== next.currentThemeInfo) return false;
@@ -414,6 +455,10 @@ export function WotannApp({
   // bootstrap-detected provider; updated in lock-step with currentModel
   // whenever the user picks a new provider/model pair.
   const [currentProvider, setCurrentProvider] = useState(initialProvider);
+  const [liveProviders, setLiveProviders] = useState(providers);
+  useEffect(() => {
+    setLiveProviders(providers);
+  }, [providers]);
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(
     runtime?.getThinkingEffort() ?? "medium",
   );
@@ -421,8 +466,14 @@ export function WotannApp({
   const [themeName, setThemeName] = useState(themeManagerRef.current.getCurrent().name);
   const [activePanel, setActivePanel] = useState<UIPanel>(() => {
     const persistedPanel = themeManagerRef.current.readPersistedState().panel;
-    return persistedPanel === "agents" || persistedPanel === "tasks" ? persistedPanel : "diff";
+    return persistedPanel === "agents" || persistedPanel === "tasks" || persistedPanel === "computer"
+      ? persistedPanel
+      : "diff";
   });
+  const [computerTools, setComputerTools] = useState<readonly string[]>(() =>
+    detectAvailableTools(),
+  );
+  const [computerActions] = useState<readonly string[]>(() => listDesktopActions());
   const [diffEntries, setDiffEntries] = useState(() => readWorkspaceDiff(workingDir));
   const [agentStatuses, setAgentStatuses] = useState<readonly SubagentStatus[]>(() =>
     buildPrimaryAgentStatuses({
@@ -865,7 +916,7 @@ export function WotannApp({
   // across renders while still reflecting live app state.
   const paletteStateRef = useRef({
     currentModel,
-    providers,
+    providers: liveProviders,
     themeName,
     history,
     runtime,
@@ -873,7 +924,7 @@ export function WotannApp({
   });
   paletteStateRef.current = {
     currentModel,
-    providers,
+    providers: liveProviders,
     themeName,
     history,
     runtime,
@@ -3408,11 +3459,45 @@ export function WotannApp({
                   expiresAt: string;
                   host?: string;
                   port?: number;
+                  remoteEndpoints?: Array<{
+                    label?: string;
+                    host?: string;
+                    port?: number;
+                    scheme?: string;
+                  }>;
+                  remoteAccess?: {
+                    status?: string;
+                    message?: string;
+                    setupOptions?: Array<{
+                      id?: string;
+                      label?: string;
+                      detail?: string;
+                      command?: string;
+                    }>;
+                  };
                 };
                 const expiresMs = Date.parse(pairing.expiresAt);
                 const expiresIn = Number.isFinite(expiresMs)
                   ? `${Math.max(0, Math.round((expiresMs - Date.now()) / 1000))}s`
                   : pairing.expiresAt;
+                const remoteLines = (pairing.remoteEndpoints ?? []).map((endpoint) => {
+                  const scheme = endpoint.scheme ?? "ws";
+                  const port = endpoint.port ?? (scheme === "wss" ? 443 : 3849);
+                  return `  Remote:   ${endpoint.label ?? "Remote"} ${scheme}://${endpoint.host ?? "unknown"}:${port}`;
+                });
+                const remoteSetupLines =
+                  remoteLines.length > 0
+                    ? remoteLines
+                    : [
+                        `  Remote:   ${pairing.remoteAccess?.status ?? "local-only"}`,
+                        `            ${pairing.remoteAccess?.message ?? "Same network only."}`,
+                        ...(pairing.remoteAccess?.setupOptions
+                          ?.filter((option) => option.id === "tailscale" || option.id === "configured-url")
+                          .slice(0, 2)
+                          .map((option) =>
+                            `            ${option.label ?? option.id}: ${option.command ?? option.detail ?? ""}`,
+                          ) ?? []),
+                      ];
                 appendSystemMessage(
                   [
                     "WOTANN ↔ iOS pairing",
@@ -3420,6 +3505,7 @@ export function WotannApp({
                     `  PIN:      ${pairing.pin}`,
                     `  Host:     ${pairing.host ?? "unknown"}`,
                     `  Port:     ${pairing.port ?? 3849}`,
+                    ...remoteSetupLines,
                     `  Expires:  in ${expiresIn}`,
                     "",
                     `  Deep-link URL (paste / scan):`,
@@ -3436,6 +3522,20 @@ export function WotannApp({
               appendSystemMessage(`Pairing failed: ${(err as Error).message ?? "unknown error"}`);
             }
           })();
+          return true;
+        }
+
+        case "/computer": {
+          const refreshedTools = detectAvailableTools();
+          setComputerTools(refreshedTools);
+          setActivePanel("computer");
+          sysMsg(
+            [
+              "Computer-use panel opened.",
+              `Tools: ${refreshedTools.length > 0 ? refreshedTools.join(", ") : "none detected"}`,
+              `Actions: ${computerActions.join(", ")}`,
+            ].join("\n"),
+          );
           return true;
         }
 
@@ -4869,9 +4969,9 @@ export function WotannApp({
   // initialProvider record; finally fall back to first-available so the
   // status bar always has something to show.
   const activeProvider =
-    providers.find((p) => p.provider === currentProvider) ??
-    providers.find((p) => p.provider === initialProvider) ??
-    providers.find((p) => p.available);
+    liveProviders.find((p) => p.provider === currentProvider) ??
+    liveProviders.find((p) => p.provider === initialProvider) ??
+    liveProviders.find((p) => p.available);
   const runtimeStatus = runtime?.getStatus();
   const currentTheme = themeManagerRef.current.getCurrent();
   // contextUsagePercent removed — UnifiedStatusBar derives the percent
@@ -4952,6 +5052,8 @@ export function WotannApp({
           agentStatuses={agentStatuses}
           thinkingEffort={thinkingEffort}
           history={history}
+          computerTools={computerTools}
+          computerActions={computerActions}
           currentThemeBorder={currentTheme.colors.border}
           // `accent` is the canonical brand-tint slot; `primary` is its
           // deprecated alias (see src/ui/themes.ts ThemeColors). Use
@@ -4997,7 +5099,7 @@ export function WotannApp({
 
         {showModelPicker && (
           <ModelPicker
-            providers={providers}
+            providers={liveProviders}
             currentProvider={activeProvider?.provider ?? initialProvider}
             currentModel={currentModel}
             onSelect={(provider, model) => {
@@ -5022,29 +5124,34 @@ export function WotannApp({
             }}
             onCancel={() => setShowModelPicker(false)}
             onRefresh={() => {
-              // Force-refresh every provider's model catalog. Lazy-load
-              // the discoverer so the import isn't paid on first render.
-              void import("../providers/model-discovery.js").then(
-                ({ discoverModelsForProvider }) => {
-                  for (const auth of providers) {
-                    if (!auth.available) continue;
-                    void discoverModelsForProvider({
-                      provider: auth.provider,
-                      fallback: auth.models,
-                      forceRefresh: true,
-                    });
-                  }
-                  setMessages((prev) => [
-                    ...prev,
-                    {
-                      role: "system",
-                      content:
-                        "Model catalogs refreshing in the background. The picker " +
-                        "will reflect new entries on the next open (cache TTL: 5 min).",
-                    },
-                  ]);
-                },
-              );
+              if (!runtime) {
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    role: "system",
+                    content: "Model refresh requires the local runtime to be active.",
+                  },
+                ]);
+                return;
+              }
+              void runtime.refreshProviderModelCatalogs().then((catalog) => {
+                setLiveProviders((prev) =>
+                  prev.map((provider) => {
+                    const models = catalog[provider.provider];
+                    return models && models.length > 0 ? { ...provider, models } : provider;
+                  }),
+                );
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    role: "system",
+                    content:
+                      Object.keys(catalog).length > 0
+                        ? "Model catalogs refreshed from the active daemon adapters."
+                        : "No live model catalog updates were available.",
+                  },
+                ]);
+              });
             }}
           />
         )}

@@ -27,6 +27,7 @@ const LONG_TAIL_BASE_URLS: Readonly<Record<string, string>> = {
   fireworks: "https://api.fireworks.ai/inference/v1",
   perplexity: "https://api.perplexity.ai",
   sambanova: "https://api.sambanova.ai/v1",
+  nvidia: "https://integrate.api.nvidia.com/v1",
 };
 import { ModelRouter } from "./model-router.js";
 import { RateLimitManager } from "./rate-limiter.js";

@@ -1973,6 +1973,30 @@ export class WotannRuntime {
     }
   }
 
+  async refreshProviderModelCatalogs(): Promise<Record<string, readonly string[]>> {
+    const adapters = this.infra?.adapters;
+    if (!adapters) return {};
+
+    const refreshed: Record<string, readonly string[]> = {};
+    await Promise.all(
+      [...adapters.entries()].map(async ([provider, adapter]) => {
+        try {
+          const models = await adapter.listModels();
+          const concrete = [
+            ...new Set(models.map((m) => m.trim()).filter((m) => this.isConcreteModelId(m))),
+          ];
+          if (concrete.length > 0) {
+            this.providerModelCatalog.set(provider, concrete);
+            refreshed[provider] = concrete;
+          }
+        } catch {
+          /* Keep the last known model list for this provider. */
+        }
+      }),
+    );
+    return refreshed;
+  }
+
   private isConcreteModelId(model: string | undefined): model is string {
     if (!model) return false;
     const trimmed = model.trim();

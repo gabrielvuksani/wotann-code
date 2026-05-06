@@ -284,6 +284,7 @@ const OPENAI_COMPAT_BASE_URLS: Partial<Record<ProviderName, string>> = {
   openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
   huggingface: "https://router.huggingface.co/v1",
+  nvidia: "https://integrate.api.nvidia.com/v1",
 };
 
 /**

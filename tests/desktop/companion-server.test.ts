@@ -304,6 +304,11 @@ describe("CompanionServer", () => {
       host?: string;
       port?: number;
       qrData?: string;
+      remoteAccess?: {
+        status?: string;
+        endpoints?: unknown[];
+        setupOptions?: Array<{ id?: string }>;
+      };
     };
 
     expect(result.requestId).toBeTruthy();
@@ -311,6 +316,9 @@ describe("CompanionServer", () => {
     expect(result.host).not.toBe("0.0.0.0");
     expect(result.port).toBe(3888);
     expect(result.qrData).toContain(`id=${result.requestId}`);
+    expect(result.remoteAccess?.status).toMatch(/^(ready|local-only)$/);
+    expect(Array.isArray(result.remoteAccess?.endpoints)).toBe(true);
+    expect(result.remoteAccess?.setupOptions?.map((option) => option.id)).toContain("tailscale");
 
     const pairing = server
       .getPairingManager()
@@ -318,6 +326,129 @@ describe("CompanionServer", () => {
 
     expect(pairing.success).toBe(true);
     expect(pairing.sessionId).toBeTruthy();
+  });
+
+  it("includes configured remote endpoints in one-tap pairing offers", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_COMPANION_REMOTE_URL = "wss://wotann.example.com";
+
+    try {
+      const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+      const handler = server.getRPCHandler();
+
+      const response = await handler.handle({
+        method: "pair.offer",
+        params: {},
+        id: "offer-remote",
+      });
+
+      const result = response.result as {
+        remoteEndpoints?: Array<{
+          kind?: string;
+          label?: string;
+          host?: string;
+          port?: number;
+          scheme?: string;
+        }>;
+        remoteAccess?: {
+          status?: string;
+          mode?: string;
+          endpoints?: Array<{
+            kind?: string;
+            label?: string;
+            host?: string;
+            port?: number;
+            scheme?: string;
+          }>;
+        };
+      };
+
+      expect(result.remoteEndpoints).toEqual([
+        {
+          kind: "configured",
+          label: "Remote Bridge",
+          host: "wotann.example.com",
+          port: 443,
+          scheme: "wss",
+        },
+      ]);
+      expect(result.remoteAccess).toMatchObject({
+        status: "ready",
+        mode: "configured-url",
+        endpoints: result.remoteEndpoints,
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+    }
+  });
+
+  it("explains the zero-cost remote setup path when no remote endpoint is present", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+    delete process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = "1";
+
+    try {
+      const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const handler = server.getRPCHandler();
+
+      const response = await handler.handle({
+        method: "pair.offer",
+        params: {},
+        id: "offer-local-only",
+      });
+
+      const result = response.result as {
+        remoteAccess?: {
+          status?: string;
+          mode?: string;
+          message?: string;
+          endpoints?: unknown[];
+          setupOptions?: Array<{
+            id?: string;
+            label?: string;
+            command?: string;
+            url?: string;
+            recommended?: boolean;
+          }>;
+        };
+      };
+
+      expect(result.remoteAccess).toMatchObject({
+        status: "local-only",
+        mode: "unconfigured",
+        endpoints: [],
+      });
+      expect(result.remoteAccess?.message).toContain("same network");
+      expect(result.remoteAccess?.setupOptions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "tailscale",
+            recommended: true,
+            url: "https://tailscale.com/download",
+          }),
+          expect.objectContaining({
+            id: "configured-url",
+            command: expect.stringContaining("WOTANN_COMPANION_REMOTE_URL"),
+          }),
+        ]),
+      );
+    } finally {
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+      if (previousDisableTailscale === undefined) {
+        delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+      } else {
+        process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+    }
   });
 });
 

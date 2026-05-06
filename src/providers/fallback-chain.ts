@@ -47,6 +47,7 @@ const PAID_PROVIDERS: readonly ProviderName[] = [
   // because its router-style auth hits a different cost basin.
   "openrouter",
   "huggingface",
+  "nvidia",
 ];
 
 const FREE_PROVIDERS: readonly ProviderName[] = ["gemini", "ollama"];

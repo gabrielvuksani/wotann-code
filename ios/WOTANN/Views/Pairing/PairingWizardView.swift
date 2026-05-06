@@ -46,6 +46,8 @@ struct PairingWizardView: View {
                         header
                             .padding(.top, WTheme.Spacing.md)
 
+                        remoteSetupSection
+
                         // 1. Auto-detected (top priority)
                         if let host = autoDetectedHost {
                             VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
@@ -266,6 +268,60 @@ struct PairingWizardView: View {
             .buttonStyle(.plain)
             .disabled(isPairing)
             .accessibilityLabel("Scan QR code from desktop")
+        }
+    }
+
+    // MARK: - Remote Setup Section
+
+    private var remoteSetupSection: some View {
+        VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+            sectionEyebrow("REMOTE ACCESS")
+
+            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Image(systemName: connectionManager.remoteAccess.isReady ? "checkmark.circle.fill" : "network")
+                        .font(.wotannScaled(size: 18, weight: .semibold))
+                        .foregroundStyle(connectionManager.remoteAccess.isReady ? WTheme.Colors.success : WTheme.Colors.primary)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(connectionManager.remoteAccess.displayStatus)
+                            .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textPrimary)
+                        Text(connectionManager.remoteAccess.message)
+                            .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !connectionManager.remoteAccess.isReady {
+                    ForEach(connectionManager.remoteAccess.setupOptions.prefix(2)) { option in
+                        HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
+                            Image(systemName: option.recommended ? "sparkles" : "link")
+                                .font(.wotannScaled(size: 12, weight: .semibold))
+                                .foregroundStyle(option.recommended ? WTheme.Colors.primary : WTheme.Colors.textTertiary)
+                                .frame(width: WTheme.IconSize.sm)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.label)
+                                    .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(WTheme.Colors.textPrimary)
+                                Text(option.detail)
+                                    .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                                    .foregroundStyle(WTheme.Colors.textTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(WTheme.Spacing.md)
+            .background(WTheme.Colors.surface)
+            .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                    .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+            )
         }
     }
 

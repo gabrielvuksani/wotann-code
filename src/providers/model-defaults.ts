@@ -31,6 +31,11 @@ const ANTHROPIC_SONNET = "claude-sonnet-4-7";
 // OpenAI's current production lineup as it appears in defaults below.
 const OPENAI_DEFAULT = "gpt-5";
 const OPENAI_ORACLE = "gpt-5.4";
+// NVIDIA API Catalog exposes OpenAI-compatible chat completions at
+// integrate.api.nvidia.com/v1. Keep NVIDIA's model ids in its own namespace.
+const NVIDIA_DEFAULT = "meta/llama-3.1-70b-instruct";
+const NVIDIA_WORKER = "meta/llama-3.1-8b-instruct";
+const NVIDIA_ORACLE = "nvidia/llama-3.3-nemotron-super-49b-v1";
 // AWS Bedrock uses Anthropic models with an `anthropic.` namespace prefix.
 const BEDROCK_SONNET = "anthropic.claude-sonnet-4-7";
 const BEDROCK_OPUS = "anthropic.claude-opus-4-7";
@@ -54,7 +59,7 @@ export interface ProviderDefault {
 }
 
 /**
- * Lookup table for all 17 providers WOTANN supports.
+ * Lookup table for every provider WOTANN supports.
  */
 export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
   anthropic: {
@@ -168,6 +173,13 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "meta-llama/Meta-Llama-3.1-70B-Instruct",
     envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY"],
     label: "HuggingFace",
+  },
+  nvidia: {
+    defaultModel: NVIDIA_DEFAULT,
+    workerModel: NVIDIA_WORKER,
+    oracleModel: NVIDIA_ORACLE,
+    envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
+    label: "NVIDIA API",
   },
   azure: {
     defaultModel: OPENAI_DEFAULT,

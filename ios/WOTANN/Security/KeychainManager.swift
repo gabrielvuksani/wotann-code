@@ -10,7 +10,6 @@ final class KeychainManager {
         case sharedSecret = "shared_secret"
         case deviceId = "device_id"
         case pairingData = "pairing_data"
-        case relayConfig = "relay_config"
     }
 
     /// Save a string value to the Keychain

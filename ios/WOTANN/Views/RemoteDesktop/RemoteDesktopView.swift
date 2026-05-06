@@ -62,9 +62,7 @@ struct RemoteDesktopView: View {
                     }
                 }
                 .onAppear {
-                    viewModel.configure(rpcClient: connectionManager.rpcClient)
-                    viewModel.startCapture()
-                    viewModel.subscribeToCursorStream()
+                    configureDesktopSession()
                     // V9 T5.1 (F1) — Bring the computer-session service to
                     // life. The desktop-control surface is the right home
                     // because every action it dispatches becomes a session
@@ -76,6 +74,9 @@ struct RemoteDesktopView: View {
                     // configure here is idempotent so re-entries are safe.
                     sessionHolder.configure(rpcClient: connectionManager.rpcClient)
                 }
+                .onChange(of: connectionManager.isConnected) { _, _ in
+                    configureDesktopSession()
+                }
                 .onDisappear {
                     viewModel.disconnect()
                     // Tear the session subscription down with the view so
@@ -83,6 +84,17 @@ struct RemoteDesktopView: View {
                     // user dismisses the desktop control surface.
                     sessionHolder.service?.disconnect()
                 }
+        }
+    }
+
+    private func configureDesktopSession() {
+        let connected = connectionManager.rpcClient.isConnected
+        viewModel.configure(rpcClient: connectionManager.rpcClient, isConnected: connected)
+        if connected {
+            viewModel.startCapture()
+            viewModel.subscribeToCursorStream()
+        } else {
+            viewModel.pauseForReconnect()
         }
     }
 
@@ -971,9 +983,9 @@ final class RemoteDesktopViewModel: ObservableObject {
 
     // MARK: - Configuration
 
-    func configure(rpcClient: RPCClient) {
+    func configure(rpcClient: RPCClient, isConnected: Bool) {
         self.rpcClient = rpcClient
-        isConnected = true
+        self.isConnected = isConnected
     }
 
     // MARK: - Touch Feedback
@@ -998,10 +1010,26 @@ final class RemoteDesktopViewModel: ObservableObject {
     // MARK: - Capture Lifecycle
 
     func startCapture() {
+        guard rpcClient?.isConnected == true else {
+            pauseForReconnect()
+            return
+        }
         isLoading = true
         captureScreen()
         startRefreshTimer()
         startFrameRateTracking()
+    }
+
+    func pauseForReconnect() {
+        stopRefreshTimer()
+        stopFrameRateTracking()
+        cursorFadeTask?.cancel()
+        cursorFadeTask = nil
+        cursorSubscribed = false
+        cursorPosition = nil
+        cursorOpacity = 0
+        isConnected = false
+        isLoading = false
     }
 
     func disconnect() {
@@ -1009,6 +1037,7 @@ final class RemoteDesktopViewModel: ObservableObject {
         stopFrameRateTracking()
         cursorFadeTask?.cancel()
         cursorFadeTask = nil
+        cursorSubscribed = false
         cursorPosition = nil
         cursorOpacity = 0
         isConnected = false
@@ -1037,7 +1066,7 @@ final class RemoteDesktopViewModel: ObservableObject {
     /// behavior identical regardless of which broadcast path the
     /// desktop-control agent took.
     func subscribeToCursorStream() {
-        guard !cursorSubscribed, let rpcClient else { return }
+        guard !cursorSubscribed, let rpcClient, rpcClient.isConnected else { return }
         cursorSubscribed = true
 
         // Seed the subscription so the daemon starts buffering events.
@@ -1108,7 +1137,10 @@ final class RemoteDesktopViewModel: ObservableObject {
     private static let maxCaptureRetries = 2
 
     private func captureScreen() {
-        guard let rpcClient else { return }
+        guard let rpcClient, rpcClient.isConnected else {
+            pauseForReconnect()
+            return
+        }
 
         Task {
             var lastError: Error?
@@ -1208,6 +1240,7 @@ final class RemoteDesktopViewModel: ObservableObject {
 
     /// Adaptive refresh: 0.5s during interaction, 3s when idle.
     private func startRefreshTimer() {
+        guard rpcClient?.isConnected == true else { return }
         stopRefreshTimer()
         let interval = isInteracting ? 0.5 : 3.0
         refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in

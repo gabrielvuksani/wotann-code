@@ -146,6 +146,30 @@ describe("KairosRPCHandler", () => {
       expect(status.sessionId).toBe("session-123");
     });
 
+    it("routes screen input through platform bindings without runtime extension hooks", async () => {
+      const result = await handler.handleMessage(
+        makeRPCRequest("screen.input", { action: "move", x: "", y: "nope" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({
+        success: false,
+        error: "Valid x and y coordinates are required",
+      });
+    });
+
+    it("accepts the iOS keyboard combo alias without requiring runtime bindings", async () => {
+      const result = await handler.handleMessage(makeRPCRequest("screen.keyboard", { combo: "" }));
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({
+        success: false,
+        error: "Key is required",
+      });
+    });
+
     it("handles session.list returning empty array", async () => {
       const result = await handler.handleMessage(makeRPCRequest("session.list"));
 

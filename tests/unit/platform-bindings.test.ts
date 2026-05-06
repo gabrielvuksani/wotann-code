@@ -26,8 +26,13 @@ describe("Computer Use Platform Bindings", () => {
     expect(actions).toContain("open-url");
     expect(actions).toContain("open-path");
     expect(actions).toContain("click");
+    expect(actions).toContain("move");
+    expect(actions).toContain("drag");
+    expect(actions).toContain("scroll");
+    expect(actions).toContain("key");
     expect(actions).toContain("type");
     expect(actions).toContain("screenshot");
+    expect(actions).toContain("screen-size");
     expect(actions).toContain("get-clipboard");
     expect(actions).toContain("set-clipboard");
     expect(actions).toContain("get-active-window");
@@ -70,5 +75,26 @@ describe("Computer Use Platform Bindings", () => {
   it("rejects type without text before invoking keyboard control", () => {
     const result = executeDesktopAction({ action: "type", params: { text: "" } });
     expect(result).toEqual({ success: false, output: "Text is required" });
+  });
+
+  it("rejects move without numeric coordinates before invoking pointer control", () => {
+    const result = executeDesktopAction({ action: "move", params: { x: "", y: "nope" } });
+    expect(result).toEqual({ success: false, output: "Valid x and y coordinates are required" });
+  });
+
+  it("rejects drag without numeric endpoints before invoking pointer control", () => {
+    const result = executeDesktopAction({
+      action: "drag",
+      params: { x: "1", y: "2", endX: "", endY: "nope" },
+    });
+    expect(result).toEqual({
+      success: false,
+      output: "Valid x, y, endX, and endY coordinates are required",
+    });
+  });
+
+  it("rejects key without a key name before invoking keyboard control", () => {
+    const result = executeDesktopAction({ action: "key", params: { key: "" } });
+    expect(result).toEqual({ success: false, output: "Key is required" });
   });
 });

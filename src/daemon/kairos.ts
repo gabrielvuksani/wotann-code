@@ -28,7 +28,6 @@ import { KairosIPCServer, writeSessionToken } from "./kairos-ipc.js";
 import { WotannRuntime } from "../core/runtime.js";
 import { loadConfig } from "../core/config.js";
 import { CompanionServer } from "../desktop/companion-server.js";
-import { SupabaseRelay } from "../desktop/supabase-relay.js";
 import {
   createCompanionBridge,
   type CompanionBridgeHandle,
@@ -234,7 +233,6 @@ export class KairosDaemon {
   private readonly feedbackCollector = new FeedbackCollector();
   private readonly selfEvolution = new SelfEvolutionEngine();
   private readonly trajectoryExtractor = new TrajectoryExtractor();
-  private supabaseRelay: SupabaseRelay | null = null;
   private skillMerger: SkillMerger | null = null;
 
   // GA-09 / V9 T11.1 — Virtual cursor pool + consumer wire. The pool
@@ -722,14 +720,6 @@ export class KairosDaemon {
         this.appendLog({
           type: "error",
           message: `Failed to wire sleep-time agent: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-
-      // Phase A6: Start Supabase Relay for remote iOS access
-      this.supabaseRelay = new SupabaseRelay();
-      if (this.supabaseRelay.loadConfig()) {
-        void this.supabaseRelay.connect().catch(() => {
-          this.appendLog({ type: "error", message: "Supabase relay connection failed" });
         });
       }
 
@@ -1313,10 +1303,6 @@ export class KairosDaemon {
 
   getWorkflowEngine(): WorkflowDAGEngine {
     return this.workflowEngine;
-  }
-
-  getSupabaseRelay(): SupabaseRelay | null {
-    return this.supabaseRelay;
   }
 
   getBackgroundAgents(): BackgroundAgentManager {

@@ -10,6 +10,7 @@ enum VoiceError: LocalizedError {
     case microphonePermissionDenied
     case speechRecognitionDenied
     case audioEngineStartFailed(Error)
+    case audioInputUnavailable(String)
     case recognizerUnavailable
     case noTranscription
 
@@ -21,6 +22,8 @@ enum VoiceError: LocalizedError {
             return "Speech recognition permission is required"
         case .audioEngineStartFailed(let error):
             return "Audio engine failed to start: \(error.localizedDescription)"
+        case .audioInputUnavailable(let reason):
+            return reason
         case .recognizerUnavailable:
             return "Speech recognizer is not available for the current locale"
         case .noTranscription:
@@ -118,7 +121,11 @@ final class VoiceService {
 
         // Configure audio session
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+        try session.setCategory(
+            .playAndRecord,
+            mode: .measurement,
+            options: [.allowBluetooth, .defaultToSpeaker, .duckOthers]
+        )
         try session.setActive(true, options: .notifyOthersOnDeactivation)
 
         let engine = AVAudioEngine()
@@ -129,6 +136,12 @@ final class VoiceService {
         // Install audio tap for level metering and speech buffer
         let inputNode = engine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw VoiceError.audioInputUnavailable(
+                "No usable microphone input is available. Connect a microphone or run on a physical device."
+            )
+        }
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
             request.append(buffer)

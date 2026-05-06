@@ -179,7 +179,24 @@ struct MainShell: View {
             ApprovalSheetView()
                 .environmentObject(connectionManager)
                 .accessibilityIdentifier("MainShell.ApprovalSheet")
+
+            if shouldShowConnectionBanner {
+                ConnectionHealthBanner()
+                    .environmentObject(connectionManager)
+                    .padding(.horizontal, WTheme.Spacing.md)
+                    .padding(.top, WTheme.Spacing.sm)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(20)
+            }
         }
+        .animation(WTheme.Animation.smooth, value: shouldShowConnectionBanner)
+    }
+
+    private var shouldShowConnectionBanner: Bool {
+        connectionManager.isPaired &&
+        !connectionManager.isConnected &&
+        !connectionManager.forceOfflineMode
     }
 
     // MARK: - Handoff acceptance
@@ -309,5 +326,117 @@ struct MainShell: View {
 
         _ = appState.stagePromptDispatch(trimmed, title: "Voice")
         showVoiceSheet = false
+    }
+}
+
+private struct ConnectionHealthBanner: View {
+    @EnvironmentObject var connectionManager: ConnectionManager
+    @State private var isRetrying = false
+
+    var body: some View {
+        HStack(spacing: WTheme.Spacing.sm) {
+            Image(systemName: iconName)
+                .font(.wotannScaled(size: 15, weight: .semibold))
+                .foregroundStyle(statusColor)
+                .frame(width: 28, height: 28)
+                .background(statusColor.opacity(0.12))
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(WTheme.Typography.captionStd)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(WTheme.Typography.caption2)
+                    .foregroundStyle(WTheme.Colors.textSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: WTheme.Spacing.xs)
+
+            Button {
+                retry()
+            } label: {
+                Group {
+                    if isRetrying {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.wotannScaled(size: 13, weight: .semibold))
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .background(WTheme.Colors.surfaceAlt)
+                .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isRetrying)
+            .accessibilityLabel("Reconnect")
+        }
+        .padding(.horizontal, WTheme.Spacing.sm)
+        .padding(.vertical, WTheme.Spacing.xs)
+        .background(.ultraThinMaterial)
+        .overlay(
+            RoundedRectangle(cornerRadius: WTheme.Radius.md)
+                .stroke(WTheme.Colors.border.opacity(0.6), lineWidth: WTheme.BorderWidth.hairline)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md))
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title). \(subtitle)")
+    }
+
+    private var title: String {
+        switch connectionManager.connectionStatus {
+        case .connecting, .reconnecting, .pairing:
+            return "Reconnecting to WOTANN"
+        case .error:
+            return "Engine connection needs attention"
+        default:
+            return "Engine offline"
+        }
+    }
+
+    private var subtitle: String {
+        switch connectionManager.connectionStatus {
+        case .connecting, .reconnecting, .pairing:
+            return "Desktop bridge is coming back online"
+        default:
+            return "Desktop bridge unavailable"
+        }
+    }
+
+    private var iconName: String {
+        switch connectionManager.connectionStatus {
+        case .connecting, .reconnecting, .pairing:
+            return "arrow.triangle.2.circlepath"
+        default:
+            return "wifi.exclamationmark"
+        }
+    }
+
+    private var statusColor: Color {
+        switch connectionManager.connectionStatus {
+        case .connecting, .reconnecting, .pairing:
+            return WTheme.Colors.warning
+        case .error, .disconnected:
+            return WTheme.Colors.error
+        case .connected, .remote:
+            return WTheme.Colors.success
+        }
+    }
+
+    private func retry() {
+        guard !isRetrying else { return }
+        isRetrying = true
+        Haptics.shared.buttonTap()
+
+        Task { @MainActor in
+            _ = await connectionManager.ensureConnectedForRequest(timeout: 6)
+            isRetrying = false
+        }
     }
 }

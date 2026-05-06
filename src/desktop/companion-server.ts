@@ -56,6 +56,8 @@ import {
   typeText,
   pressKey,
   detectPlatform,
+  detectAvailableTools,
+  listDesktopActions,
 } from "../computer-use/platform-bindings.js";
 import type { CompanionDevice, PairingSession, PairingRequest } from "./types.js";
 import {
@@ -71,8 +73,6 @@ import {
 import type { Attachment, AutonomousOptions, NotificationPreferences } from "../mobile/ios-app.js";
 import type { LiveActivityState } from "../mobile/ios-types.js";
 import { SecureAuthManager } from "../mobile/secure-auth.js";
-import type { RelayConfig } from "./supabase-relay.js";
-
 import { resolveHaptic } from "../mobile/haptic-feedback.js";
 import type { HapticPattern } from "../mobile/haptic-feedback.js";
 import { isWithinWorkspace } from "../sandbox/security.js";
@@ -105,6 +105,31 @@ interface BonjourPairingOffer {
   readonly requestId: string;
   readonly pin: string;
   readonly expiresAt: string;
+}
+
+interface CompanionRemoteEndpoint {
+  readonly kind: "configured" | "tailnet";
+  readonly label: string;
+  readonly host: string;
+  readonly port: number;
+  readonly scheme: "ws" | "wss";
+}
+
+interface CompanionRemoteSetupOption {
+  readonly id: "tailscale" | "configured-url";
+  readonly label: string;
+  readonly detail: string;
+  readonly command?: string;
+  readonly url?: string;
+  readonly recommended?: boolean;
+}
+
+interface CompanionRemoteAccessStatus {
+  readonly status: "ready" | "local-only";
+  readonly mode: "tailscale" | "configured-url" | "unconfigured";
+  readonly message: string;
+  readonly endpoints: CompanionRemoteEndpoint[];
+  readonly setupOptions: CompanionRemoteSetupOption[];
 }
 
 /**
@@ -1336,6 +1361,148 @@ export class CompanionServer {
     return hostname();
   }
 
+  private getRemoteEndpoints(): CompanionRemoteEndpoint[] {
+    const endpoints: CompanionRemoteEndpoint[] = [];
+    const configured = this.parseConfiguredRemoteEndpoint();
+    if (configured) endpoints.push(configured);
+
+    if (process.env.WOTANN_DISABLE_TAILSCALE_DETECTION !== "1") {
+      const nets = networkInterfaces();
+      for (const addresses of Object.values(nets)) {
+        for (const entry of addresses ?? []) {
+          if (
+            entry.family !== "IPv4" ||
+            entry.internal ||
+            !CompanionServer.isTailscaleIPv4(entry.address)
+          ) {
+            continue;
+          }
+          endpoints.push({
+            kind: "tailnet",
+            label: "Tailscale",
+            host: entry.address,
+            port: this.config.port,
+            scheme: "ws",
+          });
+        }
+      }
+
+      const cliTailnetIp = this.getTailscaleIPv4FromCli();
+      if (cliTailnetIp) {
+        endpoints.push({
+          kind: "tailnet",
+          label: "Tailscale",
+          host: cliTailnetIp,
+          port: this.config.port,
+          scheme: "ws",
+        });
+      }
+    }
+
+    const seen = new Set<string>();
+    return endpoints.filter((endpoint) => {
+      const key = `${endpoint.scheme}://${endpoint.host}:${endpoint.port}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  private getRemoteAccessStatus(): CompanionRemoteAccessStatus {
+    const endpoints = this.getRemoteEndpoints();
+    const hasConfiguredEndpoint = endpoints.some((endpoint) => endpoint.kind === "configured");
+    const hasTailnetEndpoint = endpoints.some((endpoint) => endpoint.kind === "tailnet");
+    const mode = hasConfiguredEndpoint ? "configured-url" : hasTailnetEndpoint ? "tailscale" : "unconfigured";
+    const status = endpoints.length > 0 ? "ready" : "local-only";
+    const setupOptions: CompanionRemoteSetupOption[] = [
+      {
+        id: "tailscale",
+        label: "Tailscale private mesh",
+        detail:
+          "Install Tailscale on the Mac and iPhone, sign into the same tailnet, then reopen WOTANN link. WOTANN will advertise the 100.x tailnet address automatically.",
+        url: "https://tailscale.com/download",
+        recommended: true,
+      },
+      {
+        id: "configured-url",
+        label: "Bring your own remote URL",
+        detail:
+          "Use any free tunnel or reverse proxy you already trust, then point WOTANN at its WebSocket URL.",
+        command: "WOTANN_COMPANION_REMOTE_URL=wss://your-host.example wotann link",
+        recommended: false,
+      },
+    ];
+
+    return {
+      status,
+      mode,
+      endpoints,
+      setupOptions,
+      message:
+        status === "ready"
+          ? "Off-WiFi access is ready through a remote endpoint advertised by this daemon."
+          : "This daemon is reachable only on the same network right now. Off-WiFi access needs Tailscale or WOTANN_COMPANION_REMOTE_URL.",
+    };
+  }
+
+  private getTailscaleIPv4FromCli(): string | null {
+    try {
+      const output = execFileSync("tailscale", ["ip", "-4"], {
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1500,
+        encoding: "utf-8",
+      });
+      const candidate = output
+        .split(/\s+/)
+        .map((part) => part.trim())
+        .find((part) => CompanionServer.isTailscaleIPv4(part));
+      return candidate ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private parseConfiguredRemoteEndpoint(): CompanionRemoteEndpoint | null {
+    const raw = (process.env.WOTANN_COMPANION_REMOTE_URL ?? "").trim();
+    if (!raw) return null;
+
+    try {
+      const url = raw.includes("://") ? new URL(raw) : new URL(`wss://${raw}`);
+      const scheme =
+        url.protocol === "ws:" || url.protocol === "http:"
+          ? "ws"
+          : url.protocol === "wss:" || url.protocol === "https:"
+            ? "wss"
+            : null;
+      if (!scheme || !url.hostname) return null;
+      const port = url.port ? Number.parseInt(url.port, 10) : scheme === "wss" ? 443 : 80;
+      if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null;
+      return {
+        kind: "configured",
+        label: "Remote Bridge",
+        host: url.hostname,
+        port,
+        scheme,
+      };
+    } catch {
+      console.warn(
+        `[CompanionServer] ignoring invalid WOTANN_COMPANION_REMOTE_URL=${JSON.stringify(raw)}`,
+      );
+      return null;
+    }
+  }
+
+  private static isTailscaleIPv4(address: string): boolean {
+    const parts = address.split(".").map((part) => Number.parseInt(part, 10));
+    if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) {
+      return false;
+    }
+    const [first, second] = parts;
+    if (first === undefined || second === undefined) return false;
+    // Tailscale assigns IPv4 addresses from 100.64.0.0/10.
+    return first === 100 && second >= 64 && second <= 127;
+  }
+
   getBonjourTxtRecords(): string[] {
     const offer = this.getOrCreateBonjourPairingOffer();
     return [
@@ -1436,12 +1603,24 @@ export class CompanionServer {
     expiresAt: string;
     host: string;
     port: number;
+    remoteEndpoints: CompanionRemoteEndpoint[];
+    remoteAccess: CompanionRemoteAccessStatus;
   } {
     const { pin, requestId, expiresAt } = this.pairingManager.generatePairingRequest();
     this.setBonjourPairingOffer({ requestId, pin, expiresAt });
     const host = this.getAdvertisedHost();
     const qrData = this.pairingManager.generateQRData(requestId, pin, host, this.config.port);
-    return { qrData, requestId, pin, expiresAt, host, port: this.config.port };
+    const remoteAccess = this.getRemoteAccessStatus();
+    return {
+      qrData,
+      requestId,
+      pin,
+      expiresAt,
+      host,
+      port: this.config.port,
+      remoteEndpoints: remoteAccess.endpoints,
+      remoteAccess,
+    };
   }
 
   getConversationSync(): ConversationSyncHandler {
@@ -2085,17 +2264,6 @@ export class CompanionServer {
     // This is the single source of truth: iOS never needs manual config entry
     // for anything the desktop already has configured.
     this.rpcHandler.register("config.sync" as CompanionRPCMethod, async () => {
-      // Gather relay config from disk
-      let relayConfig: RelayConfig | null = null;
-      try {
-        const relayPath = resolveWotannHomeSubdir("relay.json");
-        if (existsSync(relayPath)) {
-          relayConfig = JSON.parse(readFileSync(relayPath, "utf-8")) as RelayConfig;
-        }
-      } catch {
-        /* relay not configured — fine */
-      }
-
       // Gather runtime status (provider, model, etc.)
       if (this.runtimeReady) {
         try {
@@ -2105,6 +2273,8 @@ export class CompanionServer {
         }
       }
       const status = this.runtime?.getStatus();
+      const remoteAccess = this.getRemoteAccessStatus();
+      const remoteEndpoints = remoteAccess.endpoints;
 
       // Gather user preferences from wotann.yaml if it exists
       let userPrefs: Record<string, unknown> = {};
@@ -2125,16 +2295,6 @@ export class CompanionServer {
       }
 
       return {
-        // Supabase relay credentials — iOS auto-configures from this
-        relay: relayConfig
-          ? {
-              supabaseUrl: relayConfig.supabaseUrl,
-              supabaseAnonKey: relayConfig.supabaseAnonKey,
-              channelId: relayConfig.channelId,
-              devicePairId: relayConfig.devicePairId,
-            }
-          : null,
-
         // Active provider/model attribution for the phone's "what desktop
         // is using" badge. Empty-string sentinel when nothing is configured
         // — the phone's UI then shows a neutral "No active model" hint
@@ -2142,6 +2302,13 @@ export class CompanionServer {
         provider: status?.activeProvider ?? "",
         model: status?.activeModel ?? "",
         providers: status?.providers ?? [],
+        remoteEndpoints,
+        remoteAccess,
+        computerUse: {
+          platform: detectPlatform(),
+          tools: detectAvailableTools(),
+          actions: listDesktopActions(),
+        },
 
         // Desktop identity
         hostname: hostname(),
@@ -2156,7 +2323,7 @@ export class CompanionServer {
           voice: true,
           localSend: true,
           healthInsights: true,
-          relay: relayConfig !== null && relayConfig.supabaseUrl !== "",
+          remoteAccess: remoteAccess.status === "ready",
         },
       };
     });
@@ -2781,6 +2948,8 @@ export class CompanionServer {
         expiresAt: pairing.expiresAt,
         host: pairing.host,
         port: pairing.port,
+        remoteEndpoints: pairing.remoteEndpoints,
+        remoteAccess: pairing.remoteAccess,
         qrData: pairing.qrData,
       };
     });

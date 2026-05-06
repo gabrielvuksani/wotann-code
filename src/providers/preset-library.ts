@@ -179,6 +179,15 @@ const PRESETS: readonly ProviderPreset[] = [
     envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY"],
   },
   {
+    name: "nvidia",
+    label: "NVIDIA API",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    authMethod: "api-key",
+    defaultModel: "meta/llama-3.1-70b-instruct",
+    modelsEndpoint: "https://integrate.api.nvidia.com/v1/models",
+    envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
+  },
+  {
     name: "codex",
     label: "Codex (ChatGPT subscription)",
     baseUrl: "",
