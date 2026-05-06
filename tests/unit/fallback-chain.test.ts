@@ -157,13 +157,13 @@ describe("Provider Fallback Chain", () => {
 
     it("all paid limited → falls to ollama (never degrades model)", () => {
       // Provider consolidation: PAID_PROVIDERS now includes openrouter
-      // and huggingface (the long-tail escape hatches), so the test
+      // huggingface, and nvidia (the long-tail escape hatches), so the test
       // must mark all six as limited before falling to ollama. Gemini
       // is in FREE_PROVIDERS so it's still available even when all
       // paid are exhausted, but ollama is the ultimate-final since
       // free chain enumerates `gemini → ollama` last-first.
       const allPaid = new Set<ProviderName>([
-        "anthropic", "openai", "codex", "copilot", "openrouter", "huggingface", "gemini",
+        "anthropic", "openai", "codex", "copilot", "openrouter", "huggingface", "nvidia", "gemini",
       ]);
       const allPaidLimited = (p: ProviderName) => allPaid.has(p);
 

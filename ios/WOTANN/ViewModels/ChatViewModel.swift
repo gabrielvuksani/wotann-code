@@ -137,72 +137,6 @@ final class ChatViewModel: ObservableObject {
 
         inputText = ""
 
-        // If disconnected, try on-device inference or queue for later
-        guard connectionManager.isConnected else {
-            let enableOnDevice = UserDefaults.standard.bool(forKey: "enableOnDeviceInference")
-            if enableOnDevice {
-                // Try on-device inference via the shared singleton (S4-25).
-                let onDeviceService = onDeviceModelService
-                // Read the active on-device model id from the service's
-                // config rather than hardcoding "gemma-4". The user can
-                // swap to gemma-4-e2b-q4 / functiongemma-270m-q4 /
-                // phi-4-mini-q4 (or any future MLX checkpoint) and the
-                // message-meta line should match — Round 7 audit caught
-                // this lying to the user.
-                let activeOnDeviceModel = onDeviceService.activeModelId
-                isStreaming = true
-                let offlineAssistantId = UUID()
-                let offlinePlaceholder = Message(
-                    id: offlineAssistantId,
-                    role: .assistant,
-                    content: "",
-                    provider: "on-device",
-                    model: activeOnDeviceModel,
-                    isStreaming: true
-                )
-                appState.updateConversation(conversationId) { conv in
-                    conv.messages.append(offlinePlaceholder)
-                }
-                Task {
-                    let result = await onDeviceService.generate(
-                        prompt: text,
-                        enableOnDeviceInference: true
-                    )
-                    appState.updateConversation(conversationId) { conv in
-                        if let idx = conv.messages.firstIndex(where: { $0.id == offlineAssistantId }) {
-                            conv.messages[idx] = Message(
-                                id: offlineAssistantId,
-                                role: .assistant,
-                                content: result,
-                                provider: "on-device",
-                                model: activeOnDeviceModel,
-                                isStreaming: false
-                            )
-                        }
-                    }
-                    isStreaming = false
-                    HapticService.shared.trigger(.responseComplete)
-                    // V9 T14.3 — Siri suggestion donation for the
-                    // on-device path. We donate even when the
-                    // desktop is offline because the user did
-                    // successfully complete an "ask WOTANN" action.
-                    IntentDonationService.shared.donateAsk(prompt: text)
-                }
-            } else {
-                offlineQueue.enqueue(prompt: text, provider: requestProvider)
-                connectionManager.markQueued()
-                let queuedMessage = Message(
-                    role: .assistant,
-                    content: "Queued for sending when connection is restored.",
-                    isStreaming: false
-                )
-                appState.updateConversation(conversationId) { conv in
-                    conv.messages.append(queuedMessage)
-                }
-            }
-            return
-        }
-
         isStreaming = true
         streamingText = ""
         errorMessage = nil
@@ -225,6 +159,11 @@ final class ChatViewModel: ObservableObject {
         Task {
             let imagesToSend: [Data] = attachedImagesData
             attachedImagesData = []
+
+            guard await connectionManager.ensureConnectedForRequest() else {
+                await completeWithoutDaemon(text: text, assistantId: assistantId)
+                return
+            }
 
             do {
                 streamHandler.startStream(
@@ -316,6 +255,11 @@ final class ChatViewModel: ObservableObject {
                     }
                 }
 
+                if isTransportUnavailable(finalError) {
+                    await completeWithoutDaemon(text: text, assistantId: assistantId)
+                    return
+                }
+
                 // If send fails, update the placeholder with error
                 appState.updateConversation(conversationId) { conv in
                     if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
@@ -331,6 +275,63 @@ final class ChatViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func completeWithoutDaemon(text: String, assistantId: UUID) async {
+        let enableOnDevice = UserDefaults.standard.bool(forKey: "enableOnDeviceInference")
+        if enableOnDevice {
+            let activeOnDeviceModel = onDeviceModelService.activeModelId
+            appState.updateConversation(conversationId) { conv in
+                if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
+                    conv.messages[idx].provider = "on-device"
+                    conv.messages[idx].model = activeOnDeviceModel
+                    conv.messages[idx].isStreaming = true
+                }
+            }
+
+            let result = await onDeviceModelService.generate(
+                prompt: text,
+                enableOnDeviceInference: true
+            )
+            appState.updateConversation(conversationId) { conv in
+                if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
+                    conv.messages[idx] = Message(
+                        id: assistantId,
+                        role: .assistant,
+                        content: result,
+                        provider: "on-device",
+                        model: activeOnDeviceModel,
+                        isStreaming: false
+                    )
+                }
+            }
+            isStreaming = false
+            HapticService.shared.trigger(.responseComplete)
+            IntentDonationService.shared.donateAsk(prompt: text)
+        } else {
+            offlineQueue.enqueue(prompt: text, provider: requestProvider)
+            connectionManager.markQueued()
+            appState.updateConversation(conversationId) { conv in
+                if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
+                    conv.messages[idx].content = "Queued for sending when the engine reconnects."
+                    conv.messages[idx].isStreaming = false
+                }
+            }
+            isStreaming = false
+        }
+    }
+
+    private func isTransportUnavailable(_ error: Error) -> Bool {
+        if error is WebSocketError {
+            return true
+        }
+        let message = error.localizedDescription.lowercased()
+        return message.contains("not connected") ||
+            message.contains("timed out") ||
+            message.contains("network connection") ||
+            message.contains("cannot connect") ||
+            message.contains("offline") ||
+            message.contains("disconnected")
     }
 
     private func sendTurnToDaemon(text: String, images: [Data]) async throws {

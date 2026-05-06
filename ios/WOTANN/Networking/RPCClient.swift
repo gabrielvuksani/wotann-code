@@ -8,6 +8,7 @@ import CryptoKit
 @MainActor
 final class RPCClient: ObservableObject {
     @Published var isConnected = false
+    @Published var connectionState: WebSocketClient.State = .disconnected
 
     private let webSocket = WebSocketClient()
     private let encoder = JSONEncoder()
@@ -37,6 +38,7 @@ final class RPCClient: ObservableObject {
 
         webSocket.onStateChange = { [weak self] state in
             Task { @MainActor [weak self] in
+                self?.connectionState = state
                 self?.isConnected = (state == .connected)
             }
         }
@@ -104,13 +106,6 @@ final class RPCClient: ObservableObject {
     // MARK: Send
 
     func send(_ method: String, params: [String: RPCValue]? = nil) async throws -> RPCResponse {
-        // S4-14: refuse to dispatch if the device reports no usable network.
-        // Bootstrapping methods are exempt because they are the operations
-        // that prove the freshly-discovered local WebSocket is reachable.
-        if !Self.bootstrapExemptMethods.contains(method) {
-            try ConnectivityMonitor.shared.assertConnected(label: method)
-        }
-
         do {
             return try await sendOnce(method, params: params)
         } catch {

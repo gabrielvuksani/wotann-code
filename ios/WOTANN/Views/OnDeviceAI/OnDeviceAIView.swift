@@ -14,6 +14,7 @@ struct OnDeviceAIView: View {
         List {
             infoSection
             toggleSection
+            modelPickerSection
             modelStatusSection
             if enableOnDevice { downloadSection }
             storageSection
@@ -72,6 +73,24 @@ struct OnDeviceAIView: View {
     private var modelStatusSection: some View {
         Section {
             HStack {
+                Text("Active Model")
+                Spacer()
+                Text(modelService.config.displayName)
+                    .font(WTheme.Typography.caption)
+                    .foregroundColor(WTheme.Colors.textSecondary)
+            }
+
+            HStack {
+                Text("Hugging Face Repo")
+                Spacer()
+                Text(modelService.activeModelRepo)
+                    .font(WTheme.Typography.code)
+                    .foregroundColor(WTheme.Colors.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+
+            HStack {
                 Text("Device Compatible")
                 Spacer()
                 Text(modelService.canRunOnDevice ? "Yes" : "No")
@@ -81,7 +100,7 @@ struct OnDeviceAIView: View {
             HStack {
                 Text("RAM Required")
                 Spacer()
-                Text("~2.5 GB")
+                Text("~\(modelService.config.ramUsage / 1_000_000_000) GB")
                     .font(WTheme.Typography.code)
                     .foregroundColor(WTheme.Colors.textSecondary)
             }
@@ -121,12 +140,51 @@ struct OnDeviceAIView: View {
         .listRowBackground(WTheme.Colors.surface)
     }
 
+    private var modelPickerSection: some View {
+        Section {
+            Picker("Hugging Face Model", selection: Binding(
+                get: { modelService.selectedModelId },
+                set: { modelService.selectModel($0) }
+            )) {
+                ForEach(modelService.availableModels) { model in
+                    Text(model.displayName).tag(model.modelId)
+                }
+            }
+            .pickerStyle(.navigationLink)
+
+            ForEach(modelService.availableModels) { model in
+                VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
+                    HStack {
+                        Text(model.displayName)
+                            .font(WTheme.Typography.subheadline)
+                            .foregroundColor(WTheme.Colors.textPrimary)
+                        Spacer()
+                        if model.modelId == modelService.selectedModelId {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(WTheme.Colors.success)
+                        }
+                    }
+                    Text(model.hfRepo)
+                        .font(WTheme.Typography.code)
+                        .foregroundColor(WTheme.Colors.textSecondary)
+                    Text("\(model.bestFor) • \(formatBytes(model.downloadSize)) download")
+                        .font(WTheme.Typography.caption)
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                }
+                .padding(.vertical, WTheme.Spacing.xxs)
+            }
+        } header: {
+            Text("Hugging Face Local Models")
+        }
+        .listRowBackground(WTheme.Colors.surface)
+    }
+
     private var downloadSection: some View {
         Section {
             if modelService.isDownloading {
                 VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
                     HStack {
-                        Text("Downloading Gemma 4 E2B...")
+                        Text("Downloading \(modelService.config.displayName)...")
                             .font(WTheme.Typography.subheadline)
                             .foregroundColor(WTheme.Colors.textPrimary)
                         Spacer()
@@ -153,7 +211,7 @@ struct OnDeviceAIView: View {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundColor(WTheme.Colors.primary)
                         VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
-                            Text("Download Gemma 4 E2B")
+                            Text("Download \(modelService.config.displayName)")
                                 .font(WTheme.Typography.subheadline)
                                 .foregroundColor(WTheme.Colors.textPrimary)
                             Text("~\(modelService.storageEstimate) • Full offline conversations")
@@ -189,7 +247,7 @@ struct OnDeviceAIView: View {
                     .foregroundColor(WTheme.Colors.textPrimary)
 
                 TierRow(number: 1, name: "Apple Intelligence", detail: "Free, instant, simple tasks", available: true)
-                TierRow(number: 2, name: "Gemma 4 E2B (MLX)", detail: "~2GB download, full conversations", available: modelService.isModelDownloaded)
+                TierRow(number: 2, name: "\(modelService.config.displayName) (MLX)", detail: "~\(modelService.storageEstimate) download, \(modelService.config.bestFor.lowercased())", available: modelService.isModelDownloaded)
                 TierRow(number: 3, name: "Offline Queue", detail: "Delivers when desktop reconnects", available: true)
             }
         } header: {
@@ -197,6 +255,15 @@ struct OnDeviceAIView: View {
         }
         .listRowBackground(WTheme.Colors.surface)
     }
+}
+
+private func formatBytes(_ bytes: Int64) -> String {
+    let gb = Double(bytes) / 1_000_000_000
+    if gb >= 1 {
+        return String(format: "%.1f GB", gb)
+    }
+    let mb = Double(bytes) / 1_000_000
+    return String(format: "%.0f MB", mb)
 }
 
 // MARK: - TierRow

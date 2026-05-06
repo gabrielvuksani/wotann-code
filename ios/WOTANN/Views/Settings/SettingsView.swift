@@ -26,7 +26,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 connectionSection
-                relaySection
+                remoteAccessSection
                 toolsSection
                 healthInsightsSection
                 fileSharingSection
@@ -133,68 +133,86 @@ struct SettingsView: View {
         .listRowBackground(WTheme.Colors.surface)
     }
 
-    // MARK: - Remote Bridge (Supabase)
+    // MARK: - Remote Access
 
-    @AppStorage("supabaseUrl") private var supabaseUrl = ""
-    @AppStorage("supabaseKey") private var supabaseKey = ""
-
-    private var relaySection: some View {
+    private var remoteAccessSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: WTheme.Spacing.xs) {
-                Text("Remote bridge allows access from anywhere, not just your local WiFi.")
-                    .font(WTheme.Typography.caption)
-                    .foregroundColor(WTheme.Colors.textTertiary)
+            let access = connectionManager.remoteAccess
+            let endpoints = access.endpoints.isEmpty
+                ? (connectionManager.pairedDevice?.remoteEndpoints ?? [])
+                : access.endpoints
+
+            LabeledContent("Status") {
+                Label(
+                    access.displayStatus,
+                    systemImage: access.isReady ? "checkmark.circle.fill" : "network.slash"
+                )
+                .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
+                .foregroundStyle(access.isReady ? WTheme.Colors.success : WTheme.Colors.warning)
             }
 
-            LabeledContent("Supabase Project URL") {
-                TextField("https://your-project.supabase.co", text: $supabaseUrl)
-                    .font(WTheme.Typography.code)
-                    .foregroundColor(WTheme.Colors.textSecondary)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .multilineTextAlignment(.trailing)
-            }
+            Text(access.message)
+                .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                .foregroundStyle(WTheme.Colors.textSecondary)
 
-            LabeledContent("Anon Key") {
-                SecureField("sb_...", text: $supabaseKey)
-                    .font(WTheme.Typography.code)
-                    .foregroundColor(WTheme.Colors.textSecondary)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .multilineTextAlignment(.trailing)
-            }
-
-            if !supabaseUrl.isEmpty && !supabaseKey.isEmpty {
-                Button {
-                    // Apply the custom Supabase config to the relay
-                    let config = RelayConfig(
-                        supabaseUrl: supabaseUrl,
-                        supabaseAnonKey: supabaseKey,
-                        channelId: UUID().uuidString,
-                        devicePairId: connectionManager.pairedDevice?.id ?? "manual"
-                    )
-                    connectionManager.supabaseRelay.saveConfig(config)
-                    HapticService.shared.trigger(.taskComplete)
-                } label: {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(WTheme.Colors.success)
-                        Text("Apply Bridge Config")
-                            .font(WTheme.Typography.caption)
-                            .foregroundColor(WTheme.Colors.success)
+            if !endpoints.isEmpty {
+                ForEach(endpoints) { endpoint in
+                    LabeledContent(endpoint.displayName) {
+                        Text("\(endpoint.scheme)://\(endpoint.host):\(endpoint.port)")
+                            .font(WTheme.Typography.code)
+                            .foregroundColor(WTheme.Colors.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
                     }
                 }
-                .buttonStyle(.plain)
+            } else {
+                ForEach(access.setupOptions) { option in
+                    VStack(alignment: .leading, spacing: WTheme.Spacing.xs) {
+                        HStack(spacing: WTheme.Spacing.xs) {
+                            Image(systemName: option.recommended ? "sparkles" : "link")
+                                .font(.wotannScaled(size: 12, weight: .semibold))
+                                .foregroundStyle(option.recommended ? WTheme.Colors.primary : WTheme.Colors.textTertiary)
+                            Text(option.label)
+                                .font(.wotannScaled(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundStyle(WTheme.Colors.textPrimary)
+                        }
+                        Text(option.detail)
+                            .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                            .foregroundStyle(WTheme.Colors.textSecondary)
+
+                        if let command = option.command {
+                            Text(command)
+                                .font(WTheme.Typography.code)
+                                .foregroundStyle(WTheme.Colors.textTertiary)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.72)
+                        }
+
+                        if let urlString = option.url, let url = URL(string: urlString) {
+                            Link(destination: url) {
+                                Label("Open setup", systemImage: "arrow.up.right")
+                                    .font(.wotannScaled(size: 12, weight: .semibold, design: .rounded))
+                            }
+                        }
+                    }
+                    .padding(.vertical, WTheme.Spacing.xxs)
+                }
             }
+
+            Button {
+                HapticService.shared.trigger(.buttonTap)
+                Task {
+                    await connectionManager.syncConfigFromDesktop()
+                }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.plain)
         } header: {
-            Text("Remote Bridge")
+            Text("Remote Access")
                 .font(.wotannScaled(size: 12, weight: .semibold))
                 .tracking(WTheme.Tracking.wide)
                 .textCase(.uppercase)
-        } footer: {
-            Text("Free tier at supabase.com. Create a project and paste the URL + anon key above.")
-                .font(WTheme.Typography.caption2)
-                .foregroundColor(WTheme.Colors.textTertiary)
         }
         .listRowBackground(WTheme.Colors.surface)
     }

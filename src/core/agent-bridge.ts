@@ -13,7 +13,7 @@ import type { ProviderName, WotannQueryOptions } from "./types.js";
 import type { ProviderAdapter, StreamChunk, UnifiedQueryOptions } from "../providers/types.js";
 import { ModelRouter } from "../providers/model-router.js";
 import { RateLimitManager } from "../providers/rate-limiter.js";
-import { buildFallbackChain, resolveNextProvider } from "../providers/fallback-chain.js";
+import { buildFallbackChain } from "../providers/fallback-chain.js";
 import { augmentQuery, parseToolCallsFromText } from "../providers/capability-augmenter.js";
 import { AccountPool } from "../providers/account-pool.js";
 import { SemanticCache, bigramEmbedding } from "../memory/semantic-cache.js";
@@ -391,7 +391,7 @@ export class AgentBridge {
             if (chunk.type === "error") {
               lastErrorMessage = chunk.content;
               if (providerLocked) selectedProviderFailure = chunk.content;
-              if (isRateLimitError(chunk.content) || isProviderUnavailableError(chunk.content)) {
+              if (isStructuredRateLimitCode(chunk.code) || isRateLimitError(chunk.content) || isProviderUnavailableError(chunk.content)) {
                 hitRateLimit = true;
                 if (account) this.accountPool?.recordRateLimit(account.id, 60_000);
                 if (
@@ -557,21 +557,6 @@ export class AgentBridge {
       return;
     }
 
-    // If we get here, ALL providers (including free) failed or are rate-limited.
-    // As a final attempt, force-resolve through free providers ignoring rate limits.
-    const lastResort = resolveNextProvider(chain);
-    if (lastResort) {
-      const adapter = this.adapters.get(lastResort);
-      if (adapter) {
-        try {
-          yield* adapter.query({ ...queryOptions, model: undefined });
-          return;
-        } catch {
-          // Fall through to error
-        }
-      }
-    }
-
     yield {
       type: "error",
       content: `All providers exhausted (tried: ${triedProviders.join(" → ")}). Configure additional providers with \`wotann providers\` or install Ollama for local free models.`,
@@ -664,14 +649,22 @@ function isRateLimitError(message: string): boolean {
     lower.includes("rate limit") ||
     lower.includes("rate-limit") ||
     lower.includes("429") ||
+    lower.includes("529") ||
+    lower.includes("overloaded") ||
+    lower.includes("resource_exhausted") ||
     lower.includes("too many requests") ||
     lower.includes("quota exceeded") ||
+    lower.includes("quota_exceeded") ||
     lower.includes("usage limit") ||
     lower.includes("hit your limit") ||
     lower.includes("reached your limit") ||
     lower.includes("limit resets") ||
     lower.includes("limit reached")
   );
+}
+
+function isStructuredRateLimitCode(code: StreamChunk["code"] | undefined): boolean {
+  return code === "rate_limited" || code === "quota_exceeded";
 }
 
 function isProviderUnavailableError(message: string): boolean {

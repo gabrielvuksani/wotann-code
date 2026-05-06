@@ -19,6 +19,7 @@ final class ConnectionManager: ObservableObject {
     @Published var forceOfflineMode = false
     @Published var connectionSecurity: ConnectionSecurity = .unknown
     @Published var encryptionWarning: String?
+    @Published var remoteAccess: RemoteAccessInfo = .localOnly
 
     enum ConnectionSecurity: String {
         case encrypted = "Encrypted (AES-256-GCM)"
@@ -38,13 +39,12 @@ final class ConnectionManager: ObservableObject {
     private var consecutiveLatencyFailures = 0
     private var authorizationRecoveryTask: Task<Bool, Never>?
     private var encryptionNegotiationTask: Task<Void, Never>?
+    private var autoDiscoverySubscriptionInstalled = false
+    private var pendingConnectionMode: ConnectionMode = .local
 
     /// Whether outbound/inbound messages are being encrypted.
     /// Derives from the RPC client's ECDH state — single source of truth.
     var isEncrypted: Bool { rpcClient.isEncryptionActive }
-
-    /// Supabase Realtime relay for remote connectivity.
-    lazy var supabaseRelay = SupabaseRelay()
 
     enum ConnectionStatus: String {
         case disconnected  = "Disconnected"
@@ -52,15 +52,72 @@ final class ConnectionManager: ObservableObject {
         case connected     = "Connected"
         case pairing       = "Pairing..."
         case reconnecting  = "Reconnecting..."
-        case relay         = "Remote Bridge"
+        case remote        = "Remote Bridge"
         case error         = "Error"
     }
 
     enum ConnectionMode: String {
         case local   = "Local"
-        case relay   = "Remote"
+        case remote  = "Remote"
         case offline = "Offline"
         case queued  = "Queued"
+    }
+
+    struct RemoteEndpoint: Codable, Hashable, Identifiable {
+        let kind: String
+        let label: String
+        let host: String
+        let port: Int
+        let scheme: String
+
+        var id: String { "\(scheme)://\(host):\(port)" }
+        var useTLS: Bool { scheme.lowercased() == "wss" }
+        var displayName: String { label.isEmpty ? kind : label }
+    }
+
+    struct RemoteSetupOption: Codable, Hashable, Identifiable {
+        let id: String
+        let label: String
+        let detail: String
+        let command: String?
+        let url: String?
+        let recommended: Bool
+    }
+
+    struct RemoteAccessInfo: Codable, Hashable {
+        let status: String
+        let mode: String
+        let message: String
+        let endpoints: [RemoteEndpoint]
+        let setupOptions: [RemoteSetupOption]
+
+        var isReady: Bool { status == "ready" && !endpoints.isEmpty }
+        var displayStatus: String { isReady ? "Off-WiFi Ready" : "Local Only" }
+
+        static let localOnly = RemoteAccessInfo(
+            status: "local-only",
+            mode: "unconfigured",
+            message: "This daemon is reachable only on the same network right now. Off-WiFi access needs Tailscale or WOTANN_COMPANION_REMOTE_URL.",
+            endpoints: [],
+            setupOptions: [
+                RemoteSetupOption(
+                    id: "tailscale",
+                    label: "Tailscale private mesh",
+                    detail: "Install Tailscale on the Mac and iPhone, sign into the same tailnet, then refresh WOTANN.",
+                    command: nil,
+                    url: "https://tailscale.com/download",
+                    recommended: true
+                ),
+                RemoteSetupOption(
+                    id: "configured-url",
+                    label: "Bring your own remote URL",
+                    detail: "Use a trusted free tunnel or reverse proxy, then set WOTANN_COMPANION_REMOTE_URL on the Mac.",
+                    command: "WOTANN_COMPANION_REMOTE_URL=wss://your-host.example wotann link",
+                    url: nil,
+                    recommended: false
+                ),
+            ]
+        )
     }
 
     struct PairedDevice: Codable {
@@ -69,6 +126,7 @@ final class ConnectionManager: ObservableObject {
         let host: String
         let port: Int
         let pairedAt: Date
+        let remoteEndpoints: [RemoteEndpoint]?
     }
 
     struct PairingInfo {
@@ -76,21 +134,26 @@ final class ConnectionManager: ObservableObject {
         let pin: String
         let host: String
         let port: Int
+        let remoteEndpoints: [RemoteEndpoint]
+        let remoteAccess: RemoteAccessInfo
     }
 
     private static let pairingConnectTimeoutSeconds: TimeInterval = 12
     private static let pairingConnectPollNanoseconds: UInt64 = 200_000_000
 
     init() {
-        // Observe RPCClient connection state
-        rpcClient.$isConnected
+        // Observe the full WebSocket state. A paired app should treat
+        // connecting/reconnecting as a transient transport state, not as a
+        // durable "offline" product mode.
+        rpcClient.$connectionState
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] connected in
+            .sink { [weak self] state in
                 guard let self else { return }
-                if connected {
+                switch state {
+                case .connected:
                     self.isConnected = true
-                    self.connectionStatus = .connected
-                    self.connectionMode = .local
+                    self.connectionStatus = self.pendingConnectionMode == .remote ? .remote : .connected
+                    self.connectionMode = self.pendingConnectionMode
                     self.consecutiveLatencyFailures = 0
                     self.startLatencyTracking()
                     // Re-establish ECDH encryption unconditionally on every (re)connect
@@ -104,41 +167,36 @@ final class ConnectionManager: ObservableObject {
                         // Not yet paired. Do not call authenticated RPCs until
                         // pair/pair.local returns a session auth token.
                     }
-                } else if self.supabaseRelay.isConnected {
-                    // Local dropped but relay is still up
-                    self.isConnected = true
-                    self.connectionStatus = .relay
-                    self.connectionMode = .relay
-                    self.stopLatencyTracking()
-                } else if self.isPaired {
+                case .connecting:
                     self.isConnected = false
-                    self.connectionStatus = .reconnecting
-                    self.connectionMode = .offline
-                    self.reconnectCount += 1
-                    self.stopLatencyTracking()
-                    // Try relay as fallback
-                    self.attemptRelayFallback()
-                } else {
-                    self.isConnected = false
-                    self.connectionStatus = .disconnected
+                    self.connectionStatus = .connecting
                     self.connectionMode = .offline
                     self.stopLatencyTracking()
-                }
-            }
-            .store(in: &cancellables)
-
-        // Observe Supabase relay connection state
-        supabaseRelay.$isConnected
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] relayConnected in
-                guard let self else { return }
-                if relayConnected && !self.rpcClient.isConnected {
-                    self.isConnected = true
-                    self.connectionStatus = .relay
-                    self.connectionMode = .relay
-                } else if !relayConnected && !self.rpcClient.isConnected {
-                    self.isConnected = false
-                    self.connectionMode = .offline
+                case .reconnecting(_):
+                    if self.isPaired {
+                        self.isConnected = false
+                        self.connectionStatus = .reconnecting
+                        self.connectionMode = .offline
+                        self.stopLatencyTracking()
+                    } else {
+                        self.isConnected = false
+                        self.connectionStatus = .disconnected
+                        self.connectionMode = .offline
+                        self.stopLatencyTracking()
+                    }
+                case .disconnected:
+                    if self.isPaired {
+                        self.isConnected = false
+                        self.connectionStatus = .reconnecting
+                        self.connectionMode = .offline
+                        self.reconnectCount += 1
+                        self.stopLatencyTracking()
+                    } else {
+                        self.isConnected = false
+                        self.connectionStatus = .disconnected
+                        self.connectionMode = .offline
+                        self.stopLatencyTracking()
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -151,21 +209,6 @@ final class ConnectionManager: ObservableObject {
             pairedDevice = device
             isPaired = true
             connect(host: device.host, port: device.port)
-        }
-    }
-
-    // MARK: - Relay Fallback
-
-    /// When local WebSocket fails, attempt connection via SupabaseRelay.
-    private func attemptRelayFallback() {
-        guard supabaseRelay.isConfigured, !supabaseRelay.isConnected, !supabaseRelay.isConnecting else { return }
-        Task {
-            let success = await supabaseRelay.connect()
-            if success {
-                connectionStatus = .relay
-                connectionMode = .relay
-                isConnected = true
-            }
         }
     }
 
@@ -194,7 +237,14 @@ final class ConnectionManager: ObservableObject {
             return nil
         }
 
-        return PairingInfo(id: id, pin: pin, host: host, port: port)
+        return PairingInfo(
+            id: id,
+            pin: pin,
+            host: host,
+            port: port,
+            remoteEndpoints: [],
+            remoteAccess: .localOnly
+        )
     }
 
     /// Complete pairing with the desktop.
@@ -207,7 +257,9 @@ final class ConnectionManager: ObservableObject {
                     id: requestId,
                     pin: pin,
                     host: host.host,
-                    port: Int(host.port)
+                    port: Int(host.port),
+                    remoteEndpoints: [],
+                    remoteAccess: .localOnly
                 )
             )
             return
@@ -262,7 +314,8 @@ final class ConnectionManager: ObservableObject {
             name: "Desktop",
             host: info.host,
             port: info.port,
-            pairedAt: .now
+            pairedAt: .now,
+            remoteEndpoints: info.remoteEndpoints
         )
 
         // Persist
@@ -272,15 +325,13 @@ final class ConnectionManager: ObservableObject {
         }
 
         pairedDevice = device
+        remoteAccess = info.remoteAccess
         isPaired = true
         isConnected = true
         connectionStatus = .connected
         connectionMode = .local
 
         await syncConfigFromDesktop()
-
-        // Auto-configure Supabase relay for remote access
-        supabaseRelay.autoConfigureOnPair(devicePairId: devicePairId)
 
         HapticService.shared.trigger(.pairingSuccess)
     }
@@ -312,12 +363,86 @@ final class ConnectionManager: ObservableObject {
             resolvedHost = host
         }
 
+        let endpoints = Self.remoteEndpoints(from: offer["remoteEndpoints"])
+        let access = Self.remoteAccess(from: offer["remoteAccess"], fallbackEndpoints: endpoints)
+
         return PairingInfo(
             id: requestId,
             pin: pin,
             host: resolvedHost,
-            port: offerPort
+            port: offerPort,
+            remoteEndpoints: endpoints,
+            remoteAccess: access
         )
+    }
+
+    private static func remoteEndpoints(from value: RPCValue?) -> [RemoteEndpoint] {
+        guard let entries = value?.arrayValue else { return [] }
+        return entries.compactMap { entry in
+            guard let object = entry.objectValue else { return nil }
+            let host = object["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !host.isEmpty else { return nil }
+            let port = object["port"]?.intValue
+                ?? object["port"]?.doubleValue.map(Int.init)
+                ?? 3849
+            let scheme = (object["scheme"]?.stringValue ?? "ws").lowercased()
+            guard scheme == "ws" || scheme == "wss" else { return nil }
+            return RemoteEndpoint(
+                kind: object["kind"]?.stringValue ?? "remote",
+                label: object["label"]?.stringValue ?? "Remote",
+                host: host,
+                port: port,
+                scheme: scheme
+            )
+        }
+    }
+
+    private static func remoteAccess(
+        from value: RPCValue?,
+        fallbackEndpoints: [RemoteEndpoint]
+    ) -> RemoteAccessInfo {
+        guard let object = value?.objectValue else {
+            if fallbackEndpoints.isEmpty {
+                return .localOnly
+            }
+            return RemoteAccessInfo(
+                status: "ready",
+                mode: fallbackEndpoints.contains { $0.kind == "tailnet" } ? "tailscale" : "configured-url",
+                message: "Off-WiFi access is ready through a remote endpoint advertised by this daemon.",
+                endpoints: fallbackEndpoints,
+                setupOptions: RemoteAccessInfo.localOnly.setupOptions
+            )
+        }
+
+        let endpoints = remoteEndpoints(from: object["endpoints"])
+        let options = remoteSetupOptions(from: object["setupOptions"])
+        return RemoteAccessInfo(
+            status: object["status"]?.stringValue ?? (endpoints.isEmpty ? "local-only" : "ready"),
+            mode: object["mode"]?.stringValue ?? (endpoints.isEmpty ? "unconfigured" : "configured-url"),
+            message: object["message"]?.stringValue ?? RemoteAccessInfo.localOnly.message,
+            endpoints: endpoints,
+            setupOptions: options.isEmpty ? RemoteAccessInfo.localOnly.setupOptions : options
+        )
+    }
+
+    private static func remoteSetupOptions(from value: RPCValue?) -> [RemoteSetupOption] {
+        guard let entries = value?.arrayValue else { return [] }
+        return entries.compactMap { entry in
+            guard let object = entry.objectValue,
+                  let id = object["id"]?.stringValue,
+                  let label = object["label"]?.stringValue,
+                  let detail = object["detail"]?.stringValue else {
+                return nil
+            }
+            return RemoteSetupOption(
+                id: id,
+                label: label,
+                detail: detail,
+                command: object["command"]?.stringValue,
+                url: object["url"]?.stringValue,
+                recommended: object["recommended"]?.boolValue ?? false
+            )
+        }
     }
 
     private func waitForPairingSocket() async throws {
@@ -335,18 +460,19 @@ final class ConnectionManager: ObservableObject {
 
     // MARK: - Connection
 
-    func connect(host: String, port: Int) {
+    func connect(host: String, port: Int, useTLS: Bool = false, mode: ConnectionMode = .local) {
+        pendingConnectionMode = mode
         connectionStatus = .connecting
-        rpcClient.connect(host: host, port: port)
+        rpcClient.connect(host: host, port: port, useTLS: useTLS)
         // State updates happen via the rpcClient.$isConnected observer
     }
 
     func disconnect() {
         rpcClient.disconnect()
-        supabaseRelay.disconnect()
         stopLatencyTracking()
         connectionStatus = .disconnected
         connectionMode = .offline
+        pendingConnectionMode = .local
         connectionSecurity = .unknown
         encryptionWarning = nil
         consecutiveLatencyFailures = 0
@@ -355,7 +481,7 @@ final class ConnectionManager: ObservableObject {
     }
 
     /// Attempt to reconnect using saved pairing data.
-    /// Tries local WebSocket first, then Supabase relay.
+    /// Tries the last local endpoint first, then daemon-synced remote endpoints.
     func reconnect() async {
         guard let device = pairedDevice else { return }
         connectionStatus = .reconnecting
@@ -369,16 +495,63 @@ final class ConnectionManager: ObservableObject {
             if isConnected { return }
         }
 
-        // If local failed, try Supabase relay
-        if !isConnected {
-            attemptRelayFallback()
+        await connectToRemoteEndpoints(device.remoteEndpoints ?? [])
+    }
+
+    /// Ensure there is a live transport before an interactive send. This
+    /// avoids treating short WebSocket reconnect windows as user-visible
+    /// offline mode.
+    func ensureConnectedForRequest(timeout: TimeInterval = 6) async -> Bool {
+        if rpcClient.isConnected {
+            reconcileConnectedState()
+            return true
         }
+
+        guard isPaired else { return false }
+
+        connectionStatus = .reconnecting
+        autoDiscover()
+
+        if let device = pairedDevice {
+            connect(host: device.host, port: device.port)
+        }
+
+        let deadline = Date().addingTimeInterval(timeout)
+        let startedAt = Date()
+        var attemptedDiscoveryEndpoint: String?
+        var attemptedRemoteEndpoints = false
+
+        while Date() < deadline {
+            if rpcClient.isConnected {
+                reconcileConnectedState()
+                return true
+            }
+
+            if let discovered = bonjourDiscovery.discoveredHosts.first {
+                let endpoint = "\(discovered.host):\(discovered.port)"
+                if attemptedDiscoveryEndpoint != endpoint {
+                    attemptedDiscoveryEndpoint = endpoint
+                    connectToDiscoveredHost(discovered)
+                }
+            }
+
+            if !attemptedRemoteEndpoints,
+               Date().timeIntervalSince(startedAt) > 2,
+               let remoteEndpoints = pairedDevice?.remoteEndpoints,
+               !remoteEndpoints.isEmpty {
+                attemptedRemoteEndpoints = true
+                await connectToRemoteEndpoints(remoteEndpoints, perEndpointTimeout: 1.5)
+            }
+
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+
+        return false
     }
 
     func unpair() {
         disconnect()
         keychainManager.delete(.pairingData)
-        keychainManager.delete(.relayConfig)
         keychainManager.delete(.sessionToken)
         keychainManager.delete(.sharedSecret)
         pairedDevice = nil
@@ -532,22 +705,10 @@ final class ConnectionManager: ObservableObject {
             let response = try await rpcClient.send("config.sync")
             guard case .object(let config) = response.result else { return }
 
-            // Apply Supabase relay credentials from desktop
-            if case .object(let relay) = config["relay"] {
-                if let url = relay["supabaseUrl"]?.stringValue,
-                   let key = relay["supabaseAnonKey"]?.stringValue,
-                   !url.isEmpty, !key.isEmpty {
-                    let channelId = relay["channelId"]?.stringValue ?? "wotann-relay-\(keychainManager.getDeviceId().prefix(8))"
-                    let pairId = relay["devicePairId"]?.stringValue ?? keychainManager.getDeviceId()
-                    supabaseRelay.autoConfigureOnPair(
-                        devicePairId: pairId,
-                        supabaseUrl: url,
-                        supabaseAnonKey: key
-                    )
-                    // Persist to UserDefaults so Settings shows the synced values
-                    UserDefaults.standard.set(url, forKey: "supabaseUrl")
-                    UserDefaults.standard.set(key, forKey: "supabaseKey")
-                }
+            let remoteEndpoints = Self.remoteEndpoints(from: config["remoteEndpoints"])
+            remoteAccess = Self.remoteAccess(from: config["remoteAccess"], fallbackEndpoints: remoteEndpoints)
+            if config["remoteEndpoints"] != nil {
+                updatePairedDeviceRemoteEndpoints(remoteEndpoints)
             }
 
             // Apply provider and model from desktop
@@ -563,7 +724,7 @@ final class ConnectionManager: ObservableObject {
                 syncedDesktopHostname = host
             }
 
-            print("[WOTANN] Config synced from desktop: relay=\(supabaseRelay.isConfigured), provider=\(syncedProvider ?? "default")")
+            print("[WOTANN] Config synced from desktop: remoteEndpoints=\(remoteEndpoints.count), provider=\(syncedProvider ?? "default")")
         } catch {
             if await recoverFromUnauthorized(error) {
                 return
@@ -638,16 +799,94 @@ final class ConnectionManager: ObservableObject {
 
     /// Attempt to find the desktop via mDNS and connect automatically.
     func autoDiscover() {
-        bonjourDiscovery.startDiscovery()
+        if !autoDiscoverySubscriptionInstalled {
+            // Observe discovered hosts
+            bonjourDiscovery.$discoveredHosts
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] hosts in
+                    guard let self, self.isPaired, !self.rpcClient.isConnected, let first = hosts.first else { return }
+                    self.connectToDiscoveredHost(first)
+                }
+                .store(in: &cancellables)
+            autoDiscoverySubscriptionInstalled = true
+        }
 
-        // Observe discovered hosts
-        bonjourDiscovery.$discoveredHosts
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] hosts in
-                guard let self, self.isPaired, !self.isConnected, let first = hosts.first else { return }
-                self.connect(host: first.host, port: Int(first.port))
+        if !bonjourDiscovery.isSearching {
+            bonjourDiscovery.startDiscovery()
+        }
+    }
+
+    private func connectToDiscoveredHost(_ host: BonjourDiscovery.DiscoveredHost) {
+        updatePairedDeviceEndpoint(host: host.host, port: Int(host.port))
+        connect(host: host.host, port: Int(host.port))
+    }
+
+    private func connectToRemoteEndpoints(
+        _ endpoints: [RemoteEndpoint],
+        perEndpointTimeout: TimeInterval = 2
+    ) async {
+        for endpoint in endpoints {
+            guard !rpcClient.isConnected else { return }
+            connectionStatus = .remote
+            connectionMode = .remote
+            connect(host: endpoint.host, port: endpoint.port, useTLS: endpoint.useTLS, mode: .remote)
+
+            let deadline = Date().addingTimeInterval(perEndpointTimeout)
+            while Date() < deadline {
+                if rpcClient.isConnected {
+                    reconcileConnectedState()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
-            .store(in: &cancellables)
+        }
+    }
+
+    private func updatePairedDeviceEndpoint(host: String, port: Int) {
+        guard let device = pairedDevice else { return }
+        guard device.host != host || device.port != port else { return }
+
+        let updated = PairedDevice(
+            id: device.id,
+            name: device.name,
+            host: host,
+            port: port,
+            pairedAt: device.pairedAt,
+            remoteEndpoints: device.remoteEndpoints
+        )
+        pairedDevice = updated
+        savePairedDevice(updated)
+    }
+
+    private func updatePairedDeviceRemoteEndpoints(_ endpoints: [RemoteEndpoint]) {
+        guard let device = pairedDevice else { return }
+        guard device.remoteEndpoints != endpoints else { return }
+
+        let updated = PairedDevice(
+            id: device.id,
+            name: device.name,
+            host: device.host,
+            port: device.port,
+            pairedAt: device.pairedAt,
+            remoteEndpoints: endpoints
+        )
+        pairedDevice = updated
+        savePairedDevice(updated)
+    }
+
+    private func savePairedDevice(_ device: PairedDevice) {
+        if let data = try? JSONEncoder().encode(device),
+           let string = String(data: data, encoding: .utf8) {
+            try? keychainManager.save(string, for: .pairingData)
+        }
+    }
+
+    private func reconcileConnectedState() {
+        if rpcClient.isConnected {
+            isConnected = true
+            connectionStatus = pendingConnectionMode == .remote ? .remote : .connected
+            connectionMode = pendingConnectionMode
+        }
     }
 
     // MARK: - Latency Tracking

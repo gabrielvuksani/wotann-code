@@ -21,7 +21,7 @@ struct OnboardingView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var currentPage = 0
 
-    private let totalPages = 3
+    private let totalPages = 4
 
     var body: some View {
         ZStack {
@@ -39,8 +39,11 @@ struct OnboardingView: View {
                     )
                     .tag(1)
 
-                    FirstPairingScreen(onComplete: finish)
+                    RemoteAccessScreen(onContinue: advance)
                         .tag(2)
+
+                    FirstPairingScreen(onComplete: finish)
+                        .tag(3)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .animation(WTheme.Animation.smooth, value: currentPage)
@@ -450,7 +453,107 @@ private struct PermissionRow: View {
     }
 }
 
-// MARK: - Screen 3: First Pairing
+// MARK: - Screen 3: Remote Access
+
+private struct RemoteAccessScreen: View {
+    let onContinue: () -> Void
+
+    var body: some View {
+        VStack(spacing: WTheme.Spacing.lg) {
+            Spacer()
+                .frame(height: WTheme.Spacing.xl)
+
+            VStack(spacing: WTheme.Spacing.sm) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.wotannScaled(size: 72, weight: .semibold))
+                    .foregroundStyle(WTheme.Gradients.primary)
+                    .accessibilityHidden(true)
+
+                Text("Connect Anywhere")
+                    .font(.wotannScaled(size: 28, weight: .bold, design: .rounded))
+                    .tracking(WTheme.Tracking.displaySmall)
+                    .foregroundStyle(WTheme.Colors.textPrimary)
+
+                Text("Same Wi-Fi works automatically. Away from Wi-Fi, WOTANN uses a private Tailscale address or a remote URL your daemon advertises.")
+                    .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, WTheme.Spacing.xl)
+            }
+
+            Spacer()
+
+            VStack(spacing: WTheme.Spacing.sm) {
+                RemoteSetupRow(
+                    icon: "checkmark.shield.fill",
+                    title: "Recommended",
+                    detail: "Install Tailscale on your Mac and iPhone, sign into the same tailnet, then WOTANN discovers the 100.x address."
+                )
+
+                RemoteSetupRow(
+                    icon: "terminal.fill",
+                    title: "Advanced",
+                    detail: "Set WOTANN_COMPANION_REMOTE_URL when you already have a trusted free tunnel or reverse proxy."
+                )
+            }
+            .padding(.horizontal, WTheme.Spacing.lg)
+
+            Spacer()
+
+            Button(action: onContinue) {
+                Text("Continue")
+                    .font(.wotannScaled(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(WTheme.Colors.primary)
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.md, style: .continuous))
+                    .shadow(color: WTheme.Colors.primary.opacity(0.25), radius: 12, x: 0, y: 4)
+            }
+            .padding(.horizontal, WTheme.Spacing.xl)
+            .padding(.bottom, WTheme.Spacing.lg)
+            .accessibilityLabel("Continue to pairing")
+        }
+    }
+}
+
+private struct RemoteSetupRow: View {
+    let icon: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: WTheme.Spacing.md) {
+            Image(systemName: icon)
+                .font(.wotannScaled(size: 18, weight: .semibold))
+                .foregroundStyle(WTheme.Colors.primary)
+                .frame(width: 44, height: 44)
+                .background(WTheme.Colors.primary.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.wotannScaled(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
+                Text(detail)
+                    .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(WTheme.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WTheme.Colors.surface)
+        .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+                .stroke(WTheme.Colors.border, lineWidth: WTheme.BorderWidth.hairline)
+        )
+    }
+}
+
+// MARK: - Screen 4: First Pairing
 
 private struct FirstPairingScreen: View {
     let onComplete: () -> Void

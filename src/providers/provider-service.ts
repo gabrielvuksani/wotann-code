@@ -481,6 +481,9 @@ function pickEnv(
 const ANTHROPIC_OPUS = "claude-opus-4-7";
 const ANTHROPIC_SONNET = "claude-sonnet-4-7";
 const ANTHROPIC_HAIKU = "claude-haiku-4-5-20251001";
+const NVIDIA_DEFAULT = "meta/llama-3.1-70b-instruct";
+const NVIDIA_WORKER = "meta/llama-3.1-8b-instruct";
+const NVIDIA_ORACLE = "nvidia/llama-3.3-nemotron-super-49b-v1";
 
 const ANTHROPIC_FALLBACK: readonly ProviderModel[] = [
   {
@@ -578,6 +581,34 @@ const anthropicSpec: ProviderSpec = {
     return ANTHROPIC_FALLBACK;
   },
 };
+
+const NVIDIA_FALLBACK: readonly ProviderModel[] = [
+  {
+    id: NVIDIA_DEFAULT,
+    name: "Llama 3.1 70B Instruct (NVIDIA API)",
+    contextWindow: 128_000,
+    costPerMTokInput: 0,
+    costPerMTokOutput: 0,
+    supportsTools: true,
+  },
+  {
+    id: NVIDIA_WORKER,
+    name: "Llama 3.1 8B Instruct (NVIDIA API)",
+    contextWindow: 128_000,
+    costPerMTokInput: 0,
+    costPerMTokOutput: 0,
+    supportsTools: true,
+  },
+  {
+    id: NVIDIA_ORACLE,
+    name: "Nemotron Super 49B (NVIDIA API)",
+    contextWindow: 128_000,
+    costPerMTokInput: 0,
+    costPerMTokOutput: 0,
+    supportsTools: true,
+    supportsThinking: true,
+  },
+];
 
 const openaiSpec: ProviderSpec = {
   id: "openai",
@@ -1027,9 +1058,18 @@ export const PROVIDER_SPECS: readonly ProviderSpec[] = [
     name: "Hugging Face",
     tier: "specialised",
     envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY", "HUGGING_FACE_HUB_TOKEN"],
-    baseUrl: "https://api-inference.huggingface.co/v1",
+    baseUrl: "https://router.huggingface.co/v1",
     docsUrl: "https://huggingface.co/settings/tokens",
     fallback: [],
+  }),
+  openAICompatSpec({
+    id: "nvidia",
+    name: "NVIDIA API",
+    tier: "specialised",
+    envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    docsUrl: "https://build.nvidia.com/explore/discover",
+    fallback: NVIDIA_FALLBACK,
   }),
 ];
 

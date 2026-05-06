@@ -20,6 +20,7 @@ struct HomeView: View {
     @State private var showAskComposer: Bool = false
     @State private var showVoiceSheet: Bool = false
     @State private var showEngineHealth: Bool = false
+    @State private var showRemoteDesktop: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -31,6 +32,10 @@ struct HomeView: View {
                         onTap: { showAskComposer = true },
                         onLongPress: { showVoiceSheet = true }
                     )
+
+                    ComputerUseControlCard {
+                        showRemoteDesktop = true
+                    }
 
                     whereYouLeftOffSection
 
@@ -70,6 +75,10 @@ struct HomeView: View {
                     .environmentObject(appState)
                     .presentationDetents([.medium, .large])
             }
+            .fullScreenCover(isPresented: $showRemoteDesktop) {
+                RemoteDesktopView()
+                    .environmentObject(connectionManager)
+            }
         }
     }
 
@@ -99,6 +108,76 @@ struct HomeView: View {
         }
         _ = appState.stagePromptDispatch(trimmed)
         showVoiceSheet = false
+    }
+}
+
+// MARK: - ComputerUseControlCard
+
+private struct ComputerUseControlCard: View {
+    @EnvironmentObject var connectionManager: ConnectionManager
+    let onOpen: () -> Void
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: WTheme.Spacing.md) {
+                Image(systemName: "cursorarrow")
+                    .font(.wotannScaled(size: 24, weight: .semibold))
+                    .foregroundStyle(WTheme.Colors.primary)
+                    .frame(width: 48, height: 48)
+                    .background(WTheme.Colors.primary.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: WTheme.Radius.sm, style: .continuous))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: WTheme.Spacing.xxs) {
+                    HStack(spacing: WTheme.Spacing.xs) {
+                        Text("COMPUTER USE")
+                            .font(.wotannScaled(size: 11, weight: .semibold))
+                            .tracking(WTheme.Tracking.wide)
+                            .foregroundStyle(WTheme.Colors.textTertiary)
+                        Circle()
+                            .fill(connectionManager.isConnected ? WTheme.Colors.success : WTheme.Colors.warning)
+                            .frame(width: 6, height: 6)
+                    }
+
+                    Text("Desktop Control")
+                        .font(WTheme.Typography.roundedHeadline)
+                        .tracking(WTheme.Tracking.headline)
+                        .foregroundStyle(WTheme.Colors.textPrimary)
+
+                    Text(statusText)
+                        .font(WTheme.Typography.footnoteStd)
+                        .foregroundStyle(WTheme.Colors.textSecondary)
+                        .lineLimit(2)
+                }
+
+                Spacer()
+
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.wotannScaled(size: 20, weight: .semibold))
+                    .foregroundStyle(WTheme.Colors.primary)
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
+            }
+            .padding(WTheme.Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WTheme.Colors.surface)
+            .wLiquidGlass(
+                in: RoundedRectangle(cornerRadius: WTheme.Radius.lg, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open Desktop Control")
+        .accessibilityHint(statusText)
+    }
+
+    private var statusText: String {
+        if connectionManager.isConnected {
+            return "Live screen, cursor, keyboard, scroll, drag, and shortcuts."
+        }
+        if connectionManager.isPaired {
+            return "Paired. Reconnect to control your Mac."
+        }
+        return "Pair your Mac to enable screen, cursor, and keyboard control."
     }
 }
 

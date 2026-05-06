@@ -1,6 +1,6 @@
 # iOS, Daemon, and TUI Audit Worklog
 
-Last updated: 2026-05-05
+Last updated: 2026-05-06
 
 ## Scope
 
@@ -18,7 +18,7 @@ Last updated: 2026-05-05
 - Daemon paired-device records persisted across restart, but session auth tokens did not. After a daemon restart the iOS app could open the WebSocket, then `status`/`chat.send` failed as `unauthorized`, making the app flash between connected and not connected.
 - Provider discovery itself works: local discovery sees the same peer-CLI/local providers the TUI can use. The iOS "No providers configured" response came from the daemon-hosted `WotannRuntime` being constructed but not initialized before companion/RPC callers used it, leaving `infra` null.
 
-## Changes In Flight
+## Implemented Wiring Changes
 
 - Daemon exposes `pair.offer` as an auth-exempt RPC for detected local clients.
 - Daemon Bonjour TXT now includes a fresh one-time `requestId`, `pin`, and `expiresAt` when metadata is available.
@@ -42,6 +42,16 @@ Last updated: 2026-05-05
 - Runtime no longer prepends daemon-lifetime wall-clock budget warnings to ordinary user prompts. A long-lived daemon was eventually injecting `TIME BUDGET CRITICAL ... Remaining: 0 seconds` into normal iOS/TUI requests.
 - ECDH key-exchange responses now use a canonical `publicKey` field with `serverPublicKey` kept as an alias. iOS accepts both fields and records concrete key-exchange failures instead of logging `unknown`.
 - Encrypted RPC framing is intentionally disabled on iOS until the daemon can decrypt binary AES-GCM WebSocket frames and encrypt replies. The app remains functional over plaintext local RPC instead of entering a half-encrypted state that breaks every request.
+- Supabase relay code has been removed from the daemon, iOS networking, Xcode target, and keychain relay storage. Remote access is now a direct daemon WebSocket contract advertised through `pair.offer` and `config.sync`.
+- The free off-WiFi implementation is Tailscale-first: the daemon advertises detected 100.64.0.0/10 tailnet IPv4 addresses and also accepts an opt-in `WOTANN_COMPANION_REMOTE_URL` for a user-managed `wss` bridge.
+- iOS onboarding and pairing now explain remote access before pairing. Settings shows Remote Access as `Off-WiFi Ready` or `Local Only`, lists daemon-advertised endpoints, and provides the Tailscale/configured-URL setup path when no endpoint exists.
+- The iOS Home screen now exposes Desktop Control as a first-class computer-use entry point instead of hiding those capabilities behind chat-only affordances.
+- Shared computer-use routes now cover screenshot, open path, click, cursor move, mouse down/up, drag, scroll, typing, key combos, clipboard, and screen-size. iOS `screen.capture`, `screen.input`, and `screen.keyboard` use the same route table as daemon/TUI desktop actions.
+- The TUI has a Computer panel and `/computer` command that show detected desktop-control tools and the daemon action surface.
+- The TUI model picker now refreshes provider model catalogs through live runtime adapters instead of tokenless static discovery, keeping provider/model state dynamic.
+- NVIDIA API is a first-class provider using the OpenAI-compatible NIM endpoint and `NVIDIA_API_KEY` / `NGC_API_KEY` discovery.
+- Hugging Face router uses the OpenAI-compatible router base URL, and the iOS on-device AI screen now has a Hugging Face local model picker with persisted selection.
+- Voice input now avoids starting two audio engines for one-shot capture, uses a play-and-record session, and fails with a clear microphone-unavailable error when the simulator/device has no usable audio input instead of surfacing CoreAudio `-10851`.
 
 ## Latest Verification
 
@@ -69,6 +79,16 @@ Last updated: 2026-05-05
 - Live thin-client verification with `Reply with exactly: thin done check` received `stream.text` chunks followed by `stream.done` and returned instead of hanging.
 - Focused verification passed: `npm run typecheck` and `npx vitest run tests/unit/agent-bridge.test.ts tests/unit/runtime.test.ts tests/unit/runtime-bash-desktop.test.ts tests/unit/platform-bindings.test.ts tests/unit/thin-client.test.ts tests/providers/tool-parsers-session4.test.ts tests/daemon/kairos-rpc-provider-switch.test.ts tests/daemon/kairos-rpc-security.test.ts tests/daemon/kairos-rpc.test.ts tests/desktop/companion-server.test.ts tests/ui/agent-tools.test.ts tests/hooks/archive-preflight-guard.test.ts` (12 files, 130 tests).
 - iOS simulator build passed again with `xcodebuild -project ios/WOTANN.xcodeproj -scheme WOTANN -configuration Debug -destination 'platform=iOS Simulator,id=84082EAA-0111-433B-9D86-79586A0195E5' build`.
+- Supabase relay code was removed from daemon startup, companion config sync, iOS networking, the iOS Xcode target, and keychain relay storage. The remaining `supabase` strings are unrelated generic DB/auth provider options.
+- Remote access is now daemon-owned through `remoteEndpoints` returned by `pair.offer` and `config.sync`; iOS persists those endpoints on the paired device and TUI/link output prints them when present.
+- The implemented free off-WiFi path is direct remote WebSocket over Tailscale when a 100.64.0.0/10 tailnet address is present, plus an explicit configured URL via `WOTANN_COMPANION_REMOTE_URL` for user-managed `wss` bridges such as Cloudflare Tunnel.
+- Focused remote/fallback verification passed: `npm test -- tests/unit/agent-bridge.test.ts tests/desktop/companion-server.test.ts`, `npm run typecheck`, and `npm run build`.
+- iOS simulator build passed after the remote-endpoint migration. The simulator connected to the repaired daemon and Settings showed Remote Access as `Local only`, which is expected when no Tailscale address or configured remote URL is available.
+- Full focused verification for this pass passed: `npm test -- tests/desktop/companion-server.test.ts tests/unit/platform-bindings.test.ts tests/daemon/kairos-rpc.test.ts tests/unit/discovery.test.ts tests/providers/long-tail-providers.test.ts tests/providers/preset-library.test.ts tests/unit/fallback-chain.test.ts tests/unit/agent-bridge.test.ts` (8 files, 139 tests).
+- TypeScript verification passed with `npm run typecheck`.
+- Production bundle verification passed with `npm run build`.
+- iOS simulator build and run passed for scheme `WOTANN` from `ios/WOTANN.xcodeproj`; bundle `com.wotann.ios2` launched on simulator `84082EAA-0111-433B-9D86-79586A0195E5`.
+- Diff hygiene passed with `git diff --check`.
 
 ## Remote Access Research
 
@@ -76,39 +96,32 @@ Requirement: iOS must work when the phone and daemon are not on the same WiFi, w
 
 Options reviewed:
 
-1. Supabase Realtime Broadcast
-   - Official docs describe Realtime as globally distributed channels for sending/receiving messages between clients.
-   - Free plan limits from Supabase docs: 200 concurrent connections, 100 messages/sec, 100 channel joins/sec, 100 channels/connection, 256 KB broadcast payload size.
-   - Supabase free plan has two free projects; Realtime messages have a free quota.
-   - Fit: best for this repo because daemon and iOS already contain Supabase relay skeletons.
-   - Caveat: payload size means large screen frames/files must not go through this path; use it for RPC/control/stream text and small metadata only.
+1. Tailscale
+   - Official pricing lists the Personal plan as free forever, with unlimited user devices and up to 6 users.
+   - Fit: best zero-cost off-WiFi path for this app because it keeps the daemon private, avoids public inbound ports, and lets iOS talk to the same WebSocket RPC server over a tailnet IP.
+   - Caveat: the Mac and iPhone must both have Tailscale installed and signed into the same tailnet. The current implementation auto-detects 100.64.0.0/10 tailnet IPv4 addresses; MagicDNS hostname publishing can be added later if the local Tailscale CLI/API is available.
 
-2. Tailscale
-   - Official pricing says Personal is free forever with unlimited user devices and up to 6 users.
-   - Fit: excellent user-managed private network fallback.
-   - Caveat: requires user to install/sign into Tailscale on the Mac and iPhone; not a built-in app experience.
+2. Cloudflare Tunnel or another user-managed secure URL
+   - Official Cloudflare docs describe Tunnel as outbound-only from the origin to Cloudflare, and Cloudflare Network docs say proxied WebSockets are supported without extra configuration.
+   - Fit: good optional bridge for a user-owned stable `wss` hostname, especially when the user wants a URL rather than requiring Tailscale on every client.
+   - Caveat: it can expose the daemon behind a public hostname, so it should stay opt-in through `WOTANN_COMPANION_REMOTE_URL` and should use `wss` plus the existing pairing/session token gate.
 
-3. Cloudflare Tunnel
-   - Official docs say Tunnel creates outbound-only encrypted connections and is available on all plans.
-   - Cloudflare docs say proxied WebSockets are supported without additional configuration.
-   - Fit: good for a user-owned stable hostname.
-   - Caveat: requires Cloudflare account/domain or Zero Trust setup; publishing a private daemon as a public hostname needs extra auth hardening.
+3. WebRTC direct peer-to-peer
+   - Official WebRTC docs say most WebRTC apps need a relay server because a direct socket is often impossible outside the same local network.
+   - Fit: attractive in theory for direct connections.
+   - Caveat: reliable NAT traversal means TURN, and a reliable TURN relay is not truly free unless self-hosted on a public server. That makes it a worse first implementation than Tailscale/direct WebSocket.
 
-4. WebRTC direct peer-to-peer
-   - Official WebRTC docs note TURN is required in many cases because direct sockets are often impossible outside the same LAN.
-   - Fit: attractive for direct connections.
-   - Caveat: a reliable TURN relay is not truly free unless self-hosted, and self-hosting needs a public server. Not the fastest free path here.
+4. Supabase Realtime relay
+   - Removed. The old repo skeleton did not actually dispatch incoming relay RPC to the daemon, the TUI had no real relay configuration path, and making a third-party broker safe would require separate end-to-end envelope encryption, replay protection, and payload sizing.
+   - Fit after review: worse than direct private-network WebSocket for this product because it adds an external broker without fixing the core RPC path.
 
-Recommended remote path: Supabase Realtime Broadcast as the built-in free Remote Bridge, with optional Tailscale/Cloudflare as advanced user-managed alternatives.
+Recommended remote path: direct daemon WebSocket over Tailscale first, with optional configured `wss` endpoint through `WOTANN_COMPANION_REMOTE_URL`. No Supabase relay.
 
 Sources:
 
-- Supabase Realtime overview: https://supabase.com/docs/guides/realtime
-- Supabase Broadcast docs: https://supabase.com/docs/guides/realtime/broadcast
-- Supabase Realtime limits: https://supabase.com/docs/guides/realtime/rate-limits
-- Supabase billing/free plan: https://supabase.com/docs/guides/platform/billing-on-supabase
 - Tailscale pricing: https://tailscale.com/pricing
-- Cloudflare Tunnel docs: https://developers.cloudflare.com/tunnel/
+- Tailscale MagicDNS: https://tailscale.com/kb/1081/magicdns
+- Cloudflare Tunnel docs: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/
 - Cloudflare WebSockets docs: https://developers.cloudflare.com/network/websockets/
 - WebRTC TURN docs: https://webrtc.org/getting-started/turn-server
 
@@ -116,50 +129,34 @@ Sources:
 
 Transport:
 
-- Add a relay transport beside the local WebSocket transport, not inside SwiftUI views.
 - Local WebSocket remains preferred whenever available.
-- If local reconnect fails, iOS connects to Supabase Realtime and marks connection mode as `Remote`.
-- Daemon maintains an outbound Supabase Realtime channel while relay is configured.
+- Daemon publishes remote endpoint candidates in `pair.offer` and `config.sync`.
+- Endpoint candidates come from detected Tailscale 100.64.0.0/10 addresses and optional `WOTANN_COMPANION_REMOTE_URL`.
+- iOS connection order is local stored host, Bonjour rediscovery, then remote endpoints. Remote success marks connection mode as `Remote Bridge`.
+- The same `RPCClient` request path is used for local and remote WebSocket transports, so chat, config sync, streams, and provider switching do not fork into separate feature paths.
 
-Channel and credentials:
+TUI and daemon surface:
 
-- TUI owns setup: `wotann relay configure`, `wotann relay status`, `wotann relay test`, `wotann relay disable`.
-- Store relay config in `~/.wotann/relay.json`.
-- `config.sync` passes relay config to paired iOS clients.
-- Do not hardcode Supabase credentials.
-
-Wire envelope:
-
-- `rpc-request`: iOS to daemon, includes request id, method, params, auth token, timestamp, nonce.
-- `rpc-response`: daemon to iOS, includes matching request id, result/error.
-- `rpc-event`: daemon to iOS, forwards existing stream events such as `stream.text`, `stream.done`, and `stream.error`.
-- All payloads should be encrypted before leaving the device. Supabase should only see opaque blobs plus channel metadata.
-
-Daemon bridge:
-
-- Subscribe to `rpc-request` relay messages.
-- Validate session auth token exactly like WebSocket RPC.
-- Dispatch into the existing companion/KAIROS RPC handler.
-- Publish `rpc-response` and stream events back over the relay.
+- `wotann link` prints remote endpoints when the daemon can advertise them.
+- `/link` in the TUI prints the same remote endpoint list.
+- There is no `~/.wotann/relay.json` path and no Supabase credential setup.
 
 iOS bridge:
 
-- `RPCClient` should route through a transport abstraction:
-  - local WebSocket transport when connected,
-  - relay transport when local is unavailable and relay is configured.
-- Pending request continuations must work the same over both transports.
-- UI should show "Remote Bridge" honestly, including last relay error if setup is missing or failed.
+- Pairing stores `remoteEndpoints` with the paired device.
+- Settings shows Remote Access as `Local only` until the daemon advertises at least one remote endpoint.
+- The offline screen no longer replaces the whole app while paired; connection state is surfaced as a non-blocking health banner and actions call `ensureConnectedForRequest()` before failing.
 
 Security:
 
-- Relay is not a pairing bypass. Device must already be paired and have a valid session token.
-- Relay channel id must be unguessable or paired-device scoped, not just a short prefix.
-- Add replay protection with timestamp and nonce cache.
-- Keep payload size limits explicit and fail loudly for unsupported large transfers.
+- Remote access is not a pairing bypass. Device must already be paired and have a valid daemon session token.
+- Tailscale handles network privacy for `ws` tailnet connections.
+- Configured public endpoints should use `wss`; if a user chooses a public bridge, the daemon still enforces the same auth token checks as local WebSocket RPC.
 
-## Immediate Work Queue
+## Current Operational Notes
 
-1. Continue removing or hiding misleading mock-like iOS runtime surfaces.
-2. Expand provider/state parity tests across TUI, daemon RPC, and iOS `config.sync` snapshots.
-3. Implement Remote Bridge in a separate approved pass using the Supabase design above.
-4. Decide whether full TUI should default to daemon-backed mode when a daemon is running. Current full TUI still creates its own in-process runtime; thin TUI uses daemon IPC.
+1. Same-WiFi pairing remains automatic through Bonjour plus `pair.offer`; QR scanning is no longer the only path.
+2. Off-WiFi access is ready when the daemon can advertise either a Tailscale 100.x address or `WOTANN_COMPANION_REMOTE_URL`; otherwise iOS correctly reports `Local Only` and shows the setup path.
+3. Remote access is not a pairing bypass. Every local or remote endpoint still uses the paired-device session token gate.
+4. Provider/model state is daemon-owned and shared through `config.sync`, provider switching, runtime fallback, and the TUI model picker.
+5. Computer-use controls are daemon-owned and shared by iOS RPC, runtime tool dispatch, and TUI visibility.

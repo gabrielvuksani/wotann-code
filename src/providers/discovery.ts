@@ -19,6 +19,13 @@ const COPILOT_CLAUDE_OPUS = "claude-opus-4.7";
 const COPILOT_CLAUDE_SONNET = "claude-sonnet-4.7";
 const COPILOT_CLAUDE_HAIKU = "claude-haiku-4.5";
 
+// ── NVIDIA API Catalog namespace (OpenAI-compatible chat completions) ────
+const NVIDIA_MODELS: readonly string[] = [
+  "meta/llama-3.1-70b-instruct",
+  "meta/llama-3.1-8b-instruct",
+  "nvidia/llama-3.3-nemotron-super-49b-v1",
+];
+
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -535,6 +542,20 @@ export async function discoverProviders(
     });
   }
 
+  // NVIDIA API CATALOG: OpenAI-compatible chat completions via NIM endpoints.
+  const nvidiaKey = process.env["NVIDIA_API_KEY"] ?? process.env["NGC_API_KEY"];
+  if (nvidiaKey) {
+    providers.push({
+      provider: "nvidia",
+      method: "api-key",
+      token: nvidiaKey,
+      billing: "api-key",
+      label: "NVIDIA API",
+      transport: "chat_completions",
+      models: resolveModels("nvidia", nvidiaKey, NVIDIA_MODELS),
+    });
+  }
+
   // Provider consolidation note: free, azure, bedrock, vertex,
   // mistral, deepseek, perplexity, xai, together, fireworks,
   // sambanova, groq, cerebras dropped from the first-class set.
@@ -611,6 +632,7 @@ const ALL_PROVIDERS: readonly ProviderName[] = [
   "ollama",
   "gemini",
   "huggingface",
+  "nvidia",
   "openrouter",
   "public",
 ];

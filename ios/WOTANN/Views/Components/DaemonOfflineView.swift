@@ -143,10 +143,6 @@ struct DaemonOfflineView: View {
             .padding(.bottom, WTheme.Spacing.xl)
         }
         .background(WTheme.Colors.background)
-        .onAppear {
-            // Auto-retry once on appear
-            retryConnection()
-        }
     }
 
     // MARK: - Actions
@@ -179,7 +175,7 @@ struct DaemonOfflineView: View {
 
     private var statusColor: Color {
         switch connectionManager.connectionStatus {
-        case .connected, .relay:
+        case .connected, .remote:
             return WTheme.Colors.success
         case .connecting, .reconnecting, .pairing:
             return WTheme.Colors.warning

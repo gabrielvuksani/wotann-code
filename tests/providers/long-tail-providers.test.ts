@@ -42,7 +42,16 @@ describe("registry: long-tail providers reach an adapter via openai-compat defau
   });
 
   it("produces adapters for the documented OpenAI-compat long-tail set", () => {
-    const longTail = ["xai", "groq", "cerebras", "together", "fireworks", "perplexity", "sambanova"];
+    const longTail = [
+      "xai",
+      "groq",
+      "cerebras",
+      "together",
+      "fireworks",
+      "perplexity",
+      "sambanova",
+      "nvidia",
+    ];
     const infra = createProviderInfrastructure(
       longTail.map((p) => authFor(p, `${p}-test-key`)),
     );
@@ -113,6 +122,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
       ["perplexity", "PERPLEXITY_API_KEY"],
       ["sambanova", "SAMBANOVA_API_KEY"],
       ["groq", "GROQ_API_KEY"],
+      ["nvidia", "NVIDIA_API_KEY"],
     ];
     for (const [, key] of longTailKeys) {
       vi.stubEnv(key, `${key}-value`);

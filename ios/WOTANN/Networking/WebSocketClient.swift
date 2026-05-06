@@ -45,7 +45,16 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
     // MARK: Lifecycle
 
     func connect(to url: URL) {
-        disconnect()
+        if self.url == url {
+            switch state {
+            case .connecting, .connected, .reconnecting:
+                return
+            case .disconnected:
+                break
+            }
+        }
+
+        tearDown(emitStateChange: false)
 
         self.url = url
         state = .connecting
@@ -66,6 +75,10 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
     }
 
     func disconnect() {
+        tearDown(emitStateChange: true)
+    }
+
+    private func tearDown(emitStateChange: Bool) {
         reconnectTask?.cancel()
         reconnectTask = nil
         pongWatchdog?.cancel()
@@ -79,7 +92,9 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
         session?.invalidateAndCancel()
         session = nil
         state = .disconnected
-        onStateChange?(.disconnected)
+        if emitStateChange {
+            onStateChange?(.disconnected)
+        }
     }
 
     // MARK: Send

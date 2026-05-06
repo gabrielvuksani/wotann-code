@@ -243,6 +243,7 @@ export class AccountPool {
       { name: "gemini", envPrefix: "GEMINI_API_KEY" },
       { name: "huggingface", envPrefix: "HF_TOKEN" },
       { name: "openrouter", envPrefix: "OPENROUTER_API_KEY" },
+      { name: "nvidia", envPrefix: "NVIDIA_API_KEY" },
     ];
 
     for (const { name, envPrefix } of providers) {
