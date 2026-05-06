@@ -388,7 +388,7 @@ program
           console.log(chalk.dim(`    ${label}: ${scheme}://${host}:${port}`));
         }
       } else if (pairing.remoteAccess) {
-        console.log(chalk.dim(`  Remote:   ${pairing.remoteAccess.status ?? "local-only"}`));
+        console.log(chalk.dim(`  Remote:   ${pairing.remoteAccess.status ?? "missing-endpoint"}`));
         console.log(chalk.dim(`            ${pairing.remoteAccess.message ?? "Same network only."}`));
         const recommended = pairing.remoteAccess.setupOptions?.find((option) => option.id === "tailscale");
         if (recommended) {

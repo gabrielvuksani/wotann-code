@@ -3489,7 +3489,7 @@ export function WotannApp({
                   remoteLines.length > 0
                     ? remoteLines
                     : [
-                        `  Remote:   ${pairing.remoteAccess?.status ?? "local-only"}`,
+                        `  Remote:   ${pairing.remoteAccess?.status ?? "missing-endpoint"}`,
                         `            ${pairing.remoteAccess?.message ?? "Same network only."}`,
                         ...(pairing.remoteAccess?.setupOptions
                           ?.filter((option) => option.id === "tailscale" || option.id === "configured-url")
