@@ -493,7 +493,7 @@ private struct RemoteAccessScreen: View {
                 RemoteSetupRow(
                     icon: "terminal.fill",
                     title: "Advanced",
-                    detail: "Set WOTANN_COMPANION_REMOTE_URL when you already have a trusted free tunnel or reverse proxy."
+                    detail: "Save a trusted free tunnel or reverse-proxy URL to ~/.wotann/remote-access.json on the Mac."
                 )
             }
             .padding(.horizontal, WTheme.Spacing.lg)

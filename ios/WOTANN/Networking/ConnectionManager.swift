@@ -92,12 +92,12 @@ final class ConnectionManager: ObservableObject {
         let setupOptions: [RemoteSetupOption]
 
         var isReady: Bool { status == "ready" && !endpoints.isEmpty }
-        var displayStatus: String { isReady ? "Off-WiFi Ready" : "Local Only" }
+        var displayStatus: String { isReady ? "Off-WiFi Ready" : "Remote Setup Required" }
 
         static let localOnly = RemoteAccessInfo(
-            status: "local-only",
+            status: "missing-endpoint",
             mode: "unconfigured",
-            message: "This daemon is reachable only on the same network right now. Off-WiFi access needs Tailscale or WOTANN_COMPANION_REMOTE_URL.",
+            message: "No Tailscale or configured remote endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
             endpoints: [],
             setupOptions: [
                 RemoteSetupOption(
@@ -111,8 +111,8 @@ final class ConnectionManager: ObservableObject {
                 RemoteSetupOption(
                     id: "configured-url",
                     label: "Bring your own remote URL",
-                    detail: "Use a trusted free tunnel or reverse proxy, then set WOTANN_COMPANION_REMOTE_URL on the Mac.",
-                    command: "WOTANN_COMPANION_REMOTE_URL=wss://your-host.example wotann link",
+                    detail: "Use a trusted free tunnel or reverse proxy, then save its URL to ~/.wotann/remote-access.json on the Mac.",
+                    command: "printf '{\"remoteUrl\":\"wss://your-host.example\"}\\n' > ~/.wotann/remote-access.json",
                     url: nil,
                     recommended: false
                 ),
@@ -417,7 +417,7 @@ final class ConnectionManager: ObservableObject {
         let endpoints = remoteEndpoints(from: object["endpoints"])
         let options = remoteSetupOptions(from: object["setupOptions"])
         return RemoteAccessInfo(
-            status: object["status"]?.stringValue ?? (endpoints.isEmpty ? "local-only" : "ready"),
+            status: object["status"]?.stringValue ?? (endpoints.isEmpty ? "missing-endpoint" : "ready"),
             mode: object["mode"]?.stringValue ?? (endpoints.isEmpty ? "unconfigured" : "configured-url"),
             message: object["message"]?.stringValue ?? RemoteAccessInfo.localOnly.message,
             endpoints: endpoints,
