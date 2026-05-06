@@ -22,11 +22,16 @@ import FoundationModels
 
 // MARK: - On-Device Model Configuration
 
-struct OnDeviceModelConfig {
+struct OnDeviceModelConfig: Identifiable, Hashable {
     /// Model identifier for download/caching
     let modelId: String
+    var id: String { modelId }
+    /// User-facing model name
+    let displayName: String
     /// Hugging Face repository (MLX-quantized variant)
     let hfRepo: String
+    /// Short fit note for the picker
+    let bestFor: String
     /// Approximate download size in bytes
     let downloadSize: Int64
     /// Approximate RAM usage in bytes
@@ -36,7 +41,9 @@ struct OnDeviceModelConfig {
 
     static let gemma4E2B = OnDeviceModelConfig(
         modelId: "gemma-4-e2b-q4",
+        displayName: "Gemma 4 E2B",
         hfRepo: "mlx-community/gemma-4-e2b-4bit",
+        bestFor: "Full offline conversations",
         downloadSize: 2_000_000_000, // ~2GB
         ramUsage: 2_500_000_000,     // ~2.5GB
         minIOSVersion: 17.0
@@ -47,7 +54,9 @@ struct OnDeviceModelConfig {
     /// Only 200MB — runs on any modern iPhone.
     static let functionGemma = OnDeviceModelConfig(
         modelId: "functiongemma-270m-q4",
+        displayName: "FunctionGemma 270M",
         hfRepo: "google/functiongemma-270m-it",
+        bestFor: "Fast local tool routing",
         downloadSize: 200_000_000,   // ~200MB
         ramUsage: 300_000_000,       // ~300MB
         minIOSVersion: 16.0
@@ -55,11 +64,19 @@ struct OnDeviceModelConfig {
 
     static let phi4Mini = OnDeviceModelConfig(
         modelId: "phi-4-mini-q4",
+        displayName: "Phi 4 Mini",
         hfRepo: "mlx-community/Phi-4-mini-instruct-4bit",
+        bestFor: "Balanced offline reasoning",
         downloadSize: 2_200_000_000,
         ramUsage: 2_800_000_000,
         minIOSVersion: 17.0
     )
+
+    static let available: [OnDeviceModelConfig] = [
+        .functionGemma,
+        .gemma4E2B,
+        .phi4Mini,
+    ]
 }
 
 // MARK: - On-Device Model Service
@@ -72,7 +89,7 @@ final class OnDeviceModelService: ObservableObject {
     @Published var isGenerating = false
     @Published var lastError: String?
 
-    private let config: OnDeviceModelConfig
+    @Published private(set) var config: OnDeviceModelConfig
     private let offlineQueue: OfflineQueueService
 
     /// Public read of the active on-device model id (e.g.
@@ -85,11 +102,27 @@ final class OnDeviceModelService: ObservableObject {
     /// useful for any UI that surfaces "Model: gemma/gemma-4-e2b-it
     /// (offline, 2.6 GB)" line.
     var activeModelRepo: String { config.hfRepo }
+    var availableModels: [OnDeviceModelConfig] { OnDeviceModelConfig.available }
+    var selectedModelId: String { config.modelId }
 
     @MainActor
-    init(config: OnDeviceModelConfig = .gemma4E2B) {
+    init(config: OnDeviceModelConfig? = nil) {
+        let stored = UserDefaults.standard.string(forKey: "selectedHuggingFaceLocalModel")
         self.config = config
+            ?? OnDeviceModelConfig.available.first(where: { $0.modelId == stored })
+            ?? .functionGemma
         self.offlineQueue = OfflineQueueService()
+    }
+
+    func selectModel(_ modelId: String) {
+        guard let next = OnDeviceModelConfig.available.first(where: { $0.modelId == modelId }) else {
+            return
+        }
+        config = next
+        isModelLoaded = isModelDownloaded
+        downloadProgress = 0
+        lastError = nil
+        UserDefaults.standard.set(next.modelId, forKey: "selectedHuggingFaceLocalModel")
     }
 
     /// Check if the device has enough resources to run on-device inference

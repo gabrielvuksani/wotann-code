@@ -145,6 +145,7 @@ describe("preset-library", () => {
       "gemini",
       "xai",
       "huggingface",
+      "nvidia",
       "codex",
       "copilot",
     ];

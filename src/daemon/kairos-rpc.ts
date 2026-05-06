@@ -15,6 +15,7 @@ import {
   mkdirSync,
   chmodSync,
   realpathSync,
+  unlinkSync,
 } from "node:fs";
 import { join, dirname, resolve as resolvePath } from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
@@ -38,6 +39,7 @@ import { AuditTrail, type AuditQuery } from "../telemetry/audit-trail.js";
 // surface (iOS → daemon → action → UI feedback).
 import {
   executeDesktopAction,
+  takeScreenshot,
   type DesktopAction,
   type RouteResult,
 } from "../computer-use/platform-bindings.js";
@@ -1210,6 +1212,10 @@ export class KairosRPCHandler {
 
   constructor() {
     this.registerBuiltinMethods();
+    // iOS/TUI surface methods are part of the base daemon contract. Register
+    // them explicitly here so they are available even if future builtin blocks
+    // are reorganized before the legacy end-of-method registration site.
+    this.registerIOSSurfaceHandlers();
     this.startSubscriptionSweep();
   }
 
@@ -8652,12 +8658,17 @@ export class KairosRPCHandler {
 
     // ── Screen control (3 methods) ─────────────────────────────
     this.handlers.set("screen.capture", async () => {
-      const bindings = ext()?.getComputerBindings?.();
-      if (!bindings) return { error: "Computer bindings not available" };
       try {
-        const img = await bindings.screenshot();
+        const img = takeScreenshot();
+        if (!img) return { error: "Screen recording permission required" };
+        const image = readFileSync(img.path).toString("base64");
+        try {
+          unlinkSync(img.path);
+        } catch {
+          /* best-effort cleanup */
+        }
         return {
-          image: img.base64,
+          image,
           width: img.width,
           height: img.height,
           format: img.format ?? "png",
@@ -8669,41 +8680,59 @@ export class KairosRPCHandler {
     });
 
     this.handlers.set("screen.input", async (params) => {
-      const bindings = ext()?.getComputerBindings?.();
-      if (!bindings) return { error: "Computer bindings not available" };
-      const kind = (params as Record<string, string>)["kind"];
+      const raw = params as Record<string, unknown>;
+      const kind = String(raw["action"] ?? raw["kind"] ?? "").toLowerCase();
+      const routeParams: Record<string, string> = {};
+      for (const key of ["x", "y", "endX", "endY", "direction", "amount", "button", "clicks"]) {
+        const value = raw[key];
+        if (value !== undefined) routeParams[key] = String(value);
+      }
+
       try {
-        if (kind === "click") {
-          const { x, y, button } = params as { x: number; y: number; button?: string };
-          await bindings.mouseClick(x, y, button ?? "left");
-          return { ok: true };
+        let action: string = kind;
+        if (kind === "doubleclick") {
+          action = "click";
+          routeParams["clicks"] = "2";
+        } else if (kind === "rightclick") {
+          action = "click";
+          routeParams["button"] = "right";
         }
-        if (kind === "move") {
-          const { x, y } = params as { x: number; y: number };
-          await bindings.mouseMove(x, y);
-          return { ok: true };
-        }
-        if (kind === "scroll") {
-          const { dx, dy } = params as { dx?: number; dy?: number };
-          await bindings.scroll(dx ?? 0, dy ?? 0);
-          return { ok: true };
-        }
-        return { error: `unknown kind: ${kind}` };
+
+        const result = executeDesktopAction({ action, params: routeParams });
+        if (!result) return { success: false, error: `unknown kind: ${kind}` };
+        return result.success
+          ? { success: true, ok: true, output: result.output }
+          : { success: false, error: result.output };
       } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
     });
 
     this.handlers.set("screen.keyboard", async (params) => {
-      const bindings = ext()?.getComputerBindings?.();
-      if (!bindings) return { error: "Computer bindings not available" };
-      const { text, keys } = params as { text?: string; keys?: string[] };
+      const raw = params as { text?: unknown; key?: unknown; combo?: unknown; keys?: unknown };
       try {
-        if (text) await bindings.typeText(text);
-        if (keys && Array.isArray(keys)) await bindings.keyPress(keys);
-        return { ok: true };
+        const text = typeof raw.text === "string" ? raw.text : "";
+        if (text.length > 0) {
+          const result = executeDesktopAction({ action: "type", params: { text } });
+          return result?.success
+            ? { success: true, ok: true, output: result.output }
+            : { success: false, error: result?.output ?? "Typing failed" };
+        }
+
+        const combo =
+          typeof raw.key === "string"
+            ? raw.key
+            : typeof raw.combo === "string"
+              ? raw.combo
+              : Array.isArray(raw.keys)
+                ? raw.keys.filter((key): key is string => typeof key === "string").join("+")
+                : "";
+        const result = executeDesktopAction({ action: "key", params: { key: combo } });
+        return result?.success
+          ? { success: true, ok: true, output: result.output }
+          : { success: false, error: result?.output ?? "Key press failed" };
       } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
+        return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
     });
 

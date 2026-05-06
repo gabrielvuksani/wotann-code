@@ -249,6 +249,148 @@ describe("AgentBridge", () => {
     expect(chunks.some((chunk) => chunk.type === "text" && chunk.provider === "anthropic")).toBe(true);
   });
 
+  it("falls back from an explicitly selected provider when the adapter emits a structured rate-limit code", async () => {
+    let anthropicCalls = 0;
+    const codexAdapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: false,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        yield {
+          type: "error",
+          content: "upstream temporarily unavailable",
+          code: "rate_limited",
+          provider: "codex",
+          model: "gpt-5.5",
+        };
+      },
+      async listModels() {
+        return ["gpt-5.5"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+    const anthropicAdapter: ProviderAdapter = {
+      id: "anthropic",
+      name: "anthropic",
+      transport: "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: true,
+        supportsStreaming: true,
+        supportsThinking: true,
+        maxContextWindow: 200_000,
+      },
+      async *query() {
+        anthropicCalls += 1;
+        yield {
+          type: "text",
+          content: "fallback answer",
+          provider: "anthropic",
+          model: "claude-sonnet-4-7",
+        };
+        yield { type: "done", content: "", provider: "anthropic", model: "claude-sonnet-4-7" };
+      },
+      async listModels() {
+        return ["claude-sonnet-4-7"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    };
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["codex", codexAdapter],
+        ["anthropic", anthropicAdapter],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["codex", "anthropic"]),
+        ollamaModels: [],
+      }),
+      rateLimiter: new RateLimitManager(["codex", "anthropic"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "use codex unless it is limited",
+      provider: "codex",
+      model: "gpt-5.5",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(anthropicCalls).toBe(1);
+    expect(chunks.some((chunk) => chunk.content.includes("upstream temporarily unavailable"))).toBe(false);
+    expect(chunks.some((chunk) => chunk.type === "text" && chunk.provider === "anthropic")).toBe(true);
+  });
+
+  it("does not leak synthetic limit text when every fallback provider is exhausted", async () => {
+    const limited = (provider: "ollama" | "anthropic"): ProviderAdapter => ({
+      id: provider,
+      name: provider,
+      transport: provider === "ollama" ? "chat_completions" : "anthropic",
+      capabilities: {
+        supportsComputerUse: false,
+        supportsToolCalling: true,
+        supportsVision: provider === "anthropic",
+        supportsStreaming: true,
+        supportsThinking: provider === "anthropic",
+        maxContextWindow: provider === "anthropic" ? 200_000 : 128_000,
+      },
+      async *query() {
+        yield {
+          type: "text",
+          content: "You've hit your limit · resets May 7 at 11am",
+          provider,
+          model: provider === "anthropic" ? "<synthetic>" : "gemma4:latest",
+        };
+      },
+      async listModels() {
+        return provider === "anthropic" ? ["claude-sonnet-4-7"] : ["gemma4:latest"];
+      },
+      async isAvailable() {
+        return true;
+      },
+    });
+
+    const bridge = new AgentBridge({
+      adapters: new Map([
+        ["ollama", limited("ollama")],
+        ["anthropic", limited("anthropic")],
+      ]),
+      router: new ModelRouter({
+        availableProviders: new Set(["ollama", "anthropic"]),
+        ollamaModels: ["gemma4:latest"],
+      }),
+      rateLimiter: new RateLimitManager(["ollama", "anthropic"]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "answer",
+      provider: "ollama",
+      model: "gemma4:latest",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks.some((chunk) => chunk.type === "text")).toBe(false);
+    expect(chunks.some((chunk) => chunk.content.includes("hit your limit"))).toBe(false);
+    expect(chunks.at(-1)?.type).toBe("error");
+    expect(chunks.at(-1)?.content).toContain("All providers exhausted");
+  });
+
   it("does not send another provider's routed model to an explicit provider with no model", async () => {
     const seenModels: Array<string | undefined> = [];
     const anthropicAdapter: ProviderAdapter = {

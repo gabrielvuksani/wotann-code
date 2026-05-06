@@ -38,6 +38,8 @@ describe("Provider Discovery", () => {
     vi.stubEnv("HF_TOKEN", "");
     vi.stubEnv("HUGGINGFACE_API_KEY", "");
     vi.stubEnv("HUGGING_FACE_HUB_TOKEN", "");
+    vi.stubEnv("NVIDIA_API_KEY", "");
+    vi.stubEnv("NGC_API_KEY", "");
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("CODEX_HOME", "");
     vi.stubEnv("CODEX_AUTH_JSON_PATH", "/nonexistent/path");
@@ -152,6 +154,16 @@ describe("Provider Discovery", () => {
       expect(huggingface?.models).toContain("meta-llama/Llama-3.3-70B-Instruct");
     });
 
+    it("detects NVIDIA API via NVIDIA_API_KEY", async () => {
+      vi.stubEnv("NVIDIA_API_KEY", "nvapi-test-token");
+      const providers = await discoverProviders(NO_CLI);
+
+      const nvidia = providers.find((p) => p.provider === "nvidia");
+      expect(nvidia).toBeDefined();
+      expect(nvidia?.label).toBe("NVIDIA API");
+      expect(nvidia?.models).toContain("meta/llama-3.1-70b-instruct");
+    });
+
     it("returns empty array when no providers configured", async () => {
       const providers = await discoverProviders(NO_CLI);
       expect(providers.length).toBe(0);
@@ -164,12 +176,12 @@ describe("Provider Discovery", () => {
       const detected = await discoverProviders(NO_CLI);
       const statuses = formatFullStatus(detected);
 
-      // Provider consolidation: 21 → 9 first-class providers
+      // Provider consolidation: 21 → 10 first-class providers
       // (anthropic, openai, codex, copilot, ollama, gemini, openrouter,
-      // huggingface, public). Long-tail providers reach through
+      // huggingface, nvidia, public). Long-tail providers reach through
       // OpenRouter; "public" is the always-on Pollinations.ai
       // anonymous tier so a bare install still has chat.
-      expect(statuses.length).toBe(9);
+      expect(statuses.length).toBe(10);
 
       // Anthropic should be active
       const anthropic = statuses.find((s) => s.provider === "anthropic");
@@ -179,6 +191,9 @@ describe("Provider Discovery", () => {
       // surfaces in the picker even when unconfigured.
       const openrouter = statuses.find((s) => s.provider === "openrouter");
       expect(openrouter?.available).toBe(false);
+
+      const nvidia = statuses.find((s) => s.provider === "nvidia");
+      expect(nvidia?.available).toBe(false);
 
       // Others should be inactive
       const ollama = statuses.find((s) => s.provider === "ollama");

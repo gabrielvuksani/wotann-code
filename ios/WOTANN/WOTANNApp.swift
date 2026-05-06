@@ -122,6 +122,7 @@ struct WOTANNApp: App {
                         .onReceive(connectionManager.$isConnected) { connected in
                             if connected {
                                 Task {
+                                    await appState.syncFromDesktop(using: connectionManager.rpcClient)
                                     await NodeCapabilityService.shared.registerCapabilities(with: connectionManager.rpcClient)
                                 }
                             }
@@ -422,7 +423,9 @@ struct WOTANNApp: App {
             id: params["id"] ?? UUID().uuidString,
             pin: pin,
             host: host,
-            port: port
+            port: port,
+            remoteEndpoints: [],
+            remoteAccess: .localOnly
         )
 
         Task {
@@ -471,7 +474,9 @@ struct WOTANNApp: App {
             id: (userInfo["id"] as? String) ?? UUID().uuidString,
             pin: pin,
             host: host,
-            port: port
+            port: port,
+            remoteEndpoints: [],
+            remoteAccess: .localOnly
         )
         Task { try? await connectionManager.pair(with: info) }
     }
@@ -485,29 +490,15 @@ struct ContentView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Determines whether to show the full app, offline view, or pairing.
-    /// Three states:
-    /// 1. Not paired → PairingView
-    /// 2. Paired + connected (or forced offline) → MainTabView
-    /// 3. Paired + disconnected → DaemonOfflineView
-    private var shouldShowMainApp: Bool {
-        connectionManager.isConnected ||
-        connectionManager.connectionStatus == .relay ||
-        connectionManager.forceOfflineMode
-    }
-
     var body: some View {
         Group {
             if !connectionManager.isPaired {
                 PairingView()
-            } else if shouldShowMainApp {
-                MainShell()
             } else {
-                DaemonOfflineView()
+                MainShell()
             }
         }
         .animation(WTheme.Animation.smooth, value: connectionManager.isPaired)
-        .animation(WTheme.Animation.smooth, value: shouldShowMainApp)
         .task {
             processPendingShares()
         }

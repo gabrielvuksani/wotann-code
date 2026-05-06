@@ -110,7 +110,7 @@ struct StatusRibbon: View {
     private var engineLabel: String {
         switch connectionManager.connectionStatus {
         case .connected:    return "Engine"
-        case .relay:        return "Engine · Remote"
+        case .remote:       return "Engine · Remote"
         case .connecting:   return "Engine · Connecting"
         case .reconnecting: return "Engine · Reconnecting"
         case .pairing:      return "Engine · Pairing"
@@ -135,7 +135,7 @@ struct StatusRibbon: View {
     private var dotColor: Color {
         switch connectionManager.connectionStatus {
         case .connected:            return WTheme.Colors.success
-        case .relay:                return WTheme.Colors.primary
+        case .remote:               return WTheme.Colors.primary
         case .connecting, .reconnecting, .pairing: return WTheme.Colors.warning
         case .disconnected, .error: return WTheme.Colors.error
         }

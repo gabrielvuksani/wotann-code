@@ -539,6 +539,14 @@ export const PROVIDER_CAPABILITY_MATRIX: Readonly<Record<string, ProviderCapabil
     supportsThinking: true,
     maxContextWindow: 131_072,
   },
+  nvidia: {
+    supportsComputerUse: false,
+    supportsToolCalling: true,
+    supportsVision: false,
+    supportsStreaming: true,
+    supportsThinking: true,
+    maxContextWindow: 128_000,
+  },
   openrouter: {
     supportsComputerUse: false,
     supportsToolCalling: true,

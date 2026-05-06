@@ -10,7 +10,7 @@ import type { ThinkingEffort } from "../core/runtime.js";
 import { parseUnifiedDiff, type DiffHunk } from "./components/DiffViewer.js";
 import type { SubagentStatus } from "./components/AgentStatusPanel.js";
 
-export type UIPanel = "diff" | "agents" | "tasks";
+export type UIPanel = "diff" | "agents" | "tasks" | "computer";
 
 export interface AttachmentResolution {
   readonly prompt: string;
@@ -27,7 +27,7 @@ export interface DiffPanelEntry {
   readonly hunks: readonly DiffHunk[];
 }
 
-const PANEL_ORDER: readonly UIPanel[] = ["diff", "agents", "tasks"];
+const PANEL_ORDER: readonly UIPanel[] = ["diff", "agents", "tasks", "computer"];
 const THINKING_ORDER: readonly ThinkingEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 export function cyclePanel(current: UIPanel): UIPanel {

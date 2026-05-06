@@ -12,6 +12,7 @@ enum DuplexVoiceError: LocalizedError {
     case speechRecognitionDenied
     case audioEngineStartFailed(Error)
     case audioSessionConfigFailed(Error)
+    case audioInputUnavailable(String)
     case recognizerUnavailable
     case alreadyRunning
 
@@ -25,6 +26,8 @@ enum DuplexVoiceError: LocalizedError {
             return "Audio engine failed to start: \(error.localizedDescription)"
         case .audioSessionConfigFailed(let error):
             return "Audio session configuration failed: \(error.localizedDescription)"
+        case .audioInputUnavailable(let reason):
+            return reason
         case .recognizerUnavailable:
             return "Speech recognizer is not available for the current locale"
         case .alreadyRunning:
@@ -272,6 +275,11 @@ final class DuplexVoiceSession: NSObject {
 
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            throw DuplexVoiceError.audioInputUnavailable(
+                "No usable microphone input is available. Connect a microphone or run on a physical device."
+            )
+        }
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
             // Append on the audio thread — request buffer is thread-safe.

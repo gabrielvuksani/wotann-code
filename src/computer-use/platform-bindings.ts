@@ -733,6 +733,79 @@ function parseFiniteNumber(value: string | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function parseButton(value: string | undefined): "left" | "right" | "middle" {
+  return value === "right" || value === "middle" ? value : "left";
+}
+
+function parseKeyCombo(raw: string): KeyOptions | null {
+  const parts = raw
+    .split("+")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+
+  const key = parts[parts.length - 1];
+  if (!key) return null;
+
+  const modifierAliases: Record<string, "ctrl" | "alt" | "shift" | "cmd" | "super"> = {
+    command: "cmd",
+    cmd: "cmd",
+    meta: "cmd",
+    control: "ctrl",
+    ctrl: "ctrl",
+    option: "alt",
+    alt: "alt",
+    shift: "shift",
+    super: "super",
+  };
+  const modifiers = parts
+    .slice(0, -1)
+    .map((part) => modifierAliases[part])
+    .filter((part): part is "ctrl" | "alt" | "shift" | "cmd" | "super" => Boolean(part));
+
+  return modifiers.length > 0 ? { key, modifiers } : { key };
+}
+
+function screenSize(): RouteResult {
+  const os = detectPlatform();
+  try {
+    if (os === "darwin") {
+      const bounds = execFileSync(
+        "osascript",
+        ["-e", 'tell application "Finder" to get bounds of window of desktop'],
+        { stdio: "pipe", timeout: 3000, encoding: "utf-8" },
+      )
+        .trim()
+        .split(",")
+        .map((part) => Number.parseInt(part.trim(), 10));
+      const width = (bounds[2] ?? 0) - (bounds[0] ?? 0);
+      const height = (bounds[3] ?? 0) - (bounds[1] ?? 0);
+      if (width > 0 && height > 0) {
+        return { success: true, output: JSON.stringify({ width, height }) };
+      }
+    }
+
+    if (os === "linux" && isAvailable("xdpyinfo")) {
+      const output = execFileSync("xdpyinfo", [], {
+        stdio: "pipe",
+        timeout: 3000,
+        encoding: "utf-8",
+      });
+      const match = output.match(/dimensions:\s+(\d+)x(\d+)\s+pixels/);
+      if (match?.[1] && match[2]) {
+        return {
+          success: true,
+          output: JSON.stringify({ width: Number(match[1]), height: Number(match[2]) }),
+        };
+      }
+    }
+  } catch {
+    /* fall through */
+  }
+
+  return { success: false, output: "Screen size unavailable" };
+}
+
 const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHandler>([
   [
     "open-url",
@@ -787,12 +860,85 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
       if (x === null || y === null) {
         return { success: false, output: "Valid x and y coordinates are required" };
       }
-      const button = p["button"] === "right" || p["button"] === "middle" ? p["button"] : "left";
+      const button = parseButton(p["button"]);
       const clicks = parseFiniteNumber(p["clicks"]) ?? 1;
       const ok = click({ x, y, button, clicks });
       return ok
         ? { success: true, output: `Clicked ${x}, ${y}` }
         : { success: false, output: "Click failed" };
+    },
+  ],
+  [
+    "move",
+    (p: Record<string, string>) => {
+      const x = parseFiniteNumber(p["x"]);
+      const y = parseFiniteNumber(p["y"]);
+      if (x === null || y === null) {
+        return { success: false, output: "Valid x and y coordinates are required" };
+      }
+      const ok = moveMouse(x, y);
+      return ok
+        ? { success: true, output: `Moved cursor to ${x}, ${y}` }
+        : { success: false, output: "Mouse move failed" };
+    },
+  ],
+  [
+    "mouse-down",
+    (p: Record<string, string>) => {
+      const x = parseFiniteNumber(p["x"]);
+      const y = parseFiniteNumber(p["y"]);
+      if (x === null || y === null) {
+        return { success: false, output: "Valid x and y coordinates are required" };
+      }
+      const button = parseButton(p["button"]) === "right" ? "right" : "left";
+      const ok = mouseDown(x, y, button);
+      return ok
+        ? { success: true, output: `Mouse down at ${x}, ${y}` }
+        : { success: false, output: "Mouse down failed" };
+    },
+  ],
+  [
+    "mouse-up",
+    (p: Record<string, string>) => {
+      const x = parseFiniteNumber(p["x"]);
+      const y = parseFiniteNumber(p["y"]);
+      const button = parseButton(p["button"]) === "right" ? "right" : "left";
+      const ok = mouseUp(x ?? undefined, y ?? undefined, button);
+      return ok
+        ? { success: true, output: "Mouse up" }
+        : { success: false, output: "Mouse up failed" };
+    },
+  ],
+  [
+    "drag",
+    (p: Record<string, string>) => {
+      const x = parseFiniteNumber(p["x"]);
+      const y = parseFiniteNumber(p["y"]);
+      const endX = parseFiniteNumber(p["endX"]);
+      const endY = parseFiniteNumber(p["endY"]);
+      if (x === null || y === null || endX === null || endY === null) {
+        return {
+          success: false,
+          output: "Valid x, y, endX, and endY coordinates are required",
+        };
+      }
+      const ok = drag(x, y, endX, endY);
+      return ok
+        ? { success: true, output: `Dragged from ${x}, ${y} to ${endX}, ${endY}` }
+        : { success: false, output: "Drag failed" };
+    },
+  ],
+  [
+    "scroll",
+    (p: Record<string, string>) => {
+      const direction = (["up", "down", "left", "right"].includes(p["direction"] ?? "")
+        ? p["direction"]
+        : "down") as "up" | "down" | "left" | "right";
+      const amount = Math.max(1, Math.round(parseFiniteNumber(p["amount"]) ?? 3));
+      const ok = scroll(direction, amount);
+      return ok
+        ? { success: true, output: `Scrolled ${direction}` }
+        : { success: false, output: "Scroll failed" };
     },
   ],
   [
@@ -805,6 +951,18 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
       return ok
         ? { success: true, output: "Typed text" }
         : { success: false, output: "Typing failed" };
+    },
+  ],
+  [
+    "key",
+    (p: Record<string, string>) => {
+      const raw = p["key"] ?? p["combo"] ?? "";
+      const parsed = parseKeyCombo(raw);
+      if (!parsed) return { success: false, output: "Key is required" };
+      const ok = pressKey(parsed);
+      return ok
+        ? { success: true, output: `Pressed ${raw}` }
+        : { success: false, output: "Key press failed" };
     },
   ],
   [
@@ -876,6 +1034,7 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
         : { success: false, output: "Screenshot failed" };
     },
   ],
+  ["screen-size", () => screenSize()],
 ]);
 
 /**

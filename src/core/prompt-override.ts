@@ -92,6 +92,7 @@ const KNOWN_PROVIDERS = new Set([
   "openrouter",
   "gemini",
   "huggingface",
+  "nvidia",
   // safe aliases — normalized at the call site
   "google", // → gemini (capabilities.ts:20 normalization)
   "hf", // → huggingface (HF_TOKEN convention)

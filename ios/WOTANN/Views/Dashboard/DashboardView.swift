@@ -124,7 +124,7 @@ private extension DashboardView {
     var connectionStatusColor: Color {
         switch connectionManager.connectionStatus {
         case .connected: return WTheme.Colors.success
-        case .relay: return WTheme.Colors.warning
+        case .remote: return WTheme.Colors.warning
         case .connecting, .reconnecting, .pairing: return WTheme.Colors.warning
         case .disconnected, .error: return WTheme.Colors.error
         }
@@ -134,7 +134,7 @@ private extension DashboardView {
     var connectionLabel: String {
         switch connectionManager.connectionMode {
         case .local: return "Local"
-        case .relay: return "Remote"
+        case .remote: return "Remote"
         case .offline: return "Offline"
         case .queued: return "Queued"
         }

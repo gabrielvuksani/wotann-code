@@ -195,9 +195,6 @@ struct PairingView: View {
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
-                    // V9 T5.13 — "Continue without pairing" escape hatch.
-                    continueWithoutPairingButton
-
                     // Error
                     if let error = errorMessage {
                         HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
@@ -266,27 +263,6 @@ struct PairingView: View {
         guard connectionManager.isPaired else { return }
         LiveActivityManager.shared.attachRPC(connectionManager.rpcClient)
         NotificationService.shared.attachRPC(connectionManager.rpcClient)
-    }
-
-    // MARK: - Continue Without Pairing (T5.13)
-
-    /// Tertiary affordance that lets the user enter the main shell with
-    /// no paired desktop.
-    @ViewBuilder
-    private var continueWithoutPairingButton: some View {
-        Button {
-            HapticService.shared.trigger(.buttonTap)
-            connectionManager.isPaired = true
-        } label: {
-            Text("Continue without pairing")
-                .font(.wotannScaled(size: 13, weight: .regular, design: .rounded))
-                .foregroundStyle(WTheme.Colors.textTertiary)
-                .underline()
-                .padding(.vertical, WTheme.Spacing.xs)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Continue without pairing")
-        .accessibilityHint("Enter the app without a paired desktop. Some features will require pairing.")
     }
 
     // MARK: - Manual Connection
@@ -372,7 +348,9 @@ struct PairingView: View {
                 id: pairingData.deviceId ?? UUID().uuidString,
                 pin: pairingData.publicKey,
                 host: pairingData.host,
-                port: pairingData.port
+                port: pairingData.port,
+                remoteEndpoints: [],
+                remoteAccess: .localOnly
             )
 
             isPairing = true
@@ -396,8 +374,23 @@ struct PairingView: View {
         }
 
         errorMessage = nil
+        isPairing = true
+        defer { isPairing = false }
 
-        errorMessage = "Host \(manualHost):\(port) is ready. Finish pairing by scanning the QR code from `wotann link`."
+        do {
+            try await connectionManager.pair(
+                with: ConnectionManager.PairingInfo(
+                    id: UUID().uuidString,
+                    pin: "000000",
+                    host: manualHost.trimmingCharacters(in: .whitespacesAndNewlines),
+                    port: port,
+                    remoteEndpoints: [],
+                    remoteAccess: .localOnly
+                )
+            )
+        } catch {
+            errorMessage = "Manual pairing failed: \(error.localizedDescription)"
+        }
     }
 }
 

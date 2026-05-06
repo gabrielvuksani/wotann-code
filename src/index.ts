@@ -334,6 +334,17 @@ program
         expiresAt: string;
         host?: string;
         port?: number;
+        remoteEndpoints?: Array<{
+          label?: string;
+          host?: string;
+          port?: number;
+          scheme?: string;
+        }>;
+        remoteAccess?: {
+          status?: string;
+          message?: string;
+          setupOptions?: Array<{ id?: string; label?: string; detail?: string; command?: string }>;
+        };
       };
 
       console.log(chalk.bold("\nWOTANN Pairing\n"));
@@ -366,6 +377,24 @@ program
       console.log();
       console.log(chalk.dim(`  Host:     ${pairing.host ?? "unknown"}`));
       console.log(chalk.dim(`  Port:     ${pairing.port ?? 3849}`));
+      const remoteEndpoints = pairing.remoteEndpoints ?? [];
+      if (remoteEndpoints.length > 0) {
+        console.log(chalk.dim("  Remote:"));
+        for (const endpoint of remoteEndpoints) {
+          const scheme = endpoint.scheme ?? "ws";
+          const host = endpoint.host ?? "unknown";
+          const port = endpoint.port ?? (scheme === "wss" ? 443 : 3849);
+          const label = endpoint.label ?? "Remote";
+          console.log(chalk.dim(`    ${label}: ${scheme}://${host}:${port}`));
+        }
+      } else if (pairing.remoteAccess) {
+        console.log(chalk.dim(`  Remote:   ${pairing.remoteAccess.status ?? "local-only"}`));
+        console.log(chalk.dim(`            ${pairing.remoteAccess.message ?? "Same network only."}`));
+        const recommended = pairing.remoteAccess.setupOptions?.find((option) => option.id === "tailscale");
+        if (recommended) {
+          console.log(chalk.dim(`            ${recommended.label}: ${recommended.detail}`));
+        }
+      }
       console.log(chalk.dim(`  PIN:      ${pairing.pin}`));
       console.log(chalk.dim(`  Expires:  ${pairing.expiresAt}`));
       console.log();

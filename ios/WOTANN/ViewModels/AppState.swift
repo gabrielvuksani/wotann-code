@@ -359,23 +359,54 @@ final class AppState: ObservableObject {
         isLoading = true
         defer { isLoading = false }
 
-        async let convos = rpcClient.getConversations()
-        async let tasks = rpcClient.getAgents()
-        async let cost = rpcClient.getCost()
-        async let providers = rpcClient.getProviders()
+        async let convos = try? rpcClient.getConversations()
+        async let tasks = try? rpcClient.getAgents()
+        async let cost = try? rpcClient.getCost()
+        async let providers = try? rpcClient.getProviders()
 
-        do {
-            let (c, t, cs, p) = try await (convos, tasks, cost, providers)
-            conversations = c
-            agents = t
-            costSnapshot = cs
-            availableProviders = Self.decodeProviders(p)
-            writeAgentStatusToSharedDefaults()
-            writeCostToSharedDefaults()
-            writeRecentConversationsToSharedDefaults()
-        } catch {
-            // Sync failed - keep existing data
+        let (c, t, cs, p) = await (convos, tasks, cost, providers)
+        if let c {
+            conversations = mergeConversationSummaries(c)
         }
+        if let t {
+            agents = t
+        }
+        if let cs {
+            costSnapshot = cs
+        }
+        if let p {
+            availableProviders = Self.decodeProviders(p)
+        }
+        writeAgentStatusToSharedDefaults()
+        writeCostToSharedDefaults()
+        writeRecentConversationsToSharedDefaults()
+    }
+
+    private func mergeConversationSummaries(_ remote: [Conversation]) -> [Conversation] {
+        let localById = Dictionary(uniqueKeysWithValues: conversations.map { ($0.id, $0) })
+        let remoteIds = Set(remote.map(\.id))
+
+        var merged = remote.map { incoming -> Conversation in
+            guard let local = localById[incoming.id] else { return incoming }
+
+            var out = incoming
+            if incoming.messages.isEmpty && !local.messages.isEmpty {
+                out.messages = local.messages
+            }
+            if out.provider.isEmpty {
+                out.provider = local.provider
+            }
+            if out.model.isEmpty || out.model == "auto" {
+                out.model = local.model
+            }
+            out.cost = max(out.cost, local.cost)
+            out.updatedAt = max(out.updatedAt, local.updatedAt)
+            return out
+        }
+
+        let localOnly = conversations.filter { !remoteIds.contains($0.id) }
+        merged.append(contentsOf: localOnly)
+        return merged.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     /// Convert the providers.list RPC response (`[String: RPCValue]`) into a

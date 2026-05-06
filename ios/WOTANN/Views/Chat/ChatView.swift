@@ -264,7 +264,7 @@ struct ChatViewContent: View {
                     }
                 }
             )
-        } else if connectionManager.connectionMode == .relay {
+        } else if connectionManager.connectionMode == .remote {
             statusChip(
                 icon: "antenna.radiowaves.left.and.right",
                 text: "Connected via Remote Bridge",

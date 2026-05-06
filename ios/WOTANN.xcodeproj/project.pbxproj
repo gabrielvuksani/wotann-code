@@ -133,7 +133,6 @@
 		774728664F1587E846DC9A5B /* VoiceService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E83842536E65E46408B77A0 /* VoiceService.swift */; };
 		7796BA68CC5B47E97805AC83 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80CCBB631AFE4063CE846F87 /* QRScannerView.swift */; };
 		77976485CA5A2FA106963C96 /* ControlWidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE7C84C303A55BAB2AF32993 /* ControlWidgetIntents.swift */; };
-		794BCECECCB8D46E1BCB9A40 /* SupabaseRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 094D0FF0F115935B7CDBF190 /* SupabaseRelay.swift */; };
 		7C5DB31F78EE4CF18939BB50 /* WLogo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BCA579941CD0E9ACECB4761 /* WLogo.swift */; };
 		7C5FB11813A541C78F937F36 /* WorkspaceTrustView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 035D3BE91A3F4D1BA4B80C8F /* WorkspaceTrustView.swift */; };
 		7E01AEED7B70EB12EB164EB9 /* Haptics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E35578B937A1B6B65955180A /* Haptics.swift */; };
@@ -337,7 +336,6 @@
 		06A6206442D42B7BB2585617 /* DiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsView.swift; sourceTree = "<group>"; };
 		06D515E59F6AC80EB168385F /* EditorDiffGutterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDiffGutterView.swift; sourceTree = "<group>"; };
 		08D3A7144D5D2C2E6EB4EF9D /* ECDHManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ECDHManager.swift; sourceTree = "<group>"; };
-		094D0FF0F115935B7CDBF190 /* SupabaseRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupabaseRelay.swift; sourceTree = "<group>"; };
 		09855C29973798472692575A /* IntelligenceDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntelligenceDashboardView.swift; sourceTree = "<group>"; };
 		0B71A549F1B1CF80DA2FCC16 /* LocalSendService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSendService.swift; sourceTree = "<group>"; };
 		0C15FCB52E102C803EB082B5 /* PairingViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingViewModel.swift; sourceTree = "<group>"; };
@@ -967,7 +965,6 @@
 				3AEF285D12975DB9DF3083EC /* PairingManager.swift */,
 				235498A0546BE5D42A6437FE /* RPCClient.swift */,
 				E94BB3B9EA1C286FDA30EBD5 /* StreamHandler.swift */,
-				094D0FF0F115935B7CDBF190 /* SupabaseRelay.swift */,
 				614A3CF377AB282F4EC259AA /* WebSocketClient.swift */,
 			);
 			path = Networking;
@@ -1764,7 +1761,6 @@
 				A6523704243D55763683EBA0 /* StatusShape.swift in Sources */,
 				484A399229E3B32B2262F5B3 /* StreamHandler.swift in Sources */,
 				57F5310677D99B0A91F5A72D /* StreamingView.swift in Sources */,
-				794BCECECCB8D46E1BCB9A40 /* SupabaseRelay.swift in Sources */,
 				21C6F764ABDF58935CE189D7 /* TaskApprovalView.swift in Sources */,
 				9FBFA9C82DA6256A88B85A91 /* TaskDetailView.swift in Sources */,
 				5CBC6C38D262CD60D918712B /* TaskListView.swift in Sources */,
@@ -1926,6 +1922,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WOTANN/WOTANN.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = NR4NKYBZ95;
@@ -2152,6 +2149,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WOTANN/WOTANN.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = NR4NKYBZ95;

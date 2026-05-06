@@ -322,29 +322,13 @@ struct VoiceInputView: View {
                 return
             }
 
-            // V9 T14.4 — When the barge-in toggle is on, spin up a
-            // DuplexVoiceSession in parallel. We do NOT route the visible
-            // transcription through it — `voiceService.transcription` is
-            // still the source of truth for the on-screen text — but the
-            // duplex session is now available for any consumer that wants
-            // interrupt-the-assistant behaviour. Failures are logged and
-            // surfaced via permissionError but do NOT abort the regular
-            // recording path; the user still gets a working voice input
-            // even if duplex setup fails.
-            if voiceBargeIn, #available(iOS 17.0, *) {
-                let session = DuplexVoiceSession()
-                duplexSession = session
-                let granted = await session.requestPermissions()
-                if granted {
-                    do {
-                        try await session.start()
-                    } catch {
-                        permissionError = "Barge-in unavailable: \(error.localizedDescription)"
-                        duplexSession = nil
-                    }
-                } else {
-                    duplexSession = nil
-                }
+            // Voice input is a one-shot transcription surface. Do not start
+            // DuplexVoiceSession in parallel here: two AVAudioEngines fighting
+            // over the same AVAudioSession is what produced the -10851 startup
+            // failures on simulator and some devices. Full-duplex barge-in is
+            // reserved for assistant playback surfaces that own the audio stack.
+            if voiceBargeIn {
+                duplexSession = nil
             }
 
             // Animate pulse (skip repeating animation when reduce motion is on)
