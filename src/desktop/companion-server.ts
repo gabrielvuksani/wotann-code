@@ -47,6 +47,7 @@ import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
 import { resolveCompanionPort } from "../daemon/port-resolver.js";
 import { WebSocketServer } from "ws";
+import { parse as yamlParse } from "yaml";
 import {
   takeScreenshot,
   click,
@@ -125,7 +126,7 @@ interface CompanionRemoteSetupOption {
 }
 
 interface CompanionRemoteAccessStatus {
-  readonly status: "ready" | "local-only";
+  readonly status: "ready" | "missing-endpoint";
   readonly mode: "tailscale" | "configured-url" | "unconfigured";
   readonly message: string;
   readonly endpoints: CompanionRemoteEndpoint[];
@@ -1413,7 +1414,7 @@ export class CompanionServer {
     const hasConfiguredEndpoint = endpoints.some((endpoint) => endpoint.kind === "configured");
     const hasTailnetEndpoint = endpoints.some((endpoint) => endpoint.kind === "tailnet");
     const mode = hasConfiguredEndpoint ? "configured-url" : hasTailnetEndpoint ? "tailscale" : "unconfigured";
-    const status = endpoints.length > 0 ? "ready" : "local-only";
+    const status = endpoints.length > 0 ? "ready" : "missing-endpoint";
     const setupOptions: CompanionRemoteSetupOption[] = [
       {
         id: "tailscale",
@@ -1428,7 +1429,8 @@ export class CompanionServer {
         label: "Bring your own remote URL",
         detail:
           "Use any free tunnel or reverse proxy you already trust, then point WOTANN at its WebSocket URL.",
-        command: "WOTANN_COMPANION_REMOTE_URL=wss://your-host.example wotann link",
+        command:
+          "printf '{\"remoteUrl\":\"wss://your-host.example\"}\\n' > ~/.wotann/remote-access.json",
         recommended: false,
       },
     ];
@@ -1441,7 +1443,7 @@ export class CompanionServer {
       message:
         status === "ready"
           ? "Off-WiFi access is ready through a remote endpoint advertised by this daemon."
-          : "This daemon is reachable only on the same network right now. Off-WiFi access needs Tailscale or WOTANN_COMPANION_REMOTE_URL.",
+          : "No Tailscale or configured remote endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
     };
   }
 
@@ -1463,7 +1465,7 @@ export class CompanionServer {
   }
 
   private parseConfiguredRemoteEndpoint(): CompanionRemoteEndpoint | null {
-    const raw = (process.env.WOTANN_COMPANION_REMOTE_URL ?? "").trim();
+    const raw = this.resolveConfiguredRemoteUrl();
     if (!raw) return null;
 
     try {
@@ -1490,6 +1492,69 @@ export class CompanionServer {
       );
       return null;
     }
+  }
+
+  private resolveConfiguredRemoteUrl(): string | null {
+    const envUrl = (process.env.WOTANN_COMPANION_REMOTE_URL ?? "").trim();
+    if (envUrl) return envUrl;
+
+    return this.readRemoteAccessJsonUrl() ?? this.readWotannYamlRemoteUrl();
+  }
+
+  private readRemoteAccessJsonUrl(): string | null {
+    try {
+      const configPath = resolveWotannHomeSubdir("remote-access.json");
+      if (!existsSync(configPath)) return null;
+      const parsed = JSON.parse(readFileSync(configPath, "utf-8")) as unknown;
+      return CompanionServer.firstConfigString(parsed, [
+        ["remoteUrl"],
+        ["url"],
+        ["endpoint"],
+        ["remoteAccess", "url"],
+        ["companion", "remoteUrl"],
+        ["companion", "remoteAccessUrl"],
+      ]);
+    } catch {
+      return null;
+    }
+  }
+
+  private readWotannYamlRemoteUrl(): string | null {
+    try {
+      const configPath = resolveWotannHomeSubdir("wotann.yaml");
+      if (!existsSync(configPath)) return null;
+      const parsed = yamlParse(readFileSync(configPath, "utf-8")) as unknown;
+      return CompanionServer.firstConfigString(parsed, [
+        ["remoteAccess", "url"],
+        ["remote_access", "url"],
+        ["remote", "url"],
+        ["companion", "remoteUrl"],
+        ["companion", "remoteAccessUrl"],
+        ["companion", "remote_access_url"],
+      ]);
+    } catch {
+      return null;
+    }
+  }
+
+  private static firstConfigString(
+    value: unknown,
+    paths: readonly (readonly string[])[],
+  ): string | null {
+    for (const path of paths) {
+      let cursor = value;
+      for (const segment of path) {
+        if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) {
+          cursor = undefined;
+          break;
+        }
+        cursor = (cursor as Record<string, unknown>)[segment];
+      }
+      if (typeof cursor === "string" && cursor.trim().length > 0) {
+        return cursor.trim();
+      }
+    }
+    return null;
   }
 
   private static isTailscaleIPv4(address: string): boolean {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -316,7 +316,7 @@ describe("CompanionServer", () => {
     expect(result.host).not.toBe("0.0.0.0");
     expect(result.port).toBe(3888);
     expect(result.qrData).toContain(`id=${result.requestId}`);
-    expect(result.remoteAccess?.status).toMatch(/^(ready|local-only)$/);
+    expect(result.remoteAccess?.status).toMatch(/^(ready|missing-endpoint)$/);
     expect(Array.isArray(result.remoteAccess?.endpoints)).toBe(true);
     expect(result.remoteAccess?.setupOptions?.map((option) => option.id)).toContain("tailscale");
 
@@ -386,7 +386,80 @@ describe("CompanionServer", () => {
     }
   });
 
-  it("explains the zero-cost remote setup path when no remote endpoint is present", async () => {
+  it("uses persisted remote-access config when env and Tailscale are unavailable", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+    const previousHome = process.env.WOTANN_HOME;
+    const home = mkdtempSync(join(tmpdir(), "wotann-remote-access-"));
+
+    delete process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = "1";
+    process.env.WOTANN_HOME = home;
+    writeFileSync(
+      join(home, "remote-access.json"),
+      JSON.stringify({ remoteUrl: "wss://persisted.example.net/wotann" }),
+    );
+
+    try {
+      const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const handler = server.getRPCHandler();
+
+      const response = await handler.handle({
+        method: "pair.offer",
+        params: {},
+        id: "offer-persisted-remote",
+      });
+
+      const result = response.result as {
+        remoteEndpoints?: Array<{
+          kind?: string;
+          label?: string;
+          host?: string;
+          port?: number;
+          scheme?: string;
+        }>;
+        remoteAccess?: {
+          status?: string;
+          mode?: string;
+          endpoints?: unknown[];
+        };
+      };
+
+      expect(result.remoteEndpoints).toEqual([
+        {
+          kind: "configured",
+          label: "Remote Bridge",
+          host: "persisted.example.net",
+          port: 443,
+          scheme: "wss",
+        },
+      ]);
+      expect(result.remoteAccess).toMatchObject({
+        status: "ready",
+        mode: "configured-url",
+        endpoints: result.remoteEndpoints,
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+      if (previousDisableTailscale === undefined) {
+        delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+      } else {
+        process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+      if (previousHome === undefined) {
+        delete process.env.WOTANN_HOME;
+      } else {
+        process.env.WOTANN_HOME = previousHome;
+      }
+    }
+  });
+
+  it("reports missing remote configuration when no remote endpoint is present", async () => {
     const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
     const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
     delete process.env.WOTANN_COMPANION_REMOTE_URL;
@@ -419,11 +492,11 @@ describe("CompanionServer", () => {
       };
 
       expect(result.remoteAccess).toMatchObject({
-        status: "local-only",
+        status: "missing-endpoint",
         mode: "unconfigured",
         endpoints: [],
       });
-      expect(result.remoteAccess?.message).toContain("same network");
+      expect(result.remoteAccess?.message).toContain("No Tailscale or configured remote endpoint");
       expect(result.remoteAccess?.setupOptions).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -433,7 +506,7 @@ describe("CompanionServer", () => {
           }),
           expect.objectContaining({
             id: "configured-url",
-            command: expect.stringContaining("WOTANN_COMPANION_REMOTE_URL"),
+            command: expect.stringContaining("remote-access.json"),
           }),
         ]),
       );
