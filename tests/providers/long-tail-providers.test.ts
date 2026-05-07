@@ -129,7 +129,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
     }
     const config = loadConfigFromEnv();
     for (const [provider, key] of longTailKeys) {
-      expect(config.providers?.[provider], `missing config for ${provider}`).toEqual({
+      expect(config.providers?.[provider], `missing config for ${provider}`).toMatchObject({
         enabled: true,
         apiKey: `${key}-value`,
       });

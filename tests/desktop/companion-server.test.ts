@@ -96,6 +96,40 @@ describe("PairingManager", () => {
     expect(qr).toContain("3849");
   });
 
+  it("should embed remote access metadata in QR data when available", () => {
+    const manager = new PairingManager();
+    const req = manager.generatePairingRequest();
+    const qr = manager.generateQRData(req.requestId, req.pin, "192.168.1.100", 3849, {
+      status: "ready",
+      mode: "configured-url",
+      message: "Off-WiFi ready",
+      endpoints: [
+        {
+          kind: "configured",
+          label: "Remote Bridge",
+          host: "wotann.example.com",
+          port: 443,
+          scheme: "wss",
+        },
+      ],
+      setupOptions: [],
+    });
+    const url = new URL(qr);
+    const endpoints = JSON.parse(url.searchParams.get("remoteEndpoints") ?? "[]") as Array<{
+      host?: string;
+      scheme?: string;
+    }>;
+    const remoteAccess = JSON.parse(url.searchParams.get("remoteAccess") ?? "{}") as {
+      status?: string;
+      mode?: string;
+    };
+
+    expect(endpoints).toEqual([
+      expect.objectContaining({ host: "wotann.example.com", scheme: "wss" }),
+    ]);
+    expect(remoteAccess).toMatchObject({ status: "ready", mode: "configured-url" });
+  });
+
   it("should update device last-seen", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
