@@ -22,11 +22,11 @@ interface ProviderSetupOverlayProps {
 }
 
 const FOOTER_HINTS = [
-  { keys: "Enter", description: "save/test" },
+  { keys: "Enter", description: "configure" },
   { keys: "Esc", description: "close" },
   { keys: "↑/↓", description: "provider" },
   { keys: "Ctrl+O", description: "models" },
-  { keys: "Ctrl+U", description: "clear key" },
+  { keys: "Ctrl+U", description: "clear credential" },
 ];
 
 function providerHint(provider: ProviderStatus): string {
@@ -38,11 +38,15 @@ function providerHint(provider: ProviderStatus): string {
     case "openrouter":
       return "Paste OpenRouter API key (sk-or-...)";
     case "copilot":
-      return "Paste a Copilot/GitHub token, or run wotann login copilot for device-code";
+      return "Paste a GitHub token with Copilot access; saved as the Copilot OAuth credential";
     case "ollama":
       return "No key needed. Start Ollama locally, then refresh models.";
     default:
-      return `Paste ${provider.label} API key`;
+      return provider.authMethod === "subscription-direct"
+        ? `Paste ${provider.label} subscription token`
+        : provider.authMethod === "oauth-token"
+          ? `Paste ${provider.label} OAuth token`
+          : `Paste ${provider.label} credential`;
   }
 }
 
@@ -137,13 +141,13 @@ export function ProviderSetupOverlay({
   return (
     <Card tone={tone} title="Provider Forge" meta={`${sortedProviders.length} providers`} accent="primary">
       <Box flexDirection="column">
-        <Text color={tone.muted}>Choose a provider, paste a credential, then press Enter.</Text>
+          <Text color={tone.muted}>Choose a provider, paste the right credential, then press Enter.</Text>
         <Box marginTop={1} flexDirection="column">
           {visibleProviders.map((provider, displayIndex) => {
             const absoluteIndex = visibleStart + displayIndex;
             const isSelected = absoluteIndex === clampedIndex;
             const marker = isSelected ? glyph.pointer : " ";
-            const state = provider.available ? "ready" : "needs key";
+              const state = provider.available ? "ready" : provider.authMethod === "local" ? "local" : "needs auth";
             return (
               <Box key={provider.provider} gap={1}>
                 <Text color={isSelected ? tone.primary : tone.border}>{marker}</Text>
@@ -165,7 +169,7 @@ export function ProviderSetupOverlay({
             <Text color={tone.primary}>{selected.label}</Text>
             <Text color={tone.muted}>{providerHint(selected)}</Text>
             <Box gap={1}>
-              <Text color={tone.border}>key</Text>
+              <Text color={tone.border}>auth</Text>
               <Text color={needsToken ? tone.text : tone.muted}>
                 {needsToken ? "•".repeat(token.length) : "local provider; no key required"}
               </Text>

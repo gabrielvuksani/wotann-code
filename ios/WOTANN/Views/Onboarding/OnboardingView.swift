@@ -201,7 +201,9 @@ private struct PermissionsScreen: View {
                     title: "Notifications",
                     subtitle: "Task completions & approvals",
                     isGranted: notificationsGranted,
-                    onEnable: requestNotifications
+                    deniedTitle: "Off in Settings",
+                    onEnable: requestNotifications,
+                    onDeniedAction: openSettings
                 )
 
                 PermissionRow(
@@ -209,7 +211,9 @@ private struct PermissionsScreen: View {
                     title: "Voice Input",
                     subtitle: "Microphone + speech recognition",
                     isGranted: microphoneGranted,
-                    onEnable: requestMicrophone
+                    deniedTitle: "Denied in Settings",
+                    onEnable: requestMicrophone,
+                    onDeniedAction: openSettings
                 )
 
                 PermissionRow(
@@ -217,7 +221,9 @@ private struct PermissionsScreen: View {
                     title: "Local Network",
                     subtitle: "Discover your Mac automatically",
                     isGranted: localNetworkGranted,
-                    onEnable: triggerLocalNetwork
+                    deniedTitle: "Off in Settings",
+                    onEnable: triggerLocalNetwork,
+                    onDeniedAction: openSettings
                 )
             }
             .padding(.horizontal, WTheme.Spacing.lg)
@@ -309,6 +315,11 @@ private struct PermissionsScreen: View {
         }
     }
 
+    private func openSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
     /// Local Network has no explicit request API — a Bonjour browse triggers
     /// the system prompt the first time, and on subsequent calls we infer
     /// the user's answer by watching `NWBrowser.state` (`.waiting` → denied,
@@ -398,7 +409,27 @@ private struct PermissionRow: View {
     let title: String
     let subtitle: String
     let isGranted: Bool?
+    let deniedTitle: String
     let onEnable: () -> Void
+    let onDeniedAction: (() -> Void)?
+
+    init(
+        icon: String,
+        title: String,
+        subtitle: String,
+        isGranted: Bool?,
+        deniedTitle: String = "Denied",
+        onEnable: @escaping () -> Void,
+        onDeniedAction: (() -> Void)? = nil
+    ) {
+        self.icon = icon
+        self.title = title
+        self.subtitle = subtitle
+        self.isGranted = isGranted
+        self.deniedTitle = deniedTitle
+        self.onEnable = onEnable
+        self.onDeniedAction = onDeniedAction
+    }
 
     var body: some View {
         HStack(spacing: WTheme.Spacing.md) {
@@ -440,7 +471,7 @@ private struct PermissionRow: View {
     private var accessibilityStatusLabel: String {
         switch isGranted {
         case .some(true):  return "granted"
-        case .some(false): return "denied"
+        case .some(false): return deniedTitle
         case .none:        return "tap Enable to grant"
         }
     }
@@ -455,10 +486,23 @@ private struct PermissionRow: View {
                 .frame(minHeight: 44)
                 .transition(.scale.combined(with: .opacity))
         case .some(false):
-            Text("Denied")
-                .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
-                .foregroundStyle(WTheme.Colors.textTertiary)
-                .frame(minHeight: 44)
+            if let onDeniedAction {
+                Button(action: onDeniedAction) {
+                    Text("Settings")
+                        .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, WTheme.Spacing.md)
+                        .frame(minHeight: 36)
+                        .background(WTheme.Colors.primary)
+                        .clipShape(Capsule())
+                }
+                .accessibilityLabel("Open Settings for \(title)")
+            } else {
+                Text(deniedTitle)
+                    .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textTertiary)
+                    .frame(minHeight: 44)
+            }
         case .none:
             Button(action: onEnable) {
                 Text("Enable")
