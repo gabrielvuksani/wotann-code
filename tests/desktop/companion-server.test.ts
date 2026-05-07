@@ -523,6 +523,128 @@ describe("CompanionServer", () => {
       }
     }
   });
+
+  it("persists a configured remote endpoint through remote access RPC", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+    const previousHome = process.env.WOTANN_HOME;
+    const home = mkdtempSync(join(tmpdir(), "wotann-remote-rpc-"));
+
+    delete process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = "1";
+    process.env.WOTANN_HOME = home;
+
+    try {
+      const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const handler = server.getRPCHandler();
+
+      const configured = await handler.handle({
+        method: "remote.access.configure",
+        params: { url: "https://phone.example.org" },
+        id: "remote-configure",
+      });
+      expect(configured.result).toMatchObject({
+        status: "ready",
+        mode: "configured-url",
+        endpoints: [
+          {
+            kind: "configured",
+            label: "Remote Bridge",
+            host: "phone.example.org",
+            port: 443,
+            scheme: "wss",
+          },
+        ],
+      });
+
+      const restarted = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const status = await restarted.getRPCHandler().handle({
+        method: "remote.access.status",
+        params: {},
+        id: "remote-status",
+      });
+      expect(status.result).toMatchObject({
+        status: "ready",
+        mode: "configured-url",
+        endpoints: [
+          {
+            host: "phone.example.org",
+            scheme: "wss",
+          },
+        ],
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+      if (previousDisableTailscale === undefined) {
+        delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+      } else {
+        process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+      if (previousHome === undefined) {
+        delete process.env.WOTANN_HOME;
+      } else {
+        process.env.WOTANN_HOME = previousHome;
+      }
+    }
+  });
+
+  it("rejects invalid configured remote endpoint URLs", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+    const previousHome = process.env.WOTANN_HOME;
+    const home = mkdtempSync(join(tmpdir(), "wotann-remote-invalid-"));
+
+    delete process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = "1";
+    process.env.WOTANN_HOME = home;
+
+    try {
+      const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const invalid = await server.getRPCHandler().handle({
+        method: "remote.access.configure",
+        params: { url: "not a valid url" },
+        id: "remote-invalid",
+      });
+
+      expect(invalid.result).toEqual({
+        success: false,
+        error: "Remote URL must be a valid ws, wss, http, or https URL",
+      });
+
+      const status = await server.getRPCHandler().handle({
+        method: "remote.access.status",
+        params: {},
+        id: "remote-status",
+      });
+      expect(status.result).toMatchObject({
+        status: "missing-endpoint",
+        mode: "unconfigured",
+        endpoints: [],
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+      if (previousDisableTailscale === undefined) {
+        delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+      } else {
+        process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+      if (previousHome === undefined) {
+        delete process.env.WOTANN_HOME;
+      } else {
+        process.env.WOTANN_HOME = previousHome;
+      }
+    }
+  });
 });
 
 describe("generateSessionFingerprint", () => {
