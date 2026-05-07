@@ -46,6 +46,41 @@ interface ProbeOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const SAFE_ENV_KEYS = new Set([
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "USER",
+  "USERNAME",
+  "SHELL",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+]);
+const SECRET_ENV_PATTERN =
+  /(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|AUTH)/i;
+
+export function buildProbeEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  targetEnv: Readonly<Record<string, string>> = {},
+): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (SAFE_ENV_KEYS.has(key) && !SECRET_ENV_PATTERN.test(key)) {
+      safe[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(targetEnv)) {
+    safe[key] = value;
+  }
+  return safe;
+}
 
 /**
  * Probe a single MCP server. Spawns it, sends an initialize message,
@@ -83,7 +118,7 @@ export async function probeOne(
     try {
       child = spawn(target.command, [...(target.args ?? [])], {
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, ...(target.env ?? {}) },
+        env: buildProbeEnv(process.env, target.env ?? {}),
       });
     } catch (err) {
       finish({

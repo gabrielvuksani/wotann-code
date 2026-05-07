@@ -284,9 +284,17 @@ final class ConnectionManager: ObservableObject {
     func pair(with info: PairingInfo) async throws {
         connectionStatus = .pairing
         let devicePairId = keychainManager.getDeviceId()
+        var pairingMode: ConnectionMode = .local
 
         rpcClient.connect(host: info.host, port: info.port)
-        try await waitForPairingSocket()
+        do {
+            try await waitForPairingSocket()
+        } catch {
+            guard await connectToFirstAvailableRemoteEndpoint(info.remoteEndpoints) != nil else {
+                throw error
+            }
+            pairingMode = .remote
+        }
 
         // QR and deep-link pairing carry a one-time request ID in `info.id`.
         // Bonjour/manual flows register a direct local session instead.
@@ -341,7 +349,7 @@ final class ConnectionManager: ObservableObject {
         isPaired = true
         isConnected = true
         connectionStatus = .connected
-        connectionMode = .local
+        connectionMode = pairingMode
 
         await syncConfigFromDesktop()
 
@@ -909,8 +917,15 @@ final class ConnectionManager: ObservableObject {
         _ endpoints: [RemoteEndpoint],
         perEndpointTimeout: TimeInterval = 2
     ) async {
+        _ = await connectToFirstAvailableRemoteEndpoint(endpoints, perEndpointTimeout: perEndpointTimeout)
+    }
+
+    private func connectToFirstAvailableRemoteEndpoint(
+        _ endpoints: [RemoteEndpoint],
+        perEndpointTimeout: TimeInterval = 2
+    ) async -> RemoteEndpoint? {
         for endpoint in endpoints {
-            guard !rpcClient.isConnected else { return }
+            guard !rpcClient.isConnected else { return endpoint }
             connectionStatus = .remote
             connectionMode = .remote
             connect(host: endpoint.host, port: endpoint.port, useTLS: endpoint.useTLS, mode: .remote)
@@ -919,11 +934,12 @@ final class ConnectionManager: ObservableObject {
             while Date() < deadline {
                 if rpcClient.isConnected {
                     reconcileConnectedState()
-                    return
+                    return endpoint
                 }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
+        return nil
     }
 
     private func updatePairedDeviceEndpoint(host: String, port: Int) {
