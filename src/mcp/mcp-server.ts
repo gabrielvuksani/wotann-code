@@ -106,6 +106,10 @@ export interface McpToolDefinition {
   };
 }
 
+type JsonSchemaProperty = {
+  readonly type?: string | readonly string[];
+};
+
 export interface McpToolCallResult {
   readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>;
   readonly isError?: boolean;
@@ -540,6 +544,13 @@ export class WotannMcpServer {
             this.log("mcp_tool hook error", err);
           }
         }
+        const tool = this.adapter.listTools().find((candidate) => candidate.name === p.name);
+        if (tool) {
+          const schemaError = validateToolArguments(tool, p.arguments ?? {});
+          if (schemaError) {
+            throw new JsonRpcError(RPC_INVALID_PARAMS, `tools/call: ${schemaError}`);
+          }
+        }
         const result = await this.adapter.callTool(p.name, p.arguments ?? {});
         return result;
       }
@@ -721,4 +732,60 @@ export function makeTextResult(text: string, isError?: boolean): McpToolCallResu
     content: [{ type: "text", text }],
     ...(isError !== undefined ? { isError } : {}),
   };
+}
+
+function validateToolArguments(
+  tool: McpToolDefinition,
+  args: Record<string, unknown>,
+): string | null {
+  const schema = tool.inputSchema;
+  if (schema.type !== "object") {
+    return `tool "${tool.name}" declares unsupported input schema type "${schema.type}"`;
+  }
+
+  for (const required of schema.required ?? []) {
+    if (!(required in args)) {
+      return `missing required argument "${required}" for tool "${tool.name}"`;
+    }
+  }
+
+  if (schema.additionalProperties === false) {
+    const allowed = new Set(Object.keys(schema.properties));
+    const extra = Object.keys(args).find((key) => !allowed.has(key));
+    if (extra) {
+      return `unexpected argument "${extra}" for tool "${tool.name}"`;
+    }
+  }
+
+  for (const [key, value] of Object.entries(args)) {
+    const property = schema.properties[key] as JsonSchemaProperty | undefined;
+    if (!property?.type) continue;
+    const acceptedTypes = Array.isArray(property.type) ? property.type : [property.type];
+    if (!acceptedTypes.some((type) => matchesJsonSchemaType(value, type))) {
+      return `argument "${key}" for tool "${tool.name}" must be ${acceptedTypes.join(" or ")}`;
+    }
+  }
+
+  return null;
+}
+
+function matchesJsonSchemaType(value: unknown, type: string): boolean {
+  switch (type) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "object":
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    case "array":
+      return Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
 }

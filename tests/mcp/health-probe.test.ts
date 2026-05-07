@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildProbeEnv,
   formatProbeSummary,
   probeOne,
   probeMcpServers,
@@ -52,6 +53,29 @@ describe("MCP health probe", () => {
       { timeoutMs: 200 },
     );
     expect(Object.keys(result).length).toBe(3);
+  });
+
+  it("strips secret-shaped inherited env while preserving explicit target env", () => {
+    const env = buildProbeEnv(
+      {
+        PATH: "/usr/bin",
+        HOME: "/Users/wotann",
+        OPENAI_API_KEY: "secret",
+        GITHUB_TOKEN: "secret",
+        WOTANN_SESSION_SECRET: "secret",
+      },
+      {
+        MCP_SERVER_MODE: "test",
+        OPENAI_API_KEY: "explicit-target-value",
+      },
+    );
+
+    expect(env["PATH"]).toBe("/usr/bin");
+    expect(env["HOME"]).toBe("/Users/wotann");
+    expect(env["GITHUB_TOKEN"]).toBeUndefined();
+    expect(env["WOTANN_SESSION_SECRET"]).toBeUndefined();
+    expect(env["MCP_SERVER_MODE"]).toBe("test");
+    expect(env["OPENAI_API_KEY"]).toBe("explicit-target-value");
   });
 
   it("formatProbeSummary renders OK case", () => {

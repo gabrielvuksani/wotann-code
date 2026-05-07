@@ -1013,6 +1013,71 @@ interface ContinuityFrame {
 
 const MAX_FRAME_BUFFER = 30;
 
+const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const BLOCKED_MCP_COMMANDS = new Set([
+  "bash",
+  "sh",
+  "zsh",
+  "fish",
+  "curl",
+  "wget",
+  "nc",
+  "netcat",
+  "osascript",
+  "powershell",
+  "pwsh",
+]);
+const TRUSTED_MCP_COMMANDS = new Set([
+  "node",
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "python",
+  "python3",
+  "uv",
+  "uvx",
+  "docker",
+  "deno",
+]);
+
+function validateMcpAddRequest(input: {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly transport: string;
+  readonly trusted: boolean;
+}): string | null {
+  if (!MCP_SERVER_NAME_PATTERN.test(input.name)) {
+    return "MCP server name must be 1-80 chars and contain only letters, numbers, dot, underscore, or dash";
+  }
+  if (input.transport !== "stdio" && input.transport !== "http") {
+    return "MCP server transport must be stdio or http";
+  }
+  if (!Array.isArray(input.args) || input.args.some((arg) => typeof arg !== "string")) {
+    return "MCP server args must be strings";
+  }
+
+  const command = input.command.trim();
+  if (command.length === 0) return "MCP server command required";
+  if (/[;&|`$<>]/.test(command)) {
+    return "MCP server command must be an executable name or path, not a shell expression";
+  }
+
+  const executable = command.split(/[\\/]/).pop()?.toLowerCase() ?? command.toLowerCase();
+  if (BLOCKED_MCP_COMMANDS.has(executable)) {
+    return `MCP server command '${executable}' is blocked; register a concrete MCP executable instead`;
+  }
+
+  const pathLike = command.includes("/") || command.includes("\\") || command.startsWith(".");
+  if ((pathLike || !TRUSTED_MCP_COMMANDS.has(executable)) && !input.trusted) {
+    return "untrusted MCP command requires trusted:true after explicit user confirmation";
+  }
+
+  return null;
+}
+
 export class KairosRPCHandler {
   private readonly handlers: Map<string, RPCHandler> = new Map();
   private runtime: WotannRuntime | null = null;
@@ -5068,7 +5133,10 @@ export class KairosRPCHandler {
       const command = p["command"] as string | undefined;
       const args = (p["args"] as string[] | undefined) ?? [];
       const transport = ((p["transport"] as string | undefined) ?? "stdio") as "stdio" | "http";
+      const trusted = p["trusted"] === true || p["confirmUnsafe"] === true;
       if (!name || !command) return { ok: false, error: "name and command required" };
+      const validationError = validateMcpAddRequest({ name, command, args, transport, trusted });
+      if (validationError) return { ok: false, error: validationError };
       const configPath = resolveWotannHomeSubdir("wotann.yaml");
       try {
         if (!existsSync(dirname(configPath))) mkdirSync(dirname(configPath), { recursive: true });
