@@ -270,7 +270,7 @@ describe("KairosRPCHandler", () => {
       } as any);
 
       const result = await handler.handleMessage(
-        makeRPCRequest("companion.remote.configure", { url: "https://phone.example.org" }),
+        makeRPCRequest("remote.access.configure", { url: "https://phone.example.org" }),
       );
 
       const resp = result as RPCResponse;
@@ -298,13 +298,35 @@ describe("KairosRPCHandler", () => {
         }),
       } as any);
 
-      const statusResult = await handler.handleMessage(makeRPCRequest("companion.remote.status"));
-      const clearResult = await handler.handleMessage(makeRPCRequest("companion.remote.clear"));
+      const statusResult = await handler.handleMessage(makeRPCRequest("remote.access.status"));
+      const clearResult = await handler.handleMessage(makeRPCRequest("remote.access.clear"));
 
       expect((statusResult as RPCResponse).result).toEqual(status);
       expect((clearResult as RPCResponse).result).toEqual(cleared);
       expect(getRemoteAccessSnapshot).toHaveBeenCalledTimes(1);
       expect(clearConfiguredRemoteAccessUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps companion.remote aliases for TUI compatibility", async () => {
+      const status = {
+        status: "ready",
+        mode: "configured-url",
+        message: "ready",
+        endpoints: [{ kind: "configured", host: "phone.example.org", port: 443, scheme: "wss" }],
+        setupOptions: [],
+      };
+      const getRemoteAccessSnapshot = vi.fn(() => status);
+      handler.setDaemon({
+        getCompanionServer: () => ({
+          isRunning: () => true,
+          getRemoteAccessSnapshot,
+        }),
+      } as any);
+
+      const result = await handler.handleMessage(makeRPCRequest("companion.remote.status"));
+
+      expect((result as RPCResponse).result).toEqual(status);
+      expect(getRemoteAccessSnapshot).toHaveBeenCalledTimes(1);
     });
 
     it("handles cost.current returning default zeros", async () => {

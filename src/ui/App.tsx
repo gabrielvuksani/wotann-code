@@ -1738,10 +1738,10 @@ export function WotannApp({
                   return;
                 }
                 const remote = (await (action === "clear"
-                  ? client.call("companion.remote.clear")
+                  ? client.call("remote.access.clear")
                   : targetUrl
-                    ? client.call("companion.remote.configure", { url: targetUrl })
-                    : client.call("companion.remote.status"))) as {
+                    ? client.call("remote.access.configure", { url: targetUrl })
+                    : client.call("remote.access.status"))) as {
                   status?: string;
                   mode?: string;
                   message?: string;

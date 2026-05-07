@@ -2550,33 +2550,39 @@ export class KairosRPCHandler {
         }));
     });
 
-    this.handlers.set("companion.remote.status", async () => {
+    const getCompanionServerForRemoteAccess = () => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
         throw new Error("Companion server not running");
       }
-      return companionServer.getRemoteAccessSnapshot();
-    });
+      return companionServer;
+    };
 
-    this.handlers.set("companion.remote.configure", async (params) => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        throw new Error("Companion server not running");
-      }
+    const getRemoteAccessSnapshot = async () => {
+      const companionServer = getCompanionServerForRemoteAccess();
+      return companionServer.getRemoteAccessSnapshot();
+    };
+
+    const configureRemoteAccess = async (params: Record<string, unknown>) => {
+      const companionServer = getCompanionServerForRemoteAccess();
       const url = typeof params.url === "string" ? params.url.trim() : "";
       if (!url) {
         throw new Error("url required");
       }
       return companionServer.configureRemoteAccessUrl(url);
-    });
+    };
 
-    this.handlers.set("companion.remote.clear", async () => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        throw new Error("Companion server not running");
-      }
+    const clearRemoteAccess = async () => {
+      const companionServer = getCompanionServerForRemoteAccess();
       return companionServer.clearConfiguredRemoteAccessUrl();
-    });
+    };
+
+    this.handlers.set("companion.remote.status", getRemoteAccessSnapshot);
+    this.handlers.set("companion.remote.configure", configureRemoteAccess);
+    this.handlers.set("companion.remote.clear", clearRemoteAccess);
+    this.handlers.set("remote.access.status", getRemoteAccessSnapshot);
+    this.handlers.set("remote.access.configure", configureRemoteAccess);
+    this.handlers.set("remote.access.clear", clearRemoteAccess);
 
     this.handlers.set("companion.sessions", async () => {
       const companionServer = this.daemon?.getCompanionServer();
