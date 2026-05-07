@@ -29,6 +29,8 @@ describe("Integration: Config → Provider Pipeline", () => {
     vi.stubEnv("GITHUB_TOKEN", "");
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("CODEX_AUTH_JSON_PATH", "/nonexistent");
+    vi.stubEnv("NVIDIA_API_KEY", "");
+    vi.stubEnv("NGC_API_KEY", "");
     vi.stubEnv("AZURE_OPENAI_API_KEY", "");
     vi.stubEnv("AWS_REGION", "");
     vi.stubEnv("AWS_ACCESS_KEY_ID", "");
@@ -38,8 +40,8 @@ describe("Integration: Config → Provider Pipeline", () => {
     const providers = await discoverProviders({ checkClaudeCli: () => false });
     // Might find Ollama if running locally, or zero
     const statuses = formatFullStatus(providers);
-    // Provider consolidation: 8 first-class + 1 public free tier (Round 53).
-    expect(statuses.length).toBe(9);
+    // Provider consolidation: 9 first-class providers + 1 public free tier.
+    expect(statuses.length).toBe(10);
   });
 
   it("creates infrastructure from discovered providers", async () => {

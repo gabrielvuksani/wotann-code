@@ -193,6 +193,13 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
       baseUrl: "https://router.huggingface.co/v1",
     };
   }
+  if (process.env["NVIDIA_API_KEY"] || process.env["NGC_API_KEY"]) {
+    providers["nvidia"] = {
+      enabled: true,
+      apiKey: process.env["NVIDIA_API_KEY"] ?? process.env["NGC_API_KEY"],
+      baseUrl: "https://integrate.api.nvidia.com/v1",
+    };
+  }
 
   for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
     if (providers[name]) continue;

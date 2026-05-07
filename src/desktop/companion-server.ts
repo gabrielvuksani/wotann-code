@@ -583,14 +583,26 @@ export class PairingManager {
   /**
    * Generate QR code data for pairing.
    * Format: wotann://pair?id=<requestId>&pin=<pin>&host=<host>&port=<port>
+   * When available, embeds remote access metadata so QR/deep-link pairing
+   * works beyond the LAN without requiring a second config.sync round-trip.
    */
-  generateQRData(requestId: string, pin: string, host: string, port: number): string {
+  generateQRData(
+    requestId: string,
+    pin: string,
+    host: string,
+    port: number,
+    remoteAccess?: CompanionRemoteAccessStatus,
+  ): string {
     const params = new URLSearchParams({
       id: requestId,
       pin,
       host,
       port: String(port),
     });
+    if (remoteAccess) {
+      params.set("remoteAccess", JSON.stringify(remoteAccess));
+      params.set("remoteEndpoints", JSON.stringify(remoteAccess.endpoints));
+    }
     return `wotann://pair?${params.toString()}`;
   }
 }
@@ -1714,9 +1726,15 @@ export class CompanionServer {
   } {
     const { pin, requestId, expiresAt } = this.pairingManager.generatePairingRequest();
     this.setBonjourPairingOffer({ requestId, pin, expiresAt });
-    const host = this.getAdvertisedHost();
-    const qrData = this.pairingManager.generateQRData(requestId, pin, host, this.config.port);
     const remoteAccess = this.getRemoteAccessStatus();
+    const host = this.getAdvertisedHost();
+    const qrData = this.pairingManager.generateQRData(
+      requestId,
+      pin,
+      host,
+      this.config.port,
+      remoteAccess,
+    );
     return {
       qrData,
       requestId,
