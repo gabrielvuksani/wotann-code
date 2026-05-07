@@ -19,6 +19,12 @@ struct ProviderInfo: Identifiable, Hashable {
     let modelDetails: [ProviderModelInfo]
     /// The default model the desktop will use for this provider, if any.
     let defaultModel: String?
+    /// The daemon-reported credential method currently stored, if any.
+    let credentialMethod: String?
+    /// Auth methods supported by the provider's desktop ProviderService spec.
+    let supportedMethods: [String]
+    /// Provider docs URL from the desktop catalog, used for setup help.
+    let docsUrl: String?
 }
 
 struct ProviderModelInfo: Identifiable, Hashable {
@@ -460,6 +466,11 @@ final class AppState: ObservableObject {
             }
         }
 
+        func parseStrings(_ value: RPCValue?) -> [String] {
+            guard let array = value?.arrayValue else { return [] }
+            return array.compactMap(\.stringValue)
+        }
+
         // Shape 1: { "providers": [...] }
         if let array = payload["providers"]?.arrayValue {
             return array.compactMap { value -> ProviderInfo? in
@@ -483,7 +494,10 @@ final class AppState: ObservableObject {
                     isConfigured: configured,
                     models: models,
                     modelDetails: modelDetails,
-                    defaultModel: defaultModel
+                    defaultModel: defaultModel,
+                    credentialMethod: obj["credentialMethod"]?.stringValue,
+                    supportedMethods: parseStrings(obj["supportedMethods"]),
+                    docsUrl: obj["docsUrl"]?.stringValue
                 )
             }
         }
@@ -507,7 +521,10 @@ final class AppState: ObservableObject {
                 isConfigured: configured,
                 models: models,
                 modelDetails: modelDetails,
-                defaultModel: defaultModel
+                defaultModel: defaultModel,
+                credentialMethod: obj["credentialMethod"]?.stringValue,
+                supportedMethods: parseStrings(obj["supportedMethods"]),
+                docsUrl: obj["docsUrl"]?.stringValue
             ))
         }
         return out.sorted { $0.name.lowercased() < $1.name.lowercased() }
