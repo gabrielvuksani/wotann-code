@@ -63,16 +63,6 @@ struct RemoteDesktopView: View {
                 }
                 .onAppear {
                     configureDesktopSession()
-                    // V9 T5.1 (F1) — Bring the computer-session service to
-                    // life. The desktop-control surface is the right home
-                    // because every action it dispatches becomes a session
-                    // step, and the service is the single channel through
-                    // which step lifecycle (started / claimed / released /
-                    // failed) reaches the user. If the daemon emits a
-                    // session id we should track, downstream wires will
-                    // call `sessionHolder.service?.subscribe(sessionId:)`;
-                    // configure here is idempotent so re-entries are safe.
-                    sessionHolder.configure(rpcClient: connectionManager.rpcClient)
                 }
                 .onChange(of: connectionManager.isConnected) { _, _ in
                     configureDesktopSession()
@@ -89,10 +79,19 @@ struct RemoteDesktopView: View {
 
     private func configureDesktopSession() {
         let connected = connectionManager.rpcClient.isConnected
-        viewModel.configure(rpcClient: connectionManager.rpcClient, isConnected: connected)
+        let deviceId = connectionManager.pairedDevice?.id ?? "ios-remote-desktop"
+        sessionHolder.configure(rpcClient: connectionManager.rpcClient, deviceId: deviceId)
+        viewModel.configure(
+            rpcClient: connectionManager.rpcClient,
+            isConnected: connected,
+            deviceId: deviceId
+        )
         if connected {
             viewModel.startCapture()
             viewModel.subscribeToCursorStream()
+            viewModel.ensureControlSession { sessionId in
+                sessionHolder.service?.subscribe(sessionId: sessionId)
+            }
         } else {
             viewModel.pauseForReconnect()
         }
@@ -983,9 +982,58 @@ final class RemoteDesktopViewModel: ObservableObject {
 
     // MARK: - Configuration
 
-    func configure(rpcClient: RPCClient, isConnected: Bool) {
+    private var controlSessionId: String?
+    private var controlDeviceId = "ios-remote-desktop"
+    private var isCreatingControlSession = false
+
+    func configure(rpcClient: RPCClient, isConnected: Bool, deviceId: String) {
         self.rpcClient = rpcClient
         self.isConnected = isConnected
+        self.controlDeviceId = deviceId
+    }
+
+    /// Desktop Control is also a Computer Use session. Creating and claiming
+    /// a daemon session here makes manual iOS actions show up in the same
+    /// session stream as autonomous desktop-control agents.
+    func ensureControlSession(onReady: @escaping (String) -> Void) {
+        guard controlSessionId == nil,
+              !isCreatingControlSession,
+              let rpcClient,
+              rpcClient.isConnected else { return }
+
+        isCreatingControlSession = true
+        let deviceId = controlDeviceId
+
+        Task { [weak self, weak rpcClient] in
+            guard let self, let rpcClient else { return }
+            defer { self.isCreatingControlSession = false }
+
+            do {
+                let created = try await rpcClient.send("computer.session.create", params: [
+                    "creatorDeviceId": .string(deviceId),
+                    "taskSpec": .object([
+                        "task": .string("Manual Desktop Control"),
+                        "mode": .string("watch-only"),
+                        "maxSteps": .int(10_000),
+                    ]),
+                ])
+                if let err = created.error { throw err }
+                guard let sessionId = created.result?.objectValue?["id"]?.stringValue else {
+                    throw RPCError(code: -32603, message: "computer.session.create returned no session id")
+                }
+
+                let claimed = try await rpcClient.send("computer.session.claim", params: [
+                    "sessionId": .string(sessionId),
+                    "deviceId": .string(deviceId),
+                ])
+                if let err = claimed.error { throw err }
+
+                controlSessionId = sessionId
+                onReady(sessionId)
+            } catch {
+                errorMessage = "Computer Use session failed: \(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: - Touch Feedback
@@ -1028,11 +1076,14 @@ final class RemoteDesktopViewModel: ObservableObject {
         cursorSubscribed = false
         cursorPosition = nil
         cursorOpacity = 0
+        controlSessionId = nil
+        isCreatingControlSession = false
         isConnected = false
         isLoading = false
     }
 
     func disconnect() {
+        releaseControlSession()
         stopRefreshTimer()
         stopFrameRateTracking()
         cursorFadeTask?.cancel()
@@ -1042,6 +1093,17 @@ final class RemoteDesktopViewModel: ObservableObject {
         cursorOpacity = 0
         isConnected = false
         screenImage = nil
+    }
+
+    private func releaseControlSession() {
+        guard let sessionId = controlSessionId, let rpcClient else { return }
+        controlSessionId = nil
+        Task { [weak rpcClient] in
+            guard let rpcClient else { return }
+            _ = try? await rpcClient.send("computer.session.release", params: [
+                "sessionId": .string(sessionId),
+            ])
+        }
     }
 
     // MARK: - Cursor Stream (T5.2)
@@ -1290,116 +1352,188 @@ final class RemoteDesktopViewModel: ObservableObject {
         frameCount += 1
     }
 
-    // MARK: - Mouse Input
-
-    func sendClick(at point: CGPoint) {
-        sendInputAction("click", x: point.x, y: point.y)
-    }
-
-    func sendDoubleClick(at point: CGPoint) {
-        sendInputAction("doubleclick", x: point.x, y: point.y)
-    }
-
-    func sendRightClick(at point: CGPoint) {
-        sendInputAction("rightclick", x: point.x, y: point.y)
-    }
-
-    func sendDrag(from start: CGPoint, to end: CGPoint) {
-        sendInputAction("drag", x: start.x, y: start.y, endX: end.x, endY: end.y)
-    }
-
-    func sendScroll(at point: CGPoint, direction: String, amount: Int) {
+    private func sendDesktopRoute(
+        action: String,
+        params: [String: RPCValue],
+        directMethod: String,
+        directParams: [String: RPCValue],
+        errorPrefix: String
+    ) {
         guard let rpcClient else { return }
+        markInteraction()
 
         Task {
             do {
-                _ = try await rpcClient.send("screen.input", params: [
-                    "action": .string("scroll"),
-                    "x": .double(Double(point.x)),
-                    "y": .double(Double(point.y)),
-                    "direction": .string(direction),
-                    "amount": .double(Double(amount)),
-                ])
+                let routed = try await sendComputerSessionStep(action: action, params: params)
+                if !routed {
+                    let direct = try await rpcClient.send(directMethod, params: directParams)
+                    try validateDesktopResponse(direct)
+                }
             } catch {
-                errorMessage = "Scroll failed: \(error.localizedDescription)"
+                errorMessage = "\(errorPrefix): \(error.localizedDescription)"
             }
         }
+    }
+
+    private func sendComputerSessionStep(action: String, params: [String: RPCValue]) async throws -> Bool {
+        guard let rpcClient,
+              let sessionId = controlSessionId,
+              !controlDeviceId.isEmpty else { return false }
+
+        let response = try await rpcClient.send("computer.session.step", params: [
+            "sessionId": .string(sessionId),
+            "deviceId": .string(controlDeviceId),
+            "step": .object([
+                "action": .string(action),
+                "params": .object(params),
+            ]),
+        ])
+        if let err = response.error { throw err }
+
+        if let result = response.result?.objectValue,
+           let execution = result["execution"]?.objectValue,
+           execution["success"]?.boolValue == false {
+            let message = execution["output"]?.stringValue
+                ?? result["actionError"]?.stringValue
+                ?? "Desktop action failed"
+            throw RPCError(code: -32000, message: message)
+        }
+
+        return true
+    }
+
+    private func validateDesktopResponse(_ response: RPCResponse) throws {
+        if let err = response.error { throw err }
+        guard let result = response.result?.objectValue else { return }
+        if result["success"]?.boolValue == false || result["ok"]?.boolValue == false {
+            let message = result["error"]?.stringValue
+                ?? result["output"]?.stringValue
+                ?? "Desktop action failed"
+            throw RPCError(code: -32000, message: message)
+        }
+    }
+
+    // MARK: - Mouse Input
+
+    func sendClick(at point: CGPoint) {
+        sendInputAction("click", routeAction: "click", x: point.x, y: point.y)
+    }
+
+    func sendDoubleClick(at point: CGPoint) {
+        sendInputAction(
+            "doubleclick",
+            routeAction: "click",
+            x: point.x,
+            y: point.y,
+            extraRouteParams: ["clicks": .string("2")]
+        )
+    }
+
+    func sendRightClick(at point: CGPoint) {
+        sendInputAction(
+            "rightclick",
+            routeAction: "click",
+            x: point.x,
+            y: point.y,
+            extraRouteParams: ["button": .string("right")]
+        )
+    }
+
+    func sendDrag(from start: CGPoint, to end: CGPoint) {
+        sendInputAction("drag", routeAction: "drag", x: start.x, y: start.y, endX: end.x, endY: end.y)
+    }
+
+    func sendScroll(at point: CGPoint, direction: String, amount: Int) {
+        let params: [String: RPCValue] = [
+            "x": .double(Double(point.x)),
+            "y": .double(Double(point.y)),
+            "direction": .string(direction),
+            "amount": .string(String(amount)),
+        ]
+        var direct = params
+        direct["action"] = .string("scroll")
+        sendDesktopRoute(
+            action: "scroll",
+            params: params,
+            directMethod: "screen.input",
+            directParams: direct,
+            errorPrefix: "Scroll failed"
+        )
     }
 
     private func sendInputAction(
         _ action: String,
+        routeAction: String,
         x: CGFloat,
         y: CGFloat,
         endX: CGFloat? = nil,
-        endY: CGFloat? = nil
+        endY: CGFloat? = nil,
+        extraRouteParams: [String: RPCValue] = [:]
     ) {
-        guard let rpcClient else { return }
-
-        var params: [String: RPCValue] = [
+        var routeParams: [String: RPCValue] = [
+            "x": .double(Double(x)),
+            "y": .double(Double(y)),
+        ]
+        var directParams: [String: RPCValue] = [
             "action": .string(action),
             "x": .double(Double(x)),
             "y": .double(Double(y)),
         ]
-        if let endX { params["endX"] = .double(Double(endX)) }
-        if let endY { params["endY"] = .double(Double(endY)) }
-
-        Task {
-            do {
-                _ = try await rpcClient.send("screen.input", params: params)
-            } catch {
-                errorMessage = "Input failed: \(error.localizedDescription)"
-            }
+        if let endX {
+            routeParams["endX"] = .double(Double(endX))
+            directParams["endX"] = .double(Double(endX))
         }
+        if let endY {
+            routeParams["endY"] = .double(Double(endY))
+            directParams["endY"] = .double(Double(endY))
+        }
+        routeParams.merge(extraRouteParams) { _, new in new }
+
+        sendDesktopRoute(
+            action: routeAction,
+            params: routeParams,
+            directMethod: "screen.input",
+            directParams: directParams,
+            errorPrefix: "Input failed"
+        )
     }
 
     // MARK: - Keyboard Input
 
     func sendKeyboardText() {
         let text = keyboardText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let rpcClient else { return }
+        guard !text.isEmpty else { return }
 
         let captured = text
         keyboardText = ""
-
-        Task {
-            do {
-                _ = try await rpcClient.send("screen.keyboard", params: [
-                    "text": .string(captured),
-                ])
-            } catch {
-                errorMessage = "Keyboard input failed: \(error.localizedDescription)"
-            }
-        }
+        sendDesktopRoute(
+            action: "type",
+            params: ["text": .string(captured)],
+            directMethod: "screen.keyboard",
+            directParams: ["text": .string(captured)],
+            errorPrefix: "Keyboard input failed"
+        )
     }
 
     /// Send a key combo like "command+c", "shift+command+z", etc.
     func sendKeyCombo(_ combo: String) {
-        guard let rpcClient else { return }
-        markInteraction()
-
-        Task {
-            do {
-                _ = try await rpcClient.send("screen.keyboard", params: [
-                    "combo": .string(combo),
-                ])
-            } catch {
-                errorMessage = "Key combo failed: \(error.localizedDescription)"
-            }
-        }
+        sendDesktopRoute(
+            action: "key",
+            params: ["key": .string(combo)],
+            directMethod: "screen.keyboard",
+            directParams: ["combo": .string(combo)],
+            errorPrefix: "Key combo failed"
+        )
     }
 
     func sendSpecialKey(_ key: String) {
-        guard let rpcClient else { return }
-
-        Task {
-            do {
-                _ = try await rpcClient.send("screen.keyboard", params: [
-                    "key": .string(key),
-                ])
-            } catch {
-                errorMessage = "Key send failed: \(error.localizedDescription)"
-            }
-        }
+        sendDesktopRoute(
+            action: "key",
+            params: ["key": .string(key)],
+            directMethod: "screen.keyboard",
+            directParams: ["key": .string(key)],
+            errorPrefix: "Key send failed"
+        )
     }
 }
 
@@ -1407,7 +1541,8 @@ final class RemoteDesktopViewModel: ObservableObject {
 //
 // Lazy holder for `ComputerSessionService`.
 //
-// `ComputerSessionService.init(rpcClient:)` requires an RPCClient that
+// `ComputerSessionService.init(rpcClient:deviceId:)` requires an RPCClient and
+// device id that
 // only exists once the view is attached to its environment. SwiftUI's
 // `@StateObject` cannot reach into the environment at struct-init time,
 // so we cannot construct the service eagerly. The standard pattern for
@@ -1452,9 +1587,9 @@ final class ComputerSessionServiceHolder: ObservableObject {
 
     /// Build the inner service once we have an `RPCClient`. Calling
     /// this twice is a no-op — we never replace a live service.
-    func configure(rpcClient: RPCClient) {
+    func configure(rpcClient: RPCClient, deviceId: String) {
         guard service == nil else { return }
-        let svc = ComputerSessionService(rpcClient: rpcClient)
+        let svc = ComputerSessionService(rpcClient: rpcClient, deviceId: deviceId)
         // Forward the inner ObservableObject's `objectWillChange` to
         // ours so SwiftUI re-renders when any `@Published` property on
         // the service changes (events, status, errorMessage, etc.).

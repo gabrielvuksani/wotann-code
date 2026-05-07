@@ -273,6 +273,9 @@ export type CompanionRPCMethod =
   | "sync.fork" // Fork conversation at message
   | "mode" // Get/set current mode
   | "providers" // List available providers with status
+  | "remote.access.status" // Inspect advertised off-WiFi endpoints
+  | "remote.access.configure" // Persist a configured off-WiFi endpoint
+  | "remote.access.clear" // Remove persisted off-WiFi endpoint
   | "screen.stream" // Start desktop screen streaming to phone
   | "screen.capture" // Capture single desktop screenshot
   | "screen.input" // Send mouse input to desktop
@@ -1447,6 +1450,34 @@ export class CompanionServer {
     };
   }
 
+  getRemoteAccessSnapshot(): CompanionRemoteAccessStatus {
+    return this.getRemoteAccessStatus();
+  }
+
+  configureRemoteAccessUrl(rawUrl: string): CompanionRemoteAccessStatus {
+    const endpoint = CompanionServer.parseRemoteEndpoint(rawUrl);
+    if (!endpoint) {
+      throw new Error("Remote URL must be a valid ws, wss, http, or https URL");
+    }
+    const configPath = resolveWotannHomeSubdir("remote-access.json");
+    mkdirSync(resolveWotannHomeSubdir(), { recursive: true });
+    writeFileSync(
+      configPath,
+      `${JSON.stringify({ remoteUrl: rawUrl.trim() }, null, 2)}\n`,
+      "utf-8",
+    );
+    return this.getRemoteAccessStatus();
+  }
+
+  clearConfiguredRemoteAccessUrl(): CompanionRemoteAccessStatus {
+    try {
+      unlinkSync(resolveWotannHomeSubdir("remote-access.json"));
+    } catch {
+      /* already absent */
+    }
+    return this.getRemoteAccessStatus();
+  }
+
   private getTailscaleIPv4FromCli(): string | null {
     try {
       const output = execFileSync("tailscale", ["ip", "-4"], {
@@ -1469,6 +1500,19 @@ export class CompanionServer {
     if (!raw) return null;
 
     try {
+      return CompanionServer.parseRemoteEndpoint(raw);
+    } catch {
+      console.warn(
+        `[CompanionServer] ignoring invalid WOTANN_COMPANION_REMOTE_URL=${JSON.stringify(raw)}`,
+      );
+      return null;
+    }
+  }
+
+  private static parseRemoteEndpoint(rawValue: string): CompanionRemoteEndpoint | null {
+    const raw = rawValue.trim();
+    if (!raw) return null;
+    try {
       const url = raw.includes("://") ? new URL(raw) : new URL(`wss://${raw}`);
       const scheme =
         url.protocol === "ws:" || url.protocol === "http:"
@@ -1487,9 +1531,6 @@ export class CompanionServer {
         scheme,
       };
     } catch {
-      console.warn(
-        `[CompanionServer] ignoring invalid WOTANN_COMPANION_REMOTE_URL=${JSON.stringify(raw)}`,
-      );
       return null;
     }
   }
@@ -2783,6 +2824,27 @@ export class CompanionServer {
         count: status.providers.length,
         active: status.activeProvider,
       };
+    });
+
+    this.rpcHandler.register("remote.access.status" as CompanionRPCMethod, async () => {
+      return this.getRemoteAccessStatus();
+    });
+
+    this.rpcHandler.register("remote.access.configure" as CompanionRPCMethod, async (params) => {
+      const url = typeof params["url"] === "string" ? params["url"].trim() : "";
+      if (!url) return { success: false, error: "url required" };
+      try {
+        return this.configureRemoteAccessUrl(url);
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
+    this.rpcHandler.register("remote.access.clear" as CompanionRPCMethod, async () => {
+      return this.clearConfiguredRemoteAccessUrl();
     });
 
     this.rpcHandler.register("screen.stream" as CompanionRPCMethod, async () => {

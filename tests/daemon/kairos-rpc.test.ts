@@ -253,6 +253,60 @@ describe("KairosRPCHandler", () => {
       expect(resp.error?.message).toContain("provider and model required");
     });
 
+    it("forwards configured remote endpoints through the daemon IPC surface", async () => {
+      const remoteStatus = {
+        status: "ready",
+        mode: "configured-url",
+        message: "ready",
+        endpoints: [{ kind: "configured", host: "phone.example.org", port: 443, scheme: "wss" }],
+        setupOptions: [],
+      };
+      const configureRemoteAccessUrl = vi.fn(() => remoteStatus);
+      handler.setDaemon({
+        getCompanionServer: () => ({
+          isRunning: () => true,
+          configureRemoteAccessUrl,
+        }),
+      } as any);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("companion.remote.configure", { url: "https://phone.example.org" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual(remoteStatus);
+      expect(configureRemoteAccessUrl).toHaveBeenCalledWith("https://phone.example.org");
+    });
+
+    it("forwards remote endpoint status and clear through the daemon IPC surface", async () => {
+      const status = {
+        status: "missing-endpoint",
+        mode: "unconfigured",
+        message: "missing",
+        endpoints: [],
+        setupOptions: [],
+      };
+      const cleared = { ...status, message: "cleared" };
+      const getRemoteAccessSnapshot = vi.fn(() => status);
+      const clearConfiguredRemoteAccessUrl = vi.fn(() => cleared);
+      handler.setDaemon({
+        getCompanionServer: () => ({
+          isRunning: () => true,
+          getRemoteAccessSnapshot,
+          clearConfiguredRemoteAccessUrl,
+        }),
+      } as any);
+
+      const statusResult = await handler.handleMessage(makeRPCRequest("companion.remote.status"));
+      const clearResult = await handler.handleMessage(makeRPCRequest("companion.remote.clear"));
+
+      expect((statusResult as RPCResponse).result).toEqual(status);
+      expect((clearResult as RPCResponse).result).toEqual(cleared);
+      expect(getRemoteAccessSnapshot).toHaveBeenCalledTimes(1);
+      expect(clearConfiguredRemoteAccessUrl).toHaveBeenCalledTimes(1);
+    });
+
     it("handles cost.current returning default zeros", async () => {
       const result = await handler.handleMessage(makeRPCRequest("cost.current"));
 
