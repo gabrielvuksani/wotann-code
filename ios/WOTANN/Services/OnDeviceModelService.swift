@@ -79,6 +79,23 @@ struct OnDeviceModelConfig: Identifiable, Hashable {
     ]
 }
 
+private enum OnDeviceModelDownloadError: LocalizedError {
+    case missingRequiredFile(String)
+    case missingWeights
+    case invalidURL(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingRequiredFile(let filename):
+            return "Could not download required model file: \(filename)"
+        case .missingWeights:
+            return "Required model weight files are missing. The model is not ready to run."
+        case .invalidURL(let filename):
+            return "Invalid Hugging Face URL for \(filename)"
+        }
+    }
+}
+
 // MARK: - On-Device Model Service
 
 @MainActor
@@ -218,8 +235,10 @@ final class OnDeviceModelService: ObservableObject {
         return "[Queued for desktop — on-device models unavailable. Will deliver when connection resumes.]"
     }
 
-    /// Download the model for offline use from HuggingFace.
-    /// Downloads the config.json to verify access, then fetches the quantized model weights.
+    /// Download the model for offline use from Hugging Face.
+    /// Downloads metadata first, discovers actual shard names from the safetensors
+    /// index when present, then only marks the model ready after all required
+    /// weight files exist locally.
     func downloadModel() async throws {
         guard !isDownloading else { return }
         isDownloading = true
@@ -231,65 +250,121 @@ final class OnDeviceModelService: ObservableObject {
         let modelDir = modelCacheDirectory
         try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
 
-        // Key files needed for MLX model loading — includes weight shards
-        var filesToDownload = [
-            "config.json",
-            "tokenizer.json",
-            "tokenizer_config.json",
-            "model.safetensors.index.json",
-        ]
-
-        // Parse the index file to discover actual weight shard filenames
-        let indexPath = modelDir.appendingPathComponent("model.safetensors.index.json")
-        if FileManager.default.fileExists(atPath: indexPath.path),
-           let indexData = try? Data(contentsOf: indexPath),
-           let index = try? JSONSerialization.jsonObject(with: indexData) as? [String: Any],
-           let weightMap = index["weight_map"] as? [String: String] {
-            let shardFiles = Set(weightMap.values)
-            filesToDownload.append(contentsOf: shardFiles.sorted())
-        } else {
-            // If no index exists yet, download it first then re-parse
-            // Common shard names for small quantized models
-            filesToDownload.append("model.safetensors")
-        }
-
         let baseURL = "https://huggingface.co/\(config.hfRepo)/resolve/main"
+        let indexFilename = "model.safetensors.index.json"
+        let metadataFiles = ["config.json", "tokenizer.json", "tokenizer_config.json"]
+        let estimatedTotalSteps = Double(metadataFiles.count + 2)
+        var completedSteps = 0
 
-        // Download each required file
-        for (idx, filename) in filesToDownload.enumerated() {
-            guard let url = URL(string: "\(baseURL)/\(filename)") else { continue }
-            let destPath = modelDir.appendingPathComponent(filename)
-
-            // Skip if already downloaded
-            if FileManager.default.fileExists(atPath: destPath.path) {
-                downloadProgress = Double(idx + 1) / Double(filesToDownload.count + 1)
-                continue
-            }
-
-            do {
-                let (tempURL, response) = try await URLSession.shared.download(from: url)
-                guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                    continue
-                }
-
-                // Move to destination
-                if FileManager.default.fileExists(atPath: destPath.path) {
-                    try FileManager.default.removeItem(at: destPath)
-                }
-                try FileManager.default.moveItem(at: tempURL, to: destPath)
-            } catch {
-                // Non-fatal — some files may not exist for all model variants
-                lastError = "Failed to download \(filename): \(error.localizedDescription)"
-            }
-
-            downloadProgress = Double(idx + 1) / Double(filesToDownload.count + 1)
+        func advanceProgress() {
+            completedSteps += 1
+            downloadProgress = min(0.95, Double(completedSteps) / estimatedTotalSteps)
         }
 
-        // Write a completion marker
+        for filename in metadataFiles {
+            let ok = try await downloadFile(
+                filename,
+                baseURL: baseURL,
+                destinationDirectory: modelDir,
+                required: filename != "tokenizer_config.json"
+            )
+            if !ok && filename != "tokenizer_config.json" {
+                throw OnDeviceModelDownloadError.missingRequiredFile(filename)
+            }
+            advanceProgress()
+        }
+
+        _ = try await downloadFile(
+            indexFilename,
+            baseURL: baseURL,
+            destinationDirectory: modelDir,
+            required: false
+        )
+        advanceProgress()
+
+        let indexPath = modelDir.appendingPathComponent(indexFilename)
+        let weightFiles = parseWeightFilenames(from: indexPath)
+        let weightsToDownload = weightFiles.isEmpty ? ["model.safetensors"] : weightFiles
+
+        var downloadedWeightCount = 0
+        for filename in weightsToDownload {
+            let ok = try await downloadFile(
+                filename,
+                baseURL: baseURL,
+                destinationDirectory: modelDir,
+                required: true
+            )
+            if !ok {
+                throw OnDeviceModelDownloadError.missingRequiredFile(filename)
+            }
+            if ok { downloadedWeightCount += 1 }
+            downloadProgress = min(
+                0.98,
+                0.80 + (0.18 * Double(downloadedWeightCount) / Double(max(weightsToDownload.count, 1)))
+            )
+        }
+
+        guard downloadedWeightCount == weightsToDownload.count,
+              hasRequiredWeightFiles(weightsToDownload, in: modelDir) else {
+            throw OnDeviceModelDownloadError.missingWeights
+        }
+
         let markerPath = modelDir.appendingPathComponent(".wotann-model-ready")
         try "Downloaded \(config.modelId) from \(config.hfRepo)".write(to: markerPath, atomically: true, encoding: .utf8)
         downloadProgress = 1.0
         isModelLoaded = true
+    }
+
+    private func downloadFile(
+        _ filename: String,
+        baseURL: String,
+        destinationDirectory: URL,
+        required: Bool
+    ) async throws -> Bool {
+        guard let url = URL(string: "\(baseURL)/\(filename)") else {
+            throw OnDeviceModelDownloadError.invalidURL(filename)
+        }
+        let destPath = destinationDirectory.appendingPathComponent(filename)
+
+        if FileManager.default.fileExists(atPath: destPath.path) {
+            return true
+        }
+
+        do {
+            let (tempURL, response) = try await URLSession.shared.download(from: url)
+            guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+                if required { lastError = "Missing required file: \(filename)" }
+                return false
+            }
+
+            if FileManager.default.fileExists(atPath: destPath.path) {
+                try FileManager.default.removeItem(at: destPath)
+            }
+            try FileManager.default.moveItem(at: tempURL, to: destPath)
+            return true
+        } catch {
+            lastError = "Failed to download \(filename): \(error.localizedDescription)"
+            if required { throw error }
+            return false
+        }
+    }
+
+    private func parseWeightFilenames(from indexPath: URL) -> [String] {
+        guard FileManager.default.fileExists(atPath: indexPath.path),
+              let indexData = try? Data(contentsOf: indexPath),
+              let index = try? JSONSerialization.jsonObject(with: indexData) as? [String: Any],
+              let weightMap = index["weight_map"] as? [String: String] else {
+            return []
+        }
+        return Array(Set(weightMap.values)).sorted()
+    }
+
+    private func hasRequiredWeightFiles(_ filenames: [String], in directory: URL) -> Bool {
+        filenames.allSatisfy { filename in
+            FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent(filename).path
+            )
+        }
     }
 
     /// Remove downloaded model to free storage
