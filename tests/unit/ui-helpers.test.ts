@@ -14,7 +14,8 @@ describe("ui helpers", () => {
   it("cycles panels in a stable order", () => {
     expect(cyclePanel("diff")).toBe("agents");
     expect(cyclePanel("agents")).toBe("tasks");
-    expect(cyclePanel("tasks")).toBe("diff");
+    expect(cyclePanel("tasks")).toBe("computer");
+    expect(cyclePanel("computer")).toBe("diff");
   });
 
   it("cycles thinking effort in a stable order", () => {
