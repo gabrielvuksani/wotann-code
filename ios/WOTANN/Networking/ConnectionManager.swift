@@ -142,6 +142,25 @@ final class ConnectionManager: ObservableObject {
     private static let pairingConnectPollNanoseconds: UInt64 = 200_000_000
 
     init() {
+        if ProcessInfo.processInfo.environment["WOTANN_UI_TEST_MODE"] == "1",
+           ProcessInfo.processInfo.arguments.contains("-WOTANN_UI_TEST_BYPASS_ONBOARDING") {
+            pairedDevice = PairedDevice(
+                id: "ui-test-daemon",
+                name: "UI Test Daemon",
+                host: "127.0.0.1",
+                port: 3849,
+                pairedAt: .now,
+                remoteEndpoints: []
+            )
+            isPaired = true
+            isConnected = false
+            forceOfflineMode = true
+            connectionStatus = .disconnected
+            connectionMode = .offline
+            connectionSecurity = .unknown
+            return
+        }
+
         // Observe the full WebSocket state. A paired app should treat
         // connecting/reconnecting as a transient transport state, not as a
         // durable "offline" product mode.
