@@ -44,6 +44,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { hostname, networkInterfaces, platform as osPlatform } from "node:os";
 import { join as pathJoin } from "node:path";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { writeFileAtomic } from "../utils/atomic-io.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
 import { resolveCompanionPort } from "../daemon/port-resolver.js";
 import { WebSocketServer } from "ws";
@@ -1473,10 +1474,10 @@ export class CompanionServer {
     }
     const configPath = resolveWotannHomeSubdir("remote-access.json");
     mkdirSync(resolveWotannHomeSubdir(), { recursive: true });
-    writeFileSync(
+    writeFileAtomic(
       configPath,
       `${JSON.stringify({ remoteUrl: rawUrl.trim() }, null, 2)}\n`,
-      "utf-8",
+      { mode: 0o600 },
     );
     return this.getRemoteAccessStatus();
   }
@@ -1995,6 +1996,10 @@ export class CompanionServer {
     }
 
     if (parsed.method === "chat.send") {
+      if (this.bridgeRpcHandler) {
+        await this.handleBridgeRPC(ws, raw, parsed);
+        return;
+      }
       await this.handleChatSend(ws, parsed);
       return;
     }

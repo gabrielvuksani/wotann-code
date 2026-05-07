@@ -1547,7 +1547,7 @@ final class RemoteDesktopViewModel: ObservableObject {
             action: "key",
             params: ["key": .string(combo)],
             directMethod: "screen.keyboard",
-            directParams: ["combo": .string(combo)],
+            directParams: ["key": .string(combo)],
             errorPrefix: "Key combo failed"
         )
     }
