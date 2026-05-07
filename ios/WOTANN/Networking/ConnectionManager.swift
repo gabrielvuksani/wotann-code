@@ -169,7 +169,11 @@ final class ConnectionManager: ObservableObject {
                     }
                 case .connecting:
                     self.isConnected = false
-                    self.connectionStatus = .connecting
+                    if self.isPaired && self.connectionStatus == .reconnecting {
+                        self.connectionStatus = .reconnecting
+                    } else {
+                        self.connectionStatus = .connecting
+                    }
                     self.connectionMode = .offline
                     self.stopLatencyTracking()
                 case .reconnecting(_):
@@ -187,7 +191,7 @@ final class ConnectionManager: ObservableObject {
                 case .disconnected:
                     if self.isPaired {
                         self.isConnected = false
-                        self.connectionStatus = .reconnecting
+                        self.connectionStatus = .disconnected
                         self.connectionMode = .offline
                         self.reconnectCount += 1
                         self.stopLatencyTracking()
@@ -462,7 +466,9 @@ final class ConnectionManager: ObservableObject {
 
     func connect(host: String, port: Int, useTLS: Bool = false, mode: ConnectionMode = .local) {
         pendingConnectionMode = mode
-        connectionStatus = .connecting
+        if !(isPaired && connectionStatus == .reconnecting) {
+            connectionStatus = .connecting
+        }
         rpcClient.connect(host: host, port: port, useTLS: useTLS)
         // State updates happen via the rpcClient.$isConnected observer
     }
@@ -485,6 +491,7 @@ final class ConnectionManager: ObservableObject {
     func reconnect() async {
         guard let device = pairedDevice else { return }
         connectionStatus = .reconnecting
+        connectionMode = .offline
 
         // Try local WebSocket first
         connect(host: device.host, port: device.port)
@@ -496,6 +503,9 @@ final class ConnectionManager: ObservableObject {
         }
 
         await connectToRemoteEndpoints(device.remoteEndpoints ?? [])
+        if !isConnected {
+            markConnectionUnavailable()
+        }
     }
 
     /// Ensure there is a live transport before an interactive send. This
@@ -546,6 +556,7 @@ final class ConnectionManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
 
+        markConnectionUnavailable()
         return false
     }
 
@@ -922,6 +933,18 @@ final class ConnectionManager: ObservableObject {
             connectionStatus = pendingConnectionMode == .remote ? .remote : .connected
             connectionMode = pendingConnectionMode
         }
+    }
+
+    private func markConnectionUnavailable() {
+        guard !rpcClient.isConnected else {
+            reconcileConnectedState()
+            return
+        }
+        isConnected = false
+        connectionStatus = .disconnected
+        connectionMode = .offline
+        pendingConnectionMode = .local
+        stopLatencyTracking()
     }
 
     // MARK: - Latency Tracking

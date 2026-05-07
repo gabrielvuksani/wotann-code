@@ -494,11 +494,15 @@ struct ContentView: View {
         Group {
             if !connectionManager.isPaired {
                 PairingView()
+            } else if shouldShowDaemonOffline {
+                DaemonOfflineView()
             } else {
                 MainShell()
             }
         }
         .animation(WTheme.Animation.smooth, value: connectionManager.isPaired)
+        .animation(WTheme.Animation.smooth, value: connectionManager.connectionStatus)
+        .animation(WTheme.Animation.smooth, value: connectionManager.forceOfflineMode)
         .task {
             processPendingShares()
         }
@@ -510,6 +514,21 @@ struct ContentView: View {
             if newPhase == .active {
                 processPendingShares()
             }
+        }
+    }
+
+    private var shouldShowDaemonOffline: Bool {
+        guard connectionManager.isPaired,
+              !connectionManager.isConnected,
+              !connectionManager.forceOfflineMode else {
+            return false
+        }
+
+        switch connectionManager.connectionStatus {
+        case .remote, .reconnecting, .disconnected, .error:
+            return true
+        case .connecting, .pairing, .connected:
+            return false
         }
     }
 
