@@ -119,6 +119,29 @@ describe("ThinRPCClient", () => {
     });
   });
 
+  it("times out unanswered daemon RPC calls and clears the pending request", async () => {
+    const client = new ThinRPCClient({
+      token: "session-secret",
+      requestTimeoutMs: 10,
+    } as ConstructorParameters<typeof ThinRPCClient>[0] & { requestTimeoutMs: number });
+    (client as unknown as { socket: { write: (_frame: string) => void } }).socket = {
+      write() {
+        // Simulate a wedged daemon: socket accepts the frame but never replies.
+      },
+    };
+
+    const result = await Promise.race([
+      client.call("file.list").then(
+        () => "resolved",
+        (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      ),
+      new Promise<string>((resolve) => setTimeout(() => resolve("test timed out"), 80)),
+    ]);
+
+    expect(result).toBe("RPC timeout: file.list");
+    expect((client as unknown as { pending: Map<unknown, unknown> }).pending.size).toBe(0);
+  });
+
   it("destroys the IPC socket on disconnect so short-lived commands can exit", () => {
     const client = new ThinRPCClient();
     let ended = false;

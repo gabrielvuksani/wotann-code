@@ -197,6 +197,21 @@ describe("KairosIPCClient", () => {
       const client = new KairosIPCClient();
       await expect(client.call("ping")).rejects.toThrow("Not connected to KAIROS daemon");
     });
+
+    it("times out unanswered daemon RPC calls with the configured deadline", async () => {
+      const client = new KairosIPCClient(undefined, { requestTimeoutMs: 10 });
+      (client as unknown as { socket: { write: (_frame: string) => void; destroyed: boolean } }).socket = {
+        destroyed: false,
+        write() {
+          // Simulate a wedged daemon: the IPC socket accepts frames but never responds.
+        },
+      };
+
+      await expect(client.call("ping")).rejects.toThrow("RPC timeout: ping");
+      expect(
+        (client as unknown as { responseCallbacks: Map<unknown, unknown> }).responseCallbacks.size,
+      ).toBe(0);
+    });
   });
 
   describe("isDaemonRunning (static)", () => {

@@ -37,6 +37,7 @@ function readSessionToken(): string | undefined {
 export interface ThinClientOptions {
   readonly socketPath?: string;
   readonly timeoutMs?: number;
+  readonly requestTimeoutMs?: number;
   readonly token?: string;
 }
 
@@ -102,7 +103,12 @@ export class ThinRPCClient {
   private nextId = 1;
   private pending = new Map<
     string | number,
-    { method: string; resolve: (r: ThinRPCResponse) => void; reject: (err: Error) => void }
+    {
+      method: string;
+      resolve: (r: ThinRPCResponse) => void;
+      reject: (err: Error) => void;
+      timeout: ReturnType<typeof setTimeout>;
+    }
   >();
   private streamListeners = new Set<(ev: ThinStreamEvent) => void>();
 
@@ -111,17 +117,35 @@ export class ThinRPCClient {
   async connect(): Promise<void> {
     const path = this.options.socketPath ?? IPC_SOCKET_PATH;
     return new Promise((resolve, reject) => {
+      let settled = false;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       const sock = createConnection({ path });
       sock.setEncoding("utf-8");
+      const finish = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        if (timeout) clearTimeout(timeout);
+        fn();
+      };
       sock.on("connect", () => {
-        this.socket = sock;
-        resolve();
+        finish(() => {
+          this.socket = sock;
+          resolve();
+        });
       });
-      sock.on("error", reject);
+      sock.on("error", (error) => {
+        finish(() => {
+          sock.destroy();
+          reject(error);
+        });
+      });
       sock.on("data", (chunk: string) => this.onData(chunk));
       sock.on("close", () => this.onClose());
-      setTimeout(() => {
-        if (!this.socket) reject(new Error("Thin-client IPC connect timeout"));
+      timeout = setTimeout(() => {
+        finish(() => {
+          sock.destroy();
+          reject(new Error("KAIROS daemon IPC connect timeout"));
+        });
       }, this.options.timeoutMs ?? 3000);
     });
   }
@@ -134,6 +158,9 @@ export class ThinRPCClient {
     }
     for (const { reject } of this.pending.values()) {
       reject(new Error("Disconnected"));
+    }
+    for (const { timeout } of this.pending.values()) {
+      clearTimeout(timeout);
     }
     this.pending.clear();
     this.streamListeners.clear();
@@ -154,7 +181,13 @@ export class ThinRPCClient {
     }
     const frame: Record<string, unknown> = { jsonrpc: "2.0", method, params: mergedParams, id };
     const promise = new Promise<ThinRPCResponse>((resolve, reject) => {
-      this.pending.set(id, { method, resolve, reject });
+      const timeout = setTimeout(() => {
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        this.pending.delete(id);
+        pending.reject(new Error(`RPC timeout: ${method}`));
+      }, this.options.requestTimeoutMs ?? 30_000);
+      this.pending.set(id, { method, resolve, reject, timeout });
     });
     this.socket.write(JSON.stringify(frame) + "\n");
     const response = await promise;
@@ -193,6 +226,7 @@ export class ThinRPCClient {
       const response = msg as ThinRPCResponse;
       const pending = this.pending.get(response.id);
       if (pending) {
+        clearTimeout(pending.timeout);
         pending.resolve(response);
         this.pending.delete(response.id);
       }
@@ -205,6 +239,7 @@ export class ThinRPCClient {
     for (const [id, pending] of this.pending) {
       if (!STREAMING_METHODS.has(pending.method)) continue;
       this.pending.delete(id);
+      clearTimeout(pending.timeout);
       if (asError) {
         pending.reject(new Error("Streaming RPC failed"));
       } else {
@@ -218,6 +253,9 @@ export class ThinRPCClient {
     this.socket = null;
     for (const { reject } of this.pending.values()) {
       reject(new Error("Socket closed"));
+    }
+    for (const { timeout } of this.pending.values()) {
+      clearTimeout(timeout);
     }
     this.pending.clear();
   }
