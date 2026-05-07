@@ -78,6 +78,7 @@ import { SecureAuthManager } from "../mobile/secure-auth.js";
 import { resolveHaptic } from "../mobile/haptic-feedback.js";
 import type { HapticPattern } from "../mobile/haptic-feedback.js";
 import { isWithinWorkspace } from "../sandbox/security.js";
+import { getProviderService } from "../providers/provider-service.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -2842,10 +2843,44 @@ export class CompanionServer {
     this.rpcHandler.register("providers" as CompanionRPCMethod, async () => {
       if (!this.runtime) return { providers: [], count: 0 };
       const status = this.runtime.getStatus();
+      const snapshot = getProviderService().currentSnapshot();
+      if (snapshot.providers.length > 0) {
+        return {
+          providers: snapshot.providers.map((provider) => ({
+            id: provider.id,
+            name: provider.name,
+            configured: provider.configured,
+            available: provider.configured,
+            models: provider.models.map((model) => ({
+              id: model.id,
+              name: model.name,
+              supportsVision: model.supportsVision ?? false,
+              supportsTools: model.supportsTools ?? false,
+              supportsThinking: model.supportsThinking ?? false,
+            })),
+            defaultModel: provider.defaultModel,
+            authMethod: provider.credential?.method ?? null,
+            error: provider.lastError,
+          })),
+          count: snapshot.providers.length,
+          active: snapshot.active?.provider ?? status.activeProvider,
+          activeModel: snapshot.active?.model ?? status.activeModel,
+          lastRefreshedAt: snapshot.lastRefreshedAt,
+        };
+      }
+
       return {
-        providers: status.providers.map((p) => ({ name: p, available: true })),
+        providers: status.providers.map((p) => ({
+          id: p,
+          name: p,
+          configured: true,
+          available: true,
+          models: [],
+          defaultModel: p === status.activeProvider ? status.activeModel : null,
+        })),
         count: status.providers.length,
         active: status.activeProvider,
+        activeModel: status.activeModel,
       };
     });
 
