@@ -1,4 +1,6 @@
 import SwiftUI
+@preconcurrency import AVFoundation
+@preconcurrency import Speech
 import UIKit
 
 // MARK: - VoiceInputView
@@ -15,7 +17,7 @@ struct VoiceInputView: View {
     @State private var waveformTimer: Timer?
     @State private var recordingDuration: TimeInterval = 0
     @State private var durationTimer: Timer?
-    @State private var permissionError: String?
+    @State private var permissionError: VoiceError?
 
     // V9 T14.4 — Opt-in barge-in. When the user has flipped the
     // Settings → Voice → "Enable barge-in" toggle, we ALSO spin up a
@@ -30,6 +32,7 @@ struct VoiceInputView: View {
 
     private var isRecording: Bool { voiceService.isRecording }
     private var transcription: String { voiceService.transcription }
+    private var activeError: VoiceError? { permissionError ?? voiceService.error }
 
     var body: some View {
         ZStack {
@@ -94,32 +97,53 @@ struct VoiceInputView: View {
 
     private var transcriptionArea: some View {
         VStack(spacing: WTheme.Spacing.sm) {
-            if let error = permissionError ?? voiceService.error?.localizedDescription {
+            if let error = activeError {
                 VStack(spacing: WTheme.Spacing.md) {
-                    Image(systemName: "mic.slash.fill")
+                    Image(systemName: error.requiresSettings ? "mic.slash.fill" : "exclamationmark.arrow.triangle.2.circlepath")
                         .font(.wotannScaled(size: 40))
                         .foregroundColor(WTheme.Colors.error)
-                    Text(error)
+                    Text(error.localizedDescription)
                         .font(WTheme.Typography.subheadline)
                         .foregroundColor(WTheme.Colors.error)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, WTheme.Spacing.xl)
 
-                    // Permission-denied is the dominant cause of `permissionError`
-                    // (set explicitly at startRecording when `requestPermissions`
-                    // returns false). For any other failure the button is still
-                    // useful — Settings is always the right escape hatch when
-                    // the mic/speech-recognition won't engage.
-                    Button(action: openSettings) {
-                        Text("Open Settings")
-                            .font(WTheme.Typography.headline)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, WTheme.Spacing.lg)
-                            .frame(minWidth: 160, minHeight: 44)
-                            .background(WTheme.Colors.primary)
-                            .clipShape(Capsule())
+                    if error.requiresSettings {
+                        Button(action: openSettings) {
+                            Text("Open Settings")
+                                .font(WTheme.Typography.headline)
+                                .foregroundColor(.white)
+                                .padding(.horizontal, WTheme.Spacing.lg)
+                                .frame(minWidth: 160, minHeight: 44)
+                                .background(WTheme.Colors.primary)
+                                .clipShape(Capsule())
+                        }
+                        .accessibilityLabel("Open Settings to grant microphone and speech recognition access")
+                    } else {
+                        HStack(spacing: WTheme.Spacing.sm) {
+                            Button(action: retryRecording) {
+                                Text("Retry")
+                                    .font(WTheme.Typography.headline)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, WTheme.Spacing.lg)
+                                    .frame(minHeight: 44)
+                                    .background(WTheme.Colors.primary)
+                                    .clipShape(Capsule())
+                            }
+                            .accessibilityLabel("Retry voice recording")
+
+                            Button(action: cancelRecording) {
+                                Text("Discard")
+                                    .font(WTheme.Typography.headline)
+                                    .foregroundColor(WTheme.Colors.textSecondary)
+                                    .padding(.horizontal, WTheme.Spacing.lg)
+                                    .frame(minHeight: 44)
+                                    .background(WTheme.Colors.surfaceAlt)
+                                    .clipShape(Capsule())
+                            }
+                            .accessibilityLabel("Discard failed voice recording")
+                        }
                     }
-                    .accessibilityLabel("Open Settings to grant microphone access")
                 }
             } else if transcription.isEmpty && !isRecording {
                 VStack(spacing: WTheme.Spacing.sm) {
@@ -304,6 +328,7 @@ struct VoiceInputView: View {
 
     private func startRecording() {
         permissionError = nil
+        voiceService.error = nil
         recordingDuration = 0
 
         HapticService.shared.trigger(.voiceStart)
@@ -311,14 +336,18 @@ struct VoiceInputView: View {
         Task {
             let granted = await voiceService.requestPermissions()
             guard granted else {
-                permissionError = "Microphone and speech recognition permissions are required."
+                permissionError = currentPermissionError()
                 return
             }
 
             do {
                 try await voiceService.startRecording()
             } catch {
-                permissionError = error.localizedDescription
+                if let voiceError = error as? VoiceError {
+                    permissionError = voiceError
+                } else {
+                    permissionError = .audioInputUnavailable(error.localizedDescription)
+                }
                 return
             }
 
@@ -396,10 +425,19 @@ struct VoiceInputView: View {
     private func cancelRecording() {
         stopRecording()
         voiceService.transcription = ""
+        voiceService.error = nil
+        permissionError = nil
         withAnimation(WTheme.Animation.smooth) {
             recordingDuration = 0
         }
         HapticService.shared.trigger(.selection)
+    }
+
+    private func retryRecording() {
+        voiceService.transcription = ""
+        voiceService.error = nil
+        permissionError = nil
+        startRecording()
     }
 
     private func sendTranscription() {
@@ -419,6 +457,16 @@ struct VoiceInputView: View {
         UIApplication.shared.open(url)
     }
 
+    private func currentPermissionError() -> VoiceError {
+        if AVAudioApplication.shared.recordPermission != .granted {
+            return .microphonePermissionDenied
+        }
+        if SFSpeechRecognizer.authorizationStatus() != .authorized {
+            return .speechRecognitionDenied
+        }
+        return .microphonePermissionDenied
+    }
+
     private func cleanup() {
         waveformTimer?.invalidate()
         durationTimer?.invalidate()
@@ -436,6 +484,17 @@ struct VoiceInputView: View {
         let minutes = Int(recordingDuration) / 60
         let seconds = Int(recordingDuration) % 60
         return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+private extension VoiceError {
+    var requiresSettings: Bool {
+        switch self {
+        case .microphonePermissionDenied, .speechRecognitionDenied:
+            return true
+        case .audioEngineStartFailed, .audioInputUnavailable, .recognizerUnavailable, .noTranscription:
+            return false
+        }
     }
 }
 

@@ -45,6 +45,11 @@ import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import type { AgentMessage, ProviderName, ProviderStatus } from "../core/types.js";
 import type { WotannRuntime } from "../core/runtime.js";
+import type {
+  AuthMethod as ProviderServiceAuthMethod,
+  ProviderSpec,
+  ProviderState,
+} from "../providers/provider-service.js";
 import { MessageQueue, makeMessageQueue } from "../core/message-queue.js";
 import type {
   TaskPriority,
@@ -111,6 +116,74 @@ interface WotannAppProps {
   readonly initialProvider?: ProviderName;
   readonly initialMessages?: readonly AgentMessage[];
   readonly runtime?: WotannRuntime;
+}
+
+function chooseProviderCredentialMethod(
+  providerId: string,
+  token: string,
+  spec: ProviderSpec | undefined,
+): ProviderServiceAuthMethod {
+  if (!spec) throw new Error(`Unknown provider: ${providerId}`);
+  const supported = spec.supportedMethods;
+  const normalizedToken = token.trim();
+
+  if (supported.includes("apiKey")) {
+    if (providerId === "copilot" && supported.includes("oauth")) return "oauth";
+    if (
+      supported.includes("subscription") &&
+      (normalizedToken.startsWith("sk-ant-oat") ||
+        (providerId === "codex" && !normalizedToken.startsWith("sk-")))
+    ) {
+      return "subscription";
+    }
+    return "apiKey";
+  }
+  if (supported.includes("oauth")) return "oauth";
+  if (supported.includes("subscription")) return "subscription";
+  if (supported.includes("cli")) return "cli";
+  if (supported.includes("local")) return "local";
+  throw new Error(`${spec.name} has no supported credential flow`);
+}
+
+function providerServiceMethodToStatusMethod(method: ProviderServiceAuthMethod): ProviderStatus["authMethod"] {
+  switch (method) {
+    case "apiKey":
+      return "api-key";
+    case "oauth":
+      return "oauth-token";
+    case "subscription":
+      return "subscription-direct";
+    case "local":
+      return "local";
+    case "cli":
+      return "local";
+  }
+}
+
+function providerServiceBilling(state: ProviderState, previous: ProviderStatus): ProviderStatus["billing"] {
+  const method = state.credential?.method;
+  if (method === "subscription") return "subscription";
+  if (method === "local" || method === "cli" || state.tier === "local" || state.tier === "free") {
+    return "free";
+  }
+  if (state.credential) return "api-key";
+  return previous.billing;
+}
+
+function mergeProviderState(previous: ProviderStatus, state: ProviderState): ProviderStatus {
+  return {
+    ...previous,
+    label: state.name,
+    available: state.configured,
+    authMethod: state.credential
+      ? providerServiceMethodToStatusMethod(state.credential.method)
+      : state.tier === "local" || state.tier === "free"
+        ? "local"
+        : previous.authMethod,
+    billing: providerServiceBilling(state, previous),
+    models: state.models.map((model) => model.id),
+    error: state.lastError,
+  };
 }
 
 // ── V9 T14.1 — Flicker-free TUI mode ───────────────────────
@@ -1736,6 +1809,7 @@ export function WotannApp({
               const service = getProviderService();
               const snapshot = await service.getSnapshot({ force: false });
               const known = snapshot.providers.find((provider) => provider.id === providerId);
+              const spec = service.getSpec(providerId);
               if (!known) {
                 appendSystemMessage(
                   `Unknown provider "${providerId}". Run /providers to inspect the daemon catalog.`,
@@ -1753,9 +1827,9 @@ export function WotannApp({
               if (!token) {
                 appendSystemMessage(
                   [
-                    `Paste a token to save ${known.name}: /login ${providerId} <token>`,
+                    `Paste a credential to save ${known.name}: /login ${providerId} <token>`,
                     providerId === "copilot"
-                      ? "For GitHub Copilot device-code auth, run `wotann login copilot` in a shell."
+                      ? "Use a GitHub token with Copilot access; WOTANN stores it as the Copilot OAuth credential."
                       : "",
                   ]
                     .filter(Boolean)
@@ -1764,11 +1838,19 @@ export function WotannApp({
                 return;
               }
 
+              const method = chooseProviderCredentialMethod(providerId, token, spec);
               const state = await service.saveCredential(providerId, {
-                method: "apiKey",
+                method,
                 token,
                 label: `${known.name} from TUI`,
               });
+              const refreshed = await service.getSnapshot({ force: true });
+              setLiveProviders((prev) =>
+                prev.map((provider) => {
+                  const fresh = refreshed.providers.find((candidate) => candidate.id === provider.provider);
+                  return fresh ? mergeProviderState(provider, fresh) : provider;
+                }),
+              );
               const model = state?.defaultModel ?? state?.models[0]?.id ?? currentModel;
               if (state?.configured && model) {
                 setCurrentProvider(providerId);
@@ -1776,7 +1858,7 @@ export function WotannApp({
                 runtime?.setActiveProvider(providerId, model);
               }
               appendSystemMessage(
-                `${known.name} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
+                `${known.name} ${method} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
               );
             } catch (err) {
               appendSystemMessage(`/login failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -5533,6 +5615,7 @@ export function WotannApp({
               const service = getProviderService();
               const snapshot = await service.getSnapshot({ force: false });
               const known = snapshot.providers.find((provider) => provider.id === providerId);
+              const spec = service.getSpec(providerId);
               if (!known) throw new Error(`Unknown provider "${providerId}"`);
               if (providerId === "ollama" && token.length === 0) {
                 const catalog = await runtime?.refreshProviderModelCatalogs();
@@ -5548,8 +5631,9 @@ export function WotannApp({
                 return;
               }
 
+              const method = chooseProviderCredentialMethod(providerId, token, spec);
               const state = await service.saveCredential(providerId, {
-                method: "apiKey",
+                method,
                 token,
                 label: `${known.name} from TUI Provider Forge`,
               });
@@ -5557,32 +5641,7 @@ export function WotannApp({
               setLiveProviders((prev) =>
                 prev.map((provider) => {
                   const fresh = refreshed.providers.find((candidate) => candidate.id === provider.provider);
-                  return fresh
-                    ? {
-                        ...provider,
-                        available: fresh.configured,
-                        authMethod:
-                          fresh.credential?.method === "apiKey"
-                            ? "api-key"
-                            : fresh.credential?.method === "oauth"
-                              ? "oauth-token"
-                              : fresh.credential?.method === "subscription"
-                                ? "subscription-direct"
-                                : fresh.credential?.method === "local"
-                                  ? "local"
-                                  : provider.authMethod,
-                        billing:
-                          fresh.credential?.method === "subscription"
-                            ? "subscription"
-                            : fresh.credential
-                              ? "api-key"
-                              : fresh.tier === "local"
-                                ? "free"
-                                : provider.billing,
-                        models: fresh.models.map((model) => model.id),
-                        error: fresh.lastError,
-                      }
-                    : provider;
+                  return fresh ? mergeProviderState(provider, fresh) : provider;
                 }),
               );
               const model = state?.defaultModel ?? state?.models[0]?.id ?? currentModel;
@@ -5592,7 +5651,7 @@ export function WotannApp({
                 runtime?.setActiveProvider(providerId, model);
               }
               appendSystemMessage(
-                `${known.name} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
+                `${known.name} ${method} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
               );
             }}
           />
