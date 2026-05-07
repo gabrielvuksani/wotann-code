@@ -62,6 +62,14 @@ function makeMockRuntime(): WotannRuntime {
     query: vi.fn(async function* () {
       yield { type: "done", content: "", provider: "anthropic", model: "test" };
     }),
+    getPluginLifecycle: vi.fn(() => ({
+      getStats: vi.fn(() => ({ beforeToolCall: 1, afterToolCall: 1 })),
+      getHooks: vi.fn((event: string) =>
+        event === "beforeToolCall" || event === "afterToolCall"
+          ? [{ pluginName: "runtime-guardian" }]
+          : [],
+      ),
+    })),
     // setRuntime() in kairos-rpc tries to read getDispatchPlane(); we throw
     // so the catch-block path takes the "no broadcast" fallback.
     getDispatchPlane: vi.fn(() => {
@@ -172,6 +180,24 @@ describe("kairos-rpc — plugins.list", () => {
     expect(data.ok).toBe(true);
     expect(data.plugins).toEqual([]);
     expect(data.skipped).toEqual([]);
+  });
+
+  it("includes live runtime plugin lifecycle metadata alongside filesystem manifests", async () => {
+    const result = await handler.handleMessage(
+      makeRPCRequest("plugins.list", { pluginsRoot: tempRoot }),
+    );
+    const resp = result as RPCResponse;
+    expect(resp.error).toBeUndefined();
+    const data = resp.result as {
+      runtimePlugins: readonly { name: string; hookCount: number; events: readonly string[] }[];
+    };
+    expect(data.runtimePlugins).toContainEqual(
+      expect.objectContaining({
+        name: "runtime-guardian",
+        hookCount: 2,
+        events: expect.arrayContaining(["beforeToolCall", "afterToolCall"]),
+      }),
+    );
   });
 
   it("returns ok:true with empty plugins[] when pluginsRoot does not exist", async () => {

@@ -8759,6 +8759,38 @@ export class KairosRPCHandler {
     });
 
     // ── Screen control (3 methods) ─────────────────────────────
+    this.handlers.set("screen.stream", async () => {
+      try {
+        const testCapture = takeScreenshot();
+        if (!testCapture) {
+          return {
+            streamId: `stream-${Date.now()}`,
+            status: "unavailable",
+            format: "mjpeg",
+            reason: "Screen recording permission required",
+          };
+        }
+        try {
+          unlinkSync(testCapture.path);
+        } catch {
+          /* best-effort cleanup */
+        }
+        return {
+          streamId: `stream-${Date.now()}`,
+          status: "active",
+          format: "mjpeg",
+          captureAvailable: true,
+        };
+      } catch (err) {
+        return {
+          streamId: `stream-${Date.now()}`,
+          status: "unavailable",
+          format: "mjpeg",
+          reason: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
     this.handlers.set("screen.capture", async () => {
       try {
         const img = takeScreenshot();
@@ -9681,9 +9713,43 @@ export class KairosRPCHandler {
     // Surfaces the local plugin directory's `plugin.json` manifests so the
     // marketplace UI can list installed plugins and what they expose.
     this.handlers.set("plugins.list", async (params) => {
+      let runtimePlugins: Array<{
+        readonly name: string;
+        readonly events: readonly string[];
+        readonly hookCount: number;
+        readonly enabled: boolean;
+      }> = [];
       try {
         const { loadPlugins } = await import("../marketplace/plugin-loader.js");
         const { resolveWotannHome } = await import("../utils/wotann-home.js");
+        runtimePlugins = (() => {
+          if (!this.runtime) return [];
+          try {
+            const lifecycle = this.runtime.getPluginLifecycle();
+            const stats = lifecycle.getStats();
+            const pluginSet = new Map<string, { events: string[]; hookCount: number }>();
+            for (const event of Object.keys(stats) as Array<keyof typeof stats>) {
+              const hooks = lifecycle.getHooks(event as Parameters<typeof lifecycle.getHooks>[0]);
+              for (const hook of hooks) {
+                const existing = pluginSet.get(hook.pluginName);
+                if (existing) {
+                  if (!existing.events.includes(event)) existing.events.push(event);
+                  existing.hookCount++;
+                } else {
+                  pluginSet.set(hook.pluginName, { events: [event], hookCount: 1 });
+                }
+              }
+            }
+            return [...pluginSet.entries()].map(([name, info]) => ({
+              name,
+              events: info.events,
+              hookCount: info.hookCount,
+              enabled: true,
+            }));
+          } catch {
+            return [];
+          }
+        })();
         const root =
           (params as { pluginsRoot?: string }).pluginsRoot ?? `${resolveWotannHome()}/plugins`;
         const result = loadPlugins({ pluginsRoot: root });
@@ -9691,12 +9757,19 @@ export class KairosRPCHandler {
           return {
             ok: true,
             plugins: result.plugins,
+            runtimePlugins,
             skipped: result.skipped,
           };
         }
-        return { ok: false, error: result.error };
+        return { ok: false, error: result.error, runtimePlugins };
       } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          plugins: [],
+          runtimePlugins,
+          skipped: [],
+        };
       }
     });
 

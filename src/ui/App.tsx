@@ -2945,13 +2945,24 @@ export function WotannApp({
           void (async () => {
             const { MCPRegistry } = await import("../marketplace/registry.js");
             const registry = new MCPRegistry({ projectDir: workingDir });
+            const loaded = registry.loadFromDisk();
             registry.registerBuiltins();
-            registry.importFromClaudeCode();
+            const persistRegistry = (): { path: string } | { error: string } => {
+              try {
+                return { path: registry.persistToDisk() };
+              } catch (err) {
+                return {
+                  error: err instanceof Error ? err.message : String(err),
+                };
+              }
+            };
             switch (mcpAction) {
               case "list": {
                 const servers = registry.getAllServers();
                 if (servers.length === 0) {
-                  appendSystemMessage("No MCP servers registered. Import with: /mcp import");
+                  appendSystemMessage(
+                    "No MCP servers registered. Import with: /mcp import claude|cursor|windsurf|codex|vscode|all",
+                  );
                 } else {
                   const lines = servers.map(
                     (s) =>
@@ -2960,17 +2971,59 @@ export function WotannApp({
                   appendSystemMessage(
                     [
                       "╭─ MCP Server Registry ────────────────────────────────────╮",
-                      `│  ${servers.length} server(s) registered                                 │`,
+                      `│  ${servers.length} server(s) registered · ${loaded} persisted loaded`,
                       "├──────────────────────────────────────────────────────────┤",
                       ...lines,
                       "├──────────────────────────────────────────────────────────┤",
                       "│  Commands: /mcp list | /mcp inspect <name>              │",
-                      "│            /mcp install <name> | /mcp remove <name>     │",
-                      "│            /mcp audit <name>                            │",
+                      "│            /mcp import <source> | /mcp install <name>   │",
+                      "│            /mcp remove <name> | /mcp audit <name>       │",
                       "╰──────────────────────────────────────────────────────────╯",
                     ].join("\n"),
                   );
                 }
+                break;
+              }
+              case "import": {
+                const source = (sub[1] ?? "all").toLowerCase();
+                const importers: Record<string, () => number> = {
+                  claude: () => registry.importFromClaudeCode(),
+                  "claude-code": () => registry.importFromClaudeCode(),
+                  cursor: () => registry.importFromTool("cursor"),
+                  windsurf: () => registry.importFromTool("windsurf"),
+                  codex: () => registry.importFromTool("codex"),
+                  vscode: () => registry.importFromTool("vscode"),
+                };
+                const sources =
+                  source === "all"
+                    ? (["claude", "cursor", "windsurf", "codex", "vscode"] as const)
+                    : ([source] as const);
+                const invalid = sources.find((s) => !(s in importers));
+                if (invalid) {
+                  appendSystemMessage(
+                    "Usage: /mcp import claude|cursor|windsurf|codex|vscode|all",
+                  );
+                  break;
+                }
+                const counts = sources.map((s) => ({ source: s, count: importers[s]!() }));
+                const total = counts.reduce((sum, item) => sum + item.count, 0);
+                const persisted = persistRegistry();
+                if ("error" in persisted) {
+                  appendSystemMessage(`MCP import failed while writing config: ${persisted.error}`);
+                  break;
+                }
+                appendSystemMessage(
+                  [
+                    "╭─ MCP Import ─────────────────────────────────────────────╮",
+                    ...counts.map(
+                      (item) =>
+                        `│  ${item.source.padEnd(10)} ${String(item.count).padStart(3)} server${item.count === 1 ? " " : "s"}`,
+                    ),
+                    "├──────────────────────────────────────────────────────────┤",
+                    `│  Imported ${total} server${total === 1 ? "" : "s"} · wrote ${persisted.path}`,
+                    "╰──────────────────────────────────────────────────────────╯",
+                  ].join("\n"),
+                );
                 break;
               }
               case "install": {
@@ -2979,8 +3032,29 @@ export function WotannApp({
                   appendSystemMessage("Usage: /mcp install <name>");
                   break;
                 }
+                const existing = registry.getServer(serverName);
+                if (!existing) {
+                  appendSystemMessage(
+                    `MCP server "${serverName}" is not known yet. Run /mcp import all, then /mcp list to choose a server.`,
+                  );
+                  break;
+                }
+                if (!existing.command) {
+                  appendSystemMessage(
+                    `MCP server "${serverName}" has no command configured, so it cannot be installed.`,
+                  );
+                  break;
+                }
+                registry.register({ ...existing, enabled: true, autoStart: existing.autoStart ?? true });
+                const persisted = persistRegistry();
+                if ("error" in persisted) {
+                  appendSystemMessage(
+                    `MCP server "${serverName}" was enabled in-memory, but config persistence failed: ${persisted.error}`,
+                  );
+                  break;
+                }
                 appendSystemMessage(
-                  `Installing MCP server: ${serverName}\nUse /mcp list to see registered servers.`,
+                  `Enabled MCP server "${serverName}" and persisted it to ${persisted.path}. Use /mcp inspect ${serverName} to verify health.`,
                 );
                 break;
               }
@@ -2997,7 +3071,16 @@ export function WotannApp({
                   );
                 } else {
                   registry.unregister(serverName);
-                  appendSystemMessage(`Removed MCP server: ${serverName}`);
+                  const persisted = persistRegistry();
+                  if ("error" in persisted) {
+                    appendSystemMessage(
+                      `MCP server "${serverName}" was removed in-memory, but config persistence failed: ${persisted.error}`,
+                    );
+                    break;
+                  }
+                  appendSystemMessage(
+                    `Removed MCP server "${serverName}" and persisted ${persisted.path}.`,
+                  );
                 }
                 break;
               }
@@ -3085,7 +3168,9 @@ export function WotannApp({
                 break;
               }
               default:
-                appendSystemMessage("Usage: /mcp [list|inspect|install|remove|audit] [name]");
+                appendSystemMessage(
+                  "Usage: /mcp [list|import|inspect|install|remove|audit] [name/source]",
+                );
             }
           })();
           return true;
