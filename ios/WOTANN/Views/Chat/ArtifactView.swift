@@ -28,22 +28,26 @@ struct ArtifactView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            previewBody
-            footer
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(WTheme.Colors.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(artifactColor.opacity(0.3), lineWidth: 0.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .sheet(isPresented: $showEditor) {
-            ArtifactEditorView(artifact: artifact)
+        if let toolCall = ToolCallDisplay.decode(from: artifact) {
+            ToolCallCapsule(call: toolCall)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                previewBody
+                footer
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(WTheme.Colors.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(artifactColor.opacity(0.3), lineWidth: 0.5)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .sheet(isPresented: $showEditor) {
+                ArtifactEditorView(artifact: artifact)
+            }
         }
     }
 
@@ -151,6 +155,7 @@ struct ArtifactView: View {
         case .table:    return "tablecells"
         case .chart:    return "chart.xyaxis.line"
         case .document: return "doc.text"
+        case .toolCall: return "wrench.and.screwdriver.fill"
         }
     }
 
@@ -162,6 +167,7 @@ struct ArtifactView: View {
         case .table:    return WTheme.Colors.success
         case .chart:    return WTheme.Colors.chartAccent
         case .document: return WTheme.Colors.textSecondary
+        case .toolCall: return WTheme.Colors.primary
         }
     }
 }
