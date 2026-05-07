@@ -22,6 +22,7 @@ import { AgentStatusPanel, type SubagentStatus } from "./components/AgentStatusP
 import { HistoryPicker } from "./components/HistoryPicker.js";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { ModelPicker } from "./components/ModelPicker.js";
+import { ProviderSetupOverlay } from "./components/ProviderSetupOverlay.js";
 import { OptionPicker } from "./components/OptionPicker.js";
 import { CommandRegistry, type Command } from "./command-registry.js";
 // V9 Wave 2-M (R-09) — TUI palette command set. `registerR09Commands`
@@ -611,6 +612,7 @@ export function WotannApp({
   // prior round-robin cycleModel pattern that was unusable past 2-3
   // providers). Modeled after OpenClaw's modal-overlay picker.
   const [showModelPicker, setShowModelPicker] = useState(false);
+  const [showProviderSetup, setShowProviderSetup] = useState(false);
   // Generic option picker — driven by `optionPicker` (null when closed).
   // Used by `/mode`, `/theme`, `/thinking` to give users an interactive
   // selector instead of a static list with "type the next arg" hint.
@@ -1157,6 +1159,7 @@ export function WotannApp({
       onVoiceCapture: () => void handleVoiceCapture(),
       onCycleMode: cycleMode,
       onOpenMagic: openMagic,
+      onOpenProviderSetup: () => setShowProviderSetup(true),
     });
 
     // Wave 4 — admin overlay commands (trust, gdpr, audit, automations).
@@ -1723,21 +1726,7 @@ export function WotannApp({
           const providerId = providerIdRaw.toLowerCase();
           const token = tokenParts.join(" ").trim();
           if (!providerId) {
-            sysMsg(
-              [
-                "Provider login",
-                "",
-                "  Usage: /login <provider> <api-key-or-token>",
-                "  Examples:",
-                "    /login nvidia nvapi-...",
-                "    /login huggingface hf_...",
-                "    /login openrouter sk-or-...",
-                "",
-                "  Subscription/device-code flows:",
-                "    wotann login copilot",
-                "    wotann login codex",
-              ].join("\n"),
-            );
+            setShowProviderSetup(true);
             return true;
           }
 
@@ -5466,6 +5455,84 @@ export function WotannApp({
                   },
                 ]);
               });
+            }}
+          />
+        )}
+
+        {showProviderSetup && (
+          <ProviderSetupOverlay
+            providers={liveProviders}
+            onCancel={() => setShowProviderSetup(false)}
+            onOpenModelPicker={() => {
+              setShowProviderSetup(false);
+              setShowModelPicker(true);
+            }}
+            onSave={async (providerId, token) => {
+              const { getProviderService } = await import("../providers/provider-service.js");
+              const service = getProviderService();
+              const snapshot = await service.getSnapshot({ force: false });
+              const known = snapshot.providers.find((provider) => provider.id === providerId);
+              if (!known) throw new Error(`Unknown provider "${providerId}"`);
+              if (providerId === "ollama" && token.length === 0) {
+                const catalog = await runtime?.refreshProviderModelCatalogs();
+                if (catalog) {
+                  setLiveProviders((prev) =>
+                    prev.map((provider) => {
+                      const models = catalog[provider.provider];
+                      return models && models.length > 0 ? { ...provider, available: true, models } : provider;
+                    }),
+                  );
+                }
+                appendSystemMessage("Ollama checked. Start Ollama locally if no models appear.");
+                return;
+              }
+
+              const state = await service.saveCredential(providerId, {
+                method: "apiKey",
+                token,
+                label: `${known.name} from TUI Provider Forge`,
+              });
+              const refreshed = await service.getSnapshot({ force: true });
+              setLiveProviders((prev) =>
+                prev.map((provider) => {
+                  const fresh = refreshed.providers.find((candidate) => candidate.id === provider.provider);
+                  return fresh
+                    ? {
+                        ...provider,
+                        available: fresh.configured,
+                        authMethod:
+                          fresh.credential?.method === "apiKey"
+                            ? "api-key"
+                            : fresh.credential?.method === "oauth"
+                              ? "oauth-token"
+                              : fresh.credential?.method === "subscription"
+                                ? "subscription-direct"
+                                : fresh.credential?.method === "local"
+                                  ? "local"
+                                  : provider.authMethod,
+                        billing:
+                          fresh.credential?.method === "subscription"
+                            ? "subscription"
+                            : fresh.credential
+                              ? "api-key"
+                              : fresh.tier === "local"
+                                ? "free"
+                                : provider.billing,
+                        models: fresh.models.map((model) => model.id),
+                        error: fresh.lastError,
+                      }
+                    : provider;
+                }),
+              );
+              const model = state?.defaultModel ?? state?.models[0]?.id ?? currentModel;
+              if (state?.configured && model) {
+                setCurrentProvider(providerId);
+                setCurrentModel(model);
+                runtime?.setActiveProvider(providerId, model);
+              }
+              appendSystemMessage(
+                `${known.name} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
+              );
             }}
           />
         )}

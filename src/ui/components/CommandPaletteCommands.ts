@@ -41,6 +41,8 @@ export interface R09CommandDeps {
   readonly onCycleMode: () => void;
   /** Open the magic-commands sub-palette (registers + displays). */
   readonly onOpenMagic: () => void;
+  /** Open the interactive provider setup overlay. */
+  readonly onOpenProviderSetup?: () => void;
 }
 
 /** Descriptor for one R-09 command — built from a verb name + label. */
@@ -161,20 +163,7 @@ export function buildR09Commands(deps: R09CommandDeps): readonly Command[] {
       description: "Configure NVIDIA, Copilot, Hugging Face, Ollama, and API-key providers",
       keywords: ["provider", "providers", "nvidia", "huggingface", "copilot", "ollama", "api key"],
       handler: () => {
-        deps.appendSystemMessage(
-          [
-            "Provider forge:",
-            "  1. Run `wotann login <provider>` for guided setup.",
-            "  2. Use `wotann providers` to verify credentials and model discovery.",
-            "  3. Press Ctrl+O to switch provider/model in this TUI.",
-            "",
-            "High-value providers:",
-            "  • nvidia      NVIDIA_API_KEY / NGC_API_KEY",
-            "  • huggingface HF_TOKEN / HUGGINGFACE_API_KEY",
-            "  • copilot     GitHub device-code flow / GH_TOKEN",
-            "  • ollama      local models via OLLAMA_HOST or Ollama default host",
-          ].join("\n"),
-        );
+        deps.onOpenProviderSetup?.();
       },
     },
     {
