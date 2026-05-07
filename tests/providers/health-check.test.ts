@@ -470,11 +470,13 @@ describe("runHealthCheck: capability projection", () => {
   });
 });
 
-// ── Tests: PROVIDER_CAPABILITY_MATRIX pins all 8 first-class providers ─
+// ── Tests: PROVIDER_CAPABILITY_MATRIX pins all first-class providers ─
 
 describe("PROVIDER_CAPABILITY_MATRIX", () => {
-  it("declares all 8 ProviderName values", () => {
-    // Provider consolidation: 21 → 8 first-class entries. The matrix
+  it("declares all first-class ProviderName values", () => {
+    // Provider consolidation: long-tail providers route through OpenRouter,
+    // while NVIDIA is first-class because it has its own API catalog endpoint.
+    // The matrix
     // mirrors src/core/types.ts so future additions can't slip through.
     const names: readonly ProviderName[] = [
       "anthropic",
@@ -484,13 +486,14 @@ describe("PROVIDER_CAPABILITY_MATRIX", () => {
       "ollama",
       "gemini",
       "huggingface",
+      "nvidia",
       "openrouter",
     ];
     for (const n of names) {
       expect(PROVIDER_CAPABILITY_MATRIX[n]).toBeDefined();
       expect(typeof PROVIDER_CAPABILITY_MATRIX[n].supportsStreaming).toBe("boolean");
     }
-    expect(Object.keys(PROVIDER_CAPABILITY_MATRIX)).toHaveLength(8);
+    expect(Object.keys(PROVIDER_CAPABILITY_MATRIX)).toHaveLength(names.length);
   });
 
   it("every provider declares supportsToolCalling=true (Phase 6 coverage)", () => {

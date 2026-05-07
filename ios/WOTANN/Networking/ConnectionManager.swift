@@ -241,36 +241,44 @@ final class ConnectionManager: ObservableObject {
             return nil
         }
 
+        let endpoints = Self.remoteEndpoints(fromJSONString: dict["remoteEndpoints"])
+        let access = Self.remoteAccess(fromJSONString: dict["remoteAccess"], fallbackEndpoints: endpoints)
+
         return PairingInfo(
             id: id,
             pin: pin,
             host: host,
             port: port,
-            remoteEndpoints: [],
-            remoteAccess: .localOnly
+            remoteEndpoints: endpoints,
+            remoteAccess: access
         )
     }
 
     /// Complete pairing with the desktop.
     func pair(with host: BonjourDiscovery.DiscoveredHost) async throws {
-        if host.hasUsablePairingOffer,
-           let requestId = host.requestId,
-           let pin = host.pin {
-            try await pair(
-                with: PairingInfo(
-                    id: requestId,
-                    pin: pin,
-                    host: host.host,
-                    port: Int(host.port),
-                    remoteEndpoints: [],
-                    remoteAccess: .localOnly
-                )
-            )
+        do {
+            let info = try await requestPairingOffer(host: host.host, port: Int(host.port))
+            try await pair(with: info)
             return
+        } catch {
+            if !host.hasUsablePairingOffer {
+                throw error
+            }
         }
 
-        let info = try await requestPairingOffer(host: host.host, port: Int(host.port))
-        try await pair(with: info)
+        guard let requestId = host.requestId, let pin = host.pin else {
+            throw ConnectionError.invalidPairingOffer
+        }
+        try await pair(
+            with: PairingInfo(
+                id: requestId,
+                pin: pin,
+                host: host.host,
+                port: Int(host.port),
+                remoteEndpoints: [],
+                remoteAccess: .localOnly
+            )
+        )
     }
 
     func pair(with info: PairingInfo) async throws {
@@ -401,6 +409,15 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
+    private static func remoteEndpoints(fromJSONString value: String?) -> [RemoteEndpoint] {
+        guard let value,
+              let data = value.data(using: .utf8),
+              let endpoints = try? JSONDecoder().decode([RemoteEndpoint].self, from: data) else {
+            return []
+        }
+        return endpoints.filter { !$0.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     private static func remoteAccess(
         from value: RPCValue?,
         fallbackEndpoints: [RemoteEndpoint]
@@ -427,6 +444,27 @@ final class ConnectionManager: ObservableObject {
             endpoints: endpoints,
             setupOptions: options.isEmpty ? RemoteAccessInfo.localOnly.setupOptions : options
         )
+    }
+
+    private static func remoteAccess(
+        fromJSONString value: String?,
+        fallbackEndpoints: [RemoteEndpoint]
+    ) -> RemoteAccessInfo {
+        guard let value,
+              let data = value.data(using: .utf8),
+              let access = try? JSONDecoder().decode(RemoteAccessInfo.self, from: data) else {
+            if fallbackEndpoints.isEmpty {
+                return .localOnly
+            }
+            return RemoteAccessInfo(
+                status: "ready",
+                mode: fallbackEndpoints.contains { $0.kind == "tailnet" } ? "tailscale" : "configured-url",
+                message: "Off-WiFi access is ready through remote endpoints embedded in the pairing code.",
+                endpoints: fallbackEndpoints,
+                setupOptions: RemoteAccessInfo.localOnly.setupOptions
+            )
+        }
+        return access
     }
 
     private static func remoteSetupOptions(from value: RPCValue?) -> [RemoteSetupOption] {

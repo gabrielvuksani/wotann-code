@@ -1,5 +1,6 @@
 import SwiftUI
 @preconcurrency import AVFoundation
+@preconcurrency import Speech
 import UserNotifications
 import UIKit
 
@@ -205,8 +206,8 @@ private struct PermissionsScreen: View {
 
                 PermissionRow(
                     icon: "mic.fill",
-                    title: "Microphone",
-                    subtitle: "Push-to-talk voice commands",
+                    title: "Voice Input",
+                    subtitle: "Microphone + speech recognition",
                     isGranted: microphoneGranted,
                     onEnable: requestMicrophone
                 )
@@ -274,19 +275,35 @@ private struct PermissionsScreen: View {
 
     private func requestMicrophone() {
         Task {
-            let status = AVCaptureDevice.authorizationStatus(for: .audio)
-            let granted: Bool
-            switch status {
+            let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+            let micGranted: Bool
+            switch micStatus {
             case .authorized:
-                granted = true
+                micGranted = true
             case .notDetermined:
-                granted = await AVCaptureDevice.requestAccess(for: .audio)
+                micGranted = await AVCaptureDevice.requestAccess(for: .audio)
             default:
-                granted = false
+                micGranted = false
             }
+
+            let speechStatus = SFSpeechRecognizer.authorizationStatus()
+            let speechGranted: Bool
+            switch speechStatus {
+            case .authorized:
+                speechGranted = true
+            case .notDetermined:
+                speechGranted = await withCheckedContinuation { continuation in
+                    SFSpeechRecognizer.requestAuthorization { status in
+                        continuation.resume(returning: status == .authorized)
+                    }
+                }
+            default:
+                speechGranted = false
+            }
+
             await MainActor.run {
                 withAnimation(WTheme.Animation.bouncy) {
-                    microphoneGranted = granted
+                    microphoneGranted = micGranted && speechGranted
                 }
             }
         }
@@ -338,11 +355,15 @@ private struct PermissionsScreen: View {
             }
         }
 
-        // Microphone
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: microphoneGranted = true
-        case .denied, .restricted: microphoneGranted = false
-        default: microphoneGranted = nil
+        // Voice input requires both microphone capture and Speech framework transcription.
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        if micStatus == .authorized && speechStatus == .authorized {
+            microphoneGranted = true
+        } else if micStatus == .denied || micStatus == .restricted || speechStatus == .denied || speechStatus == .restricted {
+            microphoneGranted = false
+        } else {
+            microphoneGranted = nil
         }
 
         // Local Network — Apple doesn't expose a sync API, so we probe

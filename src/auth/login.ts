@@ -1,13 +1,13 @@
 /**
  * `wotann login` — unified provider authentication.
  *
- * Supports 6 auth flows:
+ * Supports provider auth flows:
  * 1. Anthropic: delegates to `claude login` (subscription) OR direct OAuth (API)
  * 2. Codex/ChatGPT: PKCE browser flow via auth.openai.com, stores to ~/.codex/auth.json
  * 3. GitHub Copilot: device code flow (shows code, user enters in browser)
  * 4. Gemini: opens browser to AI Studio API key page (user copies key)
  * 5. Ollama: no login needed — verifies server and suggests models
- * 6. OpenAI: env var check + instructions
+ * 6. OpenAI-compatible API providers: env var check + instructions
  *
  * PORT FALLBACK: If the OAuth callback port is taken (18920-18930),
  * the browser flow falls back to device code flow automatically.
@@ -27,8 +27,9 @@ import {
   refuseReasonForMode,
   bannerLabelForMode,
 } from "./auth-mode.js";
+import { PROVIDER_SPECS, type ProviderSpec } from "../providers/provider-service.js";
 
-export type LoginProvider = "anthropic" | "codex" | "copilot" | "openai" | "gemini" | "ollama";
+export type LoginProvider = string;
 
 export interface LoginResult {
   readonly provider: LoginProvider;
@@ -309,6 +310,67 @@ async function loginGemini(): Promise<LoginResult> {
   };
 }
 
+async function openSetupUrl(url: string): Promise<void> {
+  const { execFileSync } = await import("node:child_process");
+  const { platform: osPlatform } = await import("node:os");
+
+  try {
+    if (osPlatform() === "darwin") {
+      execFileSync("open", [url], { stdio: "pipe" });
+    } else {
+      execFileSync("xdg-open", [url], { stdio: "pipe" });
+    }
+  } catch {
+    console.log(chalk.dim(`  Open this URL: ${url}`));
+  }
+}
+
+function providerEnvHint(spec: ProviderSpec): string {
+  const primary = spec.envKeys[0];
+  if (!primary) return "No API key is required for this provider.";
+  return `export ${primary}=<your-key>`;
+}
+
+async function loginApiKeyProvider(provider: string): Promise<LoginResult> {
+  const spec = PROVIDER_SPECS.find((candidate) => candidate.id === provider);
+  if (!spec) {
+    return {
+      provider,
+      success: false,
+      message: `Unknown provider: ${provider}. Available: ${PROVIDER_SPECS.map((p) => p.id).join(", ")}`,
+      method: "none",
+    };
+  }
+
+  const configuredKey = spec.envKeys.find((key) => {
+    const value = process.env[key];
+    return typeof value === "string" && value.trim().length > 0;
+  });
+  if (configuredKey) {
+    return {
+      provider,
+      success: true,
+      message: `${configuredKey} is already set for ${spec.name}.`,
+      method: "env-var",
+    };
+  }
+
+  console.log(chalk.bold(`  Set up ${spec.name}:`));
+  console.log(chalk.dim(`  ${providerEnvHint(spec)}`));
+  if (spec.docsUrl) {
+    console.log(chalk.dim(`  Get a key: ${spec.docsUrl}`));
+    await openSetupUrl(spec.docsUrl);
+  }
+  console.log(chalk.dim("  Or add it in the desktop/iOS Provider Settings screen.\n"));
+
+  return {
+    provider,
+    success: false,
+    message: `${spec.name} is not configured. ${providerEnvHint(spec)}`,
+    method: "manual",
+  };
+}
+
 // ── Ollama Check ───────────────────────────────────────────
 
 async function loginOllama(): Promise<LoginResult> {
@@ -451,19 +513,21 @@ export async function runLogin(provider?: string, options: RunLoginOptions = {})
     return;
   }
 
-  // Interactive: show all providers with status
-  const providers: readonly { name: LoginProvider; label: string; cost: string }[] = [
-    {
-      name: "anthropic",
-      label: "Anthropic Claude (subscription or API key)",
-      cost: "subscription / pay-per-use",
-    },
-    { name: "codex", label: "OpenAI Codex (ChatGPT subscription)", cost: "ChatGPT Plus $20/mo" },
-    { name: "copilot", label: "GitHub Copilot (free tier available)", cost: "Free / $10 / $39/mo" },
-    { name: "gemini", label: "Google Gemini (generous free tier)", cost: "free" },
-    { name: "ollama", label: "Ollama (local, free, private)", cost: "free" },
-    { name: "openai", label: "OpenAI API (pay-per-use)", cost: "pay-per-use" },
-  ];
+  // Interactive: show the unified ProviderService registry, not a stale
+  // hardcoded subset. This keeps NVIDIA, HuggingFace, OpenRouter, Copilot,
+  // and future OpenAI-compatible providers visible in every auth surface.
+  const providers = PROVIDER_SPECS.map((spec) => ({
+    name: spec.id,
+    label: spec.name,
+    cost:
+      spec.tier === "local"
+        ? "free / local"
+        : spec.tier === "free"
+          ? "free"
+          : spec.supportedMethods.includes("subscription")
+            ? "subscription"
+            : "API key",
+  }));
 
   console.log(chalk.dim("  Select a provider to authenticate:\n"));
   for (let i = 0; i < providers.length; i++) {
@@ -476,7 +540,9 @@ export async function runLogin(provider?: string, options: RunLoginOptions = {})
   console.log(chalk.dim("           wotann login codex"));
   console.log(chalk.dim("           wotann login copilot"));
   console.log(chalk.dim("           wotann login gemini"));
-  console.log(chalk.dim("           wotann login ollama\n"));
+  console.log(chalk.dim("           wotann login ollama"));
+  console.log(chalk.dim("           wotann login nvidia"));
+  console.log(chalk.dim("           wotann login huggingface\n"));
 }
 
 async function loginSingleProvider(provider: LoginProvider): Promise<LoginResult> {
@@ -494,12 +560,7 @@ async function loginSingleProvider(provider: LoginProvider): Promise<LoginResult
     case "openai":
       return loginOpenAI();
     default:
-      return {
-        provider,
-        success: false,
-        message: `Unknown provider: ${provider}. Available: anthropic, codex, copilot, gemini, ollama, openai`,
-        method: "none",
-      };
+      return loginApiKeyProvider(provider);
   }
 }
 

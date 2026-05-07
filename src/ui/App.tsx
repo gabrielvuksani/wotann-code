@@ -1558,6 +1558,7 @@ export function WotannApp({
               "│                                                          │",
               "│  ── Configuration ──                                     │",
               "│  /config [key=val]   View/edit configuration              │",
+              "│  /login <prov> [key] Configure provider auth in daemon    │",
               "│  /providers          List providers + auth status         │",
               "│  /provider [name]    Switch provider (keeps model)        │",
               "│  /model [name]       Open picker / switch model           │",
@@ -1712,6 +1713,84 @@ export function WotannApp({
               appendSystemMessage(
                 `Remote access command failed: ${(err as Error).message ?? "unknown error"}`,
               );
+            }
+          })();
+          return true;
+        }
+
+        case "/login": {
+          const [providerIdRaw = "", ...tokenParts] = arg.trim().split(/\s+/);
+          const providerId = providerIdRaw.toLowerCase();
+          const token = tokenParts.join(" ").trim();
+          if (!providerId) {
+            sysMsg(
+              [
+                "Provider login",
+                "",
+                "  Usage: /login <provider> <api-key-or-token>",
+                "  Examples:",
+                "    /login nvidia nvapi-...",
+                "    /login huggingface hf_...",
+                "    /login openrouter sk-or-...",
+                "",
+                "  Subscription/device-code flows:",
+                "    wotann login copilot",
+                "    wotann login codex",
+              ].join("\n"),
+            );
+            return true;
+          }
+
+          void (async () => {
+            try {
+              const { getProviderService } = await import("../providers/provider-service.js");
+              const service = getProviderService();
+              const snapshot = await service.getSnapshot({ force: false });
+              const known = snapshot.providers.find((provider) => provider.id === providerId);
+              if (!known) {
+                appendSystemMessage(
+                  `Unknown provider "${providerId}". Run /providers to inspect the daemon catalog.`,
+                );
+                return;
+              }
+
+              if (providerId === "ollama" && !token) {
+                appendSystemMessage(
+                  "Ollama uses the local desktop daemon and does not need an API key. Start Ollama on the Mac, then run /providers or Ctrl+O.",
+                );
+                return;
+              }
+
+              if (!token) {
+                appendSystemMessage(
+                  [
+                    `Paste a token to save ${known.name}: /login ${providerId} <token>`,
+                    providerId === "copilot"
+                      ? "For GitHub Copilot device-code auth, run `wotann login copilot` in a shell."
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                );
+                return;
+              }
+
+              const state = await service.saveCredential(providerId, {
+                method: "apiKey",
+                token,
+                label: `${known.name} from TUI`,
+              });
+              const model = state?.defaultModel ?? state?.models[0]?.id ?? currentModel;
+              if (state?.configured && model) {
+                setCurrentProvider(providerId);
+                setCurrentModel(model);
+                runtime?.setActiveProvider(providerId, model);
+              }
+              appendSystemMessage(
+                `${known.name} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
+              );
+            } catch (err) {
+              appendSystemMessage(`/login failed: ${err instanceof Error ? err.message : String(err)}`);
             }
           })();
           return true;
