@@ -22,12 +22,14 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
     private var heartbeatTimer: Timer?
     private var livenessTimer: Timer?
     private var reconnectTask: Task<Void, Never>?
+    private var connectWatchdog: Task<Void, Never>?
     private var pongWatchdog: Task<Void, Never>?
 
     private let maxReconnectAttempts = 10
     private let baseReconnectDelay: TimeInterval = 1.0
     private let maxReconnectDelay: TimeInterval = 30.0
     private let heartbeatInterval: TimeInterval = 30.0
+    private let connectTimeout: TimeInterval = 4.0
     private let pongTimeout: TimeInterval = 5.0
     private let livenessInterval: TimeInterval = 10.0
     private let livenessMaxIdle: TimeInterval = 45.0
@@ -61,12 +63,15 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
         onStateChange?(.connecting)
 
         let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = true
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = connectTimeout
+        config.timeoutIntervalForResource = connectTimeout
         session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
 
         task = session?.webSocketTask(with: url)
         task?.maximumMessageSize = 16 * 1024 * 1024  // 16MB — daemon responses can be large
         task?.resume()
+        startConnectWatchdog()
         lastSeenAt = Date()
         startReceiving()
         startHeartbeat()
@@ -81,6 +86,8 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
     private func tearDown(emitStateChange: Bool) {
         reconnectTask?.cancel()
         reconnectTask = nil
+        connectWatchdog?.cancel()
+        connectWatchdog = nil
         pongWatchdog?.cancel()
         pongWatchdog = nil
         heartbeatTimer?.invalidate()
@@ -141,6 +148,16 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
     }
 
     // MARK: Heartbeat
+
+    private func startConnectWatchdog() {
+        connectWatchdog?.cancel()
+        connectWatchdog = Task { [weak self, connectTimeout] in
+            try? await Task.sleep(nanoseconds: UInt64(connectTimeout * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            guard let self, self.state == .connecting else { return }
+            self.handleDisconnect(reason: "connect timeout")
+        }
+    }
 
     private func startHeartbeat() {
         heartbeatTimer?.invalidate()
@@ -206,6 +223,8 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
         heartbeatTimer = nil
         livenessTimer?.invalidate()
         livenessTimer = nil
+        connectWatchdog?.cancel()
+        connectWatchdog = nil
         pongWatchdog?.cancel()
         pongWatchdog = nil
         task?.cancel(with: .normalClosure, reason: nil)
@@ -229,6 +248,9 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
                 guard !Task.isCancelled else { return }
 
                 let config = URLSessionConfiguration.default
+                config.waitsForConnectivity = false
+                config.timeoutIntervalForRequest = self.connectTimeout
+                config.timeoutIntervalForResource = self.connectTimeout
                 self.session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
                 self.task = self.session?.webSocketTask(with: url)
                 self.task?.maximumMessageSize = 16 * 1024 * 1024  // 16MB
@@ -238,8 +260,8 @@ final class WebSocketClient: NSObject, @unchecked Sendable {
                 self.startHeartbeat()
                 self.startLivenessCheck()
 
-                // Wait briefly for the delegate to confirm connection
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                // Wait briefly for the delegate to confirm connection.
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
 
                 // If delegate set state to .connected, we are done
                 if self.state == .connected {
@@ -267,6 +289,8 @@ extension WebSocketClient: URLSessionWebSocketDelegate {
         webSocketTask: URLSessionWebSocketTask,
         didOpenWithProtocol protocol: String?
     ) {
+        connectWatchdog?.cancel()
+        connectWatchdog = nil
         state = .connected
         onStateChange?(.connected)
     }

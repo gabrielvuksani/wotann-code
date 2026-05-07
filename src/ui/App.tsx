@@ -1648,7 +1648,7 @@ export function WotannApp({
           void (async () => {
             try {
               const { KairosIPCClient } = await import("../daemon/kairos-ipc.js");
-              const client = new KairosIPCClient();
+              const client = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
               try {
                 const ok = await client.connect();
                 if (!ok) {
@@ -1709,7 +1709,9 @@ export function WotannApp({
                 client.disconnect();
               }
             } catch (err) {
-              appendSystemMessage(`Remote access command failed: ${(err as Error).message ?? "unknown error"}`);
+              appendSystemMessage(
+                `Remote access command failed: ${(err as Error).message ?? "unknown error"}`,
+              );
             }
           })();
           return true;
@@ -3618,7 +3620,7 @@ export function WotannApp({
           void (async () => {
             try {
               const { KairosIPCClient } = await import("../daemon/kairos-ipc.js");
-              const client = new KairosIPCClient();
+              const client = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
               const ok = await client.connect();
               if (!ok) {
                 const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
@@ -3678,10 +3680,13 @@ export function WotannApp({
                         `  Remote:   ${pairing.remoteAccess?.status ?? "missing-endpoint"}`,
                         `            ${pairing.remoteAccess?.message ?? "Same network only."}`,
                         ...(pairing.remoteAccess?.setupOptions
-                          ?.filter((option) => option.id === "tailscale" || option.id === "configured-url")
+                          ?.filter(
+                            (option) => option.id === "tailscale" || option.id === "configured-url",
+                          )
                           .slice(0, 2)
-                          .map((option) =>
-                            `            ${option.label ?? option.id}: ${option.command ?? option.detail ?? ""}`,
+                          .map(
+                            (option) =>
+                              `            ${option.label ?? option.id}: ${option.command ?? option.detail ?? ""}`,
                           ) ?? []),
                       ];
                 appendSystemMessage(

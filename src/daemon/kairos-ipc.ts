@@ -402,14 +402,16 @@ export class KairosIPCServer {
 
 export class KairosIPCClient {
   private readonly socketPath: string;
+  private readonly requestTimeoutMs: number;
   private socket: Socket | null = null;
   private buffer = "";
   private responseCallbacks: Map<string | number, (response: RPCResponse) => void> = new Map();
   private streamCallbacks: Map<string, (event: RPCStreamEvent) => void> = new Map();
   private requestCounter = 0;
 
-  constructor(socketPath?: string) {
+  constructor(socketPath?: string, options: { readonly requestTimeoutMs?: number } = {}) {
     this.socketPath = socketPath ?? DEFAULT_SOCKET_PATH;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
   }
 
   /**
@@ -518,7 +520,7 @@ export class KairosIPCClient {
       const timeout = setTimeout(() => {
         this.responseCallbacks.delete(id);
         reject(new Error(`RPC timeout: ${method}`));
-      }, 30_000);
+      }, this.requestTimeoutMs);
 
       this.responseCallbacks.set(id, (response) => {
         clearTimeout(timeout);

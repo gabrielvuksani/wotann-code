@@ -221,9 +221,9 @@ struct MainShell: View {
 
     private var isTransientConnectionState: Bool {
         switch connectionManager.connectionStatus {
-        case .connecting, .reconnecting, .pairing:
+        case .connecting, .pairing:
             return true
-        case .connected, .remote, .disconnected, .error:
+        case .connected, .remote, .reconnecting, .disconnected, .error:
             return false
         }
     }

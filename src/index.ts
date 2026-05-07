@@ -298,7 +298,7 @@ program
   .description("Generate iOS pairing details from the running daemon")
   .action(async () => {
     const { KairosIPCClient } = await import("./daemon/kairos-ipc.js");
-    let ipcClient = new KairosIPCClient();
+    let ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
     let daemonAvailable = await ipcClient.connect();
 
     if (!daemonAvailable) {
@@ -308,7 +308,7 @@ program
         announce: "KAIROS daemon IPC is unavailable; starting or repairing the daemon...",
       });
       if (repaired) {
-        ipcClient = new KairosIPCClient();
+        ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
         daemonAvailable = await ipcClient.connect();
       }
     }
@@ -389,8 +389,12 @@ program
         }
       } else if (pairing.remoteAccess) {
         console.log(chalk.dim(`  Remote:   ${pairing.remoteAccess.status ?? "missing-endpoint"}`));
-        console.log(chalk.dim(`            ${pairing.remoteAccess.message ?? "Same network only."}`));
-        const recommended = pairing.remoteAccess.setupOptions?.find((option) => option.id === "tailscale");
+        console.log(
+          chalk.dim(`            ${pairing.remoteAccess.message ?? "Same network only."}`),
+        );
+        const recommended = pairing.remoteAccess.setupOptions?.find(
+          (option) => option.id === "tailscale",
+        );
         if (recommended) {
           console.log(chalk.dim(`            ${recommended.label}: ${recommended.detail}`));
         }
@@ -409,82 +413,91 @@ program
   .command("remote [actionOrUrl] [url]")
   .description("Inspect or configure the iOS off-WiFi endpoint")
   .option("--clear", "Remove the persisted remote endpoint")
-  .action(async (actionOrUrl: string | undefined, url: string | undefined, options: { clear?: boolean }) => {
-    const { KairosIPCClient } = await import("./daemon/kairos-ipc.js");
-    let ipcClient = new KairosIPCClient();
-    let daemonAvailable = await ipcClient.connect();
+  .action(
+    async (
+      actionOrUrl: string | undefined,
+      url: string | undefined,
+      options: { clear?: boolean },
+    ) => {
+      const { KairosIPCClient } = await import("./daemon/kairos-ipc.js");
+      let ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
+      let daemonAvailable = await ipcClient.connect();
 
-    if (!daemonAvailable) {
-      ipcClient.disconnect();
-      const repaired = await ensureDaemonIpcForCommand({
-        label: "KAIROS daemon",
-        announce: "KAIROS daemon IPC is unavailable; starting or repairing the daemon...",
-      });
-      if (repaired) {
-        ipcClient = new KairosIPCClient();
-        daemonAvailable = await ipcClient.connect();
-      }
-    }
-
-    if (!daemonAvailable) {
-      console.error(chalk.red.bold("\n  KAIROS daemon IPC is not reachable.\n"));
-      console.error(chalk.dim(await formatDaemonHealthDiagnostic("  ")));
-      process.exit(1);
-    }
-
-    try {
-      const action = actionOrUrl?.trim();
-      const targetUrl =
-        action === "set" || action === "configure"
-          ? url?.trim()
-          : action && action !== "status" && action !== "clear"
-            ? action
-            : undefined;
-      if ((action === "set" || action === "configure") && !targetUrl) {
-        console.error(chalk.red("Usage: wotann remote set <ws|wss|http|https-url>"));
-        process.exitCode = 1;
-        return;
-      }
-      const status = options.clear || action === "clear"
-        ? await ipcClient.call("companion.remote.clear")
-        : targetUrl
-          ? await ipcClient.call("companion.remote.configure", { url: targetUrl })
-          : await ipcClient.call("companion.remote.status");
-
-      const remote = status as {
-        status?: string;
-        mode?: string;
-        message?: string;
-        endpoints?: Array<{ label?: string; scheme?: string; host?: string; port?: number }>;
-        setupOptions?: Array<{ id?: string; label?: string; detail?: string; command?: string }>;
-      };
-      console.log(chalk.bold("\nWOTANN Remote Access\n"));
-      console.log(chalk.dim(`  Status: ${remote.status ?? "unknown"}`));
-      console.log(chalk.dim(`  Mode:   ${remote.mode ?? "unknown"}`));
-      if (remote.message) console.log(chalk.dim(`  ${remote.message}`));
-      const endpoints = remote.endpoints ?? [];
-      if (endpoints.length > 0) {
-        console.log();
-        for (const endpoint of endpoints) {
-          const scheme = endpoint.scheme ?? "ws";
-          const port = endpoint.port ?? (scheme === "wss" ? 443 : 3849);
-          console.log(
-            chalk.dim(`  ${endpoint.label ?? "Remote"}: ${scheme}://${endpoint.host ?? "unknown"}:${port}`),
-          );
+      if (!daemonAvailable) {
+        ipcClient.disconnect();
+        const repaired = await ensureDaemonIpcForCommand({
+          label: "KAIROS daemon",
+          announce: "KAIROS daemon IPC is unavailable; starting or repairing the daemon...",
+        });
+        if (repaired) {
+          ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
+          daemonAvailable = await ipcClient.connect();
         }
-      } else {
-        const configured = remote.setupOptions?.find((option) => option.id === "configured-url");
-        if (configured?.command) {
+      }
+
+      if (!daemonAvailable) {
+        console.error(chalk.red.bold("\n  KAIROS daemon IPC is not reachable.\n"));
+        console.error(chalk.dim(await formatDaemonHealthDiagnostic("  ")));
+        process.exit(1);
+      }
+
+      try {
+        const action = actionOrUrl?.trim();
+        const targetUrl =
+          action === "set" || action === "configure"
+            ? url?.trim()
+            : action && action !== "status" && action !== "clear"
+              ? action
+              : undefined;
+        if ((action === "set" || action === "configure") && !targetUrl) {
+          console.error(chalk.red("Usage: wotann remote set <ws|wss|http|https-url>"));
+          process.exitCode = 1;
+          return;
+        }
+        const status =
+          options.clear || action === "clear"
+            ? await ipcClient.call("companion.remote.clear")
+            : targetUrl
+              ? await ipcClient.call("companion.remote.configure", { url: targetUrl })
+              : await ipcClient.call("companion.remote.status");
+
+        const remote = status as {
+          status?: string;
+          mode?: string;
+          message?: string;
+          endpoints?: Array<{ label?: string; scheme?: string; host?: string; port?: number }>;
+          setupOptions?: Array<{ id?: string; label?: string; detail?: string; command?: string }>;
+        };
+        console.log(chalk.bold("\nWOTANN Remote Access\n"));
+        console.log(chalk.dim(`  Status: ${remote.status ?? "unknown"}`));
+        console.log(chalk.dim(`  Mode:   ${remote.mode ?? "unknown"}`));
+        if (remote.message) console.log(chalk.dim(`  ${remote.message}`));
+        const endpoints = remote.endpoints ?? [];
+        if (endpoints.length > 0) {
           console.log();
-          console.log(chalk.dim(`  Configure: ${configured.command}`));
-          console.log(chalk.dim("  Or run:    wotann remote set wss://your-host.example"));
+          for (const endpoint of endpoints) {
+            const scheme = endpoint.scheme ?? "ws";
+            const port = endpoint.port ?? (scheme === "wss" ? 443 : 3849);
+            console.log(
+              chalk.dim(
+                `  ${endpoint.label ?? "Remote"}: ${scheme}://${endpoint.host ?? "unknown"}:${port}`,
+              ),
+            );
+          }
+        } else {
+          const configured = remote.setupOptions?.find((option) => option.id === "configured-url");
+          if (configured?.command) {
+            console.log();
+            console.log(chalk.dim(`  Configure: ${configured.command}`));
+            console.log(chalk.dim("  Or run:    wotann remote set wss://your-host.example"));
+          }
         }
+        console.log();
+      } finally {
+        ipcClient.disconnect();
       }
-      console.log();
-    } finally {
-      ipcClient.disconnect();
-    }
-  });
+    },
+  );
 
 // ── wotann init ──────────────────────────────────────────────
 
@@ -11319,6 +11332,27 @@ try {
     code === "commander.help" || code === "commander.helpDisplayed" || code === "commander.version";
   if (isHelpOrVersion) {
     process.exit(typeof e.exitCode === "number" ? e.exitCode : 0);
+  }
+  const message = typeof e.message === "string" ? e.message : "";
+  if (!code.startsWith("commander.") && message.length > 0) {
+    const lower = message.toLowerCase();
+    const daemonRelated =
+      lower.includes("enoent") ||
+      lower.includes("econnrefused") ||
+      lower.includes("ipc") ||
+      lower.includes("socket") ||
+      lower.includes("daemon") ||
+      lower.includes("rpc timeout") ||
+      lower.includes("not connected");
+
+    if (daemonRelated) {
+      process.stderr.write(chalk.red(`KAIROS daemon is not reachable: ${message}\n`));
+      process.stderr.write(
+        chalk.dim("Run `wotann daemon start` or `wotann engine start`, then retry.\n"),
+      );
+    } else {
+      process.stderr.write(chalk.red(`${message}\n`));
+    }
   }
   // Real usage failure (unknown command, missing arg, bad option). Commander
   // already wrote the error message to stderr via configureOutput.writeErr,
