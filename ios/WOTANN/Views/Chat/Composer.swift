@@ -32,6 +32,7 @@ struct Composer: View {
     var onVoicePressHold: () -> Void
     var onPlus: () -> Void
     var onToggleAutopilot: () -> Void
+    var onModelPicker: (() -> Void)? = nil
     var onSlashCommand: (() -> Void)? = nil
     var onMention: (() -> Void)? = nil
     var onSkill: (() -> Void)? = nil
@@ -317,21 +318,32 @@ struct Composer: View {
     }
 
     private var modelChip: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(WTheme.Colors.provider(currentProvider))
-                .frame(width: 6, height: 6)
-            Text(currentModel)
-                .font(.wotannScaled(size: 11, weight: .medium, design: .rounded))
-                .foregroundColor(WTheme.Colors.textSecondary)
-                .lineLimit(1)
+        Button {
+            Haptics.shared.buttonTap()
+            onModelPicker?()
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(WTheme.Colors.provider(currentProvider))
+                    .frame(width: 6, height: 6)
+                Text(currentModel.isEmpty ? "Choose model" : currentModel)
+                    .font(.wotannScaled(size: 11, weight: .medium, design: .rounded))
+                    .foregroundColor(WTheme.Colors.textSecondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.wotannScaled(size: 8, weight: .bold))
+                    .foregroundColor(WTheme.Colors.textTertiary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(WTheme.Colors.surface)
+            )
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            Capsule(style: .continuous)
-                .fill(WTheme.Colors.surface)
-        )
+        .buttonStyle(.plain)
+        .accessibilityLabel("Current model \(currentModel.isEmpty ? "not selected" : currentModel)")
+        .accessibilityHint("Double tap to switch provider and model")
     }
 
     private var costPill: some View {

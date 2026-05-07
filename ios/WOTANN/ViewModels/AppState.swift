@@ -15,8 +15,18 @@ struct ProviderInfo: Identifiable, Hashable {
     let isConfigured: Bool
     /// Models exposed by this provider.
     let models: [String]
+    /// Rich model metadata when the daemon includes capability flags.
+    let modelDetails: [ProviderModelInfo]
     /// The default model the desktop will use for this provider, if any.
     let defaultModel: String?
+}
+
+struct ProviderModelInfo: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let supportsVision: Bool?
+    let supportsTools: Bool?
+    let supportsThinking: Bool?
 }
 
 // MARK: - PendingDispatch (Round 9)
@@ -424,6 +434,32 @@ final class AppState: ObservableObject {
             }
         }
 
+        func parseModelDetails(_ value: RPCValue?) -> [ProviderModelInfo] {
+            guard let array = value?.arrayValue else { return [] }
+            return array.compactMap { entry in
+                if let s = entry.stringValue {
+                    return ProviderModelInfo(
+                        id: s,
+                        name: s,
+                        supportsVision: nil,
+                        supportsTools: nil,
+                        supportsThinking: nil
+                    )
+                }
+                guard let obj = entry.objectValue,
+                      let id = obj["id"]?.stringValue ?? obj["name"]?.stringValue else {
+                    return nil
+                }
+                return ProviderModelInfo(
+                    id: id,
+                    name: obj["name"]?.stringValue ?? id,
+                    supportsVision: obj["supportsVision"]?.boolValue,
+                    supportsTools: obj["supportsTools"]?.boolValue ?? obj["supportsToolCalling"]?.boolValue,
+                    supportsThinking: obj["supportsThinking"]?.boolValue
+                )
+            }
+        }
+
         // Shape 1: { "providers": [...] }
         if let array = payload["providers"]?.arrayValue {
             return array.compactMap { value -> ProviderInfo? in
@@ -438,6 +474,7 @@ final class AppState: ObservableObject {
                     ?? obj["enabled"]?.boolValue
                     ?? false
                 let models = parseModels(obj["models"])
+                let modelDetails = parseModelDetails(obj["models"])
                 let defaultModel = obj["defaultModel"]?.stringValue
                     ?? obj["default"]?.stringValue
                 return ProviderInfo(
@@ -445,6 +482,7 @@ final class AppState: ObservableObject {
                     name: name,
                     isConfigured: configured,
                     models: models,
+                    modelDetails: modelDetails,
                     defaultModel: defaultModel
                 )
             }
@@ -460,6 +498,7 @@ final class AppState: ObservableObject {
                 ?? obj["enabled"]?.boolValue
                 ?? false
             let models = parseModels(obj["models"])
+            let modelDetails = parseModelDetails(obj["models"])
             let defaultModel = obj["defaultModel"]?.stringValue
                 ?? obj["default"]?.stringValue
             out.append(ProviderInfo(
@@ -467,6 +506,7 @@ final class AppState: ObservableObject {
                 name: name,
                 isConfigured: configured,
                 models: models,
+                modelDetails: modelDetails,
                 defaultModel: defaultModel
             ))
         }

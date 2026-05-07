@@ -27,20 +27,27 @@ final class StreamHandler {
     private var onComplete: ((Int, Double) -> Void)?
     @ObservationIgnored
     private var onError: ((String) -> Void)?
+    @ObservationIgnored
+    private var onArtifacts: (([Artifact]) -> Void)?
+    @ObservationIgnored
+    private var toolStartedAt: [UUID: Date] = [:]
 
     func startStream(
         onText: @escaping (String) -> Void,
         onComplete: @escaping (Int, Double) -> Void,
-        onError: @escaping (String) -> Void
+        onError: @escaping (String) -> Void,
+        onArtifacts: @escaping ([Artifact]) -> Void
     ) {
         isStreaming = true
         currentText = ""
         artifacts = []
+        toolStartedAt = [:]
         provider = nil
         model = nil
         self.onTextChunk = onText
         self.onComplete = onComplete
         self.onError = onError
+        self.onArtifacts = onArtifacts
     }
 
     func handleEvent(_ event: RPCEvent) {
@@ -67,20 +74,24 @@ final class StreamHandler {
 
         case "stream.tool_use":
             if case .object(let obj) = params,
-               let name = obj["name"]?.stringValue ?? obj["toolName"]?.stringValue,
-               let input = obj["input"]?.stringValue ?? obj["content"]?.stringValue {
-                let artifact = Artifact(
-                    type: .code,
-                    content: input,
-                    title: "Tool: \(name)"
+               let name = obj["name"]?.stringValue ?? obj["toolName"]?.stringValue {
+                let call = ToolCallDisplay(
+                    name: name,
+                    durationSeconds: 0,
+                    argsJSON: toolArgsJSON(from: obj),
+                    status: .running
                 )
+                let artifact = Artifact(type: .toolCall, content: call.encodedContent(), title: "Tool: \(name)")
+                toolStartedAt[artifact.id] = .now
                 artifacts.append(artifact)
+                onArtifacts?(artifacts)
             }
 
         case "stream.artifact":
             if let data = try? JSONEncoder().encode(params),
                let artifact = try? JSONDecoder().decode(Artifact.self, from: data) {
                 artifacts.append(artifact)
+                onArtifacts?(artifacts)
             }
 
         case "stream.done":
@@ -91,6 +102,7 @@ final class StreamHandler {
                 cost = obj["cost"]?.doubleValue ?? obj["costUsd"]?.doubleValue ?? 0
             }
             isStreaming = false
+            finishRunningToolCalls(status: .success)
             onComplete?(tokens, cost)
             cleanup()
 
@@ -104,6 +116,7 @@ final class StreamHandler {
                 message = "Unknown streaming error"
             }
             isStreaming = false
+            finishRunningToolCalls(status: .failed, errorMessage: message)
             onError?(message)
             cleanup()
 
@@ -121,5 +134,55 @@ final class StreamHandler {
         onTextChunk = nil
         onComplete = nil
         onError = nil
+        onArtifacts = nil
+        toolStartedAt = [:]
+    }
+
+    private func finishRunningToolCalls(
+        status: ToolCallDisplay.Status,
+        errorMessage: String? = nil
+    ) {
+        var changed = false
+        artifacts = artifacts.map { artifact in
+            guard let call = ToolCallDisplay.decode(from: artifact),
+                  call.status == .running else { return artifact }
+            changed = true
+            let duration = Date().timeIntervalSince(toolStartedAt[artifact.id] ?? .now)
+            let updated = call.replacing(
+                durationSeconds: max(0, duration),
+                errorMessage: errorMessage,
+                status: status
+            )
+            return Artifact(
+                id: artifact.id,
+                type: artifact.type,
+                content: updated.encodedContent(),
+                language: artifact.language,
+                title: artifact.title
+            )
+        }
+        if changed {
+            onArtifacts?(artifacts)
+        }
+    }
+
+    private func toolArgsJSON(from obj: [String: RPCValue]) -> String? {
+        if let toolInput = obj["toolInput"] ?? obj["input"] {
+            return jsonString(for: toolInput)
+        }
+        return obj["content"]?.stringValue
+    }
+
+    private func jsonString(for value: RPCValue) -> String? {
+        if let string = value.stringValue {
+            return string
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(value),
+              let string = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return string
     }
 }

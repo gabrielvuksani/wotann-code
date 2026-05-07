@@ -132,41 +132,6 @@ struct ToolCallCapsule: View {
 
 // MARK: - Value Types
 
-/// Immutable display data for a single tool call.
-struct ToolCallDisplay: Identifiable, Hashable {
-    let id: UUID
-    let name: String
-    let durationSeconds: Double
-    let argsJSON: String?
-    let resultJSON: String?
-    let errorMessage: String?
-    let status: Status
-
-    enum Status: String, Hashable {
-        case running
-        case success
-        case failed
-    }
-
-    init(
-        id: UUID = UUID(),
-        name: String,
-        durationSeconds: Double,
-        argsJSON: String? = nil,
-        resultJSON: String? = nil,
-        errorMessage: String? = nil,
-        status: Status = .success
-    ) {
-        self.id = id
-        self.name = name
-        self.durationSeconds = durationSeconds
-        self.argsJSON = argsJSON
-        self.resultJSON = resultJSON
-        self.errorMessage = errorMessage
-        self.status = status
-    }
-}
-
 #Preview {
     VStack(spacing: 12) {
         ToolCallCapsule(call: ToolCallDisplay(
