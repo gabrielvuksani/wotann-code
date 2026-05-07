@@ -21,6 +21,9 @@ struct SettingsView: View {
     // PHASE C — GDPR + Trust UI state
     @State private var gdprExportMessage: String?
     @State private var gdprDeleteConfirmShowing = false
+    @State private var remoteEndpointDraft = ""
+    @State private var remoteEndpointMessage: String?
+    @State private var remoteEndpointBusy = false
 
     var body: some View {
         NavigationStack {
@@ -199,6 +202,49 @@ struct SettingsView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: WTheme.Spacing.sm) {
+                Text("Configure Remote URL")
+                    .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(WTheme.Colors.textPrimary)
+
+                TextField("wss://your-host.example", text: $remoteEndpointDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .font(WTheme.Typography.code)
+                    .disabled(remoteEndpointBusy || !connectionManager.isConnected)
+
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Button {
+                        saveRemoteEndpoint()
+                    } label: {
+                        Label("Save", systemImage: "checkmark.circle.fill")
+                    }
+                    .disabled(remoteEndpointBusy || !connectionManager.isConnected || remoteEndpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button(role: .destructive) {
+                        clearRemoteEndpoint()
+                    } label: {
+                        Label("Clear", systemImage: "trash")
+                    }
+                    .disabled(remoteEndpointBusy || !connectionManager.isConnected)
+                }
+                .buttonStyle(.plain)
+
+                if !connectionManager.isConnected {
+                    Text("Connect locally once to save or clear the daemon's off-WiFi endpoint.")
+                        .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.warning)
+                }
+
+                if let message = remoteEndpointMessage {
+                    Text(message)
+                        .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
+                        .foregroundStyle(WTheme.Colors.textSecondary)
+                }
+            }
+            .padding(.vertical, WTheme.Spacing.xxs)
+
             Button {
                 HapticService.shared.trigger(.buttonTap)
                 Task {
@@ -215,6 +261,48 @@ struct SettingsView: View {
                 .textCase(.uppercase)
         }
         .listRowBackground(WTheme.Colors.surface)
+    }
+
+    private func saveRemoteEndpoint() {
+        let url = remoteEndpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return }
+        remoteEndpointBusy = true
+        remoteEndpointMessage = "Saving remote endpoint..."
+        HapticService.shared.trigger(.buttonTap)
+
+        Task { @MainActor in
+            do {
+                let access = try await connectionManager.configureRemoteAccess(url: url)
+                remoteEndpointDraft = ""
+                remoteEndpointMessage = access.isReady
+                    ? "Remote endpoint saved. iOS will use it when local Wi-Fi is unavailable."
+                    : access.message
+                HapticService.shared.trigger(.success)
+            } catch {
+                remoteEndpointMessage = error.localizedDescription
+                HapticService.shared.trigger(.error)
+            }
+            remoteEndpointBusy = false
+        }
+    }
+
+    private func clearRemoteEndpoint() {
+        remoteEndpointBusy = true
+        remoteEndpointMessage = "Clearing remote endpoint..."
+        HapticService.shared.trigger(.buttonTap)
+
+        Task { @MainActor in
+            do {
+                let access = try await connectionManager.clearRemoteAccessEndpoint()
+                remoteEndpointDraft = ""
+                remoteEndpointMessage = access.message
+                HapticService.shared.trigger(.success)
+            } catch {
+                remoteEndpointMessage = error.localizedDescription
+                HapticService.shared.trigger(.error)
+            }
+            remoteEndpointBusy = false
+        }
     }
 
     private var toolsSection: some View {

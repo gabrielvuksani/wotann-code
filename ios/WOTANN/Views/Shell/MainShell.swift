@@ -23,6 +23,8 @@ struct MainShell: View {
 
     @State private var showAskComposer: Bool = false
     @State private var showVoiceSheet: Bool = false
+    @State private var showConnectionBannerAfterDelay = false
+    @State private var connectionBannerDelayTask: Task<Void, Never>?
 
     var body: some View {
         // V9 T5 — three nested layers, in z-order from back to front:
@@ -191,12 +193,54 @@ struct MainShell: View {
             }
         }
         .animation(WTheme.Animation.smooth, value: shouldShowConnectionBanner)
+        .onAppear {
+            scheduleConnectionBannerUpdate()
+        }
+        .onChange(of: connectionManager.isConnected) { _, _ in
+            scheduleConnectionBannerUpdate()
+        }
+        .onChange(of: connectionManager.connectionStatus) { _, _ in
+            scheduleConnectionBannerUpdate()
+        }
+        .onChange(of: connectionManager.forceOfflineMode) { _, _ in
+            scheduleConnectionBannerUpdate()
+        }
     }
 
     private var shouldShowConnectionBanner: Bool {
+        showConnectionBannerAfterDelay &&
+        shouldEventuallyShowConnectionBanner
+    }
+
+    private var shouldEventuallyShowConnectionBanner: Bool {
         connectionManager.isPaired &&
         !connectionManager.isConnected &&
-        !connectionManager.forceOfflineMode
+        !connectionManager.forceOfflineMode &&
+        !isTransientConnectionState
+    }
+
+    private var isTransientConnectionState: Bool {
+        switch connectionManager.connectionStatus {
+        case .connecting, .reconnecting, .pairing:
+            return true
+        case .connected, .remote, .disconnected, .error:
+            return false
+        }
+    }
+
+    private func scheduleConnectionBannerUpdate() {
+        connectionBannerDelayTask?.cancel()
+
+        guard shouldEventuallyShowConnectionBanner else {
+            showConnectionBannerAfterDelay = false
+            return
+        }
+
+        connectionBannerDelayTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_750_000_000)
+            guard !Task.isCancelled else { return }
+            showConnectionBannerAfterDelay = shouldEventuallyShowConnectionBanner
+        }
     }
 
     // MARK: - Handoff acceptance
