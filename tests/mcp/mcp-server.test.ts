@@ -138,6 +138,53 @@ describe("WotannMcpServer — tools/call", () => {
     // Prior assertion codified the spec-violation bug per QB#15.
     expect(parsed.error.code).toBe(-32602);
   });
+
+  it("validates arguments against the advertised inputSchema", async () => {
+    const callSpy = vi.fn(async () => makeTextResult("called"));
+    const tool: McpToolDefinition = {
+      name: "search",
+      description: "searches",
+      inputSchema: {
+        type: "object",
+        properties: { q: { type: "string" } },
+        required: ["q"],
+        additionalProperties: false,
+      },
+    };
+    const { server } = makeServer(
+      makeAdapter({
+        listTools: () => [tool],
+        callTool: callSpy,
+      }),
+    );
+
+    for (const args of [{}, { q: 42 }, { q: "hi", extra: true }]) {
+      const response = await server.handleRequest(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: { name: "search", arguments: args },
+        }),
+      );
+      const parsed = JSON.parse(response!);
+      expect(parsed.error.code).toBe(-32602);
+    }
+
+    expect(callSpy).not.toHaveBeenCalled();
+
+    const response = await server.handleRequest(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "search", arguments: { q: "hi" } },
+      }),
+    );
+    const parsed = JSON.parse(response!);
+    expect(parsed.result.content[0].text).toBe("called");
+    expect(callSpy).toHaveBeenCalledWith("search", { q: "hi" });
+  });
 });
 
 describe("WotannMcpServer — protocol errors", () => {

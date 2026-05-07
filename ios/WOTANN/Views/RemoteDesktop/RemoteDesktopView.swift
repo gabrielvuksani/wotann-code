@@ -90,6 +90,7 @@ struct RemoteDesktopView: View {
             viewModel.startCapture()
             viewModel.subscribeToCursorStream()
             viewModel.ensureControlSession { sessionId in
+                viewModel.seedCursorStream(sessionId: sessionId)
                 sessionHolder.service?.subscribe(sessionId: sessionId)
             }
         } else {
@@ -1131,17 +1132,8 @@ final class RemoteDesktopViewModel: ObservableObject {
         guard !cursorSubscribed, let rpcClient, rpcClient.isConnected else { return }
         cursorSubscribed = true
 
-        // Seed the subscription so the daemon starts buffering events.
-        // Errors are surfaced — no silent failures (quality bar #6).
-        Task { [weak self, weak rpcClient] in
-            guard let rpcClient else { return }
-            do {
-                _ = try await rpcClient.send("cursor.stream")
-            } catch {
-                await MainActor.run {
-                    self?.errorMessage = "Cursor stream subscribe failed: \(error.localizedDescription)"
-                }
-            }
+        if let controlSessionId {
+            seedCursorStream(sessionId: controlSessionId)
         }
 
         rpcClient.subscribe("cursor.stream") { [weak self] event in
@@ -1164,9 +1156,43 @@ final class RemoteDesktopViewModel: ObservableObject {
         }
     }
 
+    func seedCursorStream(sessionId: String) {
+        guard let rpcClient, rpcClient.isConnected else { return }
+
+        Task { [weak self, weak rpcClient] in
+            guard let rpcClient else { return }
+            do {
+                _ = try await rpcClient.send("cursor.stream", params: [
+                    "sessionId": .string(sessionId),
+                ])
+            } catch {
+                await MainActor.run {
+                    self?.errorMessage = "Cursor stream subscribe failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     private func handleCursorEvent(_ event: RPCEvent) {
         guard let obj = event.params?.objectValue else { return }
 
+        if let frames = obj["frames"]?.arrayValue {
+            let targetFrame = frames
+                .compactMap { value -> [String: RPCValue]? in value.objectValue }
+                .last { frame in
+                    guard let controlSessionId else { return true }
+                    return frame["sessionId"]?.stringValue == controlSessionId
+                }
+            if let targetFrame {
+                applyCursorFrame(targetFrame)
+            }
+            return
+        }
+
+        applyCursorFrame(obj)
+    }
+
+    private func applyCursorFrame(_ obj: [String: RPCValue]) {
         // Coordinates may be shipped as either int or double; accept both
         // to stay robust against the daemon serializer's discretion.
         let xValue = obj["x"]?.doubleValue ?? obj["x"]?.intValue.map(Double.init)
