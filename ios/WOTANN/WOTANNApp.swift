@@ -54,6 +54,10 @@ struct WOTANNApp: App {
     // `@EnvironmentObject`.
     @StateObject private var onDeviceModelService = OnDeviceModelService()
 
+    init() {
+        UITestSupport.apply()
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -479,6 +483,33 @@ struct WOTANNApp: App {
             remoteAccess: .localOnly
         )
         Task { try? await connectionManager.pair(with: info) }
+    }
+}
+
+// MARK: - UITestSupport
+
+private enum UITestSupport {
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.environment["WOTANN_UI_TEST_MODE"] == "1"
+    }
+
+    static var shouldBypassOnboarding: Bool {
+        ProcessInfo.processInfo.arguments.contains("-WOTANN_UI_TEST_BYPASS_ONBOARDING")
+    }
+
+    static var shouldResetState: Bool {
+        ProcessInfo.processInfo.arguments.contains("-WOTANN_UI_TEST_RESET_STATE")
+    }
+
+    static func apply() {
+        guard isEnabled else { return }
+        let defaults = UserDefaults.standard
+        if shouldResetState, let bundleId = Bundle.main.bundleIdentifier {
+            defaults.removePersistentDomain(forName: bundleId)
+        }
+        if shouldBypassOnboarding {
+            defaults.set(true, forKey: "hasCompletedOnboarding")
+        }
     }
 }
 
