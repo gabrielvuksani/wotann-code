@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,6 +222,27 @@ describe("AuthTokenStore", () => {
 });
 
 describe("CompanionServer", () => {
+  let previousWotannHome: string | undefined;
+  let isolatedWotannHome: string | null = null;
+
+  beforeEach(() => {
+    previousWotannHome = process.env.WOTANN_HOME;
+    isolatedWotannHome = mkdtempSync(join(tmpdir(), "wotann-companion-test-"));
+    process.env.WOTANN_HOME = isolatedWotannHome;
+  });
+
+  afterEach(() => {
+    if (isolatedWotannHome) {
+      rmSync(isolatedWotannHome, { recursive: true, force: true });
+      isolatedWotannHome = null;
+    }
+    if (previousWotannHome === undefined) {
+      delete process.env.WOTANN_HOME;
+    } else {
+      process.env.WOTANN_HOME = previousWotannHome;
+    }
+  });
+
   it("should start and stop", () => {
     const server = new CompanionServer({ port: 3850 });
     expect(server.isRunning()).toBe(false);
@@ -240,6 +261,68 @@ describe("CompanionServer", () => {
     expect(qr.qrData).toContain("wotann://pair");
     expect(qr.pin).toHaveLength(6);
     expect(qr.expiresAt).toBeTruthy();
+  });
+
+  it("routes iOS chat.send through the daemon bridge when available", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const authToken = server.getAuthTokens().issue("session-bridge", "ios-device");
+    const sent: string[] = [];
+    let bridgedImages: unknown = null;
+
+    server.setBridgeRPCHandler({
+      async handleMessage(raw: string) {
+        const parsed = JSON.parse(raw) as { params?: Record<string, unknown> };
+        bridgedImages = parsed.params?.images;
+        return (async function* () {
+          yield {
+            jsonrpc: "2.0" as const,
+            method: "stream.text" as const,
+            params: {
+              type: "text" as const,
+              content: "bridge response",
+              sessionId: "conversation-1",
+            },
+          };
+          yield {
+            jsonrpc: "2.0" as const,
+            method: "stream.done" as const,
+            params: {
+              type: "done" as const,
+              content: "",
+              sessionId: "conversation-1",
+            },
+          };
+        })();
+      },
+    });
+
+    await (
+      server as unknown as {
+        handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+      }
+    ).handleWebSocketMessage(
+      { send: (payload: string) => sent.push(payload) },
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "chat.send",
+        id: "chat-1",
+        params: {
+          authToken,
+          conversationId: "conversation-1",
+          content: "what is in this image?",
+          images: ["base64-image"],
+        },
+      }),
+    );
+
+    expect(bridgedImages).toEqual(["base64-image"]);
+    expect(sent.map((payload) => JSON.parse(payload) as { method?: string; result?: unknown })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ method: "stream.text" }),
+        expect.objectContaining({ method: "stream.done" }),
+        expect.objectContaining({ result: { content: "bridge response" } }),
+      ]),
+    );
   });
 
   it("advertises a reachable host when bound for LAN pairing", () => {
