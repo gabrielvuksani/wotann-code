@@ -92,7 +92,7 @@ struct ProviderSettings: View {
                 provider: provider,
                 currentProvider: appState.currentProvider,
                 isConnected: connectionManager.isConnected,
-                onSave: { token in saveCredential(provider: provider, token: token) },
+                onSave: { token, method in saveCredential(provider: provider, token: token, method: method) },
                 onTest: { testCredential(provider) },
                 onDelete: { deleteCredential(provider) },
                 onSwitch: { switchProvider(provider) }
@@ -170,13 +170,13 @@ struct ProviderSettings: View {
         }
     }
 
-    private func saveCredential(provider: ProviderInfo, token: String) {
+    private func saveCredential(provider: ProviderInfo, token: String, method: String) {
         statusMessage = "Saving \(provider.name) credential..."
         Task { @MainActor in
             do {
                 try await connectionManager.rpcClient.saveProviderCredential(
                     providerId: provider.id,
-                    method: provider.id == "ollama" ? "local" : "apiKey",
+                    method: method,
                     token: token,
                     label: "\(provider.name) from iOS"
                 )
@@ -350,13 +350,33 @@ private struct ProviderCredentialSheet: View {
     let provider: ProviderInfo
     let currentProvider: String
     let isConnected: Bool
-    let onSave: (String) -> Void
+    let onSave: (String, String) -> Void
     let onTest: () -> Void
     let onDelete: () -> Void
     let onSwitch: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var token = ""
+    @State private var selectedMethod: String
+
+    init(
+        provider: ProviderInfo,
+        currentProvider: String,
+        isConnected: Bool,
+        onSave: @escaping (String, String) -> Void,
+        onTest: @escaping () -> Void,
+        onDelete: @escaping () -> Void,
+        onSwitch: @escaping () -> Void
+    ) {
+        self.provider = provider
+        self.currentProvider = currentProvider
+        self.isConnected = isConnected
+        self.onSave = onSave
+        self.onTest = onTest
+        self.onDelete = onDelete
+        self.onSwitch = onSwitch
+        _selectedMethod = State(initialValue: Self.defaultCredentialMethod(for: provider))
+    }
 
     var body: some View {
         NavigationStack {
@@ -375,6 +395,15 @@ private struct ProviderCredentialSheet: View {
                 .listRowBackground(Color.clear)
 
                 Section {
+                    if credentialMethods.count > 1 {
+                        Picker("Auth method", selection: $selectedMethod) {
+                            ForEach(credentialMethods, id: \.self) { method in
+                                Text(methodLabel(method)).tag(method)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
                     if requiresCredential {
                         SecureField(apiKeyPlaceholder, text: $token)
                             .textInputAutocapitalization(.never)
@@ -382,13 +411,13 @@ private struct ProviderCredentialSheet: View {
                             .font(WTheme.Typography.code)
 
                         Button {
-                            onSave(token.trimmingCharacters(in: .whitespacesAndNewlines))
+                            onSave(token.trimmingCharacters(in: .whitespacesAndNewlines), selectedMethod)
                         } label: {
-                            Label("Save Credential", systemImage: "key.fill")
+                            Label("Save \(methodLabel(selectedMethod))", systemImage: "key.fill")
                         }
                         .disabled(!canSave)
                     } else {
-                        Label("Discovered from the paired desktop. No API key is required.", systemImage: "desktopcomputer")
+                        Label("\(methodLabel(selectedMethod)) is discovered from the paired desktop. No pasted key is required.", systemImage: "desktopcomputer")
                             .font(.wotannScaled(size: 13, weight: .medium, design: .rounded))
                             .foregroundStyle(WTheme.Colors.textSecondary)
                     }
@@ -456,27 +485,47 @@ private struct ProviderCredentialSheet: View {
     }
 
     private var requiresCredential: Bool {
+        selectedMethod != "local" && selectedMethod != "cli"
+    }
+
+    private var credentialMethods: [String] {
+        let supported = provider.supportedMethods
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { ["apiKey", "oauth", "subscription", "local", "cli"].contains($0) }
+        if !supported.isEmpty { return supported }
         switch provider.id.lowercased() {
         case "ollama":
-            return false
+            return ["local"]
+        case "copilot":
+            return ["oauth", "apiKey"]
         default:
-            return true
+            return ["apiKey"]
         }
     }
 
     private var apiKeyPlaceholder: String {
-        switch provider.id.lowercased() {
-        case "nvidia": return "NVIDIA_API_KEY or NGC_API_KEY"
-        case "huggingface": return "HF_TOKEN"
-        case "openrouter": return "OPENROUTER_API_KEY"
-        case "copilot": return "GitHub token with Copilot access"
-        default: return "\(provider.name) API key"
+        switch selectedMethod {
+        case "oauth":
+            return provider.id.lowercased() == "copilot"
+                ? "GitHub token with Copilot access"
+                : "\(provider.name) OAuth token"
+        case "subscription":
+            return "\(provider.name) subscription token"
+        default:
+            switch provider.id.lowercased() {
+            case "nvidia": return "NVIDIA_API_KEY or NGC_API_KEY"
+            case "huggingface": return "HF_TOKEN"
+            case "openrouter": return "OPENROUTER_API_KEY"
+            case "copilot": return "GitHub token with Copilot access"
+            default: return "\(provider.name) API key"
+            }
         }
     }
 
     private var credentialFooter: String {
         if requiresCredential {
-            return "The key is sent to your paired desktop daemon and stored by WOTANN's ProviderService, using the same path as the desktop and TUI."
+            let docs = provider.docsUrl.map { " Docs: \($0)" } ?? ""
+            return "Saved on the paired desktop as \(methodLabel(selectedMethod).lowercased()) via ProviderService, using the same credential path as the TUI.\(docs)"
         }
         return "Use Refresh to discover local models from the desktop daemon, then make this provider active from Actions."
     }
@@ -493,6 +542,40 @@ private struct ProviderCredentialSheet: View {
             return "Local Ollama models are discovered from your desktop host; no API key is required."
         default:
             return provider.isConfigured ? "Configured on the desktop daemon." : "Paste a credential to configure this provider."
+        }
+    }
+
+    private func methodLabel(_ method: String) -> String {
+        switch method {
+        case "apiKey": return "API Key"
+        case "oauth": return "OAuth Token"
+        case "subscription": return "Subscription"
+        case "local": return "Local Runtime"
+        case "cli": return "CLI Login"
+        default: return method
+        }
+    }
+
+    private static func defaultCredentialMethod(for provider: ProviderInfo) -> String {
+        if let existing = provider.credentialMethod,
+           provider.supportedMethods.contains(existing) || provider.supportedMethods.isEmpty {
+            return existing
+        }
+        if provider.id.lowercased() == "copilot", provider.supportedMethods.contains("oauth") {
+            return "oauth"
+        }
+        if provider.id.lowercased() == "ollama", provider.supportedMethods.contains("local") {
+            return "local"
+        }
+        if provider.supportedMethods.contains("apiKey") { return "apiKey" }
+        if provider.supportedMethods.contains("oauth") { return "oauth" }
+        if provider.supportedMethods.contains("subscription") { return "subscription" }
+        if provider.supportedMethods.contains("cli") { return "cli" }
+        if provider.supportedMethods.contains("local") { return "local" }
+        switch provider.id.lowercased() {
+        case "ollama": return "local"
+        case "copilot": return "oauth"
+        default: return "apiKey"
         }
     }
 }

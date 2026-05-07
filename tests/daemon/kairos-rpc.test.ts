@@ -159,6 +159,20 @@ describe("KairosRPCHandler", () => {
       });
     });
 
+    it("exposes screen.stream through the daemon RPC surface", async () => {
+      const result = await handler.handleMessage(makeRPCRequest("screen.stream"));
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toMatchObject({
+        streamId: expect.stringMatching(/^stream-/),
+        format: "mjpeg",
+      });
+      expect(["active", "unavailable"]).toContain(
+        (resp.result as { status: string }).status,
+      );
+    });
+
     it("accepts the iOS keyboard combo alias without requiring runtime bindings", async () => {
       const result = await handler.handleMessage(makeRPCRequest("screen.keyboard", { combo: "" }));
 
