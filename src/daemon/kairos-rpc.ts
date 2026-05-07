@@ -2485,6 +2485,34 @@ export class KairosRPCHandler {
         }));
     });
 
+    this.handlers.set("companion.remote.status", async () => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        throw new Error("Companion server not running");
+      }
+      return companionServer.getRemoteAccessSnapshot();
+    });
+
+    this.handlers.set("companion.remote.configure", async (params) => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        throw new Error("Companion server not running");
+      }
+      const url = typeof params.url === "string" ? params.url.trim() : "";
+      if (!url) {
+        throw new Error("url required");
+      }
+      return companionServer.configureRemoteAccessUrl(url);
+    });
+
+    this.handlers.set("companion.remote.clear", async () => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        throw new Error("Companion server not running");
+      }
+      return companionServer.clearConfiguredRemoteAccessUrl();
+    });
+
     this.handlers.set("companion.sessions", async () => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {

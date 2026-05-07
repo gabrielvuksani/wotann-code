@@ -80,7 +80,11 @@ import {
   expandPromptWithReferences,
 } from "./context-references.js";
 import { parseDeepLink, executeDeepLink, type DeepLinkContext } from "../core/deep-link.js";
-import { detectAvailableTools, listDesktopActions } from "../computer-use/platform-bindings.js";
+import {
+  detectAvailableTools,
+  executeDesktopAction,
+  listDesktopActions,
+} from "../computer-use/platform-bindings.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -151,6 +155,100 @@ const NO_FLICKER_MODE: boolean = (() => {
   if (Array.isArray(process.argv) && process.argv.includes("--no-flicker")) return true;
   return false;
 })();
+
+function parseComputerActionCommand(input: string): {
+  action: string;
+  params: Record<string, string>;
+} | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const [rawAction = "", ...rest] = trimmed.split(/\s+/);
+  const action = rawAction.toLowerCase();
+  const positional = rest.filter((part) => !part.includes("="));
+  const named = Object.fromEntries(
+    rest
+      .filter((part) => part.includes("="))
+      .map((part) => {
+        const index = part.indexOf("=");
+        return [part.slice(0, index), part.slice(index + 1)];
+      }),
+  );
+
+  switch (action) {
+    case "click":
+    case "move":
+    case "move-mouse":
+      return {
+        action: action === "move-mouse" ? "move" : action,
+        params: {
+          x: named["x"] ?? positional[0] ?? "",
+          y: named["y"] ?? positional[1] ?? "",
+          ...(named["button"] ? { button: named["button"] } : {}),
+        },
+      };
+    case "doubleclick":
+      return {
+        action: "click",
+        params: {
+          x: named["x"] ?? positional[0] ?? "",
+          y: named["y"] ?? positional[1] ?? "",
+          clicks: "2",
+        },
+      };
+    case "rightclick":
+      return {
+        action: "click",
+        params: {
+          x: named["x"] ?? positional[0] ?? "",
+          y: named["y"] ?? positional[1] ?? "",
+          button: "right",
+        },
+      };
+    case "drag":
+      return {
+        action: "drag",
+        params: {
+          x: named["x"] ?? positional[0] ?? "",
+          y: named["y"] ?? positional[1] ?? "",
+          endX: named["endX"] ?? named["toX"] ?? positional[2] ?? "",
+          endY: named["endY"] ?? named["toY"] ?? positional[3] ?? "",
+        },
+      };
+    case "scroll":
+      return {
+        action: "scroll",
+        params: {
+          direction: named["direction"] ?? positional[0] ?? "down",
+          amount: named["amount"] ?? positional[1] ?? "3",
+        },
+      };
+    case "type":
+      return { action: "type", params: { text: rest.join(" ") } };
+    case "key":
+    case "press":
+      return { action: "key", params: { key: rest.join("+") } };
+    case "open-url":
+    case "url":
+      return { action: "open-url", params: { url: named["url"] ?? positional[0] ?? "" } };
+    case "open-app":
+    case "app":
+      return { action: "open-app", params: { app: rest.join(" ") } };
+    case "open-path":
+    case "path":
+      return { action: "open-path", params: { path: rest.join(" ") } };
+    case "screenshot":
+      return { action: "screenshot", params: { ...(positional[0] ? { path: positional[0] } : {}) } };
+    case "screen-size":
+    case "size":
+      return { action: "screen-size", params: {} };
+    case "clipboard":
+      return rest.length > 0
+        ? { action: "set-clipboard", params: { text: rest.join(" ") } }
+        : { action: "get-clipboard", params: {} };
+    default:
+      return null;
+  }
+}
 
 /**
  * Props for the memoized main scene. We pass only the values the scene
@@ -372,8 +470,10 @@ const MainScene = memo(
                 </Box>
               ))}
               <Box marginTop={1} flexDirection="column">
-                <Text dimColor>/computer opens this panel</Text>
-                <Text dimColor>iOS Desktop Control uses the same daemon RPCs.</Text>
+                <Text color={currentThemeInfo}>/computer click 420 320</Text>
+                <Text color={currentThemeInfo}>/computer type hello from WOTANN</Text>
+                <Text color={currentThemeInfo}>/computer key command+c</Text>
+                <Text dimColor>iOS Desktop Control uses the same shared route table.</Text>
               </Box>
             </Box>
           )}
@@ -1461,6 +1561,7 @@ export function WotannApp({
               "│  /providers          List providers + auth status         │",
               "│  /provider [name]    Switch provider (keeps model)        │",
               "│  /model [name]       Open picker / switch model           │",
+              "│  /remote [set|clear] Configure iOS off-WiFi endpoint      │",
               "│  /mode [name]        Show or switch behavioral mode       │",
               "│  /thinking [level]   Set reasoning effort (low/med/high)  │",
               "│  /theme [name]       Show or switch persisted theme       │",
@@ -1528,6 +1629,91 @@ export function WotannApp({
             ].join("\n"),
           );
           return true;
+
+        case "/remote": {
+          const parts = arg.trim().split(/\s+/).filter(Boolean);
+          const action = parts[0] ?? "status";
+          const targetUrl =
+            action === "set" || action === "configure"
+              ? parts.slice(1).join(" ")
+              : action !== "status" && action !== "clear"
+                ? arg.trim()
+                : "";
+          if ((action === "set" || action === "configure") && !targetUrl) {
+            appendSystemMessage("Usage: /remote set wss://your-host.example");
+            return true;
+          }
+
+          sysMsg("Checking remote access through KAIROS daemon...");
+          void (async () => {
+            try {
+              const { KairosIPCClient } = await import("../daemon/kairos-ipc.js");
+              const client = new KairosIPCClient();
+              try {
+                const ok = await client.connect();
+                if (!ok) {
+                  appendSystemMessage(
+                    [
+                      "KAIROS daemon IPC is not reachable.",
+                      "Run `wotann daemon start`, then retry `/remote`.",
+                    ].join("\n"),
+                  );
+                  return;
+                }
+                const remote = (await (action === "clear"
+                  ? client.call("companion.remote.clear")
+                  : targetUrl
+                    ? client.call("companion.remote.configure", { url: targetUrl })
+                    : client.call("companion.remote.status"))) as {
+                  status?: string;
+                  mode?: string;
+                  message?: string;
+                  endpoints?: Array<{
+                    label?: string;
+                    scheme?: string;
+                    host?: string;
+                    port?: number;
+                  }>;
+                  setupOptions?: Array<{
+                    id?: string;
+                    label?: string;
+                    detail?: string;
+                    command?: string;
+                  }>;
+                };
+                const endpointLines = (remote.endpoints ?? []).map((endpoint) => {
+                  const scheme = endpoint.scheme ?? "ws";
+                  const port = endpoint.port ?? (scheme === "wss" ? 443 : 3849);
+                  return `  ${endpoint.label ?? "Remote"}: ${scheme}://${endpoint.host ?? "unknown"}:${port}`;
+                });
+                const configured = remote.setupOptions?.find(
+                  (option) => option.id === "configured-url",
+                );
+                appendSystemMessage(
+                  [
+                    "Remote Access",
+                    "",
+                    `  Status: ${remote.status ?? "unknown"}`,
+                    `  Mode:   ${remote.mode ?? "unknown"}`,
+                    remote.message ? `  ${remote.message}` : "",
+                    ...endpointLines,
+                    endpointLines.length === 0 && configured?.command
+                      ? `  Configure: ${configured.command}`
+                      : "",
+                    endpointLines.length === 0 ? "  TUI: /remote set wss://your-host.example" : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                );
+              } finally {
+                client.disconnect();
+              }
+            } catch (err) {
+              appendSystemMessage(`Remote access command failed: ${(err as Error).message ?? "unknown error"}`);
+            }
+          })();
+          return true;
+        }
 
         case "/provider":
         case "/providers": {
@@ -3529,11 +3715,55 @@ export function WotannApp({
           const refreshedTools = detectAvailableTools();
           setComputerTools(refreshedTools);
           setActivePanel("computer");
+          const actionInput = arg.trim();
+          if (actionInput && actionInput !== "status" && actionInput !== "help") {
+            const parsed = parseComputerActionCommand(actionInput);
+            if (!parsed) {
+              sysMsg(
+                [
+                  "Unknown desktop action.",
+                  "Try: /computer click 420 320",
+                  "     /computer type hello from WOTANN",
+                  "     /computer key command+c",
+                  "     /computer scroll down 4",
+                  "     /computer screenshot ~/Desktop/wotann-screen.png",
+                ].join("\n"),
+              );
+              return true;
+            }
+            const result = executeDesktopAction(parsed);
+            if (!result) {
+              sysMsg(
+                [
+                  `Desktop action not available: ${parsed.action}`,
+                  `Available: ${computerActions.join(", ")}`,
+                ].join("\n"),
+              );
+              return true;
+            }
+            sysMsg(
+              [
+                `Desktop action: ${parsed.action}`,
+                `Status: ${result.success ? "ok" : "failed"}`,
+                result.output ? `Output: ${result.output}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            );
+            return true;
+          }
           sysMsg(
             [
               "Computer-use panel opened.",
               `Tools: ${refreshedTools.length > 0 ? refreshedTools.join(", ") : "none detected"}`,
               `Actions: ${computerActions.join(", ")}`,
+              "",
+              "Run actions directly:",
+              "  /computer click 420 320",
+              "  /computer type hello from WOTANN",
+              "  /computer key command+c",
+              "  /computer scroll down 4",
+              "  /computer screenshot ~/Desktop/wotann-screen.png",
             ].join("\n"),
           );
           return true;

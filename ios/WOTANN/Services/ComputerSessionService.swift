@@ -92,6 +92,7 @@ final class ComputerSessionService: ObservableObject {
     /// The session this instance is tracking. `nil` until `subscribe` is
     /// called. Separate instances track separate sessions — never share.
     private(set) var sessionId: String?
+    private let deviceId: String
 
     enum SessionStatus: Equatable {
         case idle
@@ -107,8 +108,9 @@ final class ComputerSessionService: ObservableObject {
         category: "ComputerSession"
     )
 
-    init(rpcClient: RPCClient) {
+    init(rpcClient: RPCClient, deviceId: String) {
         self.rpcClient = rpcClient
+        self.deviceId = deviceId
     }
 
     // MARK: Subscription
@@ -158,6 +160,7 @@ final class ComputerSessionService: ObservableObject {
         }
         _ = try await rpcClient.send("computer.session.claim", params: [
             "sessionId": .string(id),
+            "deviceId": .string(deviceId),
         ])
     }
 
