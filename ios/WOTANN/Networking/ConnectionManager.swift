@@ -734,6 +734,41 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
+    /// Persist an off-WiFi endpoint on the paired daemon from iOS.
+    /// This keeps Settings functional: users can configure the remote bridge
+    /// while still on the same network instead of copying a shell command.
+    @discardableResult
+    func configureRemoteAccess(url: String) async throws -> RemoteAccessInfo {
+        let response = try await rpcClient.send("remote.access.configure", params: [
+            "url": .string(url),
+        ])
+        if let error = response.error { throw error }
+        if response.result?.objectValue?["success"]?.boolValue == false {
+            let message = response.result?.objectValue?["error"]?.stringValue
+                ?? "Remote endpoint configuration failed"
+            throw RPCError(code: -32000, message: message)
+        }
+
+        let endpoints = Self.remoteEndpoints(from: response.result?.objectValue?["endpoints"])
+        let access = Self.remoteAccess(from: response.result, fallbackEndpoints: endpoints)
+        remoteAccess = access
+        updatePairedDeviceRemoteEndpoints(access.endpoints)
+        return access
+    }
+
+    /// Remove the persisted off-WiFi endpoint from the paired daemon.
+    @discardableResult
+    func clearRemoteAccessEndpoint() async throws -> RemoteAccessInfo {
+        let response = try await rpcClient.send("remote.access.clear")
+        if let error = response.error { throw error }
+
+        let endpoints = Self.remoteEndpoints(from: response.result?.objectValue?["endpoints"])
+        let access = Self.remoteAccess(from: response.result, fallbackEndpoints: endpoints)
+        remoteAccess = access
+        updatePairedDeviceRemoteEndpoints(access.endpoints)
+        return access
+    }
+
     /// Recover from a stale daemon session token without forcing the user back
     /// through QR scanning. This happens after daemon restarts when the paired
     /// device record survives but the old auth token no longer validates.

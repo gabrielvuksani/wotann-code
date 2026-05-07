@@ -105,10 +105,11 @@ struct ConversationListView: View {
                 Button {
                     filterMode = mode
                 } label: {
-                    Label(
-                        mode.rawValue,
-                        systemImage: filterMode == mode ? "checkmark" : ""
-                    )
+                    if filterMode == mode {
+                        Label(mode.rawValue, systemImage: "checkmark")
+                    } else {
+                        Text(mode.rawValue)
+                    }
                 }
             }
         } label: {
