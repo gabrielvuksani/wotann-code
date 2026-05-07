@@ -2873,7 +2873,7 @@ export function WotannApp({
                 } else {
                   const lines = servers.map(
                     (s) =>
-                      `│  ${s.enabled ? "✓" : "✗"} ${s.name.padEnd(14)} ${s.command.padEnd(20)} ${s.transport}`,
+                      `│  ${s.enabled ? "✓" : "✗"} ${s.name.padEnd(14)} ${s.command.padEnd(20)} ${s.transport.padEnd(6)} ${s.autoStart === false ? "manual" : "auto"}`,
                   );
                   appendSystemMessage(
                     [
@@ -2882,8 +2882,9 @@ export function WotannApp({
                       "├──────────────────────────────────────────────────────────┤",
                       ...lines,
                       "├──────────────────────────────────────────────────────────┤",
-                      "│  Commands: /mcp list | /mcp install <name>              │",
-                      "│            /mcp remove <name> | /mcp audit <name>       │",
+                      "│  Commands: /mcp list | /mcp inspect <name>              │",
+                      "│            /mcp install <name> | /mcp remove <name>     │",
+                      "│            /mcp audit <name>                            │",
                       "╰──────────────────────────────────────────────────────────╯",
                     ].join("\n"),
                   );
@@ -2941,8 +2942,68 @@ export function WotannApp({
                 }
                 break;
               }
+              case "inspect":
+              case "status": {
+                const serverName = sub[1];
+                if (!serverName) {
+                  const servers = registry.getAllServers();
+                  appendSystemMessage(
+                    [
+                      "╭─ MCP Inspector ──────────────────────────────────────────╮",
+                      "│  Pick a server to inspect:                               │",
+                      ...servers.map(
+                        (s) =>
+                          `│  ${s.enabled ? "✓" : "○"} ${s.name.padEnd(18)} ${s.transport.padEnd(6)} ${s.command.slice(0, 22).padEnd(22)}│`,
+                      ),
+                      "├──────────────────────────────────────────────────────────┤",
+                      "│  Usage: /mcp inspect <name>                              │",
+                      "╰──────────────────────────────────────────────────────────╯",
+                    ].join("\n"),
+                  );
+                  break;
+                }
+                const server = registry.getServer(serverName);
+                if (!server) {
+                  appendSystemMessage(`MCP server "${serverName}" not found.`);
+                  break;
+                }
+                const envNames = Object.keys(server.env ?? {});
+                const envLine =
+                  envNames.length === 0
+                    ? "(none)"
+                    : envNames.map((name) => `${name}=••••`).join(", ");
+                let commandHealth = "not checked";
+                if (server.transport === "stdio" && server.command && !server.command.includes("/")) {
+                  try {
+                    execFileSync("which", [server.command], { stdio: "ignore" });
+                    commandHealth = "binary found";
+                  } catch {
+                    commandHealth = "binary missing";
+                  }
+                } else if (server.transport === "http") {
+                  commandHealth = "http endpoint configured";
+                } else if (server.command) {
+                  commandHealth = existsSync(server.command) ? "path exists" : "path missing";
+                }
+                appendSystemMessage(
+                  [
+                    "╭─ MCP Inspector ──────────────────────────────────────────╮",
+                    `│  Name:       ${server.name}`,
+                    `│  Status:     ${server.enabled ? "enabled" : "disabled"} · ${server.autoStart === false ? "manual start" : "auto start"}`,
+                    `│  Health:     ${commandHealth}`,
+                    `│  Transport:  ${server.transport}`,
+                    `│  Command:    ${server.command}`,
+                    `│  Args:       ${server.args.join(" ") || "(none)"}`,
+                    `│  Env:        ${envLine}`,
+                    "├──────────────────────────────────────────────────────────┤",
+                    "│  Actions: /mcp audit <name> | /mcp remove <name>        │",
+                    "╰──────────────────────────────────────────────────────────╯",
+                  ].join("\n"),
+                );
+                break;
+              }
               default:
-                appendSystemMessage("Usage: /mcp [list|install|remove|audit] [name]");
+                appendSystemMessage("Usage: /mcp [list|inspect|install|remove|audit] [name]");
             }
           })();
           return true;

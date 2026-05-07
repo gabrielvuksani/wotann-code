@@ -138,4 +138,74 @@ enum ArtifactType: String, Codable, Hashable {
     case table
     case chart
     case document
+    case toolCall
+}
+
+/// Immutable display data for a single tool call, stored inside a
+/// `.toolCall` artifact's JSON content so old Message payloads keep decoding.
+struct ToolCallDisplay: Identifiable, Codable, Hashable {
+    let id: UUID
+    let name: String
+    let durationSeconds: Double
+    let argsJSON: String?
+    let resultJSON: String?
+    let errorMessage: String?
+    let status: Status
+
+    enum Status: String, Codable, Hashable {
+        case running
+        case success
+        case failed
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        durationSeconds: Double,
+        argsJSON: String? = nil,
+        resultJSON: String? = nil,
+        errorMessage: String? = nil,
+        status: Status = .success
+    ) {
+        self.id = id
+        self.name = name
+        self.durationSeconds = durationSeconds
+        self.argsJSON = argsJSON
+        self.resultJSON = resultJSON
+        self.errorMessage = errorMessage
+        self.status = status
+    }
+
+    func replacing(
+        durationSeconds: Double? = nil,
+        resultJSON: String? = nil,
+        errorMessage: String? = nil,
+        status: Status? = nil
+    ) -> ToolCallDisplay {
+        ToolCallDisplay(
+            id: id,
+            name: name,
+            durationSeconds: durationSeconds ?? self.durationSeconds,
+            argsJSON: argsJSON,
+            resultJSON: resultJSON ?? self.resultJSON,
+            errorMessage: errorMessage ?? self.errorMessage,
+            status: status ?? self.status
+        )
+    }
+
+    static func decode(from artifact: Artifact) -> ToolCallDisplay? {
+        guard artifact.type == .toolCall,
+              let data = artifact.content.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ToolCallDisplay.self, from: data)
+    }
+
+    func encodedContent() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(self),
+              let string = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return string
+    }
 }

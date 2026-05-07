@@ -74,6 +74,18 @@ final class ChatViewModel: ObservableObject {
                 self.streamHandler.handleEvent(event)
             }
         }
+        connectionManager.rpcClient.subscribe("stream.tool_use") { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.matchesConversation(event) else { return }
+                self.streamHandler.handleEvent(event)
+            }
+        }
+        connectionManager.rpcClient.subscribe("stream.artifact") { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.matchesConversation(event) else { return }
+                self.streamHandler.handleEvent(event)
+            }
+        }
 
         // When connection is restored, flush the offline queue
         connectionManager.$isConnected
@@ -229,9 +241,25 @@ final class ChatViewModel: ObservableObject {
                         self.appState.flushPendingConversationUpdates(id: self.conversationId)
                         self.errorMessage = error
                         self.isStreaming = false
+                        let artifacts = self.streamHandler.artifacts
+                        self.appState.updateConversation(self.conversationId) { conv in
+                            if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
+                                conv.messages[idx].artifacts = artifacts
+                                conv.messages[idx].content = error
+                                conv.messages[idx].isStreaming = false
+                            }
+                        }
                         HapticService.shared.trigger(.error)
                         if #available(iOS 16.0, *) {
                             WotannStingService.shared.playError()
+                        }
+                    },
+                    onArtifacts: { [weak self] artifacts in
+                        guard let self else { return }
+                        self.appState.updateConversation(self.conversationId) { conv in
+                            if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
+                                conv.messages[idx].artifacts = artifacts
+                            }
                         }
                     }
                 )

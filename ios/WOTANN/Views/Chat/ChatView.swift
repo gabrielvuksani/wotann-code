@@ -90,6 +90,7 @@ struct ChatViewContent: View {
     @State private var showRemoteDesktop = false
     @State private var showCameraInput = false
     @State private var showGitPanel = false
+    @State private var showModelPicker = false
     @State private var autopilotOn = false
     @State private var quotedReply: String?
     /// Path of the file to open in the WOTANN editor sheet. nil = sheet hidden.
@@ -155,6 +156,19 @@ struct ChatViewContent: View {
         }
         .fullScreenCover(isPresented: $showRemoteDesktop) { RemoteDesktopView() }
         .sheet(isPresented: $showGitPanel) { GitPanelView() }
+        .sheet(isPresented: $showModelPicker) {
+            ChatModelPickerSheet(
+                providers: appState.availableProviders,
+                currentProvider: displayProvider,
+                currentModel: displayModel,
+                onRefresh: {
+                    await appState.syncFromDesktop(using: connectionManager.rpcClient)
+                },
+                onSelect: { selection in
+                    await switchChatModel(selection)
+                }
+            )
+        }
         .sheet(isPresented: $showCameraInput) {
             CameraInputSheet(connectionManager: connectionManager)
         }
@@ -528,6 +542,9 @@ struct ChatViewContent: View {
                 autopilotOn.toggle()
                 Haptics.shared.toggleOn()
             },
+            onModelPicker: {
+                showModelPicker = true
+            },
             // Tapping the `/` chip pops the research sheet pre-filled
             // with whatever the user already typed (minus the leading
             // `/research ` prefix, if any).
@@ -598,6 +615,27 @@ struct ChatViewContent: View {
         Haptics.shared.pullToRefresh()
         await appState.syncFromDesktop(using: connectionManager.rpcClient)
     }
+
+    private func switchChatModel(_ selection: ChatModelSelection) async {
+        do {
+            try await connectionManager.rpcClient.switchProvider(selection.provider.id, model: selection.model.id)
+            await MainActor.run {
+                appState.currentProvider = selection.provider.id
+                appState.currentModel = selection.model.id
+                appState.updateConversation(viewModel.conversationId) { conv in
+                    conv.provider = selection.provider.id
+                    conv.model = selection.model.id
+                    conv.updatedAt = .now
+                }
+                Haptics.shared.success()
+            }
+        } catch {
+            await MainActor.run {
+                viewModel.errorMessage = "Model switch failed: \(error.localizedDescription)"
+                HapticService.shared.trigger(.error)
+            }
+        }
+    }
 }
 
 // MARK: - EditorPath
@@ -613,6 +651,195 @@ private struct EditorPath: Identifiable, Hashable {
     /// Unlabelled initializer so `.map(EditorPath.init)` is concise.
     init(_ path: String) {
         self.path = path
+    }
+}
+
+private struct ChatModelSelection: Identifiable, Hashable {
+    let provider: ProviderInfo
+    let model: ProviderModelInfo
+
+    var id: String { "\(provider.id)/\(model.id)" }
+}
+
+private struct ChatModelPickerSheet: View {
+    let providers: [ProviderInfo]
+    let currentProvider: String
+    let currentModel: String
+    let onRefresh: () async -> Void
+    let onSelect: (ChatModelSelection) async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var isRefreshing = false
+    @State private var isApplying = false
+    @State private var errorMessage: String?
+
+    private var entries: [ChatModelSelection] {
+        providers
+            .filter(\.isConfigured)
+            .flatMap { provider in
+                let details = provider.modelDetails.isEmpty
+                    ? provider.models.map {
+                        ProviderModelInfo(
+                            id: $0,
+                            name: $0,
+                            supportsVision: nil,
+                            supportsTools: nil,
+                            supportsThinking: nil
+                        )
+                    }
+                    : provider.modelDetails
+                return details.map { ChatModelSelection(provider: provider, model: $0) }
+            }
+            .filter { selection in
+                let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return true }
+                let q = trimmed.lowercased()
+                return selection.provider.name.lowercased().contains(q)
+                    || selection.provider.id.lowercased().contains(q)
+                    || selection.model.id.lowercased().contains(q)
+                    || selection.model.name.lowercased().contains(q)
+            }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                WTheme.Colors.background.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    if let errorMessage {
+                        ErrorBanner(message: errorMessage, type: .error) {
+                            self.errorMessage = nil
+                        }
+                        .padding(.horizontal, WTheme.Spacing.md)
+                        .padding(.top, WTheme.Spacing.sm)
+                    }
+
+                    if entries.isEmpty {
+                        emptyState
+                    } else {
+                        List(entries) { selection in
+                            Button {
+                                apply(selection)
+                            } label: {
+                                row(selection)
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(WTheme.Colors.surface)
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Search providers and models")
+            .navigationTitle("Switch Model")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        refresh()
+                    } label: {
+                        if isRefreshing {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(isRefreshing || isApplying)
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: WTheme.Spacing.md) {
+            Image(systemName: "cpu")
+                .font(.wotannScaled(size: 36, weight: .semibold))
+                .foregroundColor(WTheme.Colors.primary)
+            Text("No configured models")
+                .font(WTheme.Typography.headline)
+                .foregroundColor(WTheme.Colors.textPrimary)
+            Text("Configure a provider in Settings, then refresh this list.")
+                .font(WTheme.Typography.body)
+                .foregroundColor(WTheme.Colors.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(WTheme.Spacing.xl)
+    }
+
+    private func row(_ selection: ChatModelSelection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(WTheme.Colors.provider(selection.provider.id))
+                    .frame(width: 8, height: 8)
+                Text(selection.provider.name)
+                    .font(.wotannScaled(size: 12, weight: .bold, design: .rounded))
+                    .foregroundColor(WTheme.Colors.primary)
+                Spacer()
+                if selection.provider.id == currentProvider && selection.model.id == currentModel {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(WTheme.Colors.success)
+                }
+            }
+            Text(selection.model.name)
+                .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                .foregroundColor(WTheme.Colors.textPrimary)
+            Text(selection.model.id)
+                .font(.wotannScaled(size: 11, design: .monospaced))
+                .foregroundColor(WTheme.Colors.textTertiary)
+                .lineLimit(1)
+            capabilityBadges(selection.model)
+        }
+        .padding(.vertical, 6)
+        .opacity(isApplying ? 0.6 : 1)
+    }
+
+    private func capabilityBadges(_ model: ProviderModelInfo) -> some View {
+        HStack(spacing: 6) {
+            capabilityBadge("Vision", enabled: model.supportsVision)
+            capabilityBadge("Tools", enabled: model.supportsTools)
+            capabilityBadge("Thinking", enabled: model.supportsThinking)
+        }
+    }
+
+    private func capabilityBadge(_ label: String, enabled: Bool?) -> some View {
+        Text(enabled == nil ? "\(label) ?" : label)
+            .font(.wotannScaled(size: 10, weight: .bold, design: .rounded))
+            .foregroundColor(enabled == false ? WTheme.Colors.textTertiary : WTheme.Colors.textPrimary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                Capsule(style: .continuous)
+                    .fill((enabled == true ? WTheme.Colors.primary : WTheme.Colors.surfaceAlt).opacity(0.25))
+            )
+    }
+
+    private func refresh() {
+        isRefreshing = true
+        errorMessage = nil
+        Task {
+            await onRefresh()
+            await MainActor.run {
+                isRefreshing = false
+            }
+        }
+    }
+
+    private func apply(_ selection: ChatModelSelection) {
+        guard !isApplying else { return }
+        isApplying = true
+        errorMessage = nil
+        Task {
+            await onSelect(selection)
+            await MainActor.run {
+                isApplying = false
+                dismiss()
+            }
+        }
     }
 }
 
