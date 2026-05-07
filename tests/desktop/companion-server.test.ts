@@ -10,6 +10,7 @@ import {
   CompanionRPCHandler,
   generateSessionFingerprint,
 } from "../../src/desktop/companion-server.js";
+import { resetProviderService } from "../../src/providers/provider-service.js";
 
 describe("PairingManager", () => {
   it("should generate pairing requests", () => {
@@ -401,6 +402,53 @@ describe("CompanionServer", () => {
       id: "test-1",
     });
     expect(pingResult.result).toHaveProperty("status", "ok");
+  });
+
+  it("returns honest provider metadata from the legacy providers RPC", async () => {
+    resetProviderService();
+    const server = new CompanionServer();
+    server.setRuntime({
+      getStatus: () => ({
+        providers: ["anthropic"],
+        activeProvider: "anthropic",
+        activeModel: "claude-sonnet-4-5",
+        hookCount: 0,
+        middlewareLayers: 0,
+        memoryEnabled: false,
+        sessionId: "test-session",
+        totalTokens: 0,
+        totalCost: 0,
+        currentMode: "default",
+        traceEntries: 0,
+        semanticIndexSize: 0,
+        skillCount: 0,
+        contextPercent: 0,
+        messageCount: 0,
+      }),
+      query: async function* () {},
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "providers",
+      params: {},
+      id: "providers-1",
+    });
+
+    expect(result.result).toEqual({
+      providers: [
+        {
+          id: "anthropic",
+          name: "anthropic",
+          configured: true,
+          available: true,
+          models: [],
+          defaultModel: "claude-sonnet-4-5",
+        },
+      ],
+      count: 1,
+      active: "anthropic",
+      activeModel: "claude-sonnet-4-5",
+    });
   });
 
   it("exposes an auth-exempt one-tap pairing offer for detected iOS clients", async () => {
