@@ -3852,6 +3852,16 @@ mcpCmd
   .option("--from-codex", "Import from ~/.codex/mcp.json")
   .option("--from-vscode", "Import from VSCode settings.json (stable + Insiders, mac/linux/win)")
   .option("--dry-run", "List what would be imported without modifying ~/.wotann/mcp.json")
+  .option(
+    "--skip-malware-check",
+    "Skip the OSV.dev malware/CVE pre-flight (not recommended)",
+    false,
+  )
+  .option(
+    "--strict-malware-check",
+    "Block on high/critical CVEs (default: only block confirmed malware)",
+    false,
+  )
   .description(
     "Import MCP servers from other tools (Claude/Cursor/Windsurf/Codex/VSCode) into ~/.wotann/mcp.json",
   )
@@ -3863,6 +3873,8 @@ mcpCmd
       fromCodex?: boolean;
       fromVscode?: boolean;
       dryRun?: boolean;
+      skipMalwareCheck?: boolean;
+      strictMalwareCheck?: boolean;
     }) => {
       const { MCPRegistry } = await import("./marketplace/registry.js");
       const registry = new MCPRegistry();
@@ -3931,6 +3943,22 @@ mcpCmd
         }
         console.log();
         return;
+      }
+
+      // OSV.dev malware/CVE pre-flight — gated before persistToDisk so a
+      // typosquat or compromised package never reaches user config.
+      const { preflight: osvPreflight } = await import("./security/osv-check.js");
+      const importedServers = registry.getAllServers().map((s) => ({
+        name: s.name,
+        command: s.command,
+        args: [...s.args],
+      }));
+      const osvVerdict = await osvPreflight(importedServers, {
+        skip: options.skipMalwareCheck === true,
+        strict: options.strictMalwareCheck === true,
+      });
+      if (!osvVerdict.proceed) {
+        process.exit(1);
       }
 
       // Persist to ~/.wotann/mcp.json so other wotann commands see the
@@ -4020,6 +4048,16 @@ mcpCmd
   .option("--args <args...>", "Arguments passed to the command (space-separated)")
   .option("--transport <transport>", "Transport: stdio (default) or http", "stdio")
   .option("-f, --force", "Overwrite an existing server with the same name", false)
+  .option(
+    "--skip-malware-check",
+    "Skip the OSV.dev malware/CVE pre-flight (not recommended)",
+    false,
+  )
+  .option(
+    "--strict-malware-check",
+    "Block on high/critical CVEs (default: only block confirmed malware)",
+    false,
+  )
   .action(
     async (
       name: string,
@@ -4028,6 +4066,8 @@ mcpCmd
         args?: string[];
         transport?: string;
         force?: boolean;
+        skipMalwareCheck?: boolean;
+        strictMalwareCheck?: boolean;
       },
     ) => {
       if (!options.command) {
@@ -4068,6 +4108,20 @@ mcpCmd
         console.error(
           chalk.dim("Use --force to overwrite, or `wotann mcp list` to see existing servers."),
         );
+        process.exit(1);
+      }
+
+      // OSV.dev malware/CVE pre-flight — gated before write so a typosquat
+      // or known-compromised package never reaches disk.
+      const { preflight: osvPreflight } = await import("./security/osv-check.js");
+      const osvVerdict = await osvPreflight(
+        [{ name, command: options.command, args: options.args ?? [] }],
+        {
+          skip: options.skipMalwareCheck === true,
+          strict: options.strictMalwareCheck === true,
+        },
+      );
+      if (!osvVerdict.proceed) {
         process.exit(1);
       }
 
@@ -10874,81 +10928,122 @@ mcpCmd
   .description("Register an MCP server from a .mcpb manifest into ~/.wotann/wotann.yaml")
   .option("-f, --force", "Overwrite an existing server with the same name", false)
   .option("--name <name>", "Override the manifest's name (rare; mostly for testing)")
-  .action(async (file: string, options: { force?: boolean; name?: string }) => {
-    const { parseMcpb } = await import("./marketplace/mcpb.js");
-    const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
-    const { existsSync, readFileSync, writeFileSync, mkdirSync } = await import("node:fs");
-    const { dirname } = await import("node:path");
-    const yaml = await import("yaml");
+  .option(
+    "--skip-malware-check",
+    "Skip the OSV.dev malware/CVE pre-flight (not recommended)",
+    false,
+  )
+  .option(
+    "--strict-malware-check",
+    "Block on high/critical CVEs (default: only block confirmed malware)",
+    false,
+  )
+  .action(
+    async (
+      file: string,
+      options: {
+        force?: boolean;
+        name?: string;
+        skipMalwareCheck?: boolean;
+        strictMalwareCheck?: boolean;
+      },
+    ) => {
+      const { parseMcpb } = await import("./marketplace/mcpb.js");
+      const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+      const { existsSync, readFileSync, writeFileSync, mkdirSync } = await import("node:fs");
+      const { dirname } = await import("node:path");
+      const yaml = await import("yaml");
 
-    const parsed = parseMcpb(file);
-    if (!parsed.ok || !parsed.manifest) {
-      const err = parsed.error ?? "parse failed";
-      process.stderr.write(chalk.red(`import-mcpb: ${err}\n`));
-      // file-not-found / parse-failure → exit 1; structural complaints
-      // (missing fields) → exit 2 to match the prompt's contract.
-      if (err.startsWith("file not found")) {
+      const parsed = parseMcpb(file);
+      if (!parsed.ok || !parsed.manifest) {
+        const err = parsed.error ?? "parse failed";
+        process.stderr.write(chalk.red(`import-mcpb: ${err}\n`));
+        // file-not-found / parse-failure → exit 1; structural complaints
+        // (missing fields) → exit 2 to match the prompt's contract.
+        if (err.startsWith("file not found")) {
+          process.exit(1);
+        }
+        process.exit(2);
+      }
+
+      const manifest = parsed.manifest;
+      const serverName = options.name ?? manifest.name;
+      if (!serverName) {
+        process.stderr.write(chalk.red("error: manifest has no name and --name not provided\n"));
+        process.exit(2);
+      }
+
+      // Reuse the exact yaml-write logic from `mcp add` (lines 3641-3690 of
+      // this file). Single source of write truth; same key-casing rule.
+      const configPath = resolveWotannHomeSubdir("wotann.yaml");
+      if (!existsSync(dirname(configPath))) {
+        mkdirSync(dirname(configPath), { recursive: true });
+      }
+      const config = (
+        existsSync(configPath) ? (yaml.parse(readFileSync(configPath, "utf-8")) ?? {}) : {}
+      ) as Record<string, unknown>;
+      const key = "mcp_servers" in config ? "mcp_servers" : "mcpServers";
+      const servers = (config[key] ?? {}) as Record<string, Record<string, unknown>>;
+      if (servers[serverName] && !options.force) {
+        process.stderr.write(
+          chalk.red(`error: MCP server "${serverName}" already exists in ${configPath}\n`),
+        );
+        process.stderr.write(
+          chalk.dim("  Use --force to overwrite, or `wotann mcp list` to see existing servers.\n"),
+        );
         process.exit(1);
       }
-      process.exit(2);
-    }
 
-    const manifest = parsed.manifest;
-    const serverName = options.name ?? manifest.name;
-    if (!serverName) {
-      process.stderr.write(chalk.red("error: manifest has no name and --name not provided\n"));
-      process.exit(2);
-    }
+      const env = manifest.server.mcp_config.env;
 
-    // Reuse the exact yaml-write logic from `mcp add` (lines 3641-3690 of
-    // this file). Single source of write truth; same key-casing rule.
-    const configPath = resolveWotannHomeSubdir("wotann.yaml");
-    if (!existsSync(dirname(configPath))) {
-      mkdirSync(dirname(configPath), { recursive: true });
-    }
-    const config = (
-      existsSync(configPath) ? (yaml.parse(readFileSync(configPath, "utf-8")) ?? {}) : {}
-    ) as Record<string, unknown>;
-    const key = "mcp_servers" in config ? "mcp_servers" : "mcpServers";
-    const servers = (config[key] ?? {}) as Record<string, Record<string, unknown>>;
-    if (servers[serverName] && !options.force) {
-      process.stderr.write(
-        chalk.red(`error: MCP server "${serverName}" already exists in ${configPath}\n`),
-      );
-      process.stderr.write(
-        chalk.dim("  Use --force to overwrite, or `wotann mcp list` to see existing servers.\n"),
-      );
-      process.exit(1);
-    }
-
-    const env = manifest.server.mcp_config.env;
-    const updated = {
-      ...config,
-      [key]: {
-        ...servers,
-        [serverName]: {
-          command: manifest.server.mcp_config.command,
-          args: [...manifest.server.mcp_config.args],
-          transport: "stdio",
-          enabled: true,
-          ...(env && Object.keys(env).length > 0 && { env: { ...env } }),
+      // OSV.dev malware/CVE pre-flight — gated before write so a typosquat
+      // or compromised package never reaches user config.
+      const { preflight: osvPreflight } = await import("./security/osv-check.js");
+      const osvVerdict = await osvPreflight(
+        [
+          {
+            name: serverName,
+            command: manifest.server.mcp_config.command,
+            args: [...manifest.server.mcp_config.args],
+          },
+        ],
+        {
+          skip: options.skipMalwareCheck === true,
+          strict: options.strictMalwareCheck === true,
         },
-      },
-    };
-    writeFileSync(configPath, yaml.stringify(updated));
+      );
+      if (!osvVerdict.proceed) {
+        process.exit(1);
+      }
 
-    console.log(chalk.green(`✓ Imported MCP server "${serverName}" from ${file}`));
-    console.log(chalk.dim(`  manifest_version: ${manifest.manifest_version}`));
-    console.log(chalk.dim(`  bundle version:   ${manifest.version}`));
-    console.log(chalk.dim(`  command:          ${manifest.server.mcp_config.command}`));
-    if (manifest.server.mcp_config.args.length > 0) {
-      console.log(chalk.dim(`  args:             ${manifest.server.mcp_config.args.join(" ")}`));
-    }
-    console.log(chalk.dim(`  written to:       ${configPath}`));
-    console.log(
-      chalk.dim("  Restart the engine for changes to take effect: wotann engine restart"),
-    );
-  });
+      const updated = {
+        ...config,
+        [key]: {
+          ...servers,
+          [serverName]: {
+            command: manifest.server.mcp_config.command,
+            args: [...manifest.server.mcp_config.args],
+            transport: "stdio",
+            enabled: true,
+            ...(env && Object.keys(env).length > 0 && { env: { ...env } }),
+          },
+        },
+      };
+      writeFileSync(configPath, yaml.stringify(updated));
+
+      console.log(chalk.green(`✓ Imported MCP server "${serverName}" from ${file}`));
+      console.log(chalk.dim(`  manifest_version: ${manifest.manifest_version}`));
+      console.log(chalk.dim(`  bundle version:   ${manifest.version}`));
+      console.log(chalk.dim(`  command:          ${manifest.server.mcp_config.command}`));
+      if (manifest.server.mcp_config.args.length > 0) {
+        console.log(chalk.dim(`  args:             ${manifest.server.mcp_config.args.join(" ")}`));
+      }
+      console.log(chalk.dim(`  written to:       ${configPath}`));
+      console.log(
+        chalk.dim("  Restart the engine for changes to take effect: wotann engine restart"),
+      );
+    },
+  );
 
 // ── Parse ───────────────────────────────────────────────────
 
@@ -11004,46 +11099,49 @@ snipCmd
       fav?: boolean;
       search?: string;
     }) => {
-    const { SnippetStore } = await import("./snippets/snippet-store.js");
-    const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
-    const { join } = await import("node:path");
-    const dbPath = join(resolveWotannHomeSubdir(""), "snippets.db");
-    const store = new SnippetStore(dbPath);
-    try {
-      const filter: {
-        category?: string;
-        tag?: string;
-        source?: string;
-        limit?: number;
-        favOnly?: boolean;
-        query?: string;
-      } = {};
-      if (opts.cat) filter.category = opts.cat;
-      if (opts.tag) filter.tag = opts.tag;
-      if (opts.source) filter.source = opts.source;
-      if (opts.limit) filter.limit = Number(opts.limit);
-      if (opts.fav) filter.favOnly = true;
-      if (opts.search) filter.query = opts.search;
-      const list = store.list(filter);
-      if (list.length === 0) {
-        process.stdout.write(
-          chalk.dim('No snippets. Save one with `wotann snip save "title" "body"`.\n'),
-        );
-        return;
+      const { SnippetStore } = await import("./snippets/snippet-store.js");
+      const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+      const { join } = await import("node:path");
+      const dbPath = join(resolveWotannHomeSubdir(""), "snippets.db");
+      const store = new SnippetStore(dbPath);
+      try {
+        const filter: {
+          category?: string;
+          tag?: string;
+          source?: string;
+          limit?: number;
+          favOnly?: boolean;
+          query?: string;
+        } = {};
+        if (opts.cat) filter.category = opts.cat;
+        if (opts.tag) filter.tag = opts.tag;
+        if (opts.source) filter.source = opts.source;
+        if (opts.limit) filter.limit = Number(opts.limit);
+        if (opts.fav) filter.favOnly = true;
+        if (opts.search) filter.query = opts.search;
+        const list = store.list(filter);
+        if (list.length === 0) {
+          process.stdout.write(
+            chalk.dim('No snippets. Save one with `wotann snip save "title" "body"`.\n'),
+          );
+          return;
+        }
+        for (const s of list) {
+          const star = s.isFavorite ? chalk.yellow("★ ") : "  ";
+          const used = s.useCount > 0 ? chalk.dim(` (used ${s.useCount}×)`) : "";
+          const cat = s.category ? chalk.dim(` [${s.category}]`) : "";
+          const source = s.source
+            ? chalk.dim(` <${s.source}${s.version ? `@${s.version}` : ""}>`)
+            : "";
+          const vars = s.variables.length > 0 ? chalk.cyan(` {${s.variables.join(", ")}}`) : "";
+          process.stdout.write(`${star}${chalk.bold(s.title)}${cat}${source}${vars}${used}\n`);
+          process.stdout.write(chalk.dim(`  id: ${s.id}\n`));
+        }
+      } finally {
+        store.close();
       }
-      for (const s of list) {
-        const star = s.isFavorite ? chalk.yellow("★ ") : "  ";
-        const used = s.useCount > 0 ? chalk.dim(` (used ${s.useCount}×)`) : "";
-        const cat = s.category ? chalk.dim(` [${s.category}]`) : "";
-        const source = s.source ? chalk.dim(` <${s.source}${s.version ? `@${s.version}` : ""}>`) : "";
-        const vars = s.variables.length > 0 ? chalk.cyan(` {${s.variables.join(", ")}}`) : "";
-        process.stdout.write(`${star}${chalk.bold(s.title)}${cat}${source}${vars}${used}\n`);
-        process.stdout.write(chalk.dim(`  id: ${s.id}\n`));
-      }
-    } finally {
-      store.close();
-    }
-  });
+    },
+  );
 
 snipCmd
   .command("save <title> [body...]")
