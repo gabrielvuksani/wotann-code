@@ -47,7 +47,7 @@ struct MCPListView: View {
                     EmptyState(
                         icon: "server.rack",
                         title: "No MCP servers",
-                        subtitle: "Add MCP servers via wotann.yaml on the desktop. They'll appear here once registered."
+                        subtitle: "Tap + to add an MCP server from iPhone, or import existing desktop configs from the TUI."
                     )
                     Spacer()
                 } else {
@@ -65,7 +65,7 @@ struct MCPListView: View {
                                 .font(WTheme.Typography.caption)
                                 .foregroundColor(WTheme.Colors.textSecondary)
                         } footer: {
-                            Text("Toggling enabled state syncs to wotann.yaml on the desktop. Adding new servers requires editing wotann.yaml directly for now.")
+                            Text("Toggling enabled state syncs to wotann.yaml on the desktop. New servers added from iPhone appear here after the save completes.")
                                 .font(WTheme.Typography.caption2)
                                 .foregroundColor(WTheme.Colors.textTertiary)
                         }

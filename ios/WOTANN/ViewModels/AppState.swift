@@ -392,6 +392,10 @@ final class AppState: ObservableObject {
         }
         if let p {
             availableProviders = Self.decodeProviders(p)
+            if let active = Self.decodeActiveProvider(p) {
+                currentProvider = active.provider
+                currentModel = active.model
+            }
         }
         writeAgentStatusToSharedDefaults()
         writeCostToSharedDefaults()
@@ -528,6 +532,23 @@ final class AppState: ObservableObject {
             ))
         }
         return out.sorted { $0.name.lowercased() < $1.name.lowercased() }
+    }
+
+    static func decodeActiveProvider(_ payload: [String: RPCValue]) -> (provider: String, model: String)? {
+        if let active = payload["active"]?.objectValue {
+            let provider = active["provider"]?.stringValue ?? active["id"]?.stringValue ?? ""
+            let model = active["model"]?.stringValue ?? active["defaultModel"]?.stringValue ?? ""
+            if !provider.isEmpty || !model.isEmpty {
+                return (provider, model)
+            }
+        }
+
+        let provider = payload["activeProvider"]?.stringValue ?? payload["provider"]?.stringValue ?? ""
+        let model = payload["activeModel"]?.stringValue ?? payload["model"]?.stringValue ?? ""
+        if !provider.isEmpty || !model.isEmpty {
+            return (provider, model)
+        }
+        return nil
     }
 
     // MARK: - Live Activity

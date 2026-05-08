@@ -24,6 +24,7 @@ import SwiftUI
 struct MCPSettingsView: View {
     @EnvironmentObject var connectionManager: ConnectionManager
     @State private var presentingAddSheet: Bool = false
+    @State private var refreshToken = UUID()
 
     var body: some View {
         // The existing MCPListView already wraps itself in a
@@ -31,6 +32,7 @@ struct MCPSettingsView: View {
         // as the body and overlay a floating Add button.
         ZStack(alignment: .bottomTrailing) {
             MCPListView()
+                .id(refreshToken)
                 .environmentObject(connectionManager)
 
             Button {
@@ -50,12 +52,14 @@ struct MCPSettingsView: View {
         }
         .sheet(isPresented: $presentingAddSheet) {
             MCPAddSheet { name, command, args, transport in
-                try await connectionManager.rpcClient.mcpAdd(
+                let savedName = try await connectionManager.rpcClient.mcpAdd(
                     name: name,
                     command: command,
                     args: args,
                     transport: transport
                 )
+                refreshToken = UUID()
+                return savedName
             }
         }
     }

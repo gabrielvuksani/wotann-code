@@ -142,16 +142,16 @@ export function buildR09Commands(deps: R09CommandDeps): readonly Command[] {
     {
       id: "r09.settings",
       label: "Settings",
-      description: "Open the settings — providers, themes, shortcuts",
+      description: "Show TUI settings shortcuts for providers, themes, and keybindings",
       keywords: ["settings", "config", "preferences", "providers"],
       handler: () => {
         deps.appendSystemMessage(
           [
-            "Provider setup is available from the TUI without editing config by hand:",
-            "  • `wotann login nvidia` for NVIDIA API Catalog",
-            "  • `wotann login huggingface` for Hugging Face Inference Providers",
-            "  • `wotann login copilot` for GitHub Copilot subscription models",
-            "  • `wotann providers` to refresh and inspect all configured providers",
+            "TUI settings shortcuts:",
+            "  • Ctrl+O opens the provider/model picker.",
+            "  • Ctrl+T cycles themes.",
+            "  • Ctrl+P opens this command palette.",
+            "  • Run Provider Setup from this palette to configure NVIDIA, Copilot, Hugging Face, and local providers.",
             "Press Ctrl+O here to pick any discovered provider/model for the active session.",
           ].join("\n"),
         );

@@ -116,6 +116,9 @@ interface CompanionRemoteEndpoint {
   readonly host: string;
   readonly port: number;
   readonly scheme: "ws" | "wss";
+  readonly path?: string;
+  readonly query?: string;
+  readonly url?: string;
 }
 
 interface CompanionRemoteSetupOption {
@@ -1537,12 +1540,17 @@ export class CompanionServer {
       if (!scheme || !url.hostname) return null;
       const port = url.port ? Number.parseInt(url.port, 10) : scheme === "wss" ? 443 : 80;
       if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null;
+      const path = url.pathname && url.pathname !== "/" ? url.pathname : undefined;
+      const query = url.search ? url.search.slice(1) : undefined;
       return {
         kind: "configured",
         label: "Remote Bridge",
         host: url.hostname,
         port,
         scheme,
+        ...(path ? { path } : {}),
+        ...(query ? { query } : {}),
+        url: url.toString(),
       };
     } catch {
       return null;

@@ -212,7 +212,7 @@ struct SettingsView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .font(WTheme.Typography.code)
-                    .disabled(remoteEndpointBusy || !connectionManager.isConnected)
+                    .disabled(remoteEndpointBusy)
 
                 HStack(spacing: WTheme.Spacing.sm) {
                     Button {
@@ -220,19 +220,19 @@ struct SettingsView: View {
                     } label: {
                         Label("Save", systemImage: "checkmark.circle.fill")
                     }
-                    .disabled(remoteEndpointBusy || !connectionManager.isConnected || remoteEndpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(remoteEndpointBusy || remoteEndpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     Button(role: .destructive) {
                         clearRemoteEndpoint()
                     } label: {
                         Label("Clear", systemImage: "trash")
                     }
-                    .disabled(remoteEndpointBusy || !connectionManager.isConnected)
+                    .disabled(remoteEndpointBusy)
                 }
                 .buttonStyle(.plain)
 
                 if !connectionManager.isConnected {
-                    Text("Connect locally once to save or clear the daemon's off-WiFi endpoint.")
+                    Text("Not connected right now. Save will stage this URL on iPhone and sync it to the daemon on the next connection.")
                         .font(.wotannScaled(size: 12, weight: .regular, design: .rounded))
                         .foregroundStyle(WTheme.Colors.warning)
                 }
@@ -272,11 +272,16 @@ struct SettingsView: View {
 
         Task { @MainActor in
             do {
-                let access = try await connectionManager.configureRemoteAccess(url: url)
+                if connectionManager.isConnected {
+                    let access = try await connectionManager.configureRemoteAccess(url: url)
+                    remoteEndpointMessage = access.isReady
+                        ? "Remote endpoint saved. iOS will use it when local Wi-Fi is unavailable."
+                        : access.message
+                } else {
+                    connectionManager.stageRemoteAccessURL(url)
+                    remoteEndpointMessage = "Remote endpoint staged on iPhone. It will sync automatically the next time this app reaches the daemon."
+                }
                 remoteEndpointDraft = ""
-                remoteEndpointMessage = access.isReady
-                    ? "Remote endpoint saved. iOS will use it when local Wi-Fi is unavailable."
-                    : access.message
                 HapticService.shared.trigger(.success)
             } catch {
                 remoteEndpointMessage = error.localizedDescription
@@ -293,9 +298,14 @@ struct SettingsView: View {
 
         Task { @MainActor in
             do {
-                let access = try await connectionManager.clearRemoteAccessEndpoint()
+                if connectionManager.isConnected {
+                    let access = try await connectionManager.clearRemoteAccessEndpoint()
+                    remoteEndpointMessage = access.message
+                } else {
+                    connectionManager.stageRemoteAccessURL("")
+                    remoteEndpointMessage = "Staged remote endpoint cleared on this iPhone. Connect to the daemon to clear a URL already saved on the Mac."
+                }
                 remoteEndpointDraft = ""
-                remoteEndpointMessage = access.message
                 HapticService.shared.trigger(.success)
             } catch {
                 remoteEndpointMessage = error.localizedDescription
