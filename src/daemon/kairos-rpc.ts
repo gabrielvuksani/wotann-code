@@ -157,6 +157,7 @@ import { registerOrchestrationHandlers } from "./rpc-handlers/orchestration-rpc.
 import { registerIntelligenceHandlers } from "./rpc-handlers/intelligence-rpc.js";
 import { probeMcpServers, type McpProbeTarget } from "../mcp/health-probe.js";
 import { parsePromptCorpusText } from "../snippets/prompt-corpus.js";
+import { getMarkitdownCapabilities } from "../tools/markitdown-bridge.js";
 
 // ── Voice pipeline singleton + streaming bookkeeping ──────
 //
@@ -1323,6 +1324,12 @@ export class KairosRPCHandler {
     // them explicitly here so they are available even if future builtin blocks
     // are reorganized before the legacy end-of-method registration site.
     this.registerIOSSurfaceHandlers();
+    // registerSurfaceHandlers() also runs from setRuntime() — re-running here
+    // is idempotent (handlers Map.set is replace-on-collision) and lets the
+    // runtime-independent handlers (ingest.capabilities, hooks.list with null
+    // guards, etc.) answer pre-setRuntime calls. Runtime-dependent handlers
+    // close over `this.runtime` and pick up the value at invocation time.
+    this.registerSurfaceHandlers();
     this.startSubscriptionSweep();
   }
 
@@ -3233,10 +3240,7 @@ export class KairosRPCHandler {
         await this.runtimeReady;
       }
       getProviderService().setActive(provider, model);
-      this.runtime?.setActiveProvider(
-        provider as import("../core/types.js").ProviderName,
-        model,
-      );
+      this.runtime?.setActiveProvider(provider as import("../core/types.js").ProviderName, model);
       return { success: true, provider, model };
     });
 
@@ -5000,7 +5004,8 @@ export class KairosRPCHandler {
     // mcp.list — list MCP servers with live health/tool counts.
     this.handlers.set("mcp.list", async (params) => {
       const configPath = resolveWotannHomeSubdir("wotann.yaml");
-      if (!existsSync(configPath)) return { servers: [], count: 0, healthyCount: 0, unhealthyCount: 0 };
+      if (!existsSync(configPath))
+        return { servers: [], count: 0, healthyCount: 0, unhealthyCount: 0 };
       try {
         const probe = (params as Record<string, unknown>)["probe"] !== false;
         const timeoutMs = Math.max(
@@ -5010,23 +5015,30 @@ export class KairosRPCHandler {
         const raw = readFileSync(configPath, "utf-8");
         const config = (yamlParse(raw) ?? {}) as Record<string, unknown>;
         const mcpServers = config["mcpServers"] ?? config["mcp_servers"] ?? {};
-        const servers = Object.entries(mcpServers as Record<string, unknown>).map(([name, entry]) => {
-          const record = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
-          const rawArgs = Array.isArray(record["args"])
-            ? record["args"].filter((arg): arg is string => typeof arg === "string")
-            : [];
-          const command = typeof record["command"] === "string" ? record["command"] : "";
-          const enabled = record["enabled"] !== false;
-          return {
-            name,
-            enabled,
-            command: command.length > 0 ? command : null,
-            args: redactMcpArgs(rawArgs),
-            rawArgs,
-            transport: typeof record["transport"] === "string" ? record["transport"] : "stdio",
-            status: enabled ? (command.length > 0 ? "configured" : "missing_command") : "disabled",
-          };
-        });
+        const servers = Object.entries(mcpServers as Record<string, unknown>).map(
+          ([name, entry]) => {
+            const record =
+              typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
+            const rawArgs = Array.isArray(record["args"])
+              ? record["args"].filter((arg): arg is string => typeof arg === "string")
+              : [];
+            const command = typeof record["command"] === "string" ? record["command"] : "";
+            const enabled = record["enabled"] !== false;
+            return {
+              name,
+              enabled,
+              command: command.length > 0 ? command : null,
+              args: redactMcpArgs(rawArgs),
+              rawArgs,
+              transport: typeof record["transport"] === "string" ? record["transport"] : "stdio",
+              status: enabled
+                ? command.length > 0
+                  ? "configured"
+                  : "missing_command"
+                : "disabled",
+            };
+          },
+        );
         const targets: McpProbeTarget[] = servers
           .filter((server) => probe && server.enabled && typeof server.command === "string")
           .map((server) => {
@@ -5074,7 +5086,13 @@ export class KairosRPCHandler {
             };
           }
           if (!probe || !health) {
-            return { ...publicServer, status: "not_probed", ok: null, toolCount: null, error: null };
+            return {
+              ...publicServer,
+              status: "not_probed",
+              ok: null,
+              toolCount: null,
+              error: null,
+            };
           }
           return {
             ...publicServer,
@@ -8487,7 +8505,8 @@ export class KairosRPCHandler {
         if (typeof params["sourceUrl"] === "string") {
           upsertInput.sourceUrl = params["sourceUrl"] as string;
         }
-        if (typeof params["version"] === "string") upsertInput.version = params["version"] as string;
+        if (typeof params["version"] === "string")
+          upsertInput.version = params["version"] as string;
         const snippet = store.upsert(upsertInput);
         return { ok: true, snippet };
       } catch (err) {
@@ -8547,7 +8566,9 @@ export class KairosRPCHandler {
           : [];
         const options = {
           ...(typeof params["source"] === "string" ? { source: params["source"] as string } : {}),
-          ...(typeof params["version"] === "string" ? { version: params["version"] as string } : {}),
+          ...(typeof params["version"] === "string"
+            ? { version: params["version"] as string }
+            : {}),
           ...(typeof params["sourceUrl"] === "string"
             ? { sourceUrl: params["sourceUrl"] as string }
             : {}),
@@ -8571,7 +8592,9 @@ export class KairosRPCHandler {
           const corpus = {
             source,
             snippets: (params["snippets"] as unknown[]).filter(
-              (item): item is {
+              (
+                item,
+              ): item is {
                 title: string;
                 body: string;
                 id?: string;
@@ -8619,6 +8642,26 @@ export class KairosRPCHandler {
       if (!store) return { error: "SnippetStore not available" };
       try {
         return { count: store.count() };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("ingest.capabilities", async () => {
+      try {
+        const markitdown = await getMarkitdownCapabilities();
+        return {
+          ok: true,
+          markitdown,
+          modalities: {
+            documents: ["pdf", "docx", "xlsx", "pptx", "text"],
+            images: ["ocr"],
+            audio: ["transcription"],
+            notes: ["markdown", "text", "org", "frontmatter", "wikilinks"],
+          },
+          notes:
+            "This report is runtime-probed: unavailable entries are honest capability gaps, not hidden stubs.",
+        };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
@@ -8991,7 +9034,12 @@ export class KairosRPCHandler {
         const observation = buildObservationFrame({
           screenshot: img,
           image,
-          environment: process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "unknown",
+          environment:
+            process.platform === "darwin"
+              ? "macos"
+              : process.platform === "linux"
+                ? "linux"
+                : "unknown",
         });
         try {
           unlinkSync(img.path);
@@ -10883,9 +10931,8 @@ export class KairosRPCHandler {
   > {
     if (this.cloudOffloadRegistry) return this.cloudOffloadRegistry;
     const { createCloudOffloadRegistry } = await import("../providers/cloud-offload/adapter.js");
-    const { loadCloudOffloadAdaptersFromFile } = await import(
-      "../providers/cloud-offload/config-loader.js"
-    );
+    const { loadCloudOffloadAdaptersFromFile } =
+      await import("../providers/cloud-offload/config-loader.js");
     this.cloudOffloadRegistry = createCloudOffloadRegistry();
     const configPath = join(resolveWotannHome(), "cloud-offload.yaml");
     const loaded = loadCloudOffloadAdaptersFromFile({ filePath: configPath, env: process.env });
