@@ -5249,9 +5249,44 @@ export class KairosRPCHandler {
       const args = (p["args"] as string[] | undefined) ?? [];
       const transport = ((p["transport"] as string | undefined) ?? "stdio") as "stdio" | "http";
       const trusted = p["trusted"] === true || p["confirmUnsafe"] === true;
+      const skipMalwareCheck = p["skipMalwareCheck"] === true;
+      const strictMalwareCheck = p["strictMalwareCheck"] === true;
       if (!name || !command) return { ok: false, error: "name and command required" };
       const validationError = validateMcpAddRequest({ name, command, args, transport, trusted });
       if (validationError) return { ok: false, error: validationError };
+
+      // OSV.dev malware/CVE pre-flight — gated before write so a typosquat
+      // or compromised package never reaches user config. Unlike the CLI
+      // path which prints + exits, the RPC returns a structured error so
+      // the GUI/iOS surface can render a confirmation dialog.
+      if (!skipMalwareCheck) {
+        const { preflight: osvPreflight } = await import("../security/osv-check.js");
+        const silentLogger = {
+          info: (_m: string) => {},
+          warn: (_m: string) => {},
+          error: (_m: string) => {},
+        };
+        const verdict = await osvPreflight([{ name, command, args }], {
+          strict: strictMalwareCheck,
+          logger: silentLogger,
+        });
+        if (!verdict.proceed) {
+          const blockedResult = verdict.results[name];
+          return {
+            ok: false,
+            error: "blocked by OSV malware/CVE pre-flight",
+            blocked: true,
+            packageRef: blockedResult?.packageRef ?? null,
+            advisories:
+              blockedResult?.vulnerabilities.map((v) => ({
+                id: v.id,
+                summary: v.summary ?? null,
+                severity: blockedResult.highestSeverity,
+              })) ?? [],
+          };
+        }
+      }
+
       const configPath = resolveWotannHomeSubdir("wotann.yaml");
       try {
         if (!existsSync(dirname(configPath))) mkdirSync(dirname(configPath), { recursive: true });
