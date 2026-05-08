@@ -45,6 +45,13 @@ export interface PromptContext {
   readonly learningHints?: readonly string[];
   readonly sessionSummary?: string;
   readonly isMinimal?: boolean;
+  /**
+   * Caveman output-compression level (port from JuliusBrussee/caveman via
+   * decolua/9router). When set, `prompt/modules/caveman.ts` emits a
+   * level-specific terseness clause that strips filler from the agent's
+   * own assistant output. `undefined` / `"off"` = unset, zero token cost.
+   */
+  readonly cavemanLevel?: "lite" | "full" | "ultra" | "off";
 }
 
 /**
