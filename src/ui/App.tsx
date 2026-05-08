@@ -1701,7 +1701,7 @@ export function WotannApp({
           return true;
         }
 
-        case "/login": {
+        case "/reauth": {
           const [providerIdRaw = "", ...tokenParts] = arg.trim().split(/\s+/);
           const providerId = providerIdRaw.toLowerCase();
           const token = tokenParts.join(" ").trim();
