@@ -3871,42 +3871,6 @@ export class KairosRPCHandler {
       return { workspaces };
     });
 
-    // Plugins list
-    this.handlers.set("plugins.list", async () => {
-      if (!this.runtime) return { plugins: [] };
-      try {
-        const lifecycle = this.runtime.getPluginLifecycle();
-        const stats = lifecycle.getStats();
-        // Build a plugin list from the lifecycle hook registrations.
-        // Each unique pluginName across all events represents a registered plugin.
-        const pluginSet = new Map<string, { events: string[]; hookCount: number }>();
-        for (const event of Object.keys(stats) as Array<keyof typeof stats>) {
-          const hooks = lifecycle.getHooks(event as Parameters<typeof lifecycle.getHooks>[0]);
-          for (const hook of hooks) {
-            const existing = pluginSet.get(hook.pluginName);
-            if (existing) {
-              if (!existing.events.includes(event)) {
-                existing.events.push(event);
-              }
-              existing.hookCount++;
-            } else {
-              pluginSet.set(hook.pluginName, { events: [event], hookCount: 1 });
-            }
-          }
-        }
-        const plugins = [...pluginSet.entries()].map(([name, info]) => ({
-          name,
-          events: info.events,
-          hookCount: info.hookCount,
-          enabled: true,
-        }));
-        return { plugins };
-      } catch {
-        // Best-effort path — caller gets a safe fallback, no user-facing error.
-        return { plugins: [] };
-      }
-    });
-
     // Connectors list
     this.handlers.set("connectors.list", async () => {
       if (!this.runtime) return { connectors: [] };

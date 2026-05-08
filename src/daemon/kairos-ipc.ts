@@ -14,6 +14,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { KairosRPCHandler, type RPCResponse, type RPCStreamEvent } from "./kairos-rpc.js";
+import { attachJsonLineReader, serializeJsonLine } from "./transport/jsonl.js";
 
 // ── Session Token (B1) ───────────────────────────────────
 //
@@ -287,7 +288,7 @@ export class KairosIPCServer {
    * Broadcast a message to all connected clients.
    */
   broadcast(message: RPCStreamEvent): void {
-    const raw = JSON.stringify(message) + "\n";
+    const raw = serializeJsonLine(message);
     for (const conn of this.connections.values()) {
       if (!conn.socket.destroyed) {
         conn.socket.write(raw);
@@ -301,7 +302,7 @@ export class KairosIPCServer {
   send(connectionId: string, message: RPCResponse | RPCStreamEvent): void {
     const conn = this.connections.get(connectionId);
     if (conn && !conn.socket.destroyed) {
-      conn.socket.write(JSON.stringify(message) + "\n");
+      conn.socket.write(serializeJsonLine(message));
     }
   }
 
@@ -327,29 +328,22 @@ export class KairosIPCServer {
 
     this.connections.set(connectionId, connection);
 
-    // Buffer for incomplete messages (newline-delimited JSON)
-    let buffer = "";
-
-    socket.on("data", (data: Buffer) => {
-      buffer += data.toString("utf-8");
-
-      // Process complete messages (newline-delimited)
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? ""; // Keep incomplete line in buffer
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed) {
-          void this.handleMessage({ data: trimmed, connectionId });
-        }
-      }
+    const detachJsonLines = attachJsonLineReader(socket, {
+      onLine: (line) => {
+        void this.handleMessage({ data: line, connectionId });
+      },
+      onEnd: (line) => {
+        void this.handleMessage({ data: line, connectionId });
+      },
     });
 
     socket.on("close", () => {
+      detachJsonLines();
       this.connections.delete(connectionId);
     });
 
     socket.on("error", (err) => {
+      detachJsonLines();
       console.error(`[KAIROS IPC] Connection ${connectionId} error:`, err.message);
       this.connections.delete(connectionId);
     });
@@ -358,7 +352,7 @@ export class KairosIPCServer {
     socket.setTimeout(this.config.keepAliveMs, () => {
       // Send keepalive ping
       if (!socket.destroyed) {
-        socket.write(JSON.stringify({ jsonrpc: "2.0", method: "keepalive", params: {} }) + "\n");
+        socket.write(serializeJsonLine({ jsonrpc: "2.0", method: "keepalive", params: {} }));
       }
     });
   }
@@ -531,7 +525,7 @@ export class KairosIPCClient {
         }
       });
 
-      this.socket!.write(JSON.stringify(request) + "\n");
+      this.socket!.write(serializeJsonLine(request));
     });
   }
 

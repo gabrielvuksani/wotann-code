@@ -41,6 +41,7 @@ final class ConnectionManager: ObservableObject {
     private var encryptionNegotiationTask: Task<Void, Never>?
     private var autoDiscoverySubscriptionInstalled = false
     private var pendingConnectionMode: ConnectionMode = .local
+    private let pendingRemoteAccessURLKey = "wotann.pendingRemoteAccessURL"
 
     /// Whether outbound/inbound messages are being encrypted.
     /// Derives from the RPC client's ECDH state — single source of truth.
@@ -69,10 +70,32 @@ final class ConnectionManager: ObservableObject {
         let host: String
         let port: Int
         let scheme: String
+        let path: String?
+        let query: String?
+        let url: String?
 
-        var id: String { "\(scheme)://\(host):\(port)" }
+        var id: String { webSocketURL?.absoluteString ?? "\(scheme)://\(host):\(port)" }
         var useTLS: Bool { scheme.lowercased() == "wss" }
         var displayName: String { label.isEmpty ? kind : label }
+        var webSocketURL: URL? {
+            if let url,
+               let parsed = URL(string: url),
+               parsed.scheme == "ws" || parsed.scheme == "wss" {
+                return parsed
+            }
+
+            var components = URLComponents()
+            components.scheme = scheme
+            components.host = host
+            components.port = port
+            if let path, !path.isEmpty {
+                components.path = path.hasPrefix("/") ? path : "/\(path)"
+            }
+            if let query, !query.isEmpty {
+                components.percentEncodedQuery = query
+            }
+            return components.url
+        }
     }
 
     struct RemoteSetupOption: Codable, Hashable, Identifiable {
@@ -419,19 +442,33 @@ final class ConnectionManager: ObservableObject {
         guard let entries = value?.arrayValue else { return [] }
         return entries.compactMap { entry in
             guard let object = entry.objectValue else { return nil }
-            let host = object["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawURL = object["url"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedURL = rawURL.flatMap(URL.init(string:))
+            let host = object["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? parsedURL?.host
+                ?? ""
             guard !host.isEmpty else { return nil }
+            let scheme = (object["scheme"]?.stringValue
+                ?? parsedURL?.scheme
+                ?? "ws").lowercased()
+            guard scheme == "ws" || scheme == "wss" else { return nil }
             let port = object["port"]?.intValue
                 ?? object["port"]?.doubleValue.map(Int.init)
-                ?? 3849
-            let scheme = (object["scheme"]?.stringValue ?? "ws").lowercased()
-            guard scheme == "ws" || scheme == "wss" else { return nil }
+                ?? parsedURL?.port
+                ?? (scheme == "wss" ? 443 : 80)
+            let path = object["path"]?.stringValue
+                ?? ((parsedURL?.path.isEmpty == false && parsedURL?.path != "/") ? parsedURL?.path : nil)
+            let query = object["query"]?.stringValue ?? parsedURL?.query
             return RemoteEndpoint(
                 kind: object["kind"]?.stringValue ?? "remote",
                 label: object["label"]?.stringValue ?? "Remote",
                 host: host,
                 port: port,
-                scheme: scheme
+                scheme: scheme,
+                path: path,
+                query: query,
+                url: rawURL
             )
         }
     }
@@ -536,6 +573,18 @@ final class ConnectionManager: ObservableObject {
         }
         rpcClient.connect(host: host, port: port, useTLS: useTLS)
         // State updates happen via the rpcClient.$isConnected observer
+    }
+
+    func connect(endpoint: RemoteEndpoint, mode: ConnectionMode = .remote) {
+        pendingConnectionMode = mode
+        if !(isPaired && connectionStatus == .reconnecting) {
+            connectionStatus = .connecting
+        }
+        if let url = endpoint.webSocketURL {
+            rpcClient.connect(url: url)
+        } else {
+            rpcClient.connect(host: endpoint.host, port: endpoint.port, useTLS: endpoint.useTLS)
+        }
     }
 
     func disconnect() {
@@ -800,6 +849,7 @@ final class ConnectionManager: ObservableObject {
                 syncedDesktopHostname = host
             }
 
+            await flushPendingRemoteAccessURLIfNeeded()
             print("[WOTANN] Config synced from desktop: remoteEndpoints=\(remoteEndpoints.count), provider=\(syncedProvider ?? "default")")
         } catch {
             if await recoverFromUnauthorized(error) {
@@ -830,6 +880,27 @@ final class ConnectionManager: ObservableObject {
         remoteAccess = access
         updatePairedDeviceRemoteEndpoints(access.endpoints)
         return access
+    }
+
+    func stageRemoteAccessURL(_ url: String) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: pendingRemoteAccessURLKey)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: pendingRemoteAccessURLKey)
+        }
+    }
+
+    private func flushPendingRemoteAccessURLIfNeeded() async {
+        guard rpcClient.isConnected,
+              let pending = UserDefaults.standard.string(forKey: pendingRemoteAccessURLKey),
+              !pending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        do {
+            _ = try await configureRemoteAccess(url: pending)
+            UserDefaults.standard.removeObject(forKey: pendingRemoteAccessURLKey)
+        } catch {
+            print("[WOTANN] Pending remote access sync failed (will retry): \(error.localizedDescription)")
+        }
     }
 
     /// Remove the persisted off-WiFi endpoint from the paired daemon.
@@ -947,7 +1018,7 @@ final class ConnectionManager: ObservableObject {
             guard !rpcClient.isConnected else { return endpoint }
             connectionStatus = .remote
             connectionMode = .remote
-            connect(host: endpoint.host, port: endpoint.port, useTLS: endpoint.useTLS, mode: .remote)
+            connect(endpoint: endpoint, mode: .remote)
 
             let deadline = Date().addingTimeInterval(perEndpointTimeout)
             while Date() < deadline {
