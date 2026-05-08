@@ -34,6 +34,31 @@ export type MarkitdownKind =
   | "unsupported"
   | "missing-tooling";
 
+export type MarkitdownCapabilityStatus =
+  | "available"
+  | "requires_key"
+  | "missing_tooling"
+  | "unsupported";
+
+export interface MarkitdownCapability {
+  readonly kind: Exclude<MarkitdownKind, "missing-tooling">;
+  readonly label: string;
+  readonly extensions: readonly string[];
+  readonly status: MarkitdownCapabilityStatus;
+  readonly local: boolean;
+  readonly converter: string;
+  readonly requires?: readonly string[];
+  readonly missing?: readonly string[];
+  readonly notes?: string;
+}
+
+export interface MarkitdownCapabilityReport {
+  readonly generatedAt: number;
+  readonly capabilities: readonly MarkitdownCapability[];
+  readonly supportedExtensions: readonly string[];
+  readonly unavailable: readonly MarkitdownCapability[];
+}
+
 export interface MarkitdownSuccess {
   readonly ok: true;
   readonly kind: MarkitdownKind;
@@ -66,6 +91,65 @@ const EXT_KIND: Readonly<Record<string, MarkitdownKind>> = (() => {
   for (const e of [".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".json"]) m[e] = "text";
   return m;
 })();
+
+const FORMAT_CAPABILITIES: ReadonlyArray<
+  Omit<MarkitdownCapability, "status" | "missing" | "notes">
+> = [
+  {
+    kind: "pdf",
+    label: "PDF",
+    extensions: [".pdf"],
+    local: true,
+    converter: "WOTANN pdf-processor",
+  },
+  {
+    kind: "docx",
+    label: "Word document",
+    extensions: [".docx"],
+    local: true,
+    converter: "WOTANN docx-processor",
+  },
+  {
+    kind: "xlsx",
+    label: "Excel workbook",
+    extensions: [".xlsx"],
+    local: true,
+    converter: "WOTANN xlsx-processor",
+  },
+  {
+    kind: "pptx",
+    label: "PowerPoint deck",
+    extensions: [".pptx"],
+    local: true,
+    converter: "python:markitdown",
+    requires: ["python3", "markitdown Python package"],
+  },
+  {
+    kind: "image",
+    label: "Image OCR",
+    extensions: [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"],
+    local: true,
+    converter: "macOS Vision.framework or tesseract",
+    requires: ["macOS Vision+python3 or tesseract"],
+  },
+  {
+    kind: "audio",
+    label: "Audio transcription",
+    extensions: [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"],
+    local: false,
+    converter: "hosted transcription provider",
+    requires: ["DEEPGRAM_API_KEY or OPENAI_API_KEY", "transcription adapter wiring"],
+  },
+  {
+    kind: "text",
+    label: "Plain text / markdown / HTML / CSV / JSON",
+    extensions: [".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".json"],
+    local: true,
+    converter: "verbatim text reader",
+  },
+];
+
+const SUPPORTED_EXTENSIONS = FORMAT_CAPABILITIES.flatMap((capability) => capability.extensions);
 
 function classify(filePath: string): MarkitdownKind {
   return EXT_KIND[extname(filePath).toLowerCase()] ?? "unsupported";
@@ -242,6 +326,99 @@ async function pptxToMarkdown(filePath: string): Promise<MarkitdownResult> {
   };
 }
 
+async function commandSucceeds(command: string, args: readonly string[]): Promise<boolean> {
+  const result = await execFileNoThrow(command, [...args]);
+  return result.exitCode === 0;
+}
+
+async function hasMacOSVisionBackend(): Promise<boolean> {
+  if (process.platform !== "darwin") return false;
+  return await commandSucceeds("python3", ["-c", "import Vision, Foundation"]);
+}
+
+async function hasTesseractBackend(): Promise<boolean> {
+  return await commandSucceeds("tesseract", ["--version"]);
+}
+
+async function capabilityStatusFor(
+  capability: Omit<MarkitdownCapability, "status" | "missing" | "notes">,
+): Promise<MarkitdownCapability> {
+  switch (capability.kind) {
+    case "pdf":
+    case "docx":
+    case "xlsx":
+    case "text":
+      return { ...capability, status: "available" };
+    case "pptx": {
+      const hasMarkitdown = await commandSucceeds("python3", [
+        "-c",
+        "import markitdown; print('ok')",
+      ]);
+      return hasMarkitdown
+        ? { ...capability, status: "available" }
+        : {
+            ...capability,
+            status: "missing_tooling",
+            missing: ["python markitdown"],
+            notes: "Install with `pip install markitdown` or `pipx install markitdown`.",
+          };
+    }
+    case "image": {
+      const hasVision = await hasMacOSVisionBackend();
+      const hasTesseract = await hasTesseractBackend();
+      if (hasVision || hasTesseract) {
+        return {
+          ...capability,
+          status: "available",
+          notes: hasVision ? "macOS Vision.framework available" : "tesseract available",
+        };
+      }
+      return {
+        ...capability,
+        status: "missing_tooling",
+        missing: ["macOS Vision+python3", "tesseract"],
+        notes:
+          "Install `tesseract` or run on macOS with python3 + Vision.framework to enable local image OCR.",
+      };
+    }
+    case "audio": {
+      const hasOpenAI =
+        typeof process.env["OPENAI_API_KEY"] === "string" &&
+        process.env["OPENAI_API_KEY"].length > 0;
+      const hasDeepgram =
+        typeof process.env["DEEPGRAM_API_KEY"] === "string" &&
+        process.env["DEEPGRAM_API_KEY"].length > 0;
+      if (!hasOpenAI && !hasDeepgram) {
+        return {
+          ...capability,
+          status: "requires_key",
+          missing: ["DEEPGRAM_API_KEY", "OPENAI_API_KEY"],
+          notes: "No zero-cost local Whisper binary is bundled; audio returns an honest error.",
+        };
+      }
+      return {
+        ...capability,
+        status: "missing_tooling",
+        missing: ["transcription adapter implementation"],
+        notes:
+          "A transcription API key is present, but markitdown-bridge does not yet send audio to a provider.",
+      };
+    }
+    case "unsupported":
+      return { ...capability, status: "unsupported" };
+  }
+}
+
+export async function getMarkitdownCapabilities(): Promise<MarkitdownCapabilityReport> {
+  const capabilities = await Promise.all(FORMAT_CAPABILITIES.map(capabilityStatusFor));
+  return {
+    generatedAt: Date.now(),
+    capabilities,
+    supportedExtensions: SUPPORTED_EXTENSIONS,
+    unavailable: capabilities.filter((capability) => capability.status !== "available"),
+  };
+}
+
 function textToMarkdown(filePath: string, maxChars: number): MarkitdownResult {
   try {
     const raw = readFileSync(filePath, "utf-8");
@@ -301,7 +478,7 @@ export async function convertToMarkdown(
       return fail(
         "unsupported",
         `unsupported file type: ${extname(filePath)}`,
-        "Supported: .pdf .docx .xlsx .pptx .png .jpg .jpeg .mp3 .wav .m4a .txt .md .html",
+        `Supported: ${SUPPORTED_EXTENSIONS.join(" ")}`,
       );
   }
 }

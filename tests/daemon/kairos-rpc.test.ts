@@ -561,6 +561,28 @@ describe("KairosRPCHandler", () => {
       expect(JSON.stringify(body)).not.toContain("rawArgs");
     });
 
+    it("ingest.capabilities returns honest runtime-probed ingestion metadata", async () => {
+      const result = await handler.handleMessage(makeRPCRequest("ingest.capabilities"));
+
+      const resp = result as RPCResponse;
+      const body = resp.result as {
+        ok: boolean;
+        markitdown: {
+          capabilities: Array<{ kind: string; status: string; extensions: string[] }>;
+          supportedExtensions: string[];
+        };
+        modalities: { documents: string[]; images: string[]; audio: string[]; notes: string[] };
+      };
+      expect(body.ok).toBe(true);
+      expect(body.markitdown.supportedExtensions).toContain(".pdf");
+      expect(body.markitdown.capabilities.find((capability) => capability.kind === "text")).toMatchObject(
+        {
+          status: "available",
+        },
+      );
+      expect(body.modalities.notes).toContain("frontmatter");
+    });
+
     it("snippet.import loads markdown corpora through the daemon store", async () => {
       const snippets = new SnippetStore(join(testWotannHome, "snippets.db"));
       handler.setRuntime({
