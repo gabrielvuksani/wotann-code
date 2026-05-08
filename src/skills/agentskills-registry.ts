@@ -25,6 +25,7 @@ import { createHash } from "node:crypto";
 import { join, basename, extname, resolve } from "node:path";
 import {
   type AgentSkill,
+  type SkillCompatibility,
   parseAgentSkillFile,
   validateAgentSkill,
   renderAgentSkillFile,
@@ -43,6 +44,17 @@ export interface AgentSkillsManifestEntry {
   readonly license?: string;
   readonly domain?: string;
   readonly tier?: string;
+  readonly tags?: readonly string[];
+  readonly triggers?: readonly string[];
+  readonly requires?: readonly string[];
+  readonly allowedTools?: readonly string[];
+  readonly inputModes?: readonly string[];
+  readonly outputModes?: readonly string[];
+  readonly mcpServers?: readonly string[];
+  readonly providers?: readonly string[];
+  readonly models?: readonly string[];
+  readonly outputs?: readonly string[];
+  readonly compatibility?: SkillCompatibility;
   /** Relative path from the registry root to the SKILL.md file. */
   readonly path: string;
   /** SHA-256 of the canonical SKILL.md bytes for integrity checking. */
@@ -150,6 +162,17 @@ export function buildManifest(
       ...(r.skill.license ? { license: r.skill.license } : {}),
       ...(r.skill.domain ? { domain: r.skill.domain } : {}),
       ...(r.skill.tier ? { tier: r.skill.tier } : {}),
+      ...(r.skill.tags ? { tags: r.skill.tags } : {}),
+      ...(r.skill.triggers ? { triggers: r.skill.triggers } : {}),
+      ...(r.skill.requires ? { requires: r.skill.requires } : {}),
+      ...(r.skill.allowedTools ? { allowedTools: r.skill.allowedTools } : {}),
+      ...(r.skill.inputModes ? { inputModes: r.skill.inputModes } : {}),
+      ...(r.skill.outputModes ? { outputModes: r.skill.outputModes } : {}),
+      ...(r.skill.mcpServers ? { mcpServers: r.skill.mcpServers } : {}),
+      ...(r.skill.providers ? { providers: r.skill.providers } : {}),
+      ...(r.skill.models ? { models: r.skill.models } : {}),
+      ...(r.skill.outputs ? { outputs: r.skill.outputs } : {}),
+      ...(r.skill.compatibility ? { compatibility: r.skill.compatibility } : {}),
     };
     return entry;
   });

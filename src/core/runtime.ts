@@ -24,7 +24,7 @@ import type {
 import { extractTrackedFilePath } from "./tool-path-extractor.js";
 import { applyBoundToolFilter } from "./runtime/bound-tool-filter.js";
 import { MessageQueue, type PendingMessage } from "./message-queue.js";
-import type { ReasoningEffort, StreamChunk } from "../providers/types.js";
+import type { ProviderAdapter, ReasoningEffort, StreamChunk } from "../providers/types.js";
 import { discoverProviders } from "../providers/discovery.js";
 import { discoverModelsForProvider } from "../providers/model-discovery.js";
 import type { ProviderAuth } from "./types.js";
@@ -46,6 +46,58 @@ function warmupProviderModels(providers: readonly ProviderAuth[]): void {
       }),
     ),
   );
+}
+
+export interface VerifierJudgeSelection {
+  readonly provider: ProviderName;
+  readonly adapter: ProviderAdapter;
+  readonly model?: string;
+  readonly selfJudging: boolean;
+  readonly fallbackReason?: string;
+}
+
+export function selectVerifierJudgeAdapter(input: {
+  readonly adapters: ReadonlyMap<ProviderName, ProviderAdapter>;
+  readonly responseProvider: ProviderName;
+  readonly responseModel: string;
+  readonly requestedProvider?: string;
+  readonly requestedModel?: string;
+}): VerifierJudgeSelection | null {
+  const requested = input.requestedProvider?.trim();
+  if (requested) {
+    const provider = requested as ProviderName;
+    const adapter = input.adapters.get(provider);
+    if (adapter) {
+      return {
+        provider,
+        adapter,
+        model: input.requestedModel ?? (provider === input.responseProvider ? input.responseModel : undefined),
+        selfJudging: provider === input.responseProvider && (input.requestedModel ?? input.responseModel) === input.responseModel,
+      };
+    }
+  }
+
+  for (const [provider, adapter] of input.adapters.entries()) {
+    if (provider !== input.responseProvider) {
+      return {
+        provider,
+        adapter,
+        ...(input.requestedModel ? { model: input.requestedModel } : {}),
+        selfJudging: false,
+        ...(requested ? { fallbackReason: `requested verifier provider unavailable: ${requested}` } : {}),
+      };
+    }
+  }
+
+  const responseAdapter = input.adapters.get(input.responseProvider);
+  if (!responseAdapter) return null;
+  return {
+    provider: input.responseProvider,
+    adapter: responseAdapter,
+    model: input.requestedModel ?? input.responseModel,
+    selfJudging: (input.requestedModel ?? input.responseModel) === input.responseModel,
+    ...(requested ? { fallbackReason: `requested verifier provider unavailable: ${requested}` } : {}),
+  };
 }
 import { resolveDefaultProvider } from "./default-provider.js";
 import {
@@ -528,6 +580,8 @@ export interface RuntimeConfig {
    * mode + samplingRate 0.3 + riskGate "high-only" when enabled.
    */
   readonly verifierConfig?: import("../verification/types.js").VerifierConfig;
+  readonly verifierProvider?: string;
+  readonly verifierModel?: string;
   /**
    * Phase H — emit honest "I don't know" on low-confidence retrievals
    * instead of fabricating an answer from weak hits. Defaults to true.
@@ -4509,9 +4563,26 @@ export class WotannRuntime {
             const { createVerifierEngine } = await import("../verification/verifier-engine.js");
             const { createJudgeAdapter } = await import("../verification/judge-adapter.js");
             const verifierMod = await import("../verification/index.js");
-            const responseAdapter = this.infra.adapters.get(responseProvider);
-            if (responseAdapter) {
-              const judge = createJudgeAdapter(responseAdapter, { model: responseModel });
+            const judgeSelection = selectVerifierJudgeAdapter({
+              adapters: this.infra.adapters,
+              responseProvider,
+              responseModel,
+              requestedProvider:
+                this.config.verifierProvider ?? process.env["WOTANN_VERIFIER_PROVIDER"],
+              requestedModel: this.config.verifierModel ?? process.env["WOTANN_VERIFIER_MODEL"],
+            });
+            if (judgeSelection) {
+              if (judgeSelection.fallbackReason) {
+                console.warn(`[WOTANN] verifier judge fallback: ${judgeSelection.fallbackReason}`);
+              }
+              if (judgeSelection.selfJudging) {
+                console.warn(
+                  "[WOTANN] verifier judge is using the response model because no distinct verifier provider/model is available",
+                );
+              }
+              const judge = createJudgeAdapter(judgeSelection.adapter, {
+                ...(judgeSelection.model ? { model: judgeSelection.model } : {}),
+              });
               // Round 63 turn-10: respect WOTANN_VERIFIER_MODE env var
               // (set by the CLI --verify flag) to pick the strategy
               // preset. Falls through to BALANCED on unknown values.
