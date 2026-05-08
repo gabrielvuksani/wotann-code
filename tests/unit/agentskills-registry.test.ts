@@ -75,6 +75,42 @@ describe("agentskills-registry — directory scan + manifest", () => {
     expect(entry.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(entry.size).toBeGreaterThan(0);
   });
+
+  it("preserves rich discovery metadata in the manifest", () => {
+    writeSkill(
+      tmpRoot,
+      "rich.md",
+      [
+        "name: rich",
+        "description: rich skill",
+        "tags: [research, multimodal]",
+        "triggers: [summarize pdf]",
+        "allowed_tools: [Read, Bash]",
+        "input_modes: [pdf, image]",
+        "output_modes: [markdown]",
+        "mcp_servers: [filesystem]",
+        "providers: [openai]",
+        "models: [gpt-5.5]",
+        "outputs: [report]",
+        "compatibility:",
+        "  surfaces: [tui, ios]",
+      ].join("\n"),
+      "body-rich",
+    );
+    const { records } = scanAgentSkillsDirectory(tmpRoot);
+    const manifest = buildManifest(records, { producer: "wotann-test", now: FIXED_NOW });
+    const entry = manifest.skills[0]!;
+    expect(entry.tags).toEqual(["research", "multimodal"]);
+    expect(entry.triggers).toEqual(["summarize pdf"]);
+    expect(entry.allowedTools).toEqual(["Read", "Bash"]);
+    expect(entry.inputModes).toEqual(["pdf", "image"]);
+    expect(entry.outputModes).toEqual(["markdown"]);
+    expect(entry.mcpServers).toEqual(["filesystem"]);
+    expect(entry.providers).toEqual(["openai"]);
+    expect(entry.models).toEqual(["gpt-5.5"]);
+    expect(entry.outputs).toEqual(["report"]);
+    expect(entry.compatibility?.surfaces).toEqual(["tui", "ios"]);
+  });
 });
 
 describe("agentskills-registry — export", () => {

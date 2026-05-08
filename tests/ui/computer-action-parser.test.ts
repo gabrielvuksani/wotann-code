@@ -38,4 +38,22 @@ describe("parseComputerActionCommand", () => {
     expect(parseComputerActionCommand("active-window")?.action).toBe("get-active-window");
     expect(parseComputerActionCommand("move-mouse 1 2")?.action).toBe("move");
   });
+
+  it("does not leak named key=value tokens into free-text parameters", () => {
+    expect(parseComputerActionCommand("type delay=20 hello world")?.params).toEqual({
+      text: "hello world",
+    });
+    expect(parseComputerActionCommand("key repeat=2 command+c")?.params).toEqual({
+      key: "command+c",
+    });
+    expect(parseComputerActionCommand("open-app focus=true Safari")?.params).toEqual({
+      app: "Safari",
+    });
+    expect(parseComputerActionCommand("open-path reveal=true ~/Desktop")?.params).toEqual({
+      path: "~/Desktop",
+    });
+    expect(parseComputerActionCommand("set-clipboard sensitive=false copied text")?.params).toEqual({
+      text: "copied text",
+    });
+  });
 });

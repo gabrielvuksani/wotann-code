@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -173,6 +173,32 @@ describe("KairosRPCHandler", () => {
       );
     });
 
+    it("marks cloud-offload providers available from cloud-offload.yaml", async () => {
+      writeFileSync(
+        join(testWotannHome, "cloud-offload.yaml"),
+        [
+          "providers:",
+          "  anthropic-managed:",
+          "    apiKey: test-anthropic-key",
+          "  fly-sprites:",
+          "    apiToken: test-fly-token",
+          "    orgSlug: test-fly-app",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const result = await handler.handleMessage(makeRPCRequest("offload.providers"));
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      const providers = (resp.result as {
+        providers: readonly { id: string; available: boolean }[];
+      }).providers;
+      expect(providers.find((provider) => provider.id === "anthropic-managed")?.available).toBe(true);
+      expect(providers.find((provider) => provider.id === "fly-sprites")?.available).toBe(true);
+      expect(providers.find((provider) => provider.id === "cloudflare-agents")?.available).toBe(false);
+    });
+
     it("accepts the iOS keyboard combo alias without requiring runtime bindings", async () => {
       const result = await handler.handleMessage(makeRPCRequest("screen.keyboard", { combo: "" }));
 
@@ -181,6 +207,22 @@ describe("KairosRPCHandler", () => {
       expect(resp.result).toEqual({
         success: false,
         error: "Key is required",
+      });
+    });
+
+    it("exposes provider-neutral computer driver validation errors", async () => {
+      const result = await handler.handleMessage(
+        makeRPCRequest("computer.driver.execute", {
+          action: "click",
+          params: { x: Number.NaN, y: 5 },
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({
+        success: false,
+        error: "click coordinates must be finite",
       });
     });
 

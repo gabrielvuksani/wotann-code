@@ -72,6 +72,43 @@ describe("GitHostSkillAdapter.fetch — happy path", () => {
     }
   });
 
+  it("preserves rich agentskills metadata from fetched SKILL.md", async () => {
+    const fetcher: GitHostFetcher = async () => ({
+      success: true,
+      files: {
+        "SKILL.md": [
+          "---",
+          "name: rich-skill",
+          "description: Does a rich thing",
+          "version: 2.0.0",
+          "tags: [research, multimodal]",
+          "allowed_tools: [Read, Bash]",
+          "input_modes: [text, image]",
+          "output_modes: [markdown]",
+          "mcp_servers: [filesystem]",
+          "providers: [openai]",
+          "compatibility:",
+          "  surfaces: [tui, ios]",
+          "---",
+          "Body here.",
+        ].join("\n"),
+      },
+    });
+    const adapter = makeAdapter({ fetcher });
+    const result = await adapter.fetch("rich-skill");
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.manifest.version).toBe("2.0.0");
+      expect(result.manifest.tags).toEqual(["research", "multimodal"]);
+      expect(result.manifest.allowedTools).toEqual(["Read", "Bash"]);
+      expect(result.manifest.inputModes).toEqual(["text", "image"]);
+      expect(result.manifest.outputModes).toEqual(["markdown"]);
+      expect(result.manifest.mcpServers).toEqual(["filesystem"]);
+      expect(result.manifest.providers).toEqual(["openai"]);
+      expect(result.manifest.compatibility?.surfaces).toEqual(["tui", "ios"]);
+    }
+  });
+
   it("falls back to the requested name when SKILL.md has no name", async () => {
     const fetcher: GitHostFetcher = async () => ({
       success: true,
