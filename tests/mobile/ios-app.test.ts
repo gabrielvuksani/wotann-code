@@ -1,4 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ConversationSyncHandler,
   MobileVoiceHandler,
@@ -90,6 +93,54 @@ describe("ConversationSyncHandler", () => {
     const batch = handler.pushNewMessages("conv-1", new Date(0).toISOString());
     expect(batch.messages).toHaveLength(1);
     expect(batch.hasMore).toBe(false);
+  });
+
+  it("persists synced chat turns across handler restarts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-ios-sync-"));
+    try {
+      const file = join(dir, "mobile-conversations.json");
+      const first = new ConversationSyncHandler(file);
+      first.receiveMessage("conv-1", "Hello from iOS", undefined, {
+        provider: "openai",
+        model: "gpt-5.5",
+      });
+      first.receiveAssistantMessage("conv-1", "Hello from WOTANN", {
+        provider: "openai",
+        model: "gpt-5.5",
+        tokensUsed: 12,
+        cost: 0.001,
+      });
+
+      const restarted = new ConversationSyncHandler(file);
+      const conversations = restarted.syncConversations(new Date(0).toISOString()).conversations;
+      const messages = restarted.pushNewMessages("conv-1", new Date(0).toISOString()).messages;
+
+      expect(conversations).toHaveLength(1);
+      expect(conversations[0]?.messageCount).toBe(2);
+      expect(conversations[0]?.preview).toBe("Hello from WOTANN");
+      expect(messages.map((m) => m.content)).toEqual(["Hello from iOS", "Hello from WOTANN"]);
+      expect(messages[1]?.tokensUsed).toBe(12);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores corrupt persisted sync state instead of crashing startup", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-ios-sync-corrupt-"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const file = join(dir, "mobile-conversations.json");
+      writeFileSync(file, "{not json", "utf-8");
+
+      const handler = new ConversationSyncHandler(file);
+      const result = handler.syncConversations(new Date(0).toISOString());
+
+      expect(result.conversations).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("ignoring unreadable"));
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("should return empty batch for unknown conversation", () => {

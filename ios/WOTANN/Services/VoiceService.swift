@@ -124,7 +124,7 @@ final class VoiceService {
         try session.setCategory(
             .playAndRecord,
             mode: .measurement,
-            options: [.allowBluetooth, .defaultToSpeaker, .duckOthers]
+            options: [.allowBluetoothHFP, .defaultToSpeaker, .duckOthers]
         )
         try session.setActive(true, options: .notifyOthersOnDeactivation)
 

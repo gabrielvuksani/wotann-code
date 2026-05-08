@@ -29,9 +29,10 @@ import os.log
 // Server frames look like
 //   { "method": "computer.session.events",
 //     "params": { "sessionId": "...", "type": "...", "payload": {...} } }
-// Recognised types (mirrors `computer-session-store.ts`):
-//   session-started, action-dispatched, action-result, action-error,
-//   frame, cursor, session-claimed, session-released, heartbeat.
+// Recognised types (mirrors `computer-session-store.ts`, with legacy aliases):
+//   created/session-started, step/action-dispatched, done/action-result,
+//   error/action-error, approval_request, approval_decision, frame, cursor,
+//   claimed/session-claimed, session-released, heartbeat.
 // Unknown types are logged and dropped (forward-compat).
 //
 // USAGE
@@ -54,6 +55,8 @@ enum ComputerSessionEvent: Equatable {
     case actionDispatched(step: Int, action: String, timestamp: Date)
     case actionResult(step: Int, durationMs: Int, timestamp: Date)
     case actionError(step: Int, message: String, timestamp: Date)
+    case approvalRequest(summary: String, riskLevel: String, timestamp: Date)
+    case approvalDecision(decision: String, timestamp: Date)
     case frame(imageBase64: String, width: Int, height: Int, timestamp: Date)
     case cursor(x: Double, y: Double, timestamp: Date)
     case sessionClaimed(claimantId: String, timestamp: Date)
@@ -63,12 +66,14 @@ enum ComputerSessionEvent: Equatable {
     var timestamp: Date {
         switch self {
         case .sessionStarted(_, let t),
-             .actionDispatched(_, _, let t),
-             .actionResult(_, _, let t),
-             .actionError(_, _, let t),
-             .frame(_, _, _, let t),
-             .cursor(_, _, let t),
-             .sessionClaimed(_, let t),
+              .actionDispatched(_, _, let t),
+              .actionResult(_, _, let t),
+              .actionError(_, _, let t),
+              .approvalRequest(_, _, let t),
+              .approvalDecision(_, let t),
+              .frame(_, _, _, let t),
+              .cursor(_, _, let t),
+              .sessionClaimed(_, let t),
              .sessionReleased(_, let t),
              .heartbeat(let t):
             return t
@@ -98,6 +103,7 @@ final class ComputerSessionService: ObservableObject {
         case idle
         case running
         case claimed(by: String)
+        case awaitingApproval
         case released(reason: String)
         case failed(String)
     }
@@ -192,26 +198,43 @@ final class ComputerSessionService: ObservableObject {
 
         let parsedEvent: ComputerSessionEvent?
         switch type {
-        case "session-started":
+        case "created", "session-started":
             parsedEvent = .sessionStarted(sessionId: frameSessionId, timestamp: timestamp)
             sessionStatus = .running
 
-        case "action-dispatched":
+        case "step", "action-dispatched":
             let step = payload["step"]?.intValue ?? stepCount + 1
-            let action = payload["action"]?.stringValue ?? "unknown"
+            let action = payload["action"]?.stringValue
+                ?? payload["type"]?.stringValue
+                ?? "unknown"
             stepCount = step
             parsedEvent = .actionDispatched(step: step, action: action, timestamp: timestamp)
 
-        case "action-result":
+        case "done", "action-result":
             let step = payload["step"]?.intValue ?? stepCount
             let durationMs = payload["durationMs"]?.intValue ?? 0
+            sessionStatus = .released(reason: "done")
             parsedEvent = .actionResult(step: step, durationMs: durationMs, timestamp: timestamp)
 
-        case "action-error":
+        case "error", "action-error":
             let step = payload["step"]?.intValue ?? stepCount
-            let message = payload["message"]?.stringValue ?? "Unknown error"
+            let message = payload["message"]?.stringValue
+                ?? payload["error"]?.stringValue
+                ?? "Unknown error"
             errorMessage = message
+            sessionStatus = .failed(message)
             parsedEvent = .actionError(step: step, message: message, timestamp: timestamp)
+
+        case "approval_request":
+            let summary = payload["summary"]?.stringValue ?? "Approval required"
+            let riskLevel = payload["riskLevel"]?.stringValue ?? "medium"
+            sessionStatus = .awaitingApproval
+            parsedEvent = .approvalRequest(summary: summary, riskLevel: riskLevel, timestamp: timestamp)
+
+        case "approval_decision":
+            let decision = payload["decision"]?.stringValue ?? "unknown"
+            sessionStatus = decision == "allow" ? .running : .failed("Approval denied")
+            parsedEvent = .approvalDecision(decision: decision, timestamp: timestamp)
 
         case "frame":
             guard let image = payload["image"]?.stringValue else {
@@ -229,8 +252,10 @@ final class ComputerSessionService: ObservableObject {
             cursorPosition = CGPoint(x: x, y: y)
             parsedEvent = .cursor(x: x, y: y, timestamp: timestamp)
 
-        case "session-claimed":
-            let by = payload["claimantId"]?.stringValue ?? "unknown"
+        case "claimed", "session-claimed":
+            let by = payload["claimedByDeviceId"]?.stringValue
+                ?? payload["claimantId"]?.stringValue
+                ?? "unknown"
             sessionStatus = .claimed(by: by)
             parsedEvent = .sessionClaimed(claimantId: by, timestamp: timestamp)
 

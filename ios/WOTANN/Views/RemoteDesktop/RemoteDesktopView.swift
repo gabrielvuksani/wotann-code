@@ -504,6 +504,7 @@ private struct RemoteDesktopContent: View {
         case .idle:               return nil
         case .running:            return "Agent running"
         case .claimed(let by):    return "Claimed by \(by)"
+        case .awaitingApproval:   return "Needs approval"
         case .released:           return "Released"
         case .failed:             return "Failed"
         }
@@ -513,7 +514,8 @@ private struct RemoteDesktopContent: View {
         switch status {
         case .idle, .released:   return WTheme.Colors.textSecondary
         case .running:           return WTheme.Colors.success
-        case .claimed:           return WTheme.Colors.warning
+        case .claimed, .awaitingApproval:
+            return WTheme.Colors.warning
         case .failed:            return WTheme.Colors.error
         }
     }

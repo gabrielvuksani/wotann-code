@@ -326,6 +326,77 @@ describe("CompanionServer", () => {
     );
   });
 
+  it("mirrors iOS chat.send turns into persisted conversation sync", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const authToken = server.getAuthTokens().issue("session-ios", "ios-device");
+    const sent: string[] = [];
+    const session = {
+      id: "runtime-session",
+      startedAt: new Date(),
+      provider: "openai",
+      model: "gpt-5.5",
+      totalTokens: 0,
+      totalCost: 0,
+      toolCalls: 0,
+      messages: [],
+      incognito: false,
+    };
+
+    server.setRuntime({
+      getSession: () => session,
+      query: async function* () {
+        session.totalTokens = 42;
+        session.totalCost = 0.01;
+        yield { type: "text" as const, content: "desktop reply", provider: "openai", model: "gpt-5.5" };
+      },
+    } as any);
+
+    await (
+      server as unknown as {
+        handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+      }
+    ).handleWebSocketMessage(
+      { send: (payload: string) => sent.push(payload) },
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "chat.send",
+        id: "chat-sync-1",
+        params: {
+          authToken,
+          conversationId: "conversation-1",
+          content: "hello daemon",
+          provider: "openai",
+          model: "gpt-5.5",
+        },
+      }),
+    );
+
+    expect(sent.map((payload) => JSON.parse(payload) as { method?: string; result?: unknown })).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ method: "stream.text" }),
+        expect.objectContaining({ method: "stream.done" }),
+        expect.objectContaining({ result: { content: "desktop reply", conversationId: "conversation-1" } }),
+      ]),
+    );
+
+    const batch = await server.getRPCHandler().handle({
+      method: "sync.messages",
+      params: { conversationId: "conversation-1", since: new Date(0).toISOString() },
+      id: "sync-msg-1",
+    });
+    expect((batch.result as { messages: Array<{ content: string }> }).messages.map((m) => m.content))
+      .toEqual(["hello daemon", "desktop reply"]);
+
+    const restarted = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const restored = await restarted.getRPCHandler().handle({
+      method: "sync.messages",
+      params: { conversationId: "conversation-1", since: new Date(0).toISOString() },
+      id: "sync-msg-2",
+    });
+    expect((restored.result as { messages: Array<{ content: string }> }).messages.map((m) => m.content))
+      .toEqual(["hello daemon", "desktop reply"]);
+  });
+
   it("advertises a reachable host when bound for LAN pairing", () => {
     const server = new CompanionServer({ host: "0.0.0.0" });
     const qr = server.generatePairingQR();
