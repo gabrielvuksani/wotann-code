@@ -26,6 +26,9 @@
  */
 
 import Database from "better-sqlite3";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 export interface Snippet {
   readonly id: string;
@@ -33,6 +36,10 @@ export interface Snippet {
   readonly body: string;
   readonly category: string | null;
   readonly tags: readonly string[];
+  readonly source: string | null;
+  readonly externalId: string | null;
+  readonly sourceUrl: string | null;
+  readonly version: string | null;
   readonly isFavorite: boolean;
   readonly useCount: number;
   /** Unix-ms; null when never used. */
@@ -50,20 +57,43 @@ export interface SnippetUpsert {
   readonly body: string;
   readonly category?: string | null;
   readonly tags?: readonly string[];
+  readonly source?: string | null;
+  readonly externalId?: string | null;
+  readonly sourceUrl?: string | null;
+  readonly version?: string | null;
   readonly isFavorite?: boolean;
 }
 
 export interface SnippetListFilter {
   readonly category?: string;
+  readonly tag?: string;
+  readonly source?: string;
   readonly favOnly?: boolean;
   /** Free-text search via FTS5. Empty/undefined returns all. */
   readonly query?: string;
+  readonly limit?: number;
 }
 
 export interface SnippetRenderResult {
   readonly rendered: string;
   /** Variables in the body that the caller did NOT supply. */
   readonly missingVars: readonly string[];
+}
+
+export interface PromptCorpusImport {
+  readonly source: string;
+  readonly version?: string | null;
+  readonly sourceUrl?: string | null;
+  readonly category?: string | null;
+  readonly tags?: readonly string[];
+  readonly snippets: readonly SnippetUpsert[];
+}
+
+export interface PromptCorpusImportResult {
+  readonly imported: number;
+  readonly updated: number;
+  readonly skipped: number;
+  readonly snippets: readonly Snippet[];
 }
 
 /**
@@ -107,6 +137,7 @@ export class SnippetStore {
   private readonly db: Database.Database;
 
   constructor(dbPath: string) {
+    mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 5000");
@@ -121,15 +152,27 @@ export class SnippetStore {
         body         TEXT NOT NULL,
         category     TEXT,
         tags         TEXT NOT NULL DEFAULT '',
+        source       TEXT,
+        external_id  TEXT,
+        source_url   TEXT,
+        version      TEXT,
         is_favorite  INTEGER NOT NULL DEFAULT 0,
         use_count    INTEGER NOT NULL DEFAULT 0,
         last_used_at INTEGER,
         created_at   INTEGER NOT NULL,
         updated_at   INTEGER NOT NULL
       );
+    `);
+    this.ensureColumn("source", "TEXT");
+    this.ensureColumn("external_id", "TEXT");
+    this.ensureColumn("source_url", "TEXT");
+    this.ensureColumn("version", "TEXT");
+    this.db.exec(`
       CREATE INDEX IF NOT EXISTS snippets_updated_at_idx ON snippets(updated_at DESC);
       CREATE INDEX IF NOT EXISTS snippets_last_used_at_idx ON snippets(last_used_at DESC);
       CREATE INDEX IF NOT EXISTS snippets_category_idx ON snippets(category);
+      CREATE INDEX IF NOT EXISTS snippets_source_idx ON snippets(source);
+      CREATE INDEX IF NOT EXISTS snippets_external_id_idx ON snippets(source, external_id);
     `);
 
     // FTS5 shadow keyed on the snippet rowid (better-sqlite3 assigns
@@ -141,6 +184,13 @@ export class SnippetStore {
         title, body, tokenize = 'porter unicode61'
       );
     `);
+  }
+
+  private ensureColumn(name: string, ddl: string): void {
+    const rows = this.db.prepare("PRAGMA table_info(snippets)").all() as Array<{ name: string }>;
+    if (!rows.some((row) => row.name === name)) {
+      this.db.prepare(`ALTER TABLE snippets ADD COLUMN ${name} ${ddl}`).run();
+    }
   }
 
   /** Generate a unique snippet id. */
@@ -157,28 +207,65 @@ export class SnippetStore {
     const now = Date.now();
     const id = input.id ?? this.mintId();
     const tagsCsv = (input.tags ?? []).join(",");
-    const isFav = input.isFavorite ? 1 : 0;
     const existing = this.db.prepare("SELECT id FROM snippets WHERE id = ?").get(id) as
       | { id: string }
       | undefined;
+    const existingSnippet = existing ? this.getById(id) : null;
+    const isFav =
+      input.isFavorite !== undefined ? (input.isFavorite ? 1 : 0) : existingSnippet?.isFavorite ? 1 : 0;
+    const source = input.source !== undefined ? input.source : (existingSnippet?.source ?? null);
+    const externalId =
+      input.externalId !== undefined ? input.externalId : (existingSnippet?.externalId ?? null);
+    const sourceUrl =
+      input.sourceUrl !== undefined ? input.sourceUrl : (existingSnippet?.sourceUrl ?? null);
+    const version = input.version !== undefined ? input.version : (existingSnippet?.version ?? null);
 
     if (existing) {
       this.db
         .prepare(
           `UPDATE snippets
-           SET title = ?, body = ?, category = ?, tags = ?, is_favorite = ?, updated_at = ?
+           SET title = ?, body = ?, category = ?, tags = ?, source = ?, external_id = ?,
+               source_url = ?, version = ?, is_favorite = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(input.title, input.body, input.category ?? null, tagsCsv, isFav, now, id);
+        .run(
+          input.title,
+          input.body,
+          input.category ?? null,
+          tagsCsv,
+          source,
+          externalId,
+          sourceUrl,
+          version,
+          isFav,
+          now,
+          id,
+        );
       // Refresh FTS row.
       this.db.prepare("DELETE FROM snippets_fts WHERE rowid = ?").run(this.rowidOf(id));
     } else {
       this.db
         .prepare(
-          `INSERT INTO snippets (id, title, body, category, tags, is_favorite, use_count, last_used_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+          `INSERT INTO snippets (
+             id, title, body, category, tags, source, external_id, source_url, version,
+             is_favorite, use_count, last_used_at, created_at, updated_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
         )
-        .run(id, input.title, input.body, input.category ?? null, tagsCsv, isFav, now, now);
+        .run(
+          id,
+          input.title,
+          input.body,
+          input.category ?? null,
+          tagsCsv,
+          input.source ?? null,
+          input.externalId ?? null,
+          input.sourceUrl ?? null,
+          input.version ?? null,
+          isFav,
+          now,
+          now,
+        );
     }
 
     // Always (re)insert FTS row tied to the current snippet rowid so
@@ -189,6 +276,43 @@ export class SnippetStore {
       .run(rowid, input.title, input.body);
 
     return this.getById(id) as Snippet;
+  }
+
+  importCorpus(corpus: PromptCorpusImport): PromptCorpusImportResult {
+    const source = corpus.source.trim();
+    if (!source) throw new Error("corpus.source required");
+    let imported = 0;
+    let updated = 0;
+    let skipped = 0;
+    const snippets: Snippet[] = [];
+    for (const item of corpus.snippets) {
+      const title = item.title.trim();
+      const body = item.body.trim();
+      if (!title || !body) {
+        skipped += 1;
+        continue;
+      }
+      const externalId = item.externalId ?? item.id ?? stableExternalId(title, body);
+      const id = stableSnippetId(source, externalId);
+      const existed = this.getById(id) !== null;
+      const tags = uniqueStrings([...(corpus.tags ?? []), ...(item.tags ?? [])]);
+      const snippet = this.upsert({
+        id,
+        title,
+        body,
+        category: item.category ?? corpus.category ?? null,
+        tags,
+        source,
+        externalId,
+        sourceUrl: item.sourceUrl ?? corpus.sourceUrl ?? null,
+        version: item.version ?? corpus.version ?? null,
+        ...(item.isFavorite !== undefined ? { isFavorite: item.isFavorite } : {}),
+      });
+      if (existed) updated += 1;
+      else imported += 1;
+      snippets.push(snippet);
+    }
+    return { imported, updated, skipped, snippets };
   }
 
   /** Hard-delete a snippet by id. */
@@ -222,9 +346,21 @@ export class SnippetStore {
       where.push("category = ?");
       params.push(filter.category);
     }
+    if (filter.source) {
+      where.push("source = ?");
+      params.push(filter.source);
+    }
+    if (filter.tag) {
+      where.push("(tags = ? OR tags LIKE ? OR tags LIKE ? OR tags LIKE ?)");
+      params.push(filter.tag, `${filter.tag},%`, `%,${filter.tag},%`, `%,${filter.tag}`);
+    }
     if (filter.favOnly) {
       where.push("is_favorite = 1");
     }
+    const limit =
+      typeof filter.limit === "number" && Number.isFinite(filter.limit)
+        ? Math.max(1, Math.min(500, Math.floor(filter.limit)))
+        : 200;
 
     let sql: string;
     if (filter.query && filter.query.trim().length > 0) {
@@ -242,6 +378,7 @@ export class SnippetStore {
         WHERE f.snippets_fts MATCH ?
         ${where.length > 0 ? `AND ${where.join(" AND ")}` : ""}
         ORDER BY s.is_favorite DESC, COALESCE(s.last_used_at, 0) DESC, s.updated_at DESC
+        LIMIT ${limit}
       `;
       params.unshift(matchExpr);
     } else {
@@ -249,6 +386,7 @@ export class SnippetStore {
         SELECT * FROM snippets
         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
         ORDER BY is_favorite DESC, COALESCE(last_used_at, 0) DESC, updated_at DESC
+        LIMIT ${limit}
       `;
     }
 
@@ -325,6 +463,10 @@ export class SnippetStore {
       body,
       category: (row["category"] as string | null) ?? null,
       tags,
+      source: (row["source"] as string | null) ?? null,
+      externalId: (row["external_id"] as string | null) ?? null,
+      sourceUrl: (row["source_url"] as string | null) ?? null,
+      version: (row["version"] as string | null) ?? null,
       isFavorite: Number(row["is_favorite"] ?? 0) === 1,
       useCount: Number(row["use_count"] ?? 0),
       lastUsedAt:
@@ -336,4 +478,24 @@ export class SnippetStore {
       variables: extractVariables(body),
     };
   }
+}
+
+function uniqueStrings(values: readonly string[]): readonly string[] {
+  return [...new Set(values.map((value) => value.trim()).filter((value) => value.length > 0))];
+}
+
+function slug(value: string): string {
+  const normalized = value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized || "prompt";
+}
+
+function stableExternalId(title: string, body: string): string {
+  return `${slug(title)}-${createHash("sha256").update(body).digest("hex").slice(0, 12)}`;
+}
+
+function stableSnippetId(source: string, externalId: string): string {
+  return `snip-${slug(source)}-${slug(externalId)}`.slice(0, 160);
 }

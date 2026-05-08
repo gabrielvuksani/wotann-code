@@ -2,12 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
 
 import {
   SnippetStore,
   extractVariables,
   renderSnippet,
 } from "../../src/snippets/snippet-store.js";
+import { parsePromptCorpusText } from "../../src/snippets/prompt-corpus.js";
 
 describe("extractVariables", () => {
   it("returns empty array for body with no placeholders", () => {
@@ -109,6 +111,50 @@ describe("SnippetStore", () => {
     expect(snippet.id).toBe("user-defined-id");
   });
 
+  it("creates the parent directory for a fresh snippet database", () => {
+    store.close();
+    const fresh = new SnippetStore(join(tmp, "nested", "fresh", "snippets.db"));
+    try {
+      expect(fresh.healthCheck()).toBe(true);
+      expect(fresh.upsert({ title: "fresh", body: "body" }).title).toBe("fresh");
+    } finally {
+      fresh.close();
+    }
+  });
+
+  it("migrates existing snippet databases before creating provenance indexes", () => {
+    store.close();
+    const dbPath = join(tmp, "legacy-snippets.db");
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE snippets (
+        id           TEXT PRIMARY KEY,
+        title        TEXT NOT NULL,
+        body         TEXT NOT NULL,
+        category     TEXT,
+        tags         TEXT NOT NULL DEFAULT '',
+        is_favorite  INTEGER NOT NULL DEFAULT 0,
+        use_count    INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER,
+        created_at   INTEGER NOT NULL,
+        updated_at   INTEGER NOT NULL
+      );
+    `);
+    legacy.close();
+
+    const migrated = new SnippetStore(dbPath);
+    try {
+      const snippet = migrated.importCorpus({
+        source: "legacy-import",
+        snippets: [{ title: "Legacy", body: "body" }],
+      }).snippets[0];
+      expect(snippet?.source).toBe("legacy-import");
+      expect(migrated.list({ source: "legacy-import" })).toHaveLength(1);
+    } finally {
+      migrated.close();
+    }
+  });
+
   it("upsert on an existing id updates fields without resetting counters", () => {
     const initial = store.upsert({ title: "v1", body: "old body" });
     // Bump use to create non-default counter state
@@ -170,6 +216,119 @@ describe("SnippetStore", () => {
     expect(result[0]?.title).toContain("review");
   });
 
+  it("filters imported corpus snippets by source and tag", () => {
+    const result = store.importCorpus({
+      source: "prompts.chat",
+      version: "2026-05",
+      sourceUrl: "https://prompts.chat",
+      category: "writing",
+      tags: ["public", "prompt-pack"],
+      snippets: [
+        {
+          externalId: "summarizer",
+          title: "Summarizer",
+          body: "Summarize {{text}}",
+          tags: ["summary"],
+        },
+      ],
+    });
+
+    expect(result.imported).toBe(1);
+    expect(result.updated).toBe(0);
+    const bySource = store.list({ source: "prompts.chat" });
+    expect(bySource).toHaveLength(1);
+    expect(bySource[0]).toMatchObject({
+      source: "prompts.chat",
+      externalId: "summarizer",
+      sourceUrl: "https://prompts.chat",
+      version: "2026-05",
+      tags: ["public", "prompt-pack", "summary"],
+    });
+    expect(store.list({ tag: "summary" })[0]?.title).toBe("Summarizer");
+  });
+
+  it("re-importing the same corpus updates stable imported snippets", () => {
+    const first = store.importCorpus({
+      source: "team-pack",
+      snippets: [{ externalId: "review", title: "Review", body: "old body" }],
+    });
+    const second = store.importCorpus({
+      source: "team-pack",
+      snippets: [{ externalId: "review", title: "Review", body: "new body" }],
+    });
+
+    expect(first.imported).toBe(1);
+    expect(second.imported).toBe(0);
+    expect(second.updated).toBe(1);
+    expect(second.snippets[0]?.id).toBe(first.snippets[0]?.id);
+    expect(second.snippets[0]?.body).toBe("new body");
+  });
+
+  it("treats corpus item ids as source-scoped external ids", () => {
+    const manual = store.upsert({ id: "triage", title: "Manual Triage", body: "manual body" });
+    const imported = store.importCorpus({
+      source: "pack-a",
+      snippets: [{ id: "triage", title: "Pack Triage", body: "pack body" }],
+    });
+
+    expect(imported.imported).toBe(1);
+    expect(imported.updated).toBe(0);
+    expect(imported.snippets[0]?.id).toBe("snip-pack-a-triage");
+    expect(imported.snippets[0]?.externalId).toBe("triage");
+    expect(store.getById(manual.id)?.body).toBe("manual body");
+  });
+
+  it("preserves provenance when updating an imported snippet without metadata", () => {
+    const imported = store.importCorpus({
+      source: "pack-a",
+      version: "v1",
+      sourceUrl: "https://example.com/prompts",
+      snippets: [{ externalId: "review", title: "Review", body: "body" }],
+    }).snippets[0];
+    expect(imported).toBeDefined();
+
+    const updated = store.upsert({
+      id: imported!.id,
+      title: imported!.title,
+      body: imported!.body,
+      tags: imported!.tags,
+      category: imported!.category,
+      isFavorite: true,
+    });
+
+    expect(updated).toMatchObject({
+      source: "pack-a",
+      externalId: "review",
+      version: "v1",
+      sourceUrl: "https://example.com/prompts",
+      isFavorite: true,
+    });
+    expect(store.list({ source: "pack-a", favOnly: true })).toHaveLength(1);
+  });
+
+  it("preserves favorite status when refreshing an imported corpus", () => {
+    const imported = store.importCorpus({
+      source: "pack-a",
+      snippets: [{ externalId: "review", title: "Review", body: "old body" }],
+    }).snippets[0];
+    store.upsert({
+      id: imported!.id,
+      title: imported!.title,
+      body: imported!.body,
+      tags: imported!.tags,
+      category: imported!.category,
+      isFavorite: true,
+    });
+
+    const refreshed = store.importCorpus({
+      source: "pack-a",
+      snippets: [{ externalId: "review", title: "Review", body: "new body" }],
+    }).snippets[0];
+
+    expect(refreshed?.body).toBe("new body");
+    expect(refreshed?.isFavorite).toBe(true);
+  });
+
   it("use bumps counters and renders with vars", () => {
     const s = store.upsert({ title: "t", body: "hello {{name}}" });
     const result = store.use(s.id, { name: "Gabriel" });
@@ -205,5 +364,47 @@ describe("SnippetStore", () => {
     });
     const fetched = store.getById(s.id);
     expect(fetched?.tags).toEqual(["work", "code-review", "ai"]);
+  });
+});
+
+describe("parsePromptCorpusText", () => {
+  it("parses markdown headings with YAML frontmatter as a corpus", () => {
+    const corpus = parsePromptCorpusText(
+      [
+        "---",
+        "source: prompts.chat",
+        "version: v1",
+        "category: writing",
+        "tags: [public]",
+        "---",
+        "# Email editor",
+        "Rewrite {{draft}} clearly.",
+        "",
+        "## Bug report",
+        "Create a bug report for {{issue}}.",
+      ].join("\n"),
+    );
+
+    expect(corpus.source).toBe("prompts.chat");
+    expect(corpus.version).toBe("v1");
+    expect(corpus.category).toBe("writing");
+    expect(corpus.tags).toEqual(["public"]);
+    expect(corpus.snippets.map((snippet) => snippet.title)).toEqual(["Email editor", "Bug report"]);
+  });
+
+  it("parses structured JSON prompt corpora", () => {
+    const corpus = parsePromptCorpusText(
+      JSON.stringify({
+        source: "internal",
+        prompts: [{ id: "triage", title: "Triage", prompt: "Triage {{ticket}}" }],
+      }),
+    );
+
+    expect(corpus.source).toBe("internal");
+    expect(corpus.snippets[0]).toMatchObject({
+      externalId: "triage",
+      title: "Triage",
+      body: "Triage {{ticket}}",
+    });
   });
 });

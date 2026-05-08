@@ -10990,17 +10990,38 @@ snipCmd
   .command("list")
   .description("List saved snippets")
   .option("--cat <category>", "Filter by category")
+  .option("--tag <tag>", "Filter by tag")
+  .option("--source <source>", "Filter by imported corpus source")
+  .option("--limit <n>", "Maximum rows to print", "200")
   .option("--fav", "Only show favorites", false)
   .option("--search <query>", "Free-text search via FTS5")
-  .action(async (opts: { cat?: string; fav?: boolean; search?: string }) => {
+  .action(
+    async (opts: {
+      cat?: string;
+      tag?: string;
+      source?: string;
+      limit?: string;
+      fav?: boolean;
+      search?: string;
+    }) => {
     const { SnippetStore } = await import("./snippets/snippet-store.js");
     const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
     const { join } = await import("node:path");
     const dbPath = join(resolveWotannHomeSubdir(""), "snippets.db");
     const store = new SnippetStore(dbPath);
     try {
-      const filter: { category?: string; favOnly?: boolean; query?: string } = {};
+      const filter: {
+        category?: string;
+        tag?: string;
+        source?: string;
+        limit?: number;
+        favOnly?: boolean;
+        query?: string;
+      } = {};
       if (opts.cat) filter.category = opts.cat;
+      if (opts.tag) filter.tag = opts.tag;
+      if (opts.source) filter.source = opts.source;
+      if (opts.limit) filter.limit = Number(opts.limit);
       if (opts.fav) filter.favOnly = true;
       if (opts.search) filter.query = opts.search;
       const list = store.list(filter);
@@ -11014,8 +11035,9 @@ snipCmd
         const star = s.isFavorite ? chalk.yellow("★ ") : "  ";
         const used = s.useCount > 0 ? chalk.dim(` (used ${s.useCount}×)`) : "";
         const cat = s.category ? chalk.dim(` [${s.category}]`) : "";
+        const source = s.source ? chalk.dim(` <${s.source}${s.version ? `@${s.version}` : ""}>`) : "";
         const vars = s.variables.length > 0 ? chalk.cyan(` {${s.variables.join(", ")}}`) : "";
-        process.stdout.write(`${star}${chalk.bold(s.title)}${cat}${vars}${used}\n`);
+        process.stdout.write(`${star}${chalk.bold(s.title)}${cat}${source}${vars}${used}\n`);
         process.stdout.write(chalk.dim(`  id: ${s.id}\n`));
       }
     } finally {
@@ -11061,6 +11083,10 @@ snipCmd
           body: string;
           category: string | null;
           tags: string[];
+          source?: string | null;
+          externalId?: string | null;
+          sourceUrl?: string | null;
+          version?: string | null;
           isFavorite: boolean;
         } = {
           title,
@@ -11080,6 +11106,54 @@ snipCmd
         if (snippet.variables.length > 0) {
           process.stdout.write(chalk.dim(`  variables: ${snippet.variables.join(", ")}\n`));
         }
+      } finally {
+        store.close();
+      }
+    },
+  );
+
+snipCmd
+  .command("import <path>")
+  .description("Import a JSON/YAML/Markdown prompt corpus into the shared snippet library")
+  .option("--source <name>", "Corpus source name")
+  .option("--version <version>", "Corpus version or release tag")
+  .option("--url <url>", "Source URL for provenance")
+  .option("--cat <category>", "Default category")
+  .option("--tags <csv>", "Default comma-separated tags")
+  .action(
+    async (
+      path: string,
+      opts: { source?: string; version?: string; url?: string; cat?: string; tags?: string },
+    ) => {
+      const { readFileSync } = await import("node:fs");
+      const { SnippetStore } = await import("./snippets/snippet-store.js");
+      const { parsePromptCorpusText } = await import("./snippets/prompt-corpus.js");
+      const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+      const { join } = await import("node:path");
+      const text = readFileSync(path, "utf-8");
+      const corpus = parsePromptCorpusText(text, {
+        ...(opts.source ? { source: opts.source } : {}),
+        ...(opts.version ? { version: opts.version } : {}),
+        ...(opts.url ? { sourceUrl: opts.url } : {}),
+        ...(opts.cat ? { category: opts.cat } : {}),
+        ...(opts.tags
+          ? {
+              tags: opts.tags
+                .split(",")
+                .map((tag) => tag.trim())
+                .filter((tag) => tag.length > 0),
+            }
+          : {}),
+      });
+      const dbPath = join(resolveWotannHomeSubdir(""), "snippets.db");
+      const store = new SnippetStore(dbPath);
+      try {
+        const result = store.importCorpus(corpus);
+        process.stdout.write(
+          chalk.green(
+            `✓ imported ${result.imported}, updated ${result.updated}, skipped ${result.skipped} from ${corpus.source}\n`,
+          ),
+        );
       } finally {
         store.close();
       }
@@ -11169,6 +11243,10 @@ snipCmd
         body: current.body,
         category: current.category,
         tags: current.tags,
+        source: current.source,
+        externalId: current.externalId,
+        sourceUrl: current.sourceUrl,
+        version: current.version,
         isFavorite: next,
       });
       process.stdout.write(

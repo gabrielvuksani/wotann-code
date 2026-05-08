@@ -156,6 +156,7 @@ import { registerSandboxHandlers } from "./rpc-handlers/sandbox-rpc.js";
 import { registerOrchestrationHandlers } from "./rpc-handlers/orchestration-rpc.js";
 import { registerIntelligenceHandlers } from "./rpc-handlers/intelligence-rpc.js";
 import { probeMcpServers, type McpProbeTarget } from "../mcp/health-probe.js";
+import { parsePromptCorpusText } from "../snippets/prompt-corpus.js";
 
 // ── Voice pipeline singleton + streaming bookkeeping ──────
 //
@@ -8424,12 +8425,22 @@ export class KairosRPCHandler {
       const store = this.runtime.getSnippetStore();
       if (!store) return { error: "SnippetStore not available" };
       try {
-        const filter: { category?: string; favOnly?: boolean; query?: string } = {};
+        const filter: {
+          category?: string;
+          tag?: string;
+          source?: string;
+          favOnly?: boolean;
+          query?: string;
+          limit?: number;
+        } = {};
         if (typeof params["category"] === "string") {
           filter.category = params["category"] as string;
         }
+        if (typeof params["tag"] === "string") filter.tag = params["tag"] as string;
+        if (typeof params["source"] === "string") filter.source = params["source"] as string;
         if (params["favOnly"] === true) filter.favOnly = true;
         if (typeof params["query"] === "string") filter.query = params["query"] as string;
+        if (typeof params["limit"] === "number") filter.limit = params["limit"] as number;
         const snippets = store.list(filter);
         return { snippets, count: snippets.length };
       } catch (err) {
@@ -8462,9 +8473,21 @@ export class KairosRPCHandler {
           body: string;
           category: string | null;
           tags: string[];
+          source?: string | null;
+          externalId?: string | null;
+          sourceUrl?: string | null;
+          version?: string | null;
           isFavorite: boolean;
         } = { title, body, category, tags, isFavorite };
         if (id !== undefined) upsertInput.id = id;
+        if (typeof params["source"] === "string") upsertInput.source = params["source"] as string;
+        if (typeof params["externalId"] === "string") {
+          upsertInput.externalId = params["externalId"] as string;
+        }
+        if (typeof params["sourceUrl"] === "string") {
+          upsertInput.sourceUrl = params["sourceUrl"] as string;
+        }
+        if (typeof params["version"] === "string") upsertInput.version = params["version"] as string;
         const snippet = store.upsert(upsertInput);
         return { ok: true, snippet };
       } catch (err) {
@@ -8509,6 +8532,67 @@ export class KairosRPCHandler {
           missingVars: result.render.missingVars,
           snippet: result.snippet,
         };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("snippet.import", async (params) => {
+      if (!this.runtime) return { error: "Runtime not initialized" };
+      const store = this.runtime.getSnippetStore();
+      if (!store) return { error: "SnippetStore not available" };
+      try {
+        const tags = Array.isArray(params["tags"])
+          ? ((params["tags"] as unknown[]).filter((tag) => typeof tag === "string") as string[])
+          : [];
+        const options = {
+          ...(typeof params["source"] === "string" ? { source: params["source"] as string } : {}),
+          ...(typeof params["version"] === "string" ? { version: params["version"] as string } : {}),
+          ...(typeof params["sourceUrl"] === "string"
+            ? { sourceUrl: params["sourceUrl"] as string }
+            : {}),
+          ...(typeof params["category"] === "string"
+            ? { category: params["category"] as string }
+            : {}),
+          ...(tags.length > 0 ? { tags } : {}),
+        };
+
+        if (typeof params["text"] === "string") {
+          const corpus = parsePromptCorpusText(params["text"] as string, options);
+          const result = store.importCorpus(corpus);
+          return { ok: true, ...result, count: result.snippets.length };
+        }
+
+        if (Array.isArray(params["snippets"])) {
+          const source =
+            typeof params["source"] === "string" && (params["source"] as string).trim().length > 0
+              ? (params["source"] as string)
+              : "manual-import";
+          const corpus = {
+            source,
+            snippets: (params["snippets"] as unknown[]).filter(
+              (item): item is {
+                title: string;
+                body: string;
+                id?: string;
+                category?: string | null;
+                tags?: readonly string[];
+              } =>
+                typeof item === "object" &&
+                item !== null &&
+                typeof (item as Record<string, unknown>)["title"] === "string" &&
+                typeof (item as Record<string, unknown>)["body"] === "string",
+            ),
+            ...(options.version ? { version: options.version } : {}),
+            ...(options.sourceUrl ? { sourceUrl: options.sourceUrl } : {}),
+            ...(options.category ? { category: options.category } : {}),
+            ...(options.tags ? { tags: options.tags } : {}),
+          };
+          const result = store.importCorpus(corpus);
+          return { ok: true, ...result, count: result.snippets.length };
+        }
+
+        return { error: "text or snippets required" };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
