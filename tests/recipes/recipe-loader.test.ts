@@ -406,3 +406,118 @@ tool_rules:
     expect(r.error).toMatch(/tool_rules/);
   });
 });
+
+// final_output (Goose-compat) — schema + source pair.
+describe("recipe-loader — final_output", () => {
+  it("parses final_output with schema and source", () => {
+    const yaml = `
+version: 1
+id: with-final
+title: Recipe with final_output
+instructions: do
+parameters:
+  - name: result
+    type: string
+    required: true
+steps:
+  - type: bash
+    cmd: echo hi
+final_output:
+  source: result
+  schema:
+    type: string
+    minLength: 1
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.recipe.finalOutput?.source).toBe("result");
+    expect(r.recipe.finalOutput?.schema).toEqual({
+      type: "string",
+      minLength: 1,
+    });
+  });
+
+  it("supports camelCase finalOutput key", () => {
+    const yaml = `
+version: 1
+id: camel
+title: camelCase form
+instructions: do
+parameters:
+  - name: out
+    type: string
+    required: true
+steps:
+  - type: bash
+    cmd: echo hi
+finalOutput:
+  source: out
+  schema:
+    type: string
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.recipe.finalOutput?.source).toBe("out");
+  });
+
+  it("rejects when source is missing", () => {
+    const yaml = `
+version: 1
+id: no-src
+title: bad
+instructions: do
+parameters: []
+steps:
+  - type: bash
+    cmd: echo hi
+final_output:
+  schema:
+    type: string
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toMatch(/source/);
+  });
+
+  it("rejects when schema is missing", () => {
+    const yaml = `
+version: 1
+id: no-schema
+title: bad
+instructions: do
+parameters:
+  - name: x
+    type: string
+    required: true
+steps:
+  - type: bash
+    cmd: echo hi
+final_output:
+  source: x
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toMatch(/schema/);
+  });
+
+  it("loads a recipe without final_output (backward-compat)", () => {
+    const yaml = `
+version: 1
+id: no-final
+title: no final
+instructions: do
+parameters: []
+steps:
+  - type: bash
+    cmd: echo hi
+`;
+    const r = parseRecipeYaml(yaml);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.recipe.finalOutput).toBeUndefined();
+  });
+});
