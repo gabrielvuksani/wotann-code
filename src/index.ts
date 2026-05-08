@@ -11390,6 +11390,35 @@ toolsCmd
       if (!result.markdown.endsWith("\n")) process.stdout.write("\n");
     },
   );
+toolsCmd
+  .command("ingest-capabilities")
+  .alias("markitdown-capabilities")
+  .description("Show runtime-probed document/image/audio ingestion support")
+  .option("--json", "Emit result as JSON", false)
+  .action(async (opts: { json?: boolean }) => {
+    const { getMarkitdownCapabilities } = await import("./tools/markitdown-bridge.js");
+    const report = await getMarkitdownCapabilities();
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+      return;
+    }
+    process.stdout.write(chalk.bold("Ingestion capabilities\n"));
+    for (const capability of report.capabilities) {
+      const statusColor =
+        capability.status === "available"
+          ? chalk.green
+          : capability.status === "requires_key"
+            ? chalk.yellow
+            : chalk.red;
+      process.stdout.write(
+        `${statusColor(capability.status.padEnd(15))} ${capability.label} ${chalk.dim(
+          capability.extensions.join(" "),
+        )}\n`,
+      );
+      process.stdout.write(`  ${chalk.dim(capability.converter)}\n`);
+      if (capability.notes) process.stdout.write(`  ${chalk.dim(capability.notes)}\n`);
+    }
+  });
 
 // ── Orphan-wires registrar (V9 follow-up) ─────────────────────
 // Mounts 14 previously-orphaned library modules under `wotann ow <verb>`

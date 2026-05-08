@@ -18,6 +18,7 @@ import { join } from "node:path";
 import {
   convertToMarkdown,
   classifyForTest,
+  getMarkitdownCapabilities,
   type MarkitdownKind,
 } from "../../src/tools/markitdown-bridge.js";
 
@@ -113,6 +114,30 @@ describe("convertToMarkdown — error paths", () => {
       if (!result.ok) {
         expect(result.error).toMatch(/OPENAI_API_KEY/);
       }
+    } finally {
+      process.env = env;
+    }
+  });
+});
+
+describe("getMarkitdownCapabilities", () => {
+  it("reports runtime-probed status for every advertised ingestion kind", async () => {
+    const env = { ...process.env };
+    delete process.env["OPENAI_API_KEY"];
+    delete process.env["DEEPGRAM_API_KEY"];
+    try {
+      const report = await getMarkitdownCapabilities();
+      const byKind = new Map(report.capabilities.map((capability) => [capability.kind, capability]));
+
+      expect(report.supportedExtensions).toContain(".pdf");
+      expect(report.supportedExtensions).toContain(".pptx");
+      expect(byKind.get("pdf")?.status).toBe("available");
+      expect(byKind.get("docx")?.status).toBe("available");
+      expect(byKind.get("xlsx")?.status).toBe("available");
+      expect(byKind.get("text")?.status).toBe("available");
+      expect(byKind.get("audio")?.status).toBe("requires_key");
+      expect(byKind.get("audio")?.missing).toContain("DEEPGRAM_API_KEY");
+      expect(JSON.stringify(report)).not.toContain("sk-");
     } finally {
       process.env = env;
     }
