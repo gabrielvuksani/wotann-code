@@ -9,7 +9,7 @@
  * since WOTANN's existing skills already load via the same frontmatter
  * path; this module adds a FORMAL TYPE for the cross-ecosystem shape.
  *
- * Frontmatter schema (agentskills.io v1.0):
+ * Frontmatter schema (agentskills.io v1.1):
  *
  *   ---
  *   name: string (unique identifier, kebab-case preferred)
@@ -19,14 +19,23 @@
  *   domain?: string ("software-development" | "research" | "devops" | ...)
  *   tier?: string ("system" | "curated" | "experimental", default "curated")
  *   author?: { name: string; email?: string; url?: string }
- *   triggers?: string[]  (phrases that should auto-invoke the skill)
- *   requires?: string[]  (tool names the skill uses — gates loading)
- *   outputs?: string[]   (artifacts/signals produced on success)
+ *   triggers?: string[]       (phrases that should auto-invoke the skill)
+ *   requires?: string[]       (runtime prerequisites — gates loading)
+ *   allowed_tools?: string[]  (tools the skill may ask to use)
+ *   input_modes?: string[]    (text, image, audio, video, files, screen, ...)
+ *   output_modes?: string[]   (markdown, patch, slides, chart, artifact, ...)
+ *   tags?: string[]           (search facets)
+ *   mcp_servers?: string[]    (MCP servers the skill integrates with)
+ *   providers?: string[]      (provider-specific native paths, if any)
+ *   models?: string[]         (model-specific native paths, if any)
+ *   outputs?: string[]        (artifacts/signals produced on success)
  *   ---
  *
  *   # Body (markdown) — optional heading + paragraphs, rendered into the
  *   # system prompt when the skill triggers.
  */
+
+import { parse as parseYaml } from "yaml";
 
 export type SkillTier = "system" | "curated" | "experimental";
 
@@ -44,9 +53,28 @@ export interface AgentSkillFrontmatter {
   readonly domain?: string;
   readonly tier?: SkillTier;
   readonly author?: SkillAuthor;
+  readonly tags?: readonly string[];
   readonly triggers?: readonly string[];
   readonly requires?: readonly string[];
+  readonly allowedTools?: readonly string[];
+  readonly inputModes?: readonly string[];
+  readonly outputModes?: readonly string[];
+  readonly mcpServers?: readonly string[];
+  readonly providers?: readonly string[];
+  readonly models?: readonly string[];
   readonly outputs?: readonly string[];
+  readonly compatibility?: SkillCompatibility;
+}
+
+export interface SkillCompatibility {
+  readonly providers?: readonly string[];
+  readonly models?: readonly string[];
+  readonly tools?: readonly string[];
+  readonly mcpServers?: readonly string[];
+  readonly inputModes?: readonly string[];
+  readonly outputModes?: readonly string[];
+  readonly surfaces?: readonly string[];
+  readonly runtimes?: readonly string[];
 }
 
 export interface AgentSkill extends AgentSkillFrontmatter {
@@ -76,68 +104,59 @@ export function parseAgentSkillFile(content: string, sourcePath: string): AgentS
  * adds weight without buying anything for skill files.
  */
 export function parseAgentSkillFrontmatter(raw: string): AgentSkillFrontmatter | null {
-  const fields: Record<string, unknown> = {};
-  for (const line of raw.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const colonIdx = trimmed.indexOf(":");
-    if (colonIdx < 0) continue;
-    const key = trimmed.slice(0, colonIdx).trim();
-    const value = trimmed.slice(colonIdx + 1).trim();
-    fields[key] = coerceYamlValue(value);
-  }
-  const name = fields["name"];
-  const description = fields["description"];
+  const parsed = parseFrontmatterYaml(raw);
+  if (!parsed) return null;
+  const fields = parsed;
+  const name = readString(fields, "name");
+  const description = readString(fields, "description");
   if (typeof name !== "string" || typeof description !== "string") return null;
+  const compatibility = toCompatibility(fields);
   return {
     name: name.trim(),
     description: description.trim(),
-    version: typeof fields["version"] === "string" ? (fields["version"] as string) : undefined,
-    license: typeof fields["license"] === "string" ? (fields["license"] as string) : undefined,
-    domain: typeof fields["domain"] === "string" ? (fields["domain"] as string) : undefined,
-    tier: toSkillTier(fields["tier"]),
-    author: toAuthor(fields["author"]),
-    triggers: toStringArray(fields["triggers"]),
-    requires: toStringArray(fields["requires"]),
-    outputs: toStringArray(fields["outputs"]),
+    version: readString(fields, "version"),
+    license: readString(fields, "license"),
+    domain: readString(fields, "domain"),
+    tier: toSkillTier(readUnknown(fields, "tier")),
+    author: toAuthor(readUnknown(fields, "author")),
+    tags: readStringArray(fields, "tags", "keywords"),
+    triggers: readStringArray(fields, "triggers"),
+    requires: readStringArray(fields, "requires", "requirements"),
+    allowedTools: readStringArray(fields, "allowedTools", "allowed_tools", "allowed-tools", "tools"),
+    inputModes: readStringArray(fields, "inputModes", "input_modes", "input-modes"),
+    outputModes: readStringArray(fields, "outputModes", "output_modes", "output-modes"),
+    mcpServers: readStringArray(fields, "mcpServers", "mcp_servers", "mcp-servers", "mcps"),
+    providers: readStringArray(fields, "providers"),
+    models: readStringArray(fields, "models"),
+    outputs: readStringArray(fields, "outputs"),
+    compatibility,
   };
 }
 
-/** Coerce a raw frontmatter value into primitive / array / object. */
-function coerceYamlValue(value: string): unknown {
-  if (!value) return "";
-  // Quoted string
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    return value.slice(1, -1);
+function parseFrontmatterYaml(raw: string): Readonly<Record<string, unknown>> | null {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch {
+    return null;
   }
-  // Array — `[a, b, c]` or `[a,b]`
-  if (value.startsWith("[") && value.endsWith("]")) {
-    const inner = value.slice(1, -1);
-    if (!inner.trim()) return [];
-    return inner
-      .split(",")
-      .map((p) => p.trim().replace(/^["']|["']$/g, ""))
-      .filter((p) => p.length > 0);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Readonly<Record<string, unknown>>;
+}
+
+function readUnknown(fields: Readonly<Record<string, unknown>>, ...keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(fields, key)) return fields[key];
   }
-  // Inline object — `{name: X, email: Y}`
-  if (value.startsWith("{") && value.endsWith("}")) {
-    const obj: Record<string, string> = {};
-    const inner = value.slice(1, -1);
-    for (const pair of inner.split(",")) {
-      const [k, ...vs] = pair.split(":");
-      if (!k || vs.length === 0) continue;
-      obj[k.trim()] = vs
-        .join(":")
-        .trim()
-        .replace(/^["']|["']$/g, "");
-    }
-    return obj;
-  }
-  // Bare string
-  return value;
+  return undefined;
+}
+
+function readString(
+  fields: Readonly<Record<string, unknown>>,
+  ...keys: readonly string[]
+): string | undefined {
+  const value = readUnknown(fields, ...keys);
+  return typeof value === "string" ? value.trim() : undefined;
 }
 
 function toSkillTier(value: unknown): SkillTier | undefined {
@@ -156,10 +175,56 @@ function toAuthor(value: unknown): SkillAuthor | undefined {
   };
 }
 
+function readStringArray(
+  fields: Readonly<Record<string, unknown>>,
+  ...keys: readonly string[]
+): readonly string[] | undefined {
+  return toStringArray(readUnknown(fields, ...keys));
+}
+
 function toStringArray(value: unknown): readonly string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const filtered = value.filter((v): v is string => typeof v === "string");
-  return filtered.length > 0 ? filtered : undefined;
+  if (Array.isArray(value)) {
+    const filtered = value
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim())
+      .filter((v) => v.length > 0);
+    return filtered.length > 0 ? filtered : undefined;
+  }
+  if (typeof value === "string") {
+    const parts = value.includes(",") ? value.split(",") : [value];
+    const filtered = parts.map((v) => v.trim()).filter((v) => v.length > 0);
+    return filtered.length > 0 ? filtered : undefined;
+  }
+  return undefined;
+}
+
+function toCompatibility(fields: Readonly<Record<string, unknown>>): SkillCompatibility | undefined {
+  const raw = readUnknown(fields, "compatibility");
+  const obj =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Readonly<Record<string, unknown>>)
+      : {};
+  const compatibility: SkillCompatibility = {
+    providers:
+      toStringArray(obj["providers"]) ?? readStringArray(fields, "providers", "provider_paths"),
+    models: toStringArray(obj["models"]) ?? readStringArray(fields, "models", "model_paths"),
+    tools: toStringArray(obj["tools"]) ?? readStringArray(fields, "allowedTools", "allowed_tools"),
+    mcpServers:
+      toStringArray(obj["mcpServers"]) ??
+      toStringArray(obj["mcp_servers"]) ??
+      readStringArray(fields, "mcpServers", "mcp_servers", "mcp-servers", "mcps"),
+    inputModes:
+      toStringArray(obj["inputModes"]) ??
+      toStringArray(obj["input_modes"]) ??
+      readStringArray(fields, "inputModes", "input_modes", "input-modes"),
+    outputModes:
+      toStringArray(obj["outputModes"]) ??
+      toStringArray(obj["output_modes"]) ??
+      readStringArray(fields, "outputModes", "output_modes", "output-modes"),
+    surfaces: toStringArray(obj["surfaces"]),
+    runtimes: toStringArray(obj["runtimes"]),
+  };
+  return Object.values(compatibility).some((value) => value !== undefined) ? compatibility : undefined;
 }
 
 /**
@@ -203,15 +268,58 @@ export function renderAgentSkillFile(skill: AgentSkill): string {
     if (skill.author.url) parts.push(`url: ${skill.author.url}`);
     fm.push(`author: {${parts.join(", ")}}`);
   }
+  if (skill.tags && skill.tags.length > 0) {
+    fm.push(`tags: [${skill.tags.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
   if (skill.triggers && skill.triggers.length > 0) {
     fm.push(`triggers: [${skill.triggers.map((t) => JSON.stringify(t)).join(", ")}]`);
   }
   if (skill.requires && skill.requires.length > 0) {
     fm.push(`requires: [${skill.requires.map((t) => JSON.stringify(t)).join(", ")}]`);
   }
+  if (skill.allowedTools && skill.allowedTools.length > 0) {
+    fm.push(`allowed_tools: [${skill.allowedTools.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.inputModes && skill.inputModes.length > 0) {
+    fm.push(`input_modes: [${skill.inputModes.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.outputModes && skill.outputModes.length > 0) {
+    fm.push(`output_modes: [${skill.outputModes.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.mcpServers && skill.mcpServers.length > 0) {
+    fm.push(`mcp_servers: [${skill.mcpServers.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.providers && skill.providers.length > 0) {
+    fm.push(`providers: [${skill.providers.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.models && skill.models.length > 0) {
+    fm.push(`models: [${skill.models.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
+  if (skill.compatibility) {
+    renderCompatibility(skill.compatibility, fm);
+  }
   if (skill.outputs && skill.outputs.length > 0) {
     fm.push(`outputs: [${skill.outputs.map((t) => JSON.stringify(t)).join(", ")}]`);
   }
   fm.push("---", "");
   return `${fm.join("\n")}\n${skill.body}\n`;
+}
+
+function renderCompatibility(compatibility: SkillCompatibility, fm: string[]): void {
+  const rows: readonly [string, readonly string[] | undefined][] = [
+    ["providers", compatibility.providers],
+    ["models", compatibility.models],
+    ["tools", compatibility.tools],
+    ["mcp_servers", compatibility.mcpServers],
+    ["input_modes", compatibility.inputModes],
+    ["output_modes", compatibility.outputModes],
+    ["surfaces", compatibility.surfaces],
+    ["runtimes", compatibility.runtimes],
+  ];
+  const present = rows.filter(([, value]) => value !== undefined && value.length > 0);
+  if (present.length === 0) return;
+  fm.push("compatibility:");
+  for (const [key, value] of present) {
+    fm.push(`  ${key}: [${value!.map((t) => JSON.stringify(t)).join(", ")}]`);
+  }
 }

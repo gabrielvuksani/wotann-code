@@ -43,6 +43,12 @@ import {
   type DesktopAction,
   type RouteResult,
 } from "../computer-use/platform-bindings.js";
+import {
+  buildObservationFrame,
+  executeComputerAction,
+  normalizeComputerAction,
+  type ComputerActionResult,
+} from "../computer-use/driver-contract.js";
 import type { DispatchRoutePolicy } from "../channels/dispatch.js";
 import type { BackgroundTaskConfig } from "../agents/background-agent.js";
 import type { BenchmarkType } from "../intelligence/benchmark-harness.js";
@@ -6299,6 +6305,7 @@ export class KairosRPCHandler {
         const rawAction = stepObj["action"];
         const rawParams = stepObj["params"];
         let execution: RouteResult | null = null;
+        let computerResult: ComputerActionResult | null = null;
         let actionError: string | null = null;
         if (typeof rawAction === "string" && session.status === "running") {
           const params: Record<string, string> = {};
@@ -6308,9 +6315,25 @@ export class KairosRPCHandler {
               else if (typeof v === "number" || typeof v === "boolean") params[k] = String(v);
             }
           }
-          const action: DesktopAction = { action: rawAction, params };
+          const normalized = normalizeComputerAction({ action: rawAction, params });
           try {
-            execution = executeDesktopAction(action);
+            if (normalized.ok) {
+              computerResult = await executeComputerAction({
+                action: normalized.action,
+                executeDesktopAction,
+              });
+              execution =
+                computerResult.error === "desktop route returned no result"
+                  ? null
+                  : {
+                      success: computerResult.ok,
+                      output: computerResult.output ?? computerResult.error ?? "",
+                    };
+            } else {
+              const action: DesktopAction = { action: rawAction, params };
+              execution = executeDesktopAction(action);
+              if (!execution) actionError = normalized.error;
+            }
           } catch (execErr) {
             actionError = execErr instanceof Error ? execErr.message : "executeDesktopAction threw";
           }
@@ -6394,6 +6417,7 @@ export class KairosRPCHandler {
         return {
           ...serializeSession(session),
           execution: execution ?? null,
+          ...(computerResult ? { computerResult } : {}),
           ...(actionError ? { actionError } : {}),
         };
       } catch (err) {
@@ -8760,6 +8784,11 @@ export class KairosRPCHandler {
         const img = takeScreenshot();
         if (!img) return { error: "Screen recording permission required" };
         const image = readFileSync(img.path).toString("base64");
+        const observation = buildObservationFrame({
+          screenshot: img,
+          image,
+          environment: process.platform === "darwin" ? "macos" : process.platform === "linux" ? "linux" : "unknown",
+        });
         try {
           unlinkSync(img.path);
         } catch {
@@ -8770,11 +8799,56 @@ export class KairosRPCHandler {
           width: img.width,
           height: img.height,
           format: img.format ?? "png",
-          timestamp: Date.now(),
+          timestamp: observation.timestamp,
+          observation,
         };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
+    });
+
+    this.handlers.set("computer.driver.observe", async () => {
+      try {
+        const img = takeScreenshot();
+        if (!img) return { error: "Screen recording permission required" };
+        const image = readFileSync(img.path).toString("base64");
+        const observation = buildObservationFrame({
+          screenshot: img,
+          image,
+          environment:
+            process.platform === "darwin"
+              ? "macos"
+              : process.platform === "linux"
+                ? "linux"
+                : process.platform === "win32"
+                  ? "windows"
+                  : "unknown",
+        });
+        try {
+          unlinkSync(img.path);
+        } catch {
+          /* best-effort cleanup */
+        }
+        return observation;
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("computer.driver.execute", async (params) => {
+      const normalized = normalizeComputerAction({
+        action: params["action"],
+        params: params["params"],
+      });
+      if (!normalized.ok) return { success: false, error: normalized.error };
+      const result = await executeComputerAction({
+        action: normalized.action,
+        executeDesktopAction,
+      });
+      return {
+        success: result.ok,
+        ...result,
+      };
     });
 
     this.handlers.set("screen.input", async (params) => {
@@ -10605,11 +10679,18 @@ export class KairosRPCHandler {
   > {
     if (this.cloudOffloadRegistry) return this.cloudOffloadRegistry;
     const { createCloudOffloadRegistry } = await import("../providers/cloud-offload/adapter.js");
+    const { loadCloudOffloadAdaptersFromFile } = await import(
+      "../providers/cloud-offload/config-loader.js"
+    );
     this.cloudOffloadRegistry = createCloudOffloadRegistry();
-    // Adapters require explicit register() with config — the registry
-    // is intentionally empty until a future startup-config wire reads
-    // ~/.wotann/cloud-offload.yaml. Until then `available: false` is
-    // the honest answer for all three providers.
+    const configPath = join(resolveWotannHome(), "cloud-offload.yaml");
+    const loaded = loadCloudOffloadAdaptersFromFile({ filePath: configPath, env: process.env });
+    for (const adapter of loaded.adapters) {
+      this.cloudOffloadRegistry.register(adapter);
+    }
+    for (const warning of loaded.warnings) {
+      console.warn(`[kairos-rpc] ${warning}`);
+    }
     return this.cloudOffloadRegistry;
   }
 

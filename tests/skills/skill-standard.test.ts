@@ -61,6 +61,42 @@ Body.`;
     expect(skill!.author?.email).toBe("jane@example.com");
   });
 
+  it("parses rich cross-ecosystem metadata aliases and YAML block arrays", () => {
+    const content = `---
+name: rich-skill
+description: Rich portable skill
+tags:
+  - research
+  - multimodal
+input_modes:
+  - text
+  - image
+output-modes: [markdown, patch]
+allowed-tools: [Read, Bash]
+mcp_servers: [filesystem, playwright]
+providers: [openai, anthropic]
+models: [gpt-5.5, claude-opus-4.7]
+compatibility:
+  surfaces:
+    - tui
+    - ios
+  runtimes: [node]
+---
+
+Body.`;
+    const skill = parseAgentSkillFile(content, "rich/SKILL.md");
+    expect(skill).not.toBeNull();
+    expect(skill!.tags).toEqual(["research", "multimodal"]);
+    expect(skill!.inputModes).toEqual(["text", "image"]);
+    expect(skill!.outputModes).toEqual(["markdown", "patch"]);
+    expect(skill!.allowedTools).toEqual(["Read", "Bash"]);
+    expect(skill!.mcpServers).toEqual(["filesystem", "playwright"]);
+    expect(skill!.providers).toEqual(["openai", "anthropic"]);
+    expect(skill!.models).toEqual(["gpt-5.5", "claude-opus-4.7"]);
+    expect(skill!.compatibility?.surfaces).toEqual(["tui", "ios"]);
+    expect(skill!.compatibility?.runtimes).toEqual(["node"]);
+  });
+
   it("accepts all three tiers", () => {
     for (const tier of ["system", "curated", "experimental"]) {
       const content = `---
@@ -94,6 +130,33 @@ Body content here.`;
     expect(reparsed?.license).toBe(parsed!.license);
     expect(reparsed?.tier).toBe(parsed!.tier);
     expect(reparsed?.body).toBe(parsed!.body);
+  });
+
+  it("roundtrips rich metadata through renderAgentSkillFile", () => {
+    const original = `---
+name: rich-roundtrip
+description: Rich roundtrip skill
+tags: [documents, slides]
+allowed_tools: [Read, Write]
+input_modes: [pdf, pptx]
+output_modes: [markdown, pptx]
+mcp_servers: [filesystem]
+compatibility:
+  surfaces: [tui, ios, desktop]
+  runtimes: [node]
+---
+
+Body content here.`;
+    const parsed = parseAgentSkillFile(original, "x.md");
+    expect(parsed).not.toBeNull();
+    const reparsed = parseAgentSkillFile(renderAgentSkillFile(parsed!), "x.md");
+    expect(reparsed?.tags).toEqual(["documents", "slides"]);
+    expect(reparsed?.allowedTools).toEqual(["Read", "Write"]);
+    expect(reparsed?.inputModes).toEqual(["pdf", "pptx"]);
+    expect(reparsed?.outputModes).toEqual(["markdown", "pptx"]);
+    expect(reparsed?.mcpServers).toEqual(["filesystem"]);
+    expect(reparsed?.compatibility?.surfaces).toEqual(["tui", "ios", "desktop"]);
+    expect(reparsed?.compatibility?.runtimes).toEqual(["node"]);
   });
 
   it("validateAgentSkill surfaces real problems", () => {
