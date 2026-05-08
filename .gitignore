@@ -342,6 +342,12 @@ docs/UI_UX_AUDIT.md
 docs/UNKNOWN_UNKNOWNS.md
 docs/UX_AUDIT_*.md
 docs/WIRING_GAP_REPORT.md
+# Catch trailing-_AUDIT.md (cross-domain audits not covered by the
+# leading-AUDIT_ pattern, e.g. IOS_DAEMON_TUI_AUDIT.md, SLASH_COMMAND_AUDIT.md
+# already enumerated above; this glob future-proofs the same category).
+docs/*_AUDIT.md
+docs/internal/REPO_PORT_AUDIT_*.md
+docs/internal/CLEANUP_PLAN_*.md
 docs/WOTANN_INVENTORY*
 docs/WOTANN_ORPHANS*
 docs/WOTANN_TEST_FLAGS*
