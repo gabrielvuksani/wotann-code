@@ -87,19 +87,19 @@ export function parseComputerActionCommand(input: string): ParsedComputerAction 
         },
       };
     case "type":
-      return { action: "type", params: { text: rest.join(" ") } };
+      return { action: "type", params: { text: named["text"] ?? positional.join(" ") } };
     case "key":
     case "press":
-      return { action: "key", params: { key: rest.join("+") } };
+      return { action: "key", params: { key: named["key"] ?? positional.join("+") } };
     case "open-url":
     case "url":
       return { action: "open-url", params: { url: named["url"] ?? positional[0] ?? "" } };
     case "open-app":
     case "app":
-      return { action: "open-app", params: { app: rest.join(" ") } };
+      return { action: "open-app", params: { app: named["app"] ?? positional.join(" ") } };
     case "open-path":
     case "path":
-      return { action: "open-path", params: { path: rest.join(" ") } };
+      return { action: "open-path", params: { path: named["path"] ?? positional.join(" ") } };
     case "screenshot":
       return { action: "screenshot", params: { ...(positional[0] ? { path: positional[0] } : {}) } };
     case "screen-size":
@@ -107,14 +107,14 @@ export function parseComputerActionCommand(input: string): ParsedComputerAction 
       return { action: "screen-size", params: {} };
     case "clipboard":
       return rest.length > 0
-        ? { action: "set-clipboard", params: { text: rest.join(" ") } }
+        ? { action: "set-clipboard", params: { text: named["text"] ?? positional.join(" ") } }
         : { action: "get-clipboard", params: {} };
     case "get-clipboard":
     case "pasteboard":
       return { action: "get-clipboard", params: {} };
     case "set-clipboard":
     case "copy":
-      return { action: "set-clipboard", params: { text: rest.join(" ") } };
+      return { action: "set-clipboard", params: { text: named["text"] ?? positional.join(" ") } };
     case "get-active-window":
     case "active-window":
     case "window":
