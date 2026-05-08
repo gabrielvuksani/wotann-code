@@ -119,13 +119,23 @@ final class VoiceService {
         // Cancel any existing task
         stopRecordingInternal()
 
-        // Configure audio session
+        // Configure audio session.
+        // .allowBluetoothHFP is iOS-26-only (Xcode 26 / Swift 6.2 SDK).
+        // CI runs Xcode 16 (Swift 6.1, iOS 18 SDK) where the symbol is absent,
+        // so we gate on compiler(>=6.2). The deprecated .allowBluetooth provides
+        // the same HFP routing on iOS 18 and earlier and emits only a warning.
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playAndRecord,
-            mode: .measurement,
-            options: [.allowBluetoothHFP, .defaultToSpeaker, .duckOthers]
-        )
+        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .duckOthers]
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            options.insert(.allowBluetoothHFP)
+        } else {
+            options.insert(.allowBluetooth)
+        }
+        #else
+        options.insert(.allowBluetooth)
+        #endif
+        try session.setCategory(.playAndRecord, mode: .measurement, options: options)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
 
         let engine = AVAudioEngine()
