@@ -8,6 +8,7 @@ import {
   type RPCStreamEvent,
 } from "../../src/daemon/kairos-rpc.js";
 import type { WotannRuntime, RuntimeStatus } from "../../src/core/runtime.js";
+import { SnippetStore } from "../../src/snippets/snippet-store.js";
 
 // ── Mock Helpers ────────────────────────────────────────────
 
@@ -558,6 +559,47 @@ describe("KairosRPCHandler", () => {
       expect(JSON.stringify(body)).not.toContain("secret-arg-value");
       expect(JSON.stringify(body)).not.toContain("inline-secret");
       expect(JSON.stringify(body)).not.toContain("rawArgs");
+    });
+
+    it("snippet.import loads markdown corpora through the daemon store", async () => {
+      const snippets = new SnippetStore(join(testWotannHome, "snippets.db"));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        getSnippetStore: () => snippets,
+      } as unknown as WotannRuntime);
+      try {
+        const result = await handler.handleMessage(
+          makeRPCRequest("snippet.import", {
+            text: [
+              "---",
+              "source: prompts.chat",
+              "version: v1",
+              "tags: [public]",
+              "---",
+              "# Debug helper",
+              "Help debug {{error}}.",
+            ].join("\n"),
+          }),
+        );
+
+        const resp = result as RPCResponse;
+        expect(resp.result).toMatchObject({ ok: true, imported: 1, updated: 0, count: 1 });
+
+        const list = await handler.handleMessage(
+          makeRPCRequest("snippet.list", { source: "prompts.chat", tag: "public" }),
+        );
+        const body = (list as RPCResponse).result as {
+          snippets: Array<{ title: string; source: string; version: string }>;
+        };
+        expect(body.snippets).toHaveLength(1);
+        expect(body.snippets[0]).toMatchObject({
+          title: "Debug helper",
+          source: "prompts.chat",
+          version: "v1",
+        });
+      } finally {
+        snippets.close();
+      }
     });
 
     it("handles channels.status", async () => {
