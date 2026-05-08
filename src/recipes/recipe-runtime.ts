@@ -34,6 +34,7 @@ import type {
   RecipeStepExecutor,
   RunRecipeOptions,
 } from "./recipe-types.js";
+import { validateFinalOutput, formatErrors } from "./final-output.js";
 
 // ── Public Entry Point ───────────────────────────────
 
@@ -85,6 +86,37 @@ export async function runRecipe(
     if (stepResult.intoKey && stepResult.intoValue !== undefined) {
       variables[stepResult.intoKey] = stepResult.intoValue;
     }
+  }
+
+  // __final_output validation. When the recipe declared a finalOutput
+  // contract, resolve the source variable and validate against the
+  // schema. Validation failure is a recipe failure: the caller can pass
+  // the error list back to the LLM for a corrective retry.
+  if (recipe.finalOutput) {
+    const sourceKey = recipe.finalOutput.source;
+    if (!(sourceKey in variables)) {
+      return {
+        ok: false,
+        error: `finalOutput.source variable "${sourceKey}" not present in recipe context`,
+        outputs: Object.freeze([...outputs]),
+      };
+    }
+    const value = variables[sourceKey];
+    const validation = validateFinalOutput(value, recipe.finalOutput.schema);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        error: `final output schema violation: ${formatErrors(validation)}`,
+        outputs: Object.freeze([...outputs]),
+        finalOutputErrors: validation.errors,
+      };
+    }
+    return {
+      ok: true,
+      outputs: Object.freeze([...outputs]),
+      variables: Object.freeze({ ...variables }),
+      finalOutput: value,
+    };
   }
 
   return {

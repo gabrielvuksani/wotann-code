@@ -177,6 +177,10 @@ export function validateRecipe(raw: unknown): RecipeLoadResult {
     return { ok: false, error: `recipe-loader: ${reason}` };
   }
 
+  // final_output (optional) — Goose-compatible. Maps {source, schema}.
+  const finalOutputResult = validateFinalOutputField(obj["final_output"] ?? obj["finalOutput"]);
+  if (!finalOutputResult.ok) return { ok: false, error: finalOutputResult.error };
+
   const recipe: Recipe = {
     version: 1,
     id,
@@ -191,8 +195,36 @@ export function validateRecipe(raw: unknown): RecipeLoadResult {
     ...(subResult.value ? { subRecipes: subResult.value } : {}),
     ...(cronResult.value ? { cron: cronResult.value } : {}),
     ...(toolRules ? { toolRules } : {}),
+    ...(finalOutputResult.value ? { finalOutput: finalOutputResult.value } : {}),
   };
   return { ok: true, recipe };
+}
+
+// ── final_output field validator ──────────────────────────────
+
+function validateFinalOutputField(
+  raw: unknown,
+): FieldResult<import("./recipe-types.js").RecipeFinalOutput | undefined> {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "recipe-loader: final_output must be an object" };
+  }
+  const obj = raw as Record<string, unknown>;
+  const source = obj["source"];
+  if (typeof source !== "string" || source.length === 0) {
+    return {
+      ok: false,
+      error: "recipe-loader: final_output.source must be a non-empty string",
+    };
+  }
+  const schema = obj["schema"];
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return { ok: false, error: "recipe-loader: final_output.schema must be an object" };
+  }
+  return {
+    ok: true,
+    value: { source, schema: schema as import("./final-output.js").JsonSchema },
+  };
 }
 
 // ── Field validators ──────────────────────────────────

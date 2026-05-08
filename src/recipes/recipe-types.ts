@@ -17,6 +17,7 @@
  */
 
 import type { ToolRule } from "../orchestration/tool-rules.js";
+import type { JsonSchema } from "./final-output.js";
 
 // ── Top-level Recipe ──────────────────────────────────
 
@@ -46,6 +47,25 @@ export interface Recipe {
    * tool-flow-gate middleware enforces them.
    */
   readonly toolRules?: readonly ToolRule[];
+  /**
+   * Optional final-output contract. When set, the runtime resolves
+   * `source` from the post-execution variable map and validates the
+   * result against `schema`. Validation failure is a recipe failure
+   * (see {@link RecipeRunResult}).
+   */
+  readonly finalOutput?: RecipeFinalOutput;
+}
+
+/**
+ * Final-output declaration. The recipe identifies WHICH variable
+ * (`source`) holds the structured result and what JSON Schema subset
+ * the value must satisfy.
+ */
+export interface RecipeFinalOutput {
+  /** Variable name to read from the post-run context. */
+  readonly source: string;
+  /** JSON Schema subset the value must validate against. */
+  readonly schema: JsonSchema;
 }
 
 // ── Parameters ────────────────────────────────────────
@@ -165,11 +185,17 @@ export type RecipeRunResult =
       readonly ok: true;
       readonly outputs: readonly RecipeStepOutput[];
       readonly variables: Readonly<Record<string, unknown>>;
+      /** Set when the recipe declared a finalOutput and validation passed. */
+      readonly finalOutput?: unknown;
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly outputs: readonly RecipeStepOutput[];
+      /** Set when the failure was a finalOutput schema violation; carries
+       * a flat list of {path, message} pairs the LLM caller can use to
+       * retry with a corrective hint. */
+      readonly finalOutputErrors?: readonly { readonly path: string; readonly message: string }[];
     };
 
 // ── Step executor (injected by the runtime) ───────────
