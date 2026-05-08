@@ -4678,6 +4678,86 @@ export class KairosRPCHandler {
       }
     });
 
+    // session.rewind — drop the last N turns or messages from a session.
+    // mode:"steps" (default) rewinds whole user→assistant→tool turns;
+    // mode:"messages" trims raw messages. Returns the new snapshot plus
+    // the count + payload of the removed events for caller-side undo UX.
+    this.handlers.set("session.rewind", async (params) => {
+      const sessionId = params["sessionId"] as string | undefined;
+      const n = Number(params["n"] ?? 1);
+      const mode = ((params["mode"] as string) ?? "steps") as "steps" | "messages";
+      if (!sessionId) return { success: false, reason: "sessionId required" };
+      if (!Number.isFinite(n) || n <= 0) {
+        return { success: false, reason: "n must be a positive integer" };
+      }
+      if (mode !== "steps" && mode !== "messages") {
+        return { success: false, reason: "mode must be 'steps' or 'messages'" };
+      }
+      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+        return { success: false, reason: "Invalid sessionId format" };
+      }
+      const sessionsDir = resolveWotannHomeSubdir("sessions");
+      const filePath = join(sessionsDir, `${sessionId}.json`);
+      const resolved = resolvePath(filePath);
+      const safeRoot = resolvePath(sessionsDir) + "/";
+      if (!resolved.startsWith(safeRoot)) {
+        return { success: false, reason: "Invalid sessionId path" };
+      }
+      if (!existsSync(resolved)) {
+        return { success: false, reason: `Session ${sessionId} not found` };
+      }
+      try {
+        const raw = readFileSync(resolved, "utf-8");
+        const snapshot = JSON.parse(raw) as Record<string, unknown>;
+        const messages = Array.isArray(snapshot["messages"])
+          ? (snapshot["messages"] as Record<string, unknown>[])
+          : [];
+        // Reconstruct the minimal SessionState shape rewind expects.
+        const session = {
+          id: sessionId,
+          startedAt: new Date(),
+          provider: (snapshot["provider"] as string) ?? "anthropic",
+          model: (snapshot["model"] as string) ?? "",
+          totalTokens: Number(snapshot["totalTokens"] ?? 0),
+          totalCost: Number(snapshot["totalCost"] ?? 0),
+          toolCalls: Number(snapshot["toolCalls"] ?? 0),
+          messages: messages as unknown as readonly import("../core/types.js").AgentMessage[],
+          incognito: Boolean(snapshot["incognito"] ?? false),
+          ...(typeof snapshot["title"] === "string" ? { title: snapshot["title"] as string } : {}),
+        } as import("../core/types.js").SessionState;
+
+        const { rewindBySteps, rewindByMessages } = await import("../core/session-rewind.js");
+        const result = mode === "steps" ? rewindBySteps(session, n) : rewindByMessages(session, n);
+
+        if (!result.changed) {
+          return { success: true, changed: false, removed: 0 };
+        }
+
+        const updated: Record<string, unknown> = {
+          ...snapshot,
+          messages: result.session.messages,
+          totalTokens: result.session.totalTokens,
+          totalCost: result.session.totalCost,
+          toolCalls: result.session.toolCalls,
+        };
+        writeFileAtomic(resolved, JSON.stringify(updated, null, 2), {
+          encoding: "utf-8",
+        });
+        return {
+          success: true,
+          changed: true,
+          mode,
+          removed: result.removed.length,
+          removedMessages: result.removed,
+        };
+      } catch (err) {
+        return {
+          success: false,
+          reason: `rewind failed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    });
+
     // architect — route through runtime query with architect system prompt
     this.handlers.set("architect", async (params) => {
       const prompt = (params.prompt as string) ?? (params.question as string);
