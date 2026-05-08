@@ -155,6 +155,7 @@ import { streamMethodForChunkType, type StreamMethodName } from "../desktop/comp
 import { registerSandboxHandlers } from "./rpc-handlers/sandbox-rpc.js";
 import { registerOrchestrationHandlers } from "./rpc-handlers/orchestration-rpc.js";
 import { registerIntelligenceHandlers } from "./rpc-handlers/intelligence-rpc.js";
+import { probeMcpServers, type McpProbeTarget } from "../mcp/health-probe.js";
 
 // ── Voice pipeline singleton + streaming bookkeeping ──────
 //
@@ -299,6 +300,40 @@ function serializeEvent(e: ComputerSessionEvent): Record<string, unknown> {
     type: e.type,
     payload: e.payload,
   };
+}
+
+const SECRET_ARG_NAME_PATTERN =
+  /(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth|bearer)/i;
+const SECRET_VALUE_PATTERN =
+  /\b(?:Bearer\s+)[^\s]+|\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,})\b|(?:api[-_]?key|token|secret|password|passwd|credential|auth)\s*[=:]\s*[^\s,;]+/gi;
+
+function redactSecretText(value: string): string {
+  return value.replace(SECRET_VALUE_PATTERN, (match) => {
+    if (/^Bearer\s+/i.test(match)) return "Bearer [redacted]";
+    const separator = match.includes("=") ? "=" : match.includes(":") ? ":" : "";
+    if (!separator) return "[redacted]";
+    const [key] = match.split(separator, 1);
+    return `${key}${separator}[redacted]`;
+  });
+}
+
+function redactMcpArgs(args: readonly string[]): readonly string[] {
+  let redactNext = false;
+  return args.map((arg) => {
+    if (redactNext) {
+      redactNext = false;
+      return "[redacted]";
+    }
+    if (!SECRET_ARG_NAME_PATTERN.test(arg)) {
+      return redactSecretText(arg);
+    }
+    if (arg.includes("=")) {
+      const [key] = arg.split("=", 1);
+      return `${key}=[redacted]`;
+    }
+    redactNext = true;
+    return arg;
+  });
 }
 
 function serializeApprovalRecord(r: ApprovalRecord): Record<string, unknown> {
@@ -4961,25 +4996,110 @@ export class KairosRPCHandler {
       }
     });
 
-    // mcp.list — list MCP servers (installed and available)
-    this.handlers.set("mcp.list", async () => {
-      // MCP servers are config-based; read from wotann.yaml
+    // mcp.list — list MCP servers with live health/tool counts.
+    this.handlers.set("mcp.list", async (params) => {
       const configPath = resolveWotannHomeSubdir("wotann.yaml");
-      if (!existsSync(configPath)) return { servers: [], count: 0 };
+      if (!existsSync(configPath)) return { servers: [], count: 0, healthyCount: 0, unhealthyCount: 0 };
       try {
+        const probe = (params as Record<string, unknown>)["probe"] !== false;
+        const timeoutMs = Math.max(
+          200,
+          Math.min(10_000, Number((params as Record<string, unknown>)["timeoutMs"]) || 1_500),
+        );
         const raw = readFileSync(configPath, "utf-8");
         const config = (yamlParse(raw) ?? {}) as Record<string, unknown>;
         const mcpServers = config["mcpServers"] ?? config["mcp_servers"] ?? {};
-        const servers = Object.entries(mcpServers as Record<string, unknown>).map(
-          ([name, entry]) => ({
+        const servers = Object.entries(mcpServers as Record<string, unknown>).map(([name, entry]) => {
+          const record = typeof entry === "object" && entry !== null ? (entry as Record<string, unknown>) : {};
+          const rawArgs = Array.isArray(record["args"])
+            ? record["args"].filter((arg): arg is string => typeof arg === "string")
+            : [];
+          const command = typeof record["command"] === "string" ? record["command"] : "";
+          const enabled = record["enabled"] !== false;
+          return {
             name,
-            ...(typeof entry === "object" && entry !== null ? entry : {}),
-          }),
-        );
-        return { servers, count: servers.length };
-      } catch {
-        // Best-effort path — caller gets a safe fallback, no user-facing error.
-        return { servers: [], count: 0 };
+            enabled,
+            command: command.length > 0 ? command : null,
+            args: redactMcpArgs(rawArgs),
+            rawArgs,
+            transport: typeof record["transport"] === "string" ? record["transport"] : "stdio",
+            status: enabled ? (command.length > 0 ? "configured" : "missing_command") : "disabled",
+          };
+        });
+        const targets: McpProbeTarget[] = servers
+          .filter((server) => probe && server.enabled && typeof server.command === "string")
+          .map((server) => {
+            const entry = (mcpServers as Record<string, unknown>)[server.name];
+            const envSource =
+              typeof entry === "object" && entry !== null
+                ? (entry as Record<string, unknown>)["env"]
+                : undefined;
+            const env =
+              typeof envSource === "object" && envSource !== null
+                ? Object.fromEntries(
+                    Object.entries(envSource as Record<string, unknown>).filter(
+                      (entry): entry is [string, string] => typeof entry[1] === "string",
+                    ),
+                  )
+                : undefined;
+            return {
+              name: server.name,
+              command: server.command as string,
+              args: server.rawArgs,
+              ...(env ? { env } : {}),
+            };
+          });
+        const healthByName = probe ? await probeMcpServers(targets, { timeoutMs }) : {};
+        const enriched = servers.map((server) => {
+          const publicServer = {
+            name: server.name,
+            enabled: server.enabled,
+            command: server.command,
+            args: server.args,
+            transport: server.transport,
+            status: server.status,
+          };
+          const health = healthByName[server.name];
+          if (!server.enabled) {
+            return { ...publicServer, status: "disabled", ok: false, toolCount: null, error: null };
+          }
+          if (server.command === null) {
+            return {
+              ...publicServer,
+              status: "missing_command",
+              ok: false,
+              toolCount: null,
+              error: "command required",
+            };
+          }
+          if (!probe || !health) {
+            return { ...publicServer, status: "not_probed", ok: null, toolCount: null, error: null };
+          }
+          return {
+            ...publicServer,
+            status: health.ok ? "healthy" : "unhealthy",
+            ok: health.ok,
+            latencyMs: health.latencyMs,
+            toolCount: health.toolCount,
+            serverInfo: health.serverInfo,
+            error: health.error ? redactSecretText(health.error) : null,
+          };
+        });
+        return {
+          servers: enriched,
+          count: enriched.length,
+          healthyCount: enriched.filter((s) => s.status === "healthy").length,
+          unhealthyCount: enriched.filter((s) => s.status === "unhealthy").length,
+          probed: probe,
+        };
+      } catch (err) {
+        return {
+          servers: [],
+          count: 0,
+          healthyCount: 0,
+          unhealthyCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        };
       }
     });
 

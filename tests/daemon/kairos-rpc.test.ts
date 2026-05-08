@@ -508,6 +508,58 @@ describe("KairosRPCHandler", () => {
       expect((resp.result as { success: boolean }).success).toBe(true);
     });
 
+    it("mcp.list returns sanitized runtime health metadata", async () => {
+      const configPath = join(testWotannHome, "wotann.yaml");
+      writeFileSync(
+        configPath,
+        [
+          "mcpServers:",
+          "  docs:",
+          "    command: node",
+          "    args: [server.js, --api-key, secret-arg-value, --token=inline-secret]",
+          "    env:",
+          "      OPENAI_API_KEY: secret-should-not-leak",
+          "  disabled:",
+          "    enabled: false",
+          "    command: node",
+          "  broken:",
+          "    args: []",
+        ].join("\n"),
+      );
+
+      const result = await handler.handleMessage(makeRPCRequest("mcp.list", { probe: false }));
+
+      const resp = result as RPCResponse;
+      const body = resp.result as {
+        count: number;
+        probed: boolean;
+        servers: Array<{
+          name: string;
+          command: string | null;
+          status: string;
+          toolCount: number | null;
+          args?: string[];
+          rawArgs?: string[];
+        }>;
+      };
+      expect(body.count).toBe(3);
+      expect(body.probed).toBe(false);
+      expect(body.servers.find((server) => server.name === "docs")).toMatchObject({
+        command: "node",
+        args: ["server.js", "--api-key", "[redacted]", "--token=[redacted]"],
+        status: "not_probed",
+        toolCount: null,
+      });
+      expect(body.servers.find((server) => server.name === "disabled")?.status).toBe("disabled");
+      expect(body.servers.find((server) => server.name === "broken")?.status).toBe(
+        "missing_command",
+      );
+      expect(JSON.stringify(body)).not.toContain("secret-should-not-leak");
+      expect(JSON.stringify(body)).not.toContain("secret-arg-value");
+      expect(JSON.stringify(body)).not.toContain("inline-secret");
+      expect(JSON.stringify(body)).not.toContain("rawArgs");
+    });
+
     it("handles channels.status", async () => {
       const result = await handler.handleMessage(makeRPCRequest("channels.status"));
 

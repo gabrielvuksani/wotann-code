@@ -983,7 +983,9 @@ export class CompanionServer {
       this.config.sessionTimeoutMs,
       resolveWotannHomeSubdir("companion-auth-tokens.db"),
     );
-    this.conversationSync = new ConversationSyncHandler();
+    this.conversationSync = new ConversationSyncHandler(
+      resolveWotannHomeSubdir("mobile-conversations.json"),
+    );
     this.mobileVoice = new MobileVoiceHandler();
     this.taskMonitor = new TaskMonitorHandler();
     this.quickAction = new QuickActionHandler();
@@ -2045,6 +2047,27 @@ export class CompanionServer {
     raw: string,
     parsed: CompanionMessage,
   ): Promise<void> {
+    const isChatSend = parsed.method === "chat.send";
+    const chatConversationId = this.conversationIdFromChatParams(parsed.params);
+    const chatPrompt = this.promptFromChatParams(parsed.params);
+    if (isChatSend && chatConversationId && chatPrompt) {
+      const provider =
+        typeof parsed.params["provider"] === "string"
+          ? (parsed.params["provider"] as string)
+          : undefined;
+      const model =
+        typeof parsed.params["model"] === "string" ? (parsed.params["model"] as string) : undefined;
+      this.conversationSync.receiveMessage(
+        chatConversationId,
+        chatPrompt,
+        this.attachmentsFromChatParams(parsed.params),
+        {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+        },
+      );
+    }
+
     const result = await this.bridgeRpcHandler?.handleMessage(raw);
     if (!result) {
       this.sendRPCResponse(ws, parsed.method, {
@@ -2076,11 +2099,28 @@ export class CompanionServer {
         return;
       }
 
+      if (isChatSend && chatConversationId && content.length > 0) {
+        this.conversationSync.receiveAssistantMessage(chatConversationId, content);
+      }
+
       this.sendRPCResponse(ws, parsed.method, {
         result: { content },
         id: parsed.id,
       });
       return;
+    }
+
+    if (isChatSend && chatConversationId) {
+      const responseContent =
+        typeof result.result === "object" &&
+        result.result !== null &&
+        "content" in result.result &&
+        typeof (result.result as { content?: unknown }).content === "string"
+          ? (result.result as { content: string }).content
+          : "";
+      if (responseContent.length > 0) {
+        this.conversationSync.receiveAssistantMessage(chatConversationId, responseContent);
+      }
     }
 
     this.sendRPCResponse(ws, parsed.method, {
@@ -2152,10 +2192,7 @@ export class CompanionServer {
       }
     }
 
-    const prompt =
-      (message.params["content"] as string | undefined) ??
-      (message.params["prompt"] as string | undefined) ??
-      "";
+    const prompt = this.promptFromChatParams(message.params);
     const conversationId =
       (message.params["conversationId"] as string | undefined) ?? this.runtime.getSession().id;
     const provider = message.params["provider"] as
@@ -2165,6 +2202,20 @@ export class CompanionServer {
 
     const beforeSession = this.runtime.getSession();
     let content = "";
+    const beforeTokens = beforeSession.totalTokens;
+    const beforeCost = beforeSession.totalCost;
+
+    if (prompt.trim()) {
+      this.conversationSync.receiveMessage(
+        conversationId,
+        prompt,
+        this.attachmentsFromChatParams(message.params),
+        {
+          ...(provider ? { provider } : {}),
+          ...(model ? { model } : {}),
+        },
+      );
+    }
 
     try {
       for await (const chunk of this.runtime.query({ prompt, provider, model })) {
@@ -2201,6 +2252,16 @@ export class CompanionServer {
       }
 
       const afterSession = this.runtime.getSession();
+      const tokensUsed = Math.max(0, afterSession.totalTokens - beforeTokens);
+      const cost = Math.max(0, afterSession.totalCost - beforeCost);
+      if (content.length > 0) {
+        this.conversationSync.receiveAssistantMessage(conversationId, content, {
+          provider: afterSession.provider,
+          model: afterSession.model,
+          tokensUsed,
+          cost,
+        });
+      }
       this.sendStreamEvent(ws, {
         method: "stream.done",
         params: {
@@ -2208,8 +2269,8 @@ export class CompanionServer {
           content: "",
           sessionId: conversationId,
           conversationId,
-          tokensUsed: Math.max(0, afterSession.totalTokens - beforeSession.totalTokens),
-          cost: Math.max(0, afterSession.totalCost - beforeSession.totalCost),
+          tokensUsed,
+          cost,
           provider: afterSession.provider,
           model: afterSession.model,
         },
@@ -2236,6 +2297,42 @@ export class CompanionServer {
         id: message.id,
       });
     }
+  }
+
+  private promptFromChatParams(params: Record<string, unknown>): string {
+    return (params["content"] as string | undefined) ?? (params["prompt"] as string | undefined) ?? "";
+  }
+
+  private conversationIdFromChatParams(params: Record<string, unknown>): string | null {
+    const conversationId = params["conversationId"];
+    return typeof conversationId === "string" && conversationId.trim().length > 0
+      ? conversationId
+      : null;
+  }
+
+  private attachmentsFromChatParams(params: Record<string, unknown>): readonly Attachment[] | undefined {
+    const attachments = params["attachments"];
+    if (Array.isArray(attachments)) {
+      return attachments.filter((item): item is Attachment => {
+        if (typeof item !== "object" || item === null) return false;
+        const candidate = item as Record<string, unknown>;
+        return (
+          typeof candidate["name"] === "string" &&
+          typeof candidate["dataBase64"] === "string" &&
+          typeof candidate["mimeType"] === "string"
+        );
+      });
+    }
+
+    const images = params["images"];
+    if (!Array.isArray(images)) return undefined;
+    return images
+      .filter((image): image is string => typeof image === "string" && image.length > 0)
+      .map((dataBase64, index) => ({
+        name: `image-${index + 1}.jpg`,
+        dataBase64,
+        mimeType: "image/jpeg",
+      }));
   }
 
   /**
