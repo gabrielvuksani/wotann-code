@@ -133,7 +133,11 @@ export class DoomLoopMiddleware {
    */
   record(toolName: string, args: Record<string, unknown>): DoomLoopDetection {
     this.currentTurn++;
-    const fullArgs = JSON.stringify({ tool: toolName, args });
+    // canonicalJsonStringify sorts object keys recursively so semantically
+    // identical calls with reordered args collide on the same fingerprint.
+    // Plain JSON.stringify previously produced false-negatives when LLMs
+    // re-emit the same call with a different key order.
+    const fullArgs = canonicalJsonStringify({ tool: toolName, args });
     const argsFingerprint = simpleHash(fullArgs);
 
     this.history = [
@@ -227,10 +231,7 @@ export class DoomLoopMiddleware {
 
     for (let i = this.history.length - 1; i >= 0; i--) {
       const entry = this.history[i]!;
-      if (
-        entry.toolName === last.toolName &&
-        entry.argsFingerprint === last.argsFingerprint
-      ) {
+      if (entry.toolName === last.toolName && entry.argsFingerprint === last.argsFingerprint) {
         count++;
       } else {
         break;
@@ -249,21 +250,13 @@ export class DoomLoopMiddleware {
    * Checks for repeating subsequences of length 2 through maxSequenceLength.
    */
   private detectRepeatingSequence(): DoomLoopDetection | null {
-    for (
-      let seqLen = 2;
-      seqLen <= this.config.maxSequenceLength;
-      seqLen++
-    ) {
+    for (let seqLen = 2; seqLen <= this.config.maxSequenceLength; seqLen++) {
       if (this.history.length < seqLen * this.config.warnThreshold) continue;
 
       const tail = this.history.slice(-seqLen);
       let repetitions = 0;
 
-      for (
-        let i = this.history.length - seqLen;
-        i >= 0;
-        i -= seqLen
-      ) {
+      for (let i = this.history.length - seqLen; i >= 0; i -= seqLen) {
         const candidate = this.history.slice(i, i + seqLen);
         if (this.sequencesMatch(tail, candidate)) {
           repetitions++;
@@ -341,7 +334,7 @@ export class DoomLoopMiddleware {
       case "consecutive":
         return [
           `<system_reminder>Doom loop WARNING: ${toolName} has been called ` +
-          `${detection.count} times with identical arguments.`,
+            `${detection.count} times with identical arguments.`,
           "Consider reading the error output more carefully and trying a different approach.",
           "</system_reminder>",
         ].join("\n");
@@ -349,18 +342,19 @@ export class DoomLoopMiddleware {
       case "sequence":
         return [
           `<system_reminder>Doom loop WARNING: A sequence of ${detection.sequenceLength} ` +
-          `tool calls has repeated ${detection.count} times.`,
+            `tool calls has repeated ${detection.count} times.`,
           "You appear to be cycling through the same actions. Step back and reconsider.",
           "</system_reminder>",
         ].join("\n");
 
       case "similarity": {
-        const pct = detection.similarity !== undefined
-          ? `${Math.round(detection.similarity * 100)}%`
-          : "85%+";
+        const pct =
+          detection.similarity !== undefined
+            ? `${Math.round(detection.similarity * 100)}%`
+            : "85%+";
         return [
           `<system_reminder>Doom loop WARNING: ${toolName} has been called ` +
-          `${detection.count} times with near-identical arguments (${pct} similar).`,
+            `${detection.count} times with near-identical arguments (${pct} similar).`,
           "Minor variations of the same approach will not fix the problem.",
           "Try a fundamentally different strategy.",
           "</system_reminder>",
@@ -377,7 +371,7 @@ export class DoomLoopMiddleware {
 
     return [
       `<system_reminder>DOOM LOOP BLOCKED: ${toolName} has been called ` +
-      `${detection.count} times ${detection.type === "similarity" ? "with near-identical" : "with identical"} arguments.`,
+        `${detection.count} times ${detection.type === "similarity" ? "with near-identical" : "with identical"} arguments.`,
       "",
       "STOP. Your current approach is not working. You MUST:",
       "1. Read the error messages carefully",
@@ -392,10 +386,7 @@ export class DoomLoopMiddleware {
 
   // -- Helpers ---------------------------------------------------------
 
-  private sequencesMatch(
-    a: readonly ToolCallRecord[],
-    b: readonly ToolCallRecord[],
-  ): boolean {
+  private sequencesMatch(a: readonly ToolCallRecord[], b: readonly ToolCallRecord[]): boolean {
     if (a.length !== b.length) return false;
     return a.every((entry, i) => {
       const other = b[i];
@@ -423,6 +414,46 @@ function simpleHash(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+/**
+ * Canonical JSON stringification — sort object keys recursively so that
+ * `{a:1, b:2}` and `{b:2, a:1}` serialize identically.
+ *
+ * Port from huggingface/ml-intern's `_normalize_args` in
+ * `agent/core/doom_loop.py`. The upstream learned that loop-stuck agents
+ * frequently emit semantically-equal tool calls with reordered args (LLM
+ * output is non-deterministic on object key order); plain JSON.stringify
+ * produces different strings → different fingerprints → the doom-loop
+ * detector misses the repetition entirely.
+ *
+ * Behavior:
+ *   - Objects: keys sorted alphabetically; values recursed
+ *   - Arrays: order preserved (positional semantics matter)
+ *   - Primitives + null: passed to JSON.stringify directly
+ *   - Cycles: detected via WeakSet, replaced with "[Circular]" sentinel
+ *   - undefined values: dropped (matches JSON.stringify behaviour)
+ *
+ * Pure: no side effects, no mutation of input.
+ */
+export function canonicalJsonStringify(value: unknown): string {
+  const seen = new WeakSet<object>();
+  const walk = (v: unknown): unknown => {
+    if (v === null || typeof v !== "object") return v;
+    if (seen.has(v as object)) return "[Circular]";
+    seen.add(v as object);
+    if (Array.isArray(v)) {
+      return v.map(walk);
+    }
+    const obj = v as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(obj).sort()) {
+      const sub = walk(obj[key]);
+      if (sub !== undefined) sorted[key] = sub;
+    }
+    return sorted;
+  };
+  return JSON.stringify(walk(value));
+}
+
 // -- Pipeline Middleware Adapter ----------------------------------------
 
 /**
@@ -430,9 +461,7 @@ function simpleHash(input: string): string {
  * Runs at order 24 (after stale detection).
  * Operates in the `after` phase to inspect tool call results.
  */
-export function createDoomLoopMiddleware(
-  instance: DoomLoopMiddleware,
-): Middleware {
+export function createDoomLoopMiddleware(instance: DoomLoopMiddleware): Middleware {
   return {
     name: "DoomLoop",
     order: 24,
@@ -451,9 +480,7 @@ export function createDoomLoopMiddleware(
       if (reminder) {
         return {
           ...result,
-          followUp: result.followUp
-            ? `${result.followUp}\n\n${reminder}`
-            : reminder,
+          followUp: result.followUp ? `${result.followUp}\n\n${reminder}` : reminder,
         };
       }
 
