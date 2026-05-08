@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { IOSConversation, IOSMessage, IOSAttachment, LiveActivityState } from "./ios-types.js";
 import { VoicePipeline } from "../voice/voice-pipeline.js";
+import { writeFileAtomic } from "../utils/atomic-io.js";
 
 // ── Sync Types ─────────────────────────────────────────
 
@@ -39,6 +40,20 @@ export interface Attachment {
   readonly name: string;
   readonly dataBase64: string;
   readonly mimeType: string;
+}
+
+export interface ConversationMessageOptions {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly mode?: string;
+  readonly tokensUsed?: number;
+  readonly cost?: number;
+}
+
+interface PersistedConversationSyncState {
+  readonly version: 1;
+  readonly conversations: readonly IOSConversation[];
+  readonly messages: Record<string, readonly IOSMessage[]>;
 }
 
 // ── Voice Types ────────────────────────────────────────
@@ -211,12 +226,18 @@ export interface WidgetQuickAction {
 export class ConversationSyncHandler {
   private readonly conversations: Map<string, IOSConversation> = new Map();
   private readonly messages: Map<string, IOSMessage[]> = new Map();
+  private readonly storagePath: string | null;
+
+  constructor(storagePath?: string) {
+    this.storagePath = storagePath ?? null;
+    this.loadPersistedState();
+  }
 
   syncConversations(lastSyncTimestamp: string): SyncResult {
-    const cutoff = new Date(lastSyncTimestamp).getTime();
+    const cutoff = this.parseTimestamp(lastSyncTimestamp);
     const updated = [...this.conversations.values()].filter(
       (c) => new Date(c.lastMessageAt).getTime() > cutoff,
-    );
+    ).sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime());
     return {
       conversations: updated,
       deletedIds: [],
@@ -227,7 +248,7 @@ export class ConversationSyncHandler {
 
   pushNewMessages(conversationId: string, since: string): MessageBatch {
     const all = this.messages.get(conversationId) ?? [];
-    const cutoff = new Date(since).getTime();
+    const cutoff = this.parseTimestamp(since);
     const newer = all.filter((m) => new Date(m.timestamp).getTime() > cutoff);
     return { messages: newer, hasMore: false, nextCursor: null };
   }
@@ -236,8 +257,9 @@ export class ConversationSyncHandler {
     conversationId: string,
     content: string,
     attachments?: readonly Attachment[],
+    options?: ConversationMessageOptions,
   ): SendResult {
-    const messageId = `msg-${Date.now()}`;
+    const messageId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const timestamp = new Date().toISOString();
     const mapped: readonly IOSAttachment[] = (attachments ?? []).map((a, i) => ({
       id: `att-${Date.now()}-${i}`,
@@ -251,11 +273,32 @@ export class ConversationSyncHandler {
       role: "user",
       content,
       timestamp,
-      attachments: mapped,
+      ...(options?.provider ? { provider: options.provider } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      ...(mapped.length > 0 ? { attachments: mapped } : {}),
     };
-    const existing = this.messages.get(conversationId) ?? [];
-    this.messages.set(conversationId, [...existing, msg]);
+    this.appendMessage(conversationId, msg, options);
     return { messageId, timestamp, accepted: true };
+  }
+
+  receiveAssistantMessage(
+    conversationId: string,
+    content: string,
+    options?: ConversationMessageOptions,
+  ): IOSMessage {
+    const timestamp = new Date().toISOString();
+    const msg: IOSMessage = {
+      id: `asst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      role: "assistant",
+      content,
+      timestamp,
+      ...(options?.provider ? { provider: options.provider } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      ...(options?.tokensUsed !== undefined ? { tokensUsed: options.tokensUsed } : {}),
+      ...(options?.cost !== undefined ? { cost: options.cost } : {}),
+    };
+    this.appendMessage(conversationId, msg, options);
+    return msg;
   }
 
   /** Expose internals for testing only. */
@@ -265,6 +308,104 @@ export class ConversationSyncHandler {
 
   _addConversation(conv: IOSConversation): void {
     this.conversations.set(conv.id, conv);
+    this.persistState();
+  }
+
+  private appendMessage(
+    conversationId: string,
+    msg: IOSMessage,
+    options?: ConversationMessageOptions,
+  ): void {
+    const existing = this.messages.get(conversationId) ?? [];
+    const nextMessages = [...existing, msg];
+    this.messages.set(conversationId, nextMessages);
+    this.upsertConversation(conversationId, nextMessages, msg, options);
+    this.persistState();
+  }
+
+  private upsertConversation(
+    conversationId: string,
+    messages: readonly IOSMessage[],
+    latest: IOSMessage,
+    options?: ConversationMessageOptions,
+  ): void {
+    const existing = this.conversations.get(conversationId);
+    const firstUserMessage = messages.find((m) => m.role === "user");
+    const title = existing?.title ?? this.titleFromContent(firstUserMessage?.content ?? latest.content);
+    const provider = options?.provider ?? latest.provider ?? existing?.provider ?? "wotann";
+    const model = options?.model ?? latest.model ?? existing?.model ?? "auto";
+    this.conversations.set(conversationId, {
+      id: conversationId,
+      title,
+      preview: this.previewFromContent(latest.content),
+      messageCount: messages.length,
+      lastMessageAt: latest.timestamp,
+      provider,
+      model,
+      mode: options?.mode ?? existing?.mode ?? "chat",
+      pinned: existing?.pinned ?? false,
+      archived: existing?.archived ?? false,
+      tags: existing?.tags ?? [],
+    });
+  }
+
+  private loadPersistedState(): void {
+    if (!this.storagePath || !existsSync(this.storagePath)) return;
+    try {
+      const raw = readFileSync(this.storagePath, "utf-8");
+      const parsed = JSON.parse(raw) as PersistedConversationSyncState;
+      if (
+        parsed.version !== 1 ||
+        !Array.isArray(parsed.conversations) ||
+        typeof parsed.messages !== "object" ||
+        parsed.messages === null
+      ) {
+        throw new Error("invalid persisted conversation sync state");
+      }
+      for (const conv of parsed.conversations) {
+        if (conv && typeof conv.id === "string") {
+          this.conversations.set(conv.id, conv);
+        }
+      }
+      for (const [conversationId, messages] of Object.entries(parsed.messages)) {
+        if (Array.isArray(messages)) {
+          this.messages.set(conversationId, [...messages]);
+        }
+      }
+    } catch (err) {
+      console.warn(
+        `[ConversationSyncHandler] ignoring unreadable persisted sync state at ${this.storagePath}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  private persistState(): void {
+    if (!this.storagePath) return;
+    const state: PersistedConversationSyncState = {
+      version: 1,
+      conversations: [...this.conversations.values()],
+      messages: Object.fromEntries(
+        [...this.messages.entries()].map(([conversationId, messages]) => [conversationId, messages]),
+      ),
+    };
+    writeFileAtomic(this.storagePath, JSON.stringify(state, null, 2), { encoding: "utf-8" });
+  }
+
+  private parseTimestamp(value: string): number {
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  private titleFromContent(content: string): string {
+    const compact = this.previewFromContent(content);
+    if (!compact) return "WOTANN Chat";
+    return compact.length > 48 ? `${compact.slice(0, 45)}...` : compact;
+  }
+
+  private previewFromContent(content: string): string {
+    return content.replace(/\s+/g, " ").trim().slice(0, 140);
   }
 }
 

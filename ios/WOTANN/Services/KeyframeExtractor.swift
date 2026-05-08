@@ -66,9 +66,9 @@ final class KeyframeExtractor {
     /// fallback so the UX feels the same regardless of which side does the
     /// work. Cap is 4 frames so the message payload stays small (≈400-800KB
     /// total at 1080p JPEG quality 0.7).
-    static let defaultMaxFrames = 4
-    static let defaultMaxDimension: CGFloat = 1280
-    static let jpegQuality: CGFloat = 0.7
+    nonisolated static let defaultMaxFrames = 4
+    nonisolated static let defaultMaxDimension: CGFloat = 1280
+    nonisolated static let jpegQuality: CGFloat = 0.7
 
     /// Extract up to `maxFrames` keyframes evenly spaced across the video
     /// at `url`. Returns JPEG-encoded bytes ready for `RPCClient.sendMessage(images:)`.
