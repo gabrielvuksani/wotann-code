@@ -514,6 +514,8 @@ describe("CompanionServer", () => {
           host?: string;
           port?: number;
           scheme?: string;
+          path?: string;
+          url?: string;
         }>;
         remoteAccess?: {
           status?: string;
@@ -524,6 +526,8 @@ describe("CompanionServer", () => {
             host?: string;
             port?: number;
             scheme?: string;
+            path?: string;
+            url?: string;
           }>;
         };
       };
@@ -535,6 +539,7 @@ describe("CompanionServer", () => {
           host: "wotann.example.com",
           port: 443,
           scheme: "wss",
+          url: "wss://wotann.example.com/",
         },
       ]);
       expect(result.remoteAccess).toMatchObject({
@@ -582,6 +587,8 @@ describe("CompanionServer", () => {
           host?: string;
           port?: number;
           scheme?: string;
+          path?: string;
+          url?: string;
         }>;
         remoteAccess?: {
           status?: string;
@@ -597,6 +604,8 @@ describe("CompanionServer", () => {
           host: "persisted.example.net",
           port: 443,
           scheme: "wss",
+          path: "/wotann",
+          url: "wss://persisted.example.net/wotann",
         },
       ]);
       expect(result.remoteAccess).toMatchObject({
