@@ -27,6 +27,7 @@ import { conventionsModule } from "./conventions.js";
 import { historyPromptModule } from "./history.js";
 import { securityPromptModule } from "./security.js";
 import { llmsTxtPromptModule } from "./llms-txt.js";
+import { cavemanPromptModule } from "./caveman.js";
 
 // ── Re-export types for convenience ────────────────────────
 
@@ -38,29 +39,31 @@ export type PromptModule = PromptModuleEntry;
 // ── Module Registry ────────────────────────────────────────
 
 const ALL_MODULES: readonly PromptModuleEntry[] = [
-  identityPromptModule,      // 100 - "You are WOTANN..."
-  capabilitiesPromptModule,  //  95 - native vs emulated capabilities
-  toolsPromptModule,         //  92 - available tools
-  projectPromptModule,       //  90 - working dir, git branch
-  modePromptModule,          //  88 - current mode description
-  surfacesPromptModule,      //  85 - connected devices (CLI/Desktop/iOS)
-  phonePromptModule,         //  82 - iOS phone capabilities
-  costPromptModule,          //  80 - session cost, budget
-  userPromptModule,          //  75 - user preferences
-  llmsTxtPromptModule,       //  72 - llms.txt AI-readable project docs
-  memoryPromptModule,        //  70 - relevant memories
-  skillsPromptModule,        //  65 - available skills
-  safetyPromptModule,        //  60 - guardrails
-  securityPromptModule,      //  58 - exploit mode (MITRE ATT&CK, tools)
-  conventionsModule,         //  55 - project coding conventions
-  channelsPromptModule,      //  50 - active messaging channels
-  historyPromptModule,       //  45 - session history summary
+  identityPromptModule, // 100 - "You are WOTANN..."
+  capabilitiesPromptModule, //  95 - native vs emulated capabilities
+  toolsPromptModule, //  92 - available tools
+  projectPromptModule, //  90 - working dir, git branch
+  modePromptModule, //  88 - current mode description
+  surfacesPromptModule, //  85 - connected devices (CLI/Desktop/iOS)
+  phonePromptModule, //  82 - iOS phone capabilities
+  costPromptModule, //  80 - session cost, budget
+  userPromptModule, //  75 - user preferences
+  llmsTxtPromptModule, //  72 - llms.txt AI-readable project docs
+  memoryPromptModule, //  70 - relevant memories
+  cavemanPromptModule, //  70 - caveman output compression (opt-in)
+  skillsPromptModule, //  65 - available skills
+  safetyPromptModule, //  60 - guardrails
+  securityPromptModule, //  58 - exploit mode (MITRE ATT&CK, tools)
+  conventionsModule, //  55 - project coding conventions
+  channelsPromptModule, //  50 - active messaging channels
+  historyPromptModule, //  45 - session history summary
 ];
 
 // ── Module Context (simplified adapter) ────────────────────
 
 export interface ModuleContext {
   readonly isMinimal: boolean;
+  readonly cavemanLevel?: "lite" | "full" | "ultra" | "off";
   readonly provider: string;
   readonly model: string;
   readonly contextWindow: number;
@@ -102,6 +105,7 @@ function toPromptContext(ctx: ModuleContext): PromptContext {
     memoryContext: ctx.memoryContext,
     skillNames: ctx.skillNames,
     activeAgents: ctx.activeAgents !== undefined ? [`${ctx.activeAgents} active`] : undefined,
+    cavemanLevel: ctx.cavemanLevel,
   };
 }
 
