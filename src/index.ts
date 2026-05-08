@@ -1819,6 +1819,85 @@ program
     );
   });
 
+// ── wotann rewind ───────────────────────────────────────────
+//
+// Drop the last N user-bounded turns (or raw messages, with --messages)
+// from a saved session. Useful when the agent went off-track and you'd
+// rather rewind than /clear and lose the whole conversation. Writes the
+// rewound session back to disk; the original is overwritten — pass
+// --dry-run to preview without saving.
+
+program
+  .command("rewind")
+  .description("Rewind the latest (or named) session by N turns or messages")
+  .option("--id <sessionId>", "Rewind a specific session by id (default: latest)")
+  .option("--steps <n>", "Number of user-bounded turns to drop", "1")
+  .option(
+    "--messages <n>",
+    "Drop raw messages instead of full turns (mutually exclusive with --steps)",
+  )
+  .option("--dry-run", "Show what would be removed without writing", false)
+  .action(async (options: { id?: string; steps?: string; messages?: string; dryRun?: boolean }) => {
+    const { findLatestSession, restoreSession, saveSession } = await import("./core/session.js");
+    const { rewindBySteps, rewindByMessages } = await import("./core/session-rewind.js");
+
+    const sessionDir = join(process.cwd(), ".wotann", "sessions");
+    let sessionPath: string | null = null;
+    if (options.id) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(options.id)) {
+        console.error(chalk.red(`error: invalid session id "${options.id}"`));
+        process.exit(2);
+      }
+      const candidate = join(sessionDir, `${options.id}.json`);
+      sessionPath = existsSync(candidate) ? candidate : null;
+    } else {
+      sessionPath = findLatestSession(sessionDir);
+    }
+    if (!sessionPath) {
+      console.error(chalk.yellow("No matching session found."));
+      process.exit(1);
+    }
+
+    const session = restoreSession(sessionPath);
+    if (!session) {
+      console.error(chalk.red("Failed to read session."));
+      process.exit(1);
+    }
+
+    const useMessages = typeof options.messages === "string";
+    const n = Number(useMessages ? options.messages : options.steps);
+    if (!Number.isFinite(n) || n <= 0) {
+      console.error(chalk.red(`error: count must be a positive integer (got "${n}")`));
+      process.exit(2);
+    }
+
+    const result = useMessages ? rewindByMessages(session, n) : rewindBySteps(session, n);
+
+    if (!result.changed) {
+      console.log(chalk.dim("Nothing to rewind."));
+      return;
+    }
+
+    console.log(chalk.bold(`\nRewinding ${useMessages ? "messages" : "turns"}: ${n}`));
+    console.log(chalk.dim(`  Session : ${session.id}`));
+    console.log(chalk.dim(`  Removed : ${result.removed.length} message(s) — totals recomputed`));
+    for (const m of result.removed.slice(0, 6)) {
+      const preview = (m.content ?? "").replace(/\s+/g, " ").slice(0, 80);
+      console.log(chalk.dim(`    [${m.role}] ${preview}${preview.length === 80 ? "…" : ""}`));
+    }
+    if (result.removed.length > 6) {
+      console.log(chalk.dim(`    … and ${result.removed.length - 6} more`));
+    }
+
+    if (options.dryRun === true) {
+      console.log(chalk.yellow("\n--dry-run: not writing changes."));
+      return;
+    }
+
+    const writtenPath = saveSession(result.session, sessionDir);
+    console.log(chalk.green(`\n✓ Wrote rewound session to ${writtenPath}`));
+  });
+
 // ── wotann next ─────────────────────────────────────────────
 
 program
