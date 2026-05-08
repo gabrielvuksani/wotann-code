@@ -29,7 +29,12 @@
 
 // ── Public types ─────────────────────────────────────────────────────────
 
-export type DevtoolsToolKind = "lighthouse_audit" | "perf_trace_record" | "memory_snapshot";
+export type DevtoolsToolKind =
+  | "lighthouse_audit"
+  | "perf_trace_record"
+  | "perf_trace_insights"
+  | "memory_snapshot"
+  | "ax_tree_snapshot";
 
 export interface DevtoolsSuccess {
   readonly ok: true;
@@ -204,12 +209,244 @@ export async function memorySnapshot(
   }
 }
 
+// ── Accessibility-tree snapshot (refs) ───────────────────────────────────
+
+export interface AxTreeSnapshotOptions {
+  readonly url: string;
+  /** Optional max nodes to include in the simplified `nodes` view. */
+  readonly maxNodes?: number;
+}
+
+export interface AxNodeRef {
+  /** Stable identifier — `nodeId` from CDP's Accessibility.getFullAXTree. */
+  readonly ref: string;
+  readonly role: string | null;
+  readonly name: string | null;
+  readonly value: string | null;
+  readonly childRefs: readonly string[];
+}
+
+/**
+ * Accessibility-tree snapshot. Mirrors chrome-devtools-mcp's
+ * `take_snapshot`: returns a list of per-element refs that downstream
+ * tools (click/fill) can use as stable identifiers.
+ *
+ * The simplified `nodes` view is bounded so very large pages don't
+ * blow the LLM context window. Set `maxNodes` to override (default 200).
+ */
+export async function axTreeSnapshot(
+  bridge: ChromeDevtoolsBridge,
+  opts: AxTreeSnapshotOptions,
+): Promise<DevtoolsResult> {
+  const kind: DevtoolsToolKind = "ax_tree_snapshot";
+  const urlError = validateUrl(opts.url, kind);
+  if (urlError) return urlError;
+  const availError = await ensureAvailable(bridge, kind);
+  if (availError) return availError;
+
+  const maxNodes = typeof opts.maxNodes === "number" && opts.maxNodes > 0 ? opts.maxNodes : 200;
+
+  try {
+    const raw = await bridge.sendCdp(opts.url, "Accessibility.getFullAXTree", {});
+    const nodes = parseAxTree(raw, maxNodes);
+    return {
+      ok: true,
+      kind,
+      payload: { nodes, total: nodes.length, raw },
+    };
+  } catch (e) {
+    return fail(kind, `cdp-error:${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/**
+ * Parse a CDP `Accessibility.getFullAXTree` response into a flat list
+ * of {ref, role, name, value, childRefs} entries. Exposed for tests
+ * and for callers that want to apply their own filters.
+ */
+export function parseAxTree(raw: unknown, maxNodes: number): readonly AxNodeRef[] {
+  if (!raw || typeof raw !== "object") return [];
+  const obj = raw as Record<string, unknown>;
+  const cdpNodes = Array.isArray(obj["nodes"]) ? (obj["nodes"] as unknown[]) : [];
+  const out: AxNodeRef[] = [];
+  for (const node of cdpNodes) {
+    if (out.length >= maxNodes) break;
+    if (!node || typeof node !== "object") continue;
+    const n = node as Record<string, unknown>;
+    const nodeId = typeof n["nodeId"] === "string" ? n["nodeId"] : null;
+    if (!nodeId) continue;
+    out.push({
+      ref: nodeId,
+      role: extractAxValue(n["role"]),
+      name: extractAxValue(n["name"]),
+      value: extractAxValue(n["value"]),
+      childRefs: Array.isArray(n["childIds"])
+        ? (n["childIds"] as unknown[]).filter((c): c is string => typeof c === "string")
+        : [],
+    });
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * AX nodes wrap their values in `{ type, value }`. Pull the inner
+ * string when present; null otherwise.
+ */
+function extractAxValue(v: unknown): string | null {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && "value" in v) {
+    const inner = (v as Record<string, unknown>)["value"];
+    if (typeof inner === "string") return inner;
+    if (typeof inner === "number" || typeof inner === "boolean") return String(inner);
+  }
+  return null;
+}
+
+/**
+ * Lookup a node by accessible name + (optional) role from a snapshot.
+ * Case-insensitive substring match on name, exact role match. Returns
+ * the first matching node or null.
+ */
+export function findAxNode(
+  nodes: readonly AxNodeRef[],
+  name: string,
+  role?: string,
+): AxNodeRef | null {
+  const target = name.trim().toLowerCase();
+  for (const n of nodes) {
+    if (role && n.role !== role) continue;
+    if (!n.name) continue;
+    if (n.name.toLowerCase().includes(target)) return n;
+  }
+  return null;
+}
+
+// ── Performance-trace insights ───────────────────────────────────────────
+
+export interface PerfTraceInsights {
+  /** Largest Contentful Paint, ms since trace start. Null when no LCP recorded. */
+  readonly largestContentfulPaint: number | null;
+  /** First Contentful Paint, ms since trace start. */
+  readonly firstContentfulPaint: number | null;
+  /** Cumulative Layout Shift score (lower is better). */
+  readonly cumulativeLayoutShift: number;
+  /** Total Blocking Time, ms — sum of long-task durations exceeding 50 ms. */
+  readonly totalBlockingTime: number;
+  /** Number of long tasks (>50 ms) observed in the trace. */
+  readonly longTaskCount: number;
+}
+
+interface RawTraceEvent {
+  readonly name?: string;
+  readonly cat?: string;
+  readonly ts?: number;
+  readonly dur?: number;
+  readonly args?: Record<string, unknown>;
+}
+
+/**
+ * Extract Core Web Vitals + long-task counters from a `Tracing.end`
+ * payload. Mirrors chrome-devtools-mcp's `performance_analyze_insight`.
+ *
+ * The CDP payload typically arrives as either an array of trace events
+ * or an object with a `traceEvents` field; we handle both shapes.
+ */
+export function perfTraceInsights(rawTrace: unknown): PerfTraceInsights {
+  const events = collectTraceEvents(rawTrace);
+  const traceStartTs = events.reduce(
+    (lo, e) => (typeof e.ts === "number" ? Math.min(lo, e.ts) : lo),
+    Number.POSITIVE_INFINITY,
+  );
+  const referenceTs = Number.isFinite(traceStartTs) ? traceStartTs : 0;
+
+  let lcpUs: number | null = null;
+  let fcpUs: number | null = null;
+  let cls = 0;
+  let tbtMs = 0;
+  let longTaskCount = 0;
+
+  for (const e of events) {
+    const ts = typeof e.ts === "number" ? e.ts - referenceTs : null;
+
+    if (e.name === "largestContentfulPaint::Candidate" && ts !== null) {
+      lcpUs = lcpUs === null ? ts : Math.max(lcpUs, ts); // last candidate wins; max is safe
+    }
+    if (e.name === "firstContentfulPaint" && ts !== null) {
+      fcpUs = fcpUs === null ? ts : Math.min(fcpUs, ts);
+    }
+    if (e.name === "LayoutShift" || e.name === "Layout::Shift") {
+      const score = readNumberField(e.args, "data.score") ?? readNumberField(e.args, "score");
+      if (typeof score === "number") cls += score;
+    }
+    if (e.name === "RunTask" || e.cat === "longtask") {
+      const durMs = typeof e.dur === "number" ? e.dur / 1000 : 0;
+      if (durMs > 50) {
+        tbtMs += durMs - 50;
+        longTaskCount++;
+      }
+    }
+  }
+
+  return {
+    largestContentfulPaint: lcpUs === null ? null : lcpUs / 1000,
+    firstContentfulPaint: fcpUs === null ? null : fcpUs / 1000,
+    cumulativeLayoutShift: cls,
+    totalBlockingTime: tbtMs,
+    longTaskCount,
+  };
+}
+
+function collectTraceEvents(raw: unknown): readonly RawTraceEvent[] {
+  if (Array.isArray(raw)) return raw as RawTraceEvent[];
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj["traceEvents"])) return obj["traceEvents"] as RawTraceEvent[];
+    if (Array.isArray(obj["events"])) return obj["events"] as RawTraceEvent[];
+  }
+  return [];
+}
+
+function readNumberField(
+  args: Record<string, unknown> | undefined,
+  dottedPath: string,
+): number | null {
+  if (!args) return null;
+  const parts = dottedPath.split(".");
+  let cur: unknown = args;
+  for (const p of parts) {
+    if (!cur || typeof cur !== "object") return null;
+    cur = (cur as Record<string, unknown>)[p];
+  }
+  return typeof cur === "number" ? cur : null;
+}
+
+/**
+ * Convenience: fetch a fresh trace and extract insights in one call.
+ * Wraps perfTraceRecord + perfTraceInsights so the caller only needs
+ * a single result.
+ */
+export async function perfTraceWithInsights(
+  bridge: ChromeDevtoolsBridge,
+  opts: PerfTraceRecordOptions,
+): Promise<DevtoolsResult> {
+  const recorded = await perfTraceRecord(bridge, opts);
+  if (!recorded.ok) return recorded;
+  const insights = perfTraceInsights(recorded.payload);
+  return {
+    ok: true,
+    kind: "perf_trace_insights",
+    payload: { insights, raw: recorded.payload },
+  };
+}
+
 /**
  * Enumerator of the tool kinds this module exposes. Useful for
- * registering all three with the MCP tool-loader in a single spread.
+ * registering all of them with the MCP tool-loader in a single spread.
  */
 export const allDevtoolsToolKinds: readonly DevtoolsToolKind[] = Object.freeze([
   "lighthouse_audit",
   "perf_trace_record",
+  "perf_trace_insights",
   "memory_snapshot",
+  "ax_tree_snapshot",
 ]);
