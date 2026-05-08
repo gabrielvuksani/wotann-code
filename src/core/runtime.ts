@@ -71,8 +71,12 @@ export function selectVerifierJudgeAdapter(input: {
       return {
         provider,
         adapter,
-        model: input.requestedModel ?? (provider === input.responseProvider ? input.responseModel : undefined),
-        selfJudging: provider === input.responseProvider && (input.requestedModel ?? input.responseModel) === input.responseModel,
+        model:
+          input.requestedModel ??
+          (provider === input.responseProvider ? input.responseModel : undefined),
+        selfJudging:
+          provider === input.responseProvider &&
+          (input.requestedModel ?? input.responseModel) === input.responseModel,
       };
     }
   }
@@ -84,7 +88,9 @@ export function selectVerifierJudgeAdapter(input: {
         adapter,
         ...(input.requestedModel ? { model: input.requestedModel } : {}),
         selfJudging: false,
-        ...(requested ? { fallbackReason: `requested verifier provider unavailable: ${requested}` } : {}),
+        ...(requested
+          ? { fallbackReason: `requested verifier provider unavailable: ${requested}` }
+          : {}),
       };
     }
   }
@@ -96,7 +102,9 @@ export function selectVerifierJudgeAdapter(input: {
     adapter: responseAdapter,
     model: input.requestedModel ?? input.responseModel,
     selfJudging: (input.requestedModel ?? input.responseModel) === input.responseModel,
-    ...(requested ? { fallbackReason: `requested verifier provider unavailable: ${requested}` } : {}),
+    ...(requested
+      ? { fallbackReason: `requested verifier provider unavailable: ${requested}` }
+      : {}),
   };
 }
 import { resolveDefaultProvider } from "./default-provider.js";
@@ -124,6 +132,7 @@ import {
 import { createDefaultPipeline, type MiddlewarePipeline } from "../middleware/pipeline.js";
 import { assembleSystemPromptParts, wrapPromptWithThinkInCode } from "../prompt/engine.js";
 import { stripIsoTimestampsFromPrompt } from "../prompt/system-prompt.js";
+import { parseCavemanLevel } from "../prompt/modules/caveman.js";
 import { canBypass, executeBypass } from "../utils/wasm-bypass.js";
 import { CostTracker, shouldZeroForSubscription } from "../telemetry/cost-tracker.js";
 import { ToolTimingLogger, ToolTimingBaseline } from "../tools/tool-timing.js";
@@ -774,9 +783,17 @@ function unquoteShellToken(raw: string): string | null {
   return trimmed;
 }
 
-function parseSafeOpenCommand(command: string): { readonly action: "open-path" | "open-url"; readonly target: string } | null {
+function parseSafeOpenCommand(
+  command: string,
+): { readonly action: "open-path" | "open-url"; readonly target: string } | null {
   const trimmed = command.trim();
-  if (/[\r\n;]/.test(trimmed) || trimmed.includes("&&") || trimmed.includes("||") || trimmed.includes("`") || trimmed.includes("$(")) {
+  if (
+    /[\r\n;]/.test(trimmed) ||
+    trimmed.includes("&&") ||
+    trimmed.includes("||") ||
+    trimmed.includes("`") ||
+    trimmed.includes("$(")
+  ) {
     return null;
   }
   const match = trimmed.match(/^open\s+(.+)$/);
@@ -2022,7 +2039,9 @@ export class WotannRuntime {
     this.providerModelCatalog.clear();
     for (const auth of providers) {
       if (this.providerModelCatalog.has(auth.provider)) continue;
-      const models = [...new Set(auth.models.map((m) => m.trim()).filter((m) => this.isConcreteModelId(m)))];
+      const models = [
+        ...new Set(auth.models.map((m) => m.trim()).filter((m) => this.isConcreteModelId(m))),
+      ];
       this.providerModelCatalog.set(auth.provider, models);
     }
   }
@@ -2509,6 +2528,9 @@ export class WotannRuntime {
         sessionCost: 0,
         budgetRemaining: 0,
         activeChannels: [],
+        // Caveman output-compression — opt-in via WOTANN_CAVEMAN env
+        // (lite|full|ultra|off). Empty when unset → zero token cost.
+        cavemanLevel: parseCavemanLevel(process.env["WOTANN_CAVEMAN"]),
       },
     });
 
@@ -3174,33 +3196,33 @@ export class WotannRuntime {
         description:
           "Control the desktop screen — take screenshots, click, type, read UI elements. Use when you need to interact with GUI applications.",
         inputSchema: {
-              type: "object",
-              properties: {
-                action: {
-                  type: "string",
-                  enum: [
-                    "screenshot",
-                    "click",
-                    "type",
-                    "read_screen",
-                    "open_path",
-                    "open_url",
-                    "open_app",
-                  ],
-                  description: "The action to perform",
-                },
-                x: { type: "number", description: "X coordinate for click" },
-                y: { type: "number", description: "Y coordinate for click" },
-                text: { type: "string", description: "Text to type" },
-                path: { type: "string", description: "File or folder path to open" },
-                url: { type: "string", description: "URL to open" },
-                app: { type: "string", description: "Application name to activate" },
-                button: { type: "string", description: "Mouse button for click" },
-                clicks: { type: "number", description: "Number of click repetitions" },
-              },
-              required: ["action"],
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: [
+                "screenshot",
+                "click",
+                "type",
+                "read_screen",
+                "open_path",
+                "open_url",
+                "open_app",
+              ],
+              description: "The action to perform",
             },
-          };
+            x: { type: "number", description: "X coordinate for click" },
+            y: { type: "number", description: "Y coordinate for click" },
+            text: { type: "string", description: "Text to type" },
+            path: { type: "string", description: "File or folder path to open" },
+            url: { type: "string", description: "URL to open" },
+            app: { type: "string", description: "Application name to activate" },
+            button: { type: "string", description: "Mouse button for click" },
+            clicks: { type: "number", description: "Number of click repetitions" },
+          },
+          required: ["action"],
+        },
+      };
       // ── Weak-model substitution: swap native `edit` for hash-anchored edit ──
       // For weak models (smaller context window, often worse at quoting large blocks
       // verbatim) we prefer `hash_anchored_edit` — it refuses the edit when the
@@ -3909,7 +3931,8 @@ export class WotannRuntime {
             // }
             if (toolName === "bash" && chunk.toolInput) {
               const input = chunk.toolInput as Record<string, unknown>;
-              const command = typeof input["command"] === "string" ? (input["command"] as string) : "";
+              const command =
+                typeof input["command"] === "string" ? (input["command"] as string) : "";
               const result = executeSafeBashDesktopCommand(command);
               const sanitised = await this.fireToolResultReceivedHook("Bash", result.content);
               yield {
