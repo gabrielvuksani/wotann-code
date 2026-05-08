@@ -86,6 +86,7 @@ import {
   expandPromptWithReferences,
 } from "./context-references.js";
 import { parseDeepLink, executeDeepLink, type DeepLinkContext } from "../core/deep-link.js";
+import { parseComputerActionCommand } from "./computer-action-parser.js";
 import {
   detectAvailableTools,
   executeDesktopAction,
@@ -229,100 +230,6 @@ const NO_FLICKER_MODE: boolean = (() => {
   if (Array.isArray(process.argv) && process.argv.includes("--no-flicker")) return true;
   return false;
 })();
-
-function parseComputerActionCommand(input: string): {
-  action: string;
-  params: Record<string, string>;
-} | null {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  const [rawAction = "", ...rest] = trimmed.split(/\s+/);
-  const action = rawAction.toLowerCase();
-  const positional = rest.filter((part) => !part.includes("="));
-  const named = Object.fromEntries(
-    rest
-      .filter((part) => part.includes("="))
-      .map((part) => {
-        const index = part.indexOf("=");
-        return [part.slice(0, index), part.slice(index + 1)];
-      }),
-  );
-
-  switch (action) {
-    case "click":
-    case "move":
-    case "move-mouse":
-      return {
-        action: action === "move-mouse" ? "move" : action,
-        params: {
-          x: named["x"] ?? positional[0] ?? "",
-          y: named["y"] ?? positional[1] ?? "",
-          ...(named["button"] ? { button: named["button"] } : {}),
-        },
-      };
-    case "doubleclick":
-      return {
-        action: "click",
-        params: {
-          x: named["x"] ?? positional[0] ?? "",
-          y: named["y"] ?? positional[1] ?? "",
-          clicks: "2",
-        },
-      };
-    case "rightclick":
-      return {
-        action: "click",
-        params: {
-          x: named["x"] ?? positional[0] ?? "",
-          y: named["y"] ?? positional[1] ?? "",
-          button: "right",
-        },
-      };
-    case "drag":
-      return {
-        action: "drag",
-        params: {
-          x: named["x"] ?? positional[0] ?? "",
-          y: named["y"] ?? positional[1] ?? "",
-          endX: named["endX"] ?? named["toX"] ?? positional[2] ?? "",
-          endY: named["endY"] ?? named["toY"] ?? positional[3] ?? "",
-        },
-      };
-    case "scroll":
-      return {
-        action: "scroll",
-        params: {
-          direction: named["direction"] ?? positional[0] ?? "down",
-          amount: named["amount"] ?? positional[1] ?? "3",
-        },
-      };
-    case "type":
-      return { action: "type", params: { text: rest.join(" ") } };
-    case "key":
-    case "press":
-      return { action: "key", params: { key: rest.join("+") } };
-    case "open-url":
-    case "url":
-      return { action: "open-url", params: { url: named["url"] ?? positional[0] ?? "" } };
-    case "open-app":
-    case "app":
-      return { action: "open-app", params: { app: rest.join(" ") } };
-    case "open-path":
-    case "path":
-      return { action: "open-path", params: { path: rest.join(" ") } };
-    case "screenshot":
-      return { action: "screenshot", params: { ...(positional[0] ? { path: positional[0] } : {}) } };
-    case "screen-size":
-    case "size":
-      return { action: "screen-size", params: {} };
-    case "clipboard":
-      return rest.length > 0
-        ? { action: "set-clipboard", params: { text: rest.join(" ") } }
-        : { action: "get-clipboard", params: {} };
-    default:
-      return null;
-  }
-}
 
 /**
  * Props for the memoized main scene. We pass only the values the scene

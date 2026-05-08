@@ -1964,6 +1964,21 @@ daemonCmd
   });
 
 daemonCmd
+  .command("jsonl")
+  .description("Run a foreground JSON-RPC daemon gateway over stdin/stdout")
+  .action(async () => {
+    try {
+      const { runKairosJsonlMode } = await import("./daemon/jsonl-mode.js");
+      await runKairosJsonlMode();
+    } catch (error) {
+      process.stderr.write(
+        `[KAIROS JSONL] ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exit(1);
+    }
+  });
+
+daemonCmd
   .command("start")
   .description("Start the background daemon")
   .option("-v, --verbose", "Stream daemon log output to the terminal for the startup window")

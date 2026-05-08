@@ -94,6 +94,10 @@ final class RPCClient: ObservableObject {
         webSocket.connect(to: url)
     }
 
+    func connect(url: URL) {
+        webSocket.connect(to: url)
+    }
+
     func disconnect() {
         webSocket.disconnect()
         let pending = pendingRequests

@@ -1396,7 +1396,13 @@ final class RemoteDesktopViewModel: ObservableObject {
                     try validateDesktopResponse(direct)
                 }
             } catch {
-                errorMessage = "\(errorPrefix): \(error.localizedDescription)"
+                do {
+                    let direct = try await rpcClient.send(directMethod, params: directParams)
+                    try validateDesktopResponse(direct)
+                    errorMessage = nil
+                } catch {
+                    errorMessage = "\(errorPrefix): \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -1416,9 +1422,15 @@ final class RemoteDesktopViewModel: ObservableObject {
         ])
         if let err = response.error { throw err }
 
-        if let result = response.result?.objectValue,
-           let execution = result["execution"]?.objectValue,
-           execution["success"]?.boolValue == false {
+        guard let result = response.result?.objectValue else { return false }
+        guard let execution = result["execution"]?.objectValue else {
+            if let actionError = result["actionError"]?.stringValue {
+                throw RPCError(code: -32000, message: actionError)
+            }
+            return false
+        }
+
+        if execution["success"]?.boolValue == false {
             let message = execution["output"]?.stringValue
                 ?? result["actionError"]?.stringValue
                 ?? "Desktop action failed"

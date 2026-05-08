@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - VoiceInlineSheet
 
@@ -101,6 +104,14 @@ struct VoiceInlineSheet: View {
                         .foregroundColor(WTheme.Colors.error)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, WTheme.Spacing.xl)
+                    Button {
+                        openAppSettings()
+                    } label: {
+                        Label("Open Settings", systemImage: "gearshape.fill")
+                            .font(.wotannScaled(size: 13, weight: .semibold, design: .rounded))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(WTheme.Colors.primary)
                 }
             } else if transcription.isEmpty {
                 Text(isRecording ? "Speak freely..." : "Tap the mic to begin")
@@ -293,6 +304,13 @@ struct VoiceInlineSheet: View {
         waveformTimer?.invalidate()
         durationTimer?.invalidate()
         voiceService.stopRecording()
+    }
+
+    private func openAppSettings() {
+        #if canImport(UIKit)
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+        #endif
     }
 
     private var formattedDuration: String {
