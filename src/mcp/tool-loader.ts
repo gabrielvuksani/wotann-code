@@ -392,6 +392,35 @@ export const DEFAULT_TIERED_TOOLS: readonly TieredTool[] = [
   tool("all", "learning_diary", "Write to today's learning diary.", { note: "string" }),
   tool("all", "identity_set", "Switch active persona/identity.", { name: "string" }),
   tool("all", "desktop_control_focus", "Focus a desktop window by title.", { title: "string" }),
+
+  // chrome-devtools — surface the existing src/mcp/chrome-devtools.ts
+  // tools so the agent can discover them via tiered loading. These were
+  // implementations-only (lighthouseAudit / perfTraceRecord / memorySnapshot
+  // + the new axTreeSnapshot / perfTraceWithInsights) before this wire.
+  tool("all", "chrome_lighthouse_audit", "Run a Lighthouse audit against a URL.", {
+    url: "string",
+  }),
+  tool(
+    "all",
+    "chrome_perf_trace_record",
+    "Record a Chrome DevTools performance trace for a duration.",
+    { url: "string", durationMs: "number" },
+  ),
+  tool(
+    "all",
+    "chrome_perf_trace_insights",
+    "Record a perf trace AND extract Core Web Vitals (LCP/FCP/CLS/TBT).",
+    { url: "string", durationMs: "number" },
+  ),
+  tool("all", "chrome_memory_snapshot", "Take a heap-memory snapshot of a Chrome target.", {
+    url: "string",
+  }),
+  tool(
+    "all",
+    "chrome_ax_tree_snapshot",
+    "Snapshot the accessibility tree (with stable refs) for click/fill targeting.",
+    { url: "string", maxNodes: "number" },
+  ),
 ];
 
 // ── Token estimation ───────────────────────────────────

@@ -1354,6 +1354,11 @@ export class AutonomousExecutor {
    * Phase-13 wire: save TrajectoryRecorder frames to disk. Honest: on
    * IO failure we warn and continue. Default path is
    * `~/.wotann/trajectories/<runId>.jsonl`.
+   *
+   * Backlog port (overnight-run manifest): once the trajectory is
+   * persisted we also derive a human-readable manifest sibling at
+   * `<runId>.md`. The manifest is best-effort; a manifest-write
+   * failure is logged but never aborts the autopilot run.
    */
   private async persistTrajectoryBestEffort(
     trajectory: TrajectoryRecorder,
@@ -1364,6 +1369,20 @@ export class AutonomousExecutor {
       const target =
         path ?? `${process.env["HOME"] ?? "."}/.wotann/trajectories/${snapshot.id}.jsonl`;
       await saveTrajectory(target, snapshot);
+
+      // Sibling manifest — helpers run AFTER the trajectory is on disk
+      // so a manifest failure cannot corrupt the trajectory itself.
+      try {
+        const { buildManifest, renderManifestMarkdown } =
+          await import("../autopilot/run-manifest.js");
+        const manifest = buildManifest(snapshot);
+        const md = renderManifestMarkdown(manifest);
+        const fs = await import("node:fs/promises");
+        const manifestPath = target.replace(/\.jsonl?$/i, "") + ".md";
+        await fs.writeFile(manifestPath, md, "utf-8");
+      } catch (mErr) {
+        console.warn(`[autonomous] manifest render failed: ${(mErr as Error).message}`);
+      }
     } catch (err) {
       console.warn(`[autonomous] trajectory save failed: ${(err as Error).message}`);
     }
