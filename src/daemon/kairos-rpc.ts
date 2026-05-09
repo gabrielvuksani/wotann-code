@@ -4758,6 +4758,144 @@ export class KairosRPCHandler {
       }
     });
 
+    // research.run — surface dual-confidence + iterdrag strategies for
+    // GUI/iOS callers. Mode "dual-confidence" is cheap (2 search calls);
+    // "iterdrag" walks a depth-bounded decomposition tree. Search is
+    // honest-stub by default so the call always returns a structured
+    // payload even without a backend wired.
+    this.handlers.set("research.run", async (params) => {
+      const query = (params["query"] as string) ?? "";
+      if (!query) return { ok: false, error: "query required" };
+      const strategy = ((params["strategy"] as string) ?? "dual-confidence").toLowerCase();
+      const maxDepth = Number(params["maxDepth"] ?? 2);
+      const hitsPerCall = Number(params["hitsPerCall"] ?? 10);
+
+      const strategies = await import("../intelligence/research-strategies.js");
+      const search: typeof strategies.dualConfidenceSearch extends (
+        a: unknown,
+        b: infer S,
+        ...rest: unknown[]
+      ) => unknown
+        ? S
+        : never = (async (q: string) => [
+        { url: `wotann://stub/${encodeURIComponent(q)}`, title: q },
+      ]) as never;
+
+      try {
+        if (strategy === "iterdrag") {
+          const decompose = async (q: string) => {
+            const parts = q
+              .split(/\s+(?:and|or)\s+|;\s*/i)
+              .filter((p: string) => p.trim().length > 0);
+            return parts.length > 1 ? parts : [];
+          };
+          const root = await strategies.iterDrag(query, search as never, decompose, {
+            maxDepth,
+            hitsPerNode: hitsPerCall,
+          });
+          return { ok: true, strategy: "iterdrag", root };
+        }
+        const result = await strategies.dualConfidenceSearch(query, search as never, {
+          hitsPerCall,
+        });
+        return { ok: true, strategy: "dual-confidence", result };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
+    // skill.optimize_description — surface the description-optimizer.
+    // Caller passes the current description + labeled corpus
+    // (positives/negatives). Returns the best variant + its eval.
+    this.handlers.set("skill.optimize_description", async (params) => {
+      const current = params["current"] as string | undefined;
+      const positives = (params["positives"] as string[] | undefined) ?? [];
+      const negatives = (params["negatives"] as string[] | undefined) ?? [];
+      const threshold = Number(params["threshold"] ?? 0.5);
+      if (!current) return { ok: false, error: "current required" };
+      try {
+        const { optimizeDescription } = await import("../skills/description-optimizer.js");
+        const result = await optimizeDescription({
+          current,
+          positives,
+          negatives,
+          threshold,
+        });
+        return { ok: true, ...result };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
+    // manifest.render — surface run-manifest. Caller passes a path to
+    // a saved trajectory JSON; we render Markdown + JSON forms so
+    // desktop/iOS can show whichever fits their UI.
+    this.handlers.set("manifest.render", async (params) => {
+      const trajectoryPath = params["trajectoryPath"] as string | undefined;
+      if (!trajectoryPath) return { ok: false, error: "trajectoryPath required" };
+      try {
+        // Reuse the existing path-traversal guard pattern from session.resume.
+        const safeRoot = resolvePath(resolveWotannHomeSubdir("trajectories")) + "/";
+        const resolved = resolvePath(trajectoryPath);
+        const homeRoot = resolvePath(resolveWotannHomeSubdir("")) + "/";
+        if (!resolved.startsWith(safeRoot) && !resolved.startsWith(homeRoot)) {
+          return { ok: false, error: "trajectoryPath must be inside ~/.wotann" };
+        }
+        if (!existsSync(resolved)) {
+          return { ok: false, error: `trajectory not found: ${resolved}` };
+        }
+        const { loadTrajectory } = await import("../autopilot/trajectory-recorder.js");
+        const { buildManifest, renderManifestMarkdown, renderManifestJson } =
+          await import("../autopilot/run-manifest.js");
+        const trajectory = await loadTrajectory(resolved);
+        const buildOpts: { taskTitle?: string; costUsd?: number } = {};
+        if (typeof params["taskTitle"] === "string") {
+          buildOpts.taskTitle = params["taskTitle"] as string;
+        }
+        if (typeof params["costUsd"] === "number") {
+          buildOpts.costUsd = params["costUsd"] as number;
+        }
+        const manifest = buildManifest(trajectory, buildOpts);
+        return {
+          ok: true,
+          manifest,
+          markdown: renderManifestMarkdown(manifest),
+          json: renderManifestJson(manifest),
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
+    // effort.classify — surface the effort-cascade tier classifier so
+    // GUI/iOS can preview the routing decision before execution.
+    // Distinct from the existing `route.classify` handler (which delegates
+    // to runtime.classifyAndRoute and returns an error envelope when the
+    // runtime is uninitialised); this one is pure heuristics.
+    this.handlers.set("effort.classify", async (params) => {
+      const prompt = params["prompt"] as string | undefined;
+      if (typeof prompt !== "string") return { ok: false, error: "prompt required" };
+      const { classifyEffort, EFFORT_ORDER } = await import("../providers/effort-cascade.js");
+      type Tier = import("../providers/effort-cascade.js").EffortTier;
+      const isTier = (t: unknown): t is Tier =>
+        typeof t === "string" && (EFFORT_ORDER as readonly string[]).includes(t);
+      const hints: { minTier?: Tier; maxTier?: Tier; bump?: boolean } = {};
+      if (isTier(params["minTier"])) hints.minTier = params["minTier"];
+      if (isTier(params["maxTier"])) hints.maxTier = params["maxTier"];
+      if (params["bump"] === true) hints.bump = true;
+      const tier = classifyEffort(prompt, hints);
+      return { ok: true, tier, ladder: EFFORT_ORDER };
+    });
+
     // architect — route through runtime query with architect system prompt
     this.handlers.set("architect", async (params) => {
       const prompt = (params.prompt as string) ?? (params.question as string);
