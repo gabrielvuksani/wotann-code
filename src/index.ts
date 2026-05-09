@@ -11460,17 +11460,17 @@ program
     },
   );
 
-// ── wotann route <prompt> ───────────────────────────────────
+// ── wotann effort <prompt> ──────────────────────────────────
 //
-// Surfaces src/providers/effort-cascade.ts. Without callbacks the
-// command is in --classify-only mode (heuristic prompt → tier),
-// useful for inspecting how the classifier rates a given prompt.
-// The cascade itself runs through the runtime when --execute is
-// passed; otherwise it just reports the recommended starting tier.
+// Surfaces src/providers/effort-cascade.ts. Distinct from the existing
+// `wotann route` command (TaskSemanticRouter / model picker) — this one
+// is pure heuristics that returns the recommended starting tier the
+// effort cascade would use. Useful for inspecting how the classifier
+// rates a given prompt before paying for an LLM call.
 
 program
-  .command("route <prompt>")
-  .description("Inspect / execute the effort-cascade tier router")
+  .command("effort <prompt>")
+  .description("Show the effort-cascade tier the classifier picks for a prompt")
   .option("--max-tier <tier>", "minimal | low | medium | high")
   .option("--min-tier <tier>", "minimal | low | medium | high")
   .option("--bump", "Force one-tier bump (e.g. retry after low confidence)", false)
