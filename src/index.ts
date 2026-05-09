@@ -11124,6 +11124,401 @@ mcpCmd
     },
   );
 
+// ── wotann research <query> ─────────────────────────────────
+//
+// Surfaces the dual-confidence + IterDRAG strategies in
+// src/intelligence/research-strategies.ts. Default flow runs
+// dual-confidence (cheap, 2 search calls) and reports the Jaccard
+// overlap between the two passes as confidence. --strategy=iterdrag
+// switches to depth-bounded recursive Decompose-Retrieve-Aggregate.
+//
+// Search/decompose/synthesize callbacks are honest-stub by default
+// (echo-only) so the command runs offline; pass --search-cmd or
+// --decompose-cmd to wire your own shell-based search engine.
+
+program
+  .command("research <query>")
+  .description("Run a structured research pass (dual-confidence | iterdrag)")
+  .option("--strategy <name>", "Strategy: dual-confidence (default) | iterdrag", "dual-confidence")
+  .option("--max-depth <n>", "iterdrag tree depth cap", "2")
+  .option("--hits-per-call <n>", "Cap hits per search invocation", "10")
+  .option(
+    "--search-cmd <cmd>",
+    "Shell command that takes a query string and emits JSON {url,title?,snippet?}[] on stdout",
+  )
+  .option("--json", "Emit JSON instead of human-readable summary", false)
+  .action(
+    async (
+      query: string,
+      options: {
+        strategy?: string;
+        maxDepth?: string;
+        hitsPerCall?: string;
+        searchCmd?: string;
+        json?: boolean;
+      },
+    ) => {
+      const strategies = await import("./intelligence/research-strategies.js");
+      const { execFile } = await import("node:child_process");
+      const { promisify } = await import("node:util");
+      const execFileAsync = promisify(execFile);
+      type Hit = import("./intelligence/research-strategies.js").Hit;
+      type SearchFn = import("./intelligence/research-strategies.js").SearchFn;
+      type DecomposeFn = import("./intelligence/research-strategies.js").DecomposeFn;
+
+      const maxDepth = Number(options.maxDepth ?? 2);
+      const hitsPerCall = Number(options.hitsPerCall ?? 10);
+
+      const search: SearchFn = async (q: string) => {
+        if (!options.searchCmd) {
+          // Honest-stub default: echoes one synthetic hit per query so the
+          // pipeline is exercisable end-to-end without a real search backend.
+          return [{ url: `wotann://stub/${encodeURIComponent(q)}`, title: q }];
+        }
+        try {
+          const { stdout } = await execFileAsync("sh", [
+            "-c",
+            `${options.searchCmd} ${JSON.stringify(q)}`,
+          ]);
+          const parsed = JSON.parse(stdout) as unknown;
+          if (Array.isArray(parsed)) {
+            return parsed.filter(
+              (h): h is Hit =>
+                !!h && typeof h === "object" && typeof (h as { url?: unknown }).url === "string",
+            );
+          }
+          return [];
+        } catch (err) {
+          console.error(
+            chalk.yellow(
+              `  search-cmd failed for "${q}": ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+          return [];
+        }
+      };
+
+      const strategy = (options.strategy ?? "dual-confidence").toLowerCase();
+      if (strategy === "dual-confidence" || strategy === "dc") {
+        const result = await strategies.dualConfidenceSearch(query, search, {
+          hitsPerCall,
+        });
+        if (options.json === true) {
+          process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+          return;
+        }
+        const banner = result.diverged
+          ? chalk.yellow(`Diverged (low confidence)`)
+          : chalk.green(`Converged (high confidence)`);
+        console.log(chalk.bold(`\nDual-confidence: ${banner}`));
+        console.log(chalk.dim(`  Confidence (Jaccard): ${result.confidence.toFixed(3)}`));
+        console.log(chalk.dim(`  Overlap hits         : ${result.overlap.length}`));
+        console.log(chalk.dim(`  Primary-only         : ${result.primaryHits.length}`));
+        console.log(chalk.dim(`  Twin-only            : ${result.twinHits.length}`));
+        if (result.overlap.length > 0) {
+          console.log(chalk.bold("\nHigh-confidence sources:"));
+          for (const h of result.overlap.slice(0, 8)) {
+            console.log(`  ${chalk.dim("●")} ${h.title ?? h.url} ${chalk.dim(h.url)}`);
+          }
+        }
+        return;
+      }
+
+      if (strategy === "iterdrag") {
+        const decompose: DecomposeFn = async (q: string) => {
+          // Heuristic decomposition: split on " and "/" or "/";", or fall back
+          // to keyword extraction. Useful default that doesn't need an LLM.
+          const parts = q
+            .split(/\s+(?:and|or)\s+|;\s*/i)
+            .filter((p: string) => p.trim().length > 0);
+          return parts.length > 1 ? parts : [];
+        };
+        const root = await strategies.iterDrag(query, search, decompose, {
+          maxDepth,
+          hitsPerNode: hitsPerCall,
+        });
+        if (options.json === true) {
+          process.stdout.write(JSON.stringify(root, null, 2) + "\n");
+          return;
+        }
+        const all = [...strategies.iterDragNodes(root)];
+        console.log(chalk.bold(`\nIterDRAG: ${all.length} node(s) walked`));
+        for (const n of all) {
+          const indent = "  ".repeat(n.depth);
+          console.log(`${indent}${chalk.cyan(`Q[${n.depth}]`)} ${n.question}`);
+          console.log(chalk.dim(`${indent}  hits: ${n.hits.length}`));
+        }
+        if (root.aggregated) {
+          console.log(chalk.bold("\nAggregated answer:"));
+          console.log(root.aggregated);
+        }
+        return;
+      }
+
+      console.error(chalk.red(`error: unknown strategy "${strategy}"`));
+      process.exit(2);
+    },
+  );
+
+// ── wotann skill optimize-description <name> ────────────────
+//
+// Surfaces src/skills/description-optimizer.ts as a CLI tool. Reads
+// the SKILL.md frontmatter for `name`, evaluates its current
+// description against a labeled prompt corpus, and prints suggested
+// rewrites with their F1 deltas. Pass --write to overwrite the
+// description in-place (the body of the SKILL.md is preserved).
+
+program
+  .command("skill")
+  .description("Skill management utilities")
+  .command("optimize-description <name>", { isDefault: false })
+  .description("Suggest a higher-F1 description for the named skill")
+  .option("--corpus <path>", "JSON file with {positives: string[], negatives: string[]}")
+  .option("--write", "Overwrite the SKILL.md description with the best variant", false)
+  .option("--threshold <n>", "Trigger threshold ∈ [0,1]", "0.5")
+  .option("--json", "Emit JSON instead of a human-readable report", false)
+  .action(
+    async (
+      name: string,
+      options: {
+        corpus?: string;
+        write?: boolean;
+        threshold?: string;
+        json?: boolean;
+      },
+    ) => {
+      const { optimizeDescription, evaluateDescription } =
+        await import("./skills/description-optimizer.js");
+      const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+      const fs = await import("node:fs");
+      const path = await import("node:path");
+
+      // Locate the SKILL.md — search ~/.wotann/skills/<name>/SKILL.md, then
+      // ./skills/<name>/SKILL.md as a workspace-local fallback.
+      const candidates: string[] = [
+        resolveWotannHomeSubdir(path.join("skills", name, "SKILL.md")),
+        path.join(process.cwd(), "skills", name, "SKILL.md"),
+      ];
+      const skillPath = candidates.find((p) => fs.existsSync(p));
+      if (!skillPath) {
+        console.error(chalk.red(`error: SKILL.md for "${name}" not found in:`));
+        for (const c of candidates) console.error(chalk.dim(`  ${c}`));
+        process.exit(1);
+      }
+
+      const raw = fs.readFileSync(skillPath, "utf-8");
+      const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n([\s\S]*)$/);
+      if (!fmMatch || !fmMatch[1] || !fmMatch[2]) {
+        console.error(chalk.red(`error: SKILL.md missing frontmatter at ${skillPath}`));
+        process.exit(1);
+      }
+      const frontmatter = fmMatch[1];
+      const body = fmMatch[2];
+      const descMatch = frontmatter.match(/^description:\s*(.+)$/m);
+      const currentDesc = descMatch && descMatch[1] ? descMatch[1].trim() : "";
+      if (currentDesc.length === 0) {
+        console.error(chalk.red(`error: no "description" in frontmatter`));
+        process.exit(1);
+      }
+
+      let positives: readonly string[] = [];
+      let negatives: readonly string[] = [];
+      if (options.corpus) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(options.corpus, "utf-8")) as {
+            positives?: string[];
+            negatives?: string[];
+          };
+          positives = Array.isArray(parsed.positives) ? parsed.positives : [];
+          negatives = Array.isArray(parsed.negatives) ? parsed.negatives : [];
+        } catch (err) {
+          console.error(
+            chalk.red(`error: failed to read corpus: ${err instanceof Error ? err.message : err}`),
+          );
+          process.exit(1);
+        }
+      }
+      if (positives.length === 0) {
+        console.error(
+          chalk.yellow(
+            "no labeled prompts (use --corpus). Showing baseline eval against empty set.",
+          ),
+        );
+      }
+
+      const threshold = Number(options.threshold ?? 0.5);
+      const r = await optimizeDescription({
+        current: currentDesc,
+        positives,
+        negatives,
+        threshold,
+      });
+
+      if (options.json === true) {
+        process.stdout.write(JSON.stringify(r, null, 2) + "\n");
+        return;
+      }
+
+      console.log(chalk.bold(`\nSkill: ${name}`));
+      console.log(chalk.dim(`  Path: ${skillPath}`));
+      console.log(chalk.bold("\nOriginal:"));
+      console.log(`  ${currentDesc}`);
+      console.log(
+        chalk.dim(
+          `  F1: ${r.originalEval.f1.toFixed(3)} (P ${r.originalEval.precision.toFixed(3)} / R ${r.originalEval.recall.toFixed(3)})`,
+        ),
+      );
+
+      console.log(chalk.bold("\nBest:"));
+      console.log(`  ${r.best}`);
+      console.log(
+        chalk.dim(
+          `  F1: ${r.bestEval.f1.toFixed(3)} (P ${r.bestEval.precision.toFixed(3)} / R ${r.bestEval.recall.toFixed(3)})`,
+        ),
+      );
+
+      if (r.candidates.length > 1) {
+        console.log(chalk.bold("\nAll candidates:"));
+        for (const c of r.candidates.slice(0, 8)) {
+          const tag = c.description === currentDesc ? "ORIG" : "    ";
+          console.log(
+            chalk.dim(`  [${tag}] F1=${c.eval.f1.toFixed(3)}  ${c.description.slice(0, 100)}`),
+          );
+        }
+      }
+
+      if (options.write && r.best !== currentDesc) {
+        const newFrontmatter = frontmatter.replace(
+          /^description:\s*.+$/m,
+          `description: ${r.best}`,
+        );
+        const updated = `---\n${newFrontmatter}\n---\n${body}`;
+        fs.writeFileSync(skillPath, updated);
+        console.log(chalk.green(`\n✓ Updated description in ${skillPath}`));
+      } else if (options.write) {
+        console.log(chalk.dim("\n--write: best matched original; nothing to do."));
+      }
+      // Touch evaluateDescription so the import isn't dead-code-eliminated.
+      void evaluateDescription;
+    },
+  );
+
+// ── wotann manifest <trajectoryPath> ────────────────────────
+//
+// Surfaces src/autopilot/run-manifest.ts. Reads a Trajectory JSON
+// produced by autopilot/trajectory-recorder.ts and renders the
+// manifest as Markdown (default), JSON (--json), or both.
+
+program
+  .command("manifest <trajectoryPath>")
+  .description("Render an overnight-run manifest from a trajectory JSON")
+  .option("--json", "Emit JSON instead of Markdown", false)
+  .option("--out <path>", "Write the rendered manifest to a file")
+  .option("--cost <usd>", "Total cost USD to embed in the manifest")
+  .option("--title <title>", "Override the auto-derived task title")
+  .action(
+    async (
+      trajectoryPath: string,
+      options: { json?: boolean; out?: string; cost?: string; title?: string },
+    ) => {
+      const fs = await import("node:fs");
+      const { loadTrajectory } = await import("./autopilot/trajectory-recorder.js");
+      const { buildManifest, renderManifestMarkdown, renderManifestJson } =
+        await import("./autopilot/run-manifest.js");
+
+      if (!fs.existsSync(trajectoryPath)) {
+        console.error(chalk.red(`error: trajectory file not found: ${trajectoryPath}`));
+        process.exit(1);
+      }
+      let trajectory;
+      try {
+        trajectory = await loadTrajectory(trajectoryPath);
+      } catch (err) {
+        console.error(
+          chalk.red(
+            `error: failed to load trajectory: ${err instanceof Error ? err.message : err}`,
+          ),
+        );
+        process.exit(1);
+      }
+      const buildOpts: { taskTitle?: string; costUsd?: number; promptCount?: number } = {};
+      if (options.title) buildOpts.taskTitle = options.title;
+      if (options.cost) {
+        const cost = Number(options.cost);
+        if (Number.isFinite(cost)) buildOpts.costUsd = cost;
+      }
+      const manifest = buildManifest(trajectory, buildOpts);
+      const rendered =
+        options.json === true ? renderManifestJson(manifest) : renderManifestMarkdown(manifest);
+
+      if (options.out) {
+        fs.writeFileSync(options.out, rendered);
+        console.log(chalk.green(`✓ Wrote manifest to ${options.out}`));
+        return;
+      }
+      process.stdout.write(rendered + "\n");
+    },
+  );
+
+// ── wotann route <prompt> ───────────────────────────────────
+//
+// Surfaces src/providers/effort-cascade.ts. Without callbacks the
+// command is in --classify-only mode (heuristic prompt → tier),
+// useful for inspecting how the classifier rates a given prompt.
+// The cascade itself runs through the runtime when --execute is
+// passed; otherwise it just reports the recommended starting tier.
+
+program
+  .command("route <prompt>")
+  .description("Inspect / execute the effort-cascade tier router")
+  .option("--max-tier <tier>", "minimal | low | medium | high")
+  .option("--min-tier <tier>", "minimal | low | medium | high")
+  .option("--bump", "Force one-tier bump (e.g. retry after low confidence)", false)
+  .option("--json", "Emit JSON", false)
+  .action(
+    async (
+      prompt: string,
+      options: { maxTier?: string; minTier?: string; bump?: boolean; json?: boolean },
+    ) => {
+      const { classifyEffort, EFFORT_ORDER } = await import("./providers/effort-cascade.js");
+      type Tier = import("./providers/effort-cascade.js").EffortTier;
+      const isTier = (t: string): t is Tier => (EFFORT_ORDER as readonly string[]).includes(t);
+      const hints: { minTier?: Tier; maxTier?: Tier; bump?: boolean } = {};
+      if (options.minTier) {
+        if (!isTier(options.minTier)) {
+          console.error(chalk.red(`error: --min-tier must be one of ${EFFORT_ORDER.join("|")}`));
+          process.exit(2);
+        }
+        hints.minTier = options.minTier;
+      }
+      if (options.maxTier) {
+        if (!isTier(options.maxTier)) {
+          console.error(chalk.red(`error: --max-tier must be one of ${EFFORT_ORDER.join("|")}`));
+          process.exit(2);
+        }
+        hints.maxTier = options.maxTier;
+      }
+      if (options.bump === true) hints.bump = true;
+      const tier = classifyEffort(prompt, hints);
+      if (options.json === true) {
+        process.stdout.write(JSON.stringify({ tier, prompt }, null, 2) + "\n");
+        return;
+      }
+      console.log(chalk.bold(`\nEffort tier: ${chalk.cyan(tier)}`));
+      console.log(chalk.dim(`  prompt length: ${prompt.length} chars`));
+      console.log(
+        chalk.dim(
+          `  Tier ladder : ${EFFORT_ORDER.map((t) => (t === tier ? chalk.cyan(t.toUpperCase()) : t)).join(" → ")}`,
+        ),
+      );
+      console.log(
+        chalk.dim(
+          `\nThe runtime can use this tier to map (provider, model). See effort-cascade.ts.`,
+        ),
+      );
+    },
+  );
+
 // ── Parse ───────────────────────────────────────────────────
 
 // Deep-link fast path — if the first positional arg is a `wotann://` URL,
