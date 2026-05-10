@@ -1072,6 +1072,43 @@ export {
   type WithServerResult,
 } from "./testing/webapp-server-lifecycle.js";
 
+// ── AAIF agent.yaml manifest (Anthropic financial-services port) ─────
+export {
+  parseAgentYaml,
+  validateManifest as validateAgentYamlManifest,
+  serializeAgentYaml,
+  buildSteeringPrompt,
+  rankExamplesByQuery,
+  diffManifests,
+  mergeManifests,
+  type AgentYamlManifest,
+  type McpServerRef,
+  type SkillRef,
+  type SteeringExample,
+  type ManifestDiff,
+  type SteeringOptions,
+} from "./agents/yaml-manifest.js";
+
+// ── integration manifest (Composio-style cross-protocol registry) ────
+export {
+  createIntegrationRegistry,
+  validateManifest as validateIntegrationManifest,
+  renderPath,
+  validateActionInput,
+  deriveMcpTools,
+  deriveCliCommands,
+  EXAMPLE_GITHUB_MANIFEST,
+  type IntegrationManifest,
+  type IntegrationRegistry,
+  type Transport,
+  type AuthSpec,
+  type ActionSpec,
+  type ParamSpec,
+  type WebhookSpec,
+  type McpToolBinding,
+  type CliCommandBinding,
+} from "./integrations/integration-manifest.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
