@@ -831,6 +831,20 @@ export {
   type SummarizeFn,
 } from "./context/branch-summarization.js";
 
+// ── constraint-guided-explorer (port from local-deep-research) ───────
+export {
+  exploreWithConstraints,
+  exploreAdaptive,
+  adaptiveReorder,
+  updateHistory as updateConstraintHistory,
+  type Candidate as ConstraintCandidate,
+  type ConstraintFn,
+  type NamedConstraint,
+  type ScoredCandidate,
+  type ExplorationResult,
+  type ConstraintHistory,
+} from "./intelligence/research-loops/constraint-guided-explorer.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.

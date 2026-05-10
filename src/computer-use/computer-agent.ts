@@ -12,6 +12,7 @@ import {
 import type { CUAction, APIRoute, CUGuardrails, Perception } from "./types.js";
 import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
 import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
+import type { AtomicAction } from "./action-repertoire.js";
 import { startRecording, type ReplaySession } from "./action-replay.js";
 import {
   CamoufoxBrowser,
@@ -477,5 +478,174 @@ export class ComputerUseAgent {
   ): Promise<SafeExecuteOutcome> {
     const session = request.session ?? startRecording(`cu-${Date.now()}`);
     return safeExecute({ ...request, session });
+  }
+
+  // ── V9 T14.1 — ROI zoom recovery wire-up ───────────────────────────
+  //
+  // Recovery flow that calls into the previously-museum perception
+  // helpers (`perceiveWithZoom` + `buildZoomAction`). When an action
+  // emitted by the model fails — either by aborting at the confidence
+  // gate, or by executing with a /error|failed|miss/ outcome — we treat
+  // the failed click coordinate as the centre of a small region of
+  // interest, re-perceive with that zoom region, and return both the
+  // fresh perception and a `{type:"zoom"}` CUAction the caller can fan
+  // out to the model for a second-shot decision.
+  //
+  // Per QB#11 (sibling-site) this method composes existing helpers
+  // rather than reimplementing zoom logic; per QB#19 (zombie-free) it
+  // is the runtime call-site that retires the museum status of
+  // `perceiveWithZoom`/`buildZoomAction`.
+  //
+  // The recovery is best-effort: returns null when the failed action
+  // carries no coordinate (e.g. `type`, `key`, `wait`). The caller
+  // should fall through to a higher-level recovery (re-plan, ask user)
+  // in that case.
+
+  /**
+   * Default zoom region size in pixels. 200x200 gives a magnified frame
+   * that's ~4x a default 32-px UI target while still containing useful
+   * surrounding context (labels, neighbouring buttons).
+   */
+  private static readonly RECOVERY_ZOOM_SIZE_PX = 200;
+
+  /**
+   * Extract the coordinate from a failed AtomicAction, if any. Used to
+   * decide whether zoom recovery applies.
+   */
+  private static coordinateOf(
+    action: AtomicAction,
+  ): { readonly x: number; readonly y: number } | null {
+    switch (action.type) {
+      case "click":
+      case "double_click":
+      case "right_click":
+      case "scroll":
+        return action.at;
+      case "mouse_move":
+        return action.to;
+      case "drag": {
+        const first = action.path[0];
+        return first ?? null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Try to recover from a failed/low-confidence action by re-perceiving
+   * the screen inside a zoom region centred on the failed coordinate.
+   *
+   * Returns `null` when recovery isn't applicable (the failed action
+   * has no coordinate to zoom around).
+   *
+   * Otherwise returns:
+   *   - `zoomedAction`     — a `{type:"zoom"}` CUAction the caller can
+   *                          forward to the model so it knows what
+   *                          region was magnified.
+   *   - `zoomedPerception` — the perception engine's response from
+   *                          `perceiveWithZoom(region)`. Contains the
+   *                          fresh full-screen perception plus the
+   *                          requested region for downstream cropping.
+   *
+   * The `failedOutcome` parameter is accepted for symmetry with
+   * `dispatchWithRecovery` (callers may want to log it alongside the
+   * recovery attempt); it does not change the recovery shape.
+   */
+  async recoverWithZoom(
+    failedAction: AtomicAction,
+    failedOutcome: string,
+  ): Promise<{
+    readonly zoomedAction: Extract<CUAction, { type: "zoom" }>;
+    readonly zoomedPerception: {
+      readonly perception: Perception;
+      readonly region: {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      };
+    };
+    readonly failedOutcome: string;
+  } | null> {
+    const coord = ComputerUseAgent.coordinateOf(failedAction);
+    if (coord === null) return null;
+
+    const size = ComputerUseAgent.RECOVERY_ZOOM_SIZE_PX;
+    const region = {
+      x: Math.max(0, Math.round(coord.x - size / 2)),
+      y: Math.max(0, Math.round(coord.y - size / 2)),
+      width: size,
+      height: size,
+    };
+
+    const zoomedPerception = await this.perception.perceiveWithZoom(region);
+    const built = this.perception.buildZoomAction(region);
+    if (built.type !== "zoom") {
+      // Defensive: buildZoomAction(region) always returns a zoom action,
+      // but the union narrowing requires the explicit guard.
+      return null;
+    }
+
+    return {
+      zoomedAction: built,
+      zoomedPerception,
+      failedOutcome,
+    };
+  }
+
+  /**
+   * Higher-level dispatch helper that calls `executeWithGuardrails` and,
+   * on failure, attempts ROI zoom recovery.
+   *
+   * Recovery triggers when:
+   *   1. status === "skipped" — the gate aborted or the user declined;
+   *      we treat both as a low-confidence signal worth re-trying with
+   *      zoom context.
+   *   2. status === "executed" but the outcome string matches
+   *      `/error|failed|miss/i` — the executor ran but reported
+   *      failure-shaped feedback that suggests the wrong target was hit.
+   *
+   * Returns both the initial outcome and (when applicable) the recovery
+   * outcome. The recovery's perception/zoomedAction live on the
+   * `recovery` field.
+   *
+   * Honest stub: when recovery isn't applicable (no coordinate on the
+   * failed action) the returned object simply has no `recovery` field.
+   * Callers MUST handle the no-recovery case explicitly — there is no
+   * silent fallback to a fresh model round-trip from this method.
+   */
+  async dispatchWithRecovery(
+    request: Omit<SafeExecuteRequest, "session"> & {
+      readonly session?: ReplaySession;
+    },
+  ): Promise<{
+    readonly initial: SafeExecuteOutcome;
+    readonly recovery?: NonNullable<Awaited<ReturnType<ComputerUseAgent["recoverWithZoom"]>>>;
+  }> {
+    const initial = await this.executeWithGuardrails(request);
+
+    const shouldRecover =
+      initial.status === "skipped" ||
+      (initial.status === "executed" && /error|failed|miss/i.test(initial.outcome));
+
+    if (!shouldRecover) {
+      return { initial };
+    }
+
+    // Both "skipped" and "executed" outcomes carry an `action` we can
+    // recover from. "rejected" never reaches here (it has no action).
+    if (initial.status !== "executed" && initial.status !== "skipped") {
+      return { initial };
+    }
+
+    const reason = initial.status === "executed" ? initial.outcome : initial.reason;
+    const recovery = await this.recoverWithZoom(initial.action, reason);
+
+    if (recovery === null) {
+      return { initial };
+    }
+
+    return { initial, recovery };
   }
 }
