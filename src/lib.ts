@@ -1177,8 +1177,8 @@ export {
   type RunRecipeResult,
   type SubRecipeRun,
   type DependencyEdge,
-  type OrchestratorResult,
-  type OrchestratorOptions,
+  type OrchestratorResult as SubRecipeOrchestratorResult,
+  type OrchestratorOptions as SubRecipeOrchestratorOptions,
 } from "./recipes/sub-recipe-orchestrator.js";
 
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
