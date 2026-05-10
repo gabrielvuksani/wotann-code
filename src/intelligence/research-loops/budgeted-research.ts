@@ -64,6 +64,13 @@ export interface BudgetedResearchConfig {
   readonly costReader?: CostReader;
   /** Wall clock now-ms; injectable for deterministic tests. */
   readonly now?: () => number;
+  /**
+   * Optional path to append a TSV result row per iteration (port from
+   * karpathy/autoresearch results.tsv pattern). When set, every kept
+   * iteration writes one row to the log. Path is created on first
+   * append.
+   */
+  readonly resultsLogPath?: string;
 }
 
 export interface BudgetedResearchResult {
@@ -154,6 +161,24 @@ export async function runBudgetedResearch(
         tookMs: now() - iterStart,
       }),
     );
+
+    // Optional TSV log append (autoresearch results.tsv port).
+    // Best-effort: a write failure must not abort the research loop.
+    if (config.resultsLogPath !== undefined) {
+      try {
+        const { appendRow } = await import("./results-log.js");
+        await appendRow(config.resultsLogPath, {
+          timestamp: new Date(now()).toISOString(),
+          runId: `${config.query.slice(0, 16)}-i${i}`,
+          objective: config.query,
+          metric: stepOutput.content.length,
+          status: "kept",
+          description: stepOutput.content.slice(0, 200),
+        });
+      } catch {
+        // swallow — research continues
+      }
+    }
 
     if (stepOutput.done === true) {
       stopReason = "completed";
