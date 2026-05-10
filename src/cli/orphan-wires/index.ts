@@ -34,6 +34,7 @@ import { registerCliAnythingWire } from "./cli-anything-cmd.js";
 import { registerPromptfooAssertWire } from "./promptfoo-assert-cmd.js";
 import { registerPatchWire } from "./patch-cmd.js";
 import { registerRedteamScanWire } from "./redteam-scan-cmd.js";
+import { registerArenaWire } from "./arena-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -66,4 +67,5 @@ export function registerOrphanWires(program: Command): void {
   registerPromptfooAssertWire(ow);
   registerPatchWire(ow);
   registerRedteamScanWire(ow);
+  registerArenaWire(ow);
 }
