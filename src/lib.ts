@@ -1193,6 +1193,18 @@ export {
   type ArtifactWriter,
 } from "./desktop/web-artifacts-builder.js";
 
+// ── shell escalation tiers (Codex shell-escalation port) ────────────
+export {
+  TIER_NAMES,
+  classifyCommand,
+  classifyCommandLine,
+  decideEscalation,
+  checkCommand,
+  type ShellTier,
+  type TierClassification,
+  type EscalationDecision as ShellEscalationDecision,
+} from "./security/shell-escalation-tiers.js";
+
 // ── two-phase memory consolidator (Codex memories/{read,write} port) ─
 export {
   heuristicExtractor,
