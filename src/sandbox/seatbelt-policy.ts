@@ -186,13 +186,14 @@ function renderAllow(rule: SeatbeltAllow): string {
       return `(allow file-write* (subpath "${rule.subpath}"))`;
     case "process-fork":
       return "(allow process-fork)";
-    case "process-exec":
+    case "process-exec": {
       if (!rule.paths || rule.paths.length === 0) {
         return "(allow process-exec)";
       }
       // Each literal becomes its own (literal "...") clause, matching Codex.
       const literals = rule.paths.map((p) => `(literal "${p}")`).join(" ");
       return `(allow process-exec ${literals})`;
+    }
     case "network-outbound":
       if (!rule.remote) {
         return "(allow network-outbound)";
