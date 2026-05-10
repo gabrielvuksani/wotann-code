@@ -4876,6 +4876,81 @@ export class KairosRPCHandler {
       }
     });
 
+    // skill.telemetry_record — append a skill-activation event to the
+    // shared telemetry log. Cross-surface (CLI/desktop/iOS) callers all
+    // hit the same path so the corpus mined for the description-optimizer
+    // is consistent regardless of which surface the user prefers.
+    this.handlers.set("skill.telemetry_record", async (params) => {
+      try {
+        const { SkillActivationTelemetry } = await import("../skills/activation-telemetry.js");
+        const sessionId = params["sessionId"] as string | undefined;
+        const prompt = params["prompt"] as string | undefined;
+        if (!sessionId || typeof prompt !== "string") {
+          return { ok: false, error: "sessionId + prompt required" };
+        }
+        const telemetryPath = resolveWotannHomeSubdir("skill-telemetry.jsonl");
+        const t = new SkillActivationTelemetry({ path: telemetryPath });
+        const triggered = (params["triggered"] ?? null) as {
+          skill: string;
+          kind: "auto" | "user-named";
+        } | null;
+        const candidatesRaw = (params["candidates"] as unknown[]) ?? [];
+        const candidates = candidatesRaw
+          .filter(
+            (c): c is { skill: string; score: number } =>
+              !!c &&
+              typeof c === "object" &&
+              typeof (c as { skill?: unknown }).skill === "string" &&
+              typeof (c as { score?: unknown }).score === "number",
+          )
+          .map((c) => ({ skill: c.skill, score: c.score }));
+        const event = await t.record({
+          sessionId,
+          prompt,
+          triggered,
+          candidates,
+          ...(typeof params["outcome"] === "string"
+            ? { outcome: params["outcome"] as "ok" | "regret" | "unknown" }
+            : {}),
+        });
+        return { ok: true, event };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
+    // skill.telemetry_corpus — mine a positive/negative corpus for the
+    // named skill from the telemetry log. Surfaces extractCorpusForSkill
+    // so GUIs can preview what the optimizer will see before running it.
+    this.handlers.set("skill.telemetry_corpus", async (params) => {
+      try {
+        const { loadTelemetryLog, extractCorpusForSkill } =
+          await import("../skills/activation-telemetry.js");
+        const skill = params["skill"] as string | undefined;
+        if (!skill) return { ok: false, error: "skill required" };
+        const telemetryPath = resolveWotannHomeSubdir("skill-telemetry.jsonl");
+        const result = loadTelemetryLog(telemetryPath);
+        const maxEach = Number(params["maxEach"] ?? 200);
+        const corpus = extractCorpusForSkill(result.events, skill, {
+          maxEach: Number.isFinite(maxEach) && maxEach > 0 ? maxEach : 200,
+        });
+        return {
+          ok: true,
+          path: telemetryPath,
+          skipped: result.skipped,
+          ...corpus,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
     // effort.classify — surface the effort-cascade tier classifier so
     // GUI/iOS can preview the routing decision before execution.
     // Distinct from the existing `route.classify` handler (which delegates
