@@ -359,11 +359,26 @@ async function scanMcpTools(fsShim: IntrospectFs, root: string): Promise<McpTool
     return Object.freeze({ mcpServerPath: null, registeredHandlerCount: 0 });
   }
   let count = 0;
+  // Count from BOTH the protocol handler cases (case "tools/list":, etc.)
+  // AND the tool-loader (one entry per tool def). Sum to give a single
+  // "MCP surface size" number.
   try {
-    const src = await fsShim.readFile(mcpServerPath, "utf8");
-    count =
-      (src.match(/this\.handlers\.set\(/g) ?? []).length +
-      (src.match(/registerTool\(/g) ?? []).length;
+    const serverSrc = await fsShim.readFile(mcpServerPath, "utf8");
+    const protocolCases = (
+      serverSrc.match(
+        /case\s+"(initialize|initialized|notifications\/initialized|tools\/list|tools\/call|prompts\/list|prompts\/get|resources\/list|resources\/read|resources\/templates\/list|shutdown|ping|completion\/complete|logging\/setLevel|sampling\/createMessage)"/g,
+      ) ?? []
+    ).length;
+    count = protocolCases;
+    // Also try the tool-loader for the actual tool count
+    const loaderPath = join(root, "src/mcp/tool-loader.ts");
+    if (await fileExists(fsShim, loaderPath)) {
+      const loaderSrc = await fsShim.readFile(loaderPath, "utf8");
+      // Tool loader registers tools in arrays — count entries that look
+      // like { name: "...", description: "..." } records
+      const loaderEntries = (loaderSrc.match(/\bname:\s*["'][a-z_]+["']/g) ?? []).length;
+      count += loaderEntries;
+    }
   } catch {
     count = 0;
   }
