@@ -46,6 +46,7 @@ import { registerSubRecipesWire } from "./sub-recipes-cmd.js";
 import { registerMemoryConsolidateWire } from "./memory-consolidate-cmd.js";
 import { registerDemoWire } from "./demo-cmd.js";
 import { registerShellTierWire } from "./shell-tier-cmd.js";
+import { registerExtrasWires } from "./extras-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -90,4 +91,5 @@ export function registerOrphanWires(program: Command): void {
   registerMemoryConsolidateWire(ow);
   registerDemoWire(ow);
   registerShellTierWire(ow);
+  registerExtrasWires(ow);
 }
