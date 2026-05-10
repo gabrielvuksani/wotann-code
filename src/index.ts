@@ -11124,7 +11124,7 @@ mcpCmd
     },
   );
 
-// ── wotann research <query> ─────────────────────────────────
+// ── wotann research-strategy <query> ────────────────────────
 //
 // Surfaces the dual-confidence + IterDRAG strategies in
 // src/intelligence/research-strategies.ts. Default flow runs
@@ -11132,13 +11132,17 @@ mcpCmd
 // overlap between the two passes as confidence. --strategy=iterdrag
 // switches to depth-bounded recursive Decompose-Retrieve-Aggregate.
 //
+// Distinct from the existing `wotann research <topic>` command which
+// is the LLM-driven autonomous deep-research runtime. This command is
+// strategy-only (no LLM call) and always returns a structured result.
+//
 // Search/decompose/synthesize callbacks are honest-stub by default
 // (echo-only) so the command runs offline; pass --search-cmd or
 // --decompose-cmd to wire your own shell-based search engine.
 
 program
-  .command("research <query>")
-  .description("Run a structured research pass (dual-confidence | iterdrag)")
+  .command("research-strategy <query>")
+  .description("Run a structured research-strategy pass (dual-confidence | iterdrag)")
   .option("--strategy <name>", "Strategy: dual-confidence (default) | iterdrag", "dual-confidence")
   .option("--max-depth <n>", "iterdrag tree depth cap", "2")
   .option("--hits-per-call <n>", "Cap hits per search invocation", "10")
@@ -11268,10 +11272,11 @@ program
 // rewrites with their F1 deltas. Pass --write to overwrite the
 // description in-place (the body of the SKILL.md is preserved).
 
-program
-  .command("skill")
-  .description("Skill management utilities")
-  .command("optimize-description <name>", { isDefault: false })
+// Reattach to the existing `skillCmd` (declared near line 4694) — defining
+// `program.command("skill")` again would throw at registration time
+// ("cannot add command 'skill' as already have command 'skill'").
+skillCmd
+  .command("optimize-description <name>")
   .description("Suggest a higher-F1 description for the named skill")
   .option("--corpus <path>", "JSON file with {positives: string[], negatives: string[]}")
   .option("--write", "Overwrite the SKILL.md description with the best variant", false)
