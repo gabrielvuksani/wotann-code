@@ -948,6 +948,43 @@ export {
   type ScanRequest,
 } from "./intelligence/eval-frameworks/redteam-plugin-catalog.js";
 
+// ── multi-model arena (Cursor Arena Mode + Comet parallel fan-out) ───
+export {
+  runArena,
+  renderArenaMarkdown,
+  type Contestant,
+  type ContestantFn,
+  type ContestantResult,
+  type ArenaResult as MultiModelArenaResult,
+  type ArenaRequest as MultiModelArenaRequest,
+  type VotingScheme,
+} from "./orchestration/multi-model-arena.js";
+
+// ── seatbelt SBPL policy (Codex sandboxing port for macOS) ───────────
+export {
+  buildPolicy as buildSeatbeltPolicy,
+  renderSbpl,
+  parseSbpl,
+  READ_ONLY_WORKSPACE_POLICY,
+  READ_WRITE_WORKSPACE_POLICY,
+  NET_OFFLINE_POLICY,
+  INSTALL_POLICY,
+  type SeatbeltPolicy,
+  type SeatbeltAllow,
+} from "./sandbox/seatbelt-policy.js";
+
+// ── memory MCP server (Codex memories MCP port) ──────────────────────
+export {
+  memoryList,
+  memoryRead,
+  memoryWrite,
+  memoryDelete,
+  buildMcpToolDefs as buildMemoryMcpToolDefs,
+  createMemoryMcpFs,
+  type MemoryMcpEntry,
+  type MemoryMcpFs,
+} from "./mcp/memory-mcp.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
