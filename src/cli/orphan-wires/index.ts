@@ -38,6 +38,8 @@ import { registerArenaWire } from "./arena-cmd.js";
 import { registerIntegrationsWire } from "./integrations-cmd.js";
 import { registerHarnessIntrospectWire } from "./harness-introspect-cmd.js";
 import { registerArtifactWire } from "./artifact-cmd.js";
+import { registerWebappTestWire } from "./webapp-test-cmd.js";
+import { registerMcpScaffoldWire } from "./mcp-scaffold-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -74,4 +76,6 @@ export function registerOrphanWires(program: Command): void {
   registerIntegrationsWire(ow);
   registerHarnessIntrospectWire(ow);
   registerArtifactWire(ow);
+  registerWebappTestWire(ow);
+  registerMcpScaffoldWire(ow);
 }
