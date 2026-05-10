@@ -15,10 +15,18 @@
  * The loop closes: real usage → telemetry → corpus → optimizer →
  * better description → better future activation.
  *
- * Storage shape (one event per JSONL line):
+ * Storage shape — JSONL with two event kinds:
  *
- *   { ts, sessionId, prompt, triggered: { skill, kind } | null,
- *     candidates: [{ skill, score }], outcome }
+ *   activation:  { kind:"activation", ts, sessionId, prompt,
+ *                  triggered: {skill, kind} | null,
+ *                  candidates: [{skill, score}], outcome }
+ *
+ *   outcome-patch: { kind:"outcome-patch", ts, sessionId, outcome }
+ *
+ * The patch-event form is how `markOutcome` survives a process restart
+ * and a JSONL reload. `loadTelemetryLog` folds patches into the most-
+ * recent matching activation when reading, so disk-backed corpus
+ * mining sees regret signals exactly the same as in-memory does.
  *
  * Where:
  *   - `triggered` is the skill that fired (null if no skill fired)
@@ -153,16 +161,39 @@ export class SkillActivationTelemetry {
    * Used by the runtime to flag e.g. "user immediately switched to a
    * different skill" → outcome:"regret".
    *
-   * Returns true when a matching event was patched; false when no
-   * recent event existed (telemetry was off, or memory was rotated).
+   * Persists the patch to disk as an `outcome-patch` JSONL event so a
+   * reload picks up the regret signal. Returns true when a matching
+   * in-memory event was patched (or telemetry is enabled); false when
+   * no recent event existed and telemetry is disabled.
    */
-  markOutcome(sessionId: string, outcome: ActivationOutcome): boolean {
+  async markOutcome(sessionId: string, outcome: ActivationOutcome): Promise<boolean> {
     const idx = this.recentBySession.get(sessionId);
-    if (idx === undefined) return false;
-    const event = this.memory[idx];
-    if (!event) return false;
-    this.memory[idx] = { ...event, outcome };
-    return true;
+    let patchedInMemory = false;
+    if (idx !== undefined) {
+      const event = this.memory[idx];
+      if (event) {
+        this.memory[idx] = { ...event, outcome };
+        patchedInMemory = true;
+      }
+    }
+    if (!this.enabled) return patchedInMemory;
+    if (this.path) {
+      try {
+        const patch = {
+          kind: "outcome-patch",
+          ts: this.now().toISOString(),
+          sessionId,
+          outcome,
+        };
+        await appendFile(this.path, JSON.stringify(patch) + "\n", "utf-8");
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn(`[skill-telemetry] outcome-patch disk write failed (${(e as Error).message})`);
+      }
+    }
+    // When telemetry is on but session never recorded, the disk patch
+    // can still be useful for offline analysis — return true.
+    return patchedInMemory || this.enabled;
   }
 
   /**
@@ -265,20 +296,46 @@ export function loadTelemetryLog(path: string): LoadResult {
   }
   const raw = readFileSync(path, "utf-8");
   const events: ActivationEvent[] = [];
+  // Track most-recent activation index per session so we can fold
+  // outcome-patch lines into the matching activation.
+  const recentBySession = new Map<string, number>();
   let skipped = 0;
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(trimmed) as ActivationEvent;
-      // Lightweight shape gate; we don't enforce every field strictly
-      // because old log entries may pre-date schema additions.
-      if (typeof parsed.prompt === "string" && typeof parsed.sessionId === "string") {
-        events.push(parsed);
-      } else {
-        skipped++;
-      }
+      parsed = JSON.parse(trimmed);
     } catch {
+      skipped++;
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object") {
+      skipped++;
+      continue;
+    }
+    const obj = parsed as Record<string, unknown>;
+    // outcome-patch: fold into the matching activation, then move on.
+    if (obj["kind"] === "outcome-patch") {
+      const sid = obj["sessionId"];
+      const oc = obj["outcome"];
+      if (typeof sid === "string" && typeof oc === "string") {
+        const idx = recentBySession.get(sid);
+        if (idx !== undefined) {
+          const event = events[idx];
+          if (event) {
+            events[idx] = { ...event, outcome: oc as ActivationOutcome };
+          }
+        }
+      }
+      continue;
+    }
+    // Default: treat as activation event. Lightweight shape gate.
+    const event = obj as unknown as ActivationEvent;
+    if (typeof event.prompt === "string" && typeof event.sessionId === "string") {
+      events.push(event);
+      recentBySession.set(event.sessionId, events.length - 1);
+    } else {
       skipped++;
     }
   }
