@@ -169,13 +169,16 @@ describe("introspect — CLI + MCP + skills", () => {
     expect(r.cliSurface.orphanWireCount).toBe(3);
   });
 
-  it("counts MCP handlers via this.handlers.set / registerTool", async () => {
+  it("counts MCP protocol handlers via case statements + tool entries", async () => {
     const fs = makeFs({
       [`${ROOT}/src/mcp/mcp-server.ts`]:
-        "this.handlers.set('a', x); this.handlers.set('b', y); registerTool('c', z);",
+        'case "initialize": case "tools/list": case "tools/call":',
+      [`${ROOT}/src/mcp/tool-loader.ts`]:
+        '{ name: "memory_search", description: "x" }, { name: "find_symbol", description: "y" }',
     });
     const r = await introspect({ workspaceRoot: ROOT, fs, env: {} });
-    expect(r.mcpTools.registeredHandlerCount).toBe(3);
+    // 3 protocol cases + 2 tool-loader entries
+    expect(r.mcpTools.registeredHandlerCount).toBe(5);
   });
 
   it("counts markdown skills across discovered dirs", async () => {
