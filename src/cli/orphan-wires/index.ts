@@ -44,6 +44,7 @@ import { registerAgentManifestWire } from "./agent-manifest-cmd.js";
 import { registerScrapeAdaptWire } from "./scrape-adapt-cmd.js";
 import { registerSubRecipesWire } from "./sub-recipes-cmd.js";
 import { registerMemoryConsolidateWire } from "./memory-consolidate-cmd.js";
+import { registerDemoWire } from "./demo-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -86,4 +87,5 @@ export function registerOrphanWires(program: Command): void {
   registerScrapeAdaptWire(ow);
   registerSubRecipesWire(ow);
   registerMemoryConsolidateWire(ow);
+  registerDemoWire(ow);
 }
