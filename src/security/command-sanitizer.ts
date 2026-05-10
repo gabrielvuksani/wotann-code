@@ -34,6 +34,7 @@
 
 import { parse as parseShell } from "shell-quote";
 import { canonicalizePathForCheck } from "../utils/path-realpath.js";
+import { evaluateArity } from "./bash-arity-policy.js";
 
 // ── Public API ─────────────────────────────────────────────
 
@@ -485,6 +486,30 @@ export function sanitizeCommand(cmd: string, options: SanitizerOptions = {}): Co
   const tokenReject = inspectTokens(tokens);
   if (tokenReject) {
     return { safe: false, severity: "danger", reason: tokenReject.reason };
+  }
+
+  // 3.5 Bash-arity gate (port from DeepSeek-TUI bash_arity execpolicy).
+  //     Catches the "rm with 200 args from glob expansion" / "dd with no
+  //     args" / "chmod with mode-only" attack shapes that the substring
+  //     and parse layers don't detect. Only the leading binary's arity
+  //     is checked — full arg-validation is the executor's job.
+  const stringTokens: readonly string[] = tokens.filter((t): t is string => typeof t === "string");
+  if (stringTokens.length > 0) {
+    const arity = evaluateArity(stringTokens);
+    if (arity.severity === "blocked") {
+      return {
+        safe: false,
+        severity: "danger",
+        reason: `arity-gate: ${arity.reason ?? "command failed argument-count policy"}`,
+      };
+    }
+    if (arity.severity === "suspicious" && !options.allowPrivileged) {
+      return {
+        safe: false,
+        severity: "danger",
+        reason: `arity-gate (suspicious): ${arity.reason ?? "unusual argument count for " + arity.command}`,
+      };
+    }
   }
 
   // 4. Legacy substring patterns — still run. The parse pass catches

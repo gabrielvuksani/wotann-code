@@ -13,7 +13,8 @@ export type CompactionStrategy =
   | "evict-oldest"
   | "evict-by-type"
   | "offload-to-disk"
-  | "hybrid";
+  | "hybrid"
+  | "branch-summary";
 
 export interface CompactionResult {
   readonly strategy: CompactionStrategy;
@@ -104,8 +105,7 @@ function serializeMessagesForSummary(messages: readonly Message[]): string {
  * Detect whether a message contains a previous structured summary.
  */
 function isStructuredSummary(message: Message): boolean {
-  return message.content.startsWith(SUMMARY_HEADER)
-    || message.content.includes(SUMMARY_HEADER);
+  return message.content.startsWith(SUMMARY_HEADER) || message.content.includes(SUMMARY_HEADER);
 }
 
 /**
@@ -259,5 +259,67 @@ export function compactHybrid(
     tokensAfter,
     reduction: tokensBefore > 0 ? (tokensBefore - tokensAfter) / tokensBefore : 0,
     evictedCount: messages.length - compacted.length,
+  };
+}
+
+/**
+ * Branch-summary strategy (port from pi-mono): split history at
+ * tool-call boundaries, summarize each branch independently, replace
+ * the older portion with the merged branch summaries. Preserves
+ * tool-call granularity that linear summarization averages away in
+ * tool-heavy debug sessions.
+ *
+ * Implementation: delegates to branch-summarization.ts (the pure
+ * algorithm) and folds the merged summary into a single system-role
+ * message at the head of the kept tail.
+ */
+export async function compactBranchSummary(
+  messages: readonly Message[],
+  summarizeFn: (prompt: string) => Promise<string>,
+  options: { readonly keepRecent?: number; readonly concurrency?: number } = {},
+): Promise<CompactionResult> {
+  const { compactByBranchSummarization } = await import("./branch-summarization.js");
+  const tokensBefore = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
+  const keepRecent = Math.max(0, options.keepRecent ?? 10);
+  const splitAt = Math.max(0, messages.length - keepRecent);
+  const older = messages.slice(0, splitAt);
+  const recent = messages.slice(splitAt);
+
+  if (older.length === 0) {
+    return {
+      strategy: "branch-summary",
+      tokensBefore,
+      tokensAfter: tokensBefore,
+      reduction: 0,
+      evictedCount: 0,
+    };
+  }
+
+  const merged = await compactByBranchSummarization(
+    older.map((m) => ({
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp,
+      ...(m.type !== undefined ? { type: m.type } : {}),
+    })),
+    summarizeFn,
+    options.concurrency ? { concurrency: options.concurrency } : {},
+  );
+
+  const summaryMessage: Message = {
+    role: "system",
+    content: `${SUMMARY_HEADER} (branch-summary, replaced ${older.length} turns)\n${merged}`,
+    timestamp: older[0]?.timestamp ?? Date.now(),
+    type: "summary",
+  };
+  const compacted: readonly Message[] = [summaryMessage, ...recent];
+  const tokensAfter = compacted.reduce((sum, m) => sum + estimateTokens(m.content), 0);
+
+  return {
+    strategy: "branch-summary",
+    tokensBefore,
+    tokensAfter,
+    reduction: tokensBefore > 0 ? (tokensBefore - tokensAfter) / tokensBefore : 0,
+    evictedCount: older.length - 1,
   };
 }
