@@ -740,6 +740,97 @@ export {
   type PerceptionOutput,
 } from "./computer-use/perception-adapter.js";
 
+// ── computer-use safety + scaling primitives ─────────────────────────
+// safe-execute composes validateAction + confidence-gate + coord-scaling
+// + action-replay into one guarded API. Surfaced here so external
+// callers (Desktop/iOS/MCP/ACP) wire through the same safety net.
+export {
+  safeExecute,
+  type SafeExecuteRequest,
+  type SafeExecuteOutcome,
+} from "./computer-use/safe-execute.js";
+export {
+  remapToScreen,
+  applyDownscale,
+  remapRegionToScreen,
+  recommendedViewSize,
+  isPassThrough,
+  buildContext as buildScaleContext,
+  type ScaleContext,
+  type ScaleResult,
+  type Point as ScalePoint,
+  type Region as ScaleRegion,
+} from "./computer-use/coordinate-scaling.js";
+export {
+  validateAction,
+  allAtomicActionTypes,
+  type AtomicAction,
+  type AtomicActionType,
+  type ValidationResult as AtomicActionValidationResult,
+} from "./computer-use/action-repertoire.js";
+export {
+  gateAction,
+  inferSensitivity,
+  clampConfidence,
+  buildPrompt as buildGatePrompt,
+  DEFAULT_GATE_CONFIG,
+  type ActionSensitivity,
+  type GateableAction,
+  type GateDecision as ConfidenceGateDecision,
+  type GateConfig,
+  type GateThresholds,
+  type Confidence,
+} from "./computer-use/confidence-gate.js";
+export {
+  startRecording,
+  appendStep,
+  serializeSession,
+  deserializeSession,
+  replaySession,
+  type ReplaySession as ActionReplaySession,
+  type RecordedStep,
+  type ReplayReport,
+  type ReplayStepResult,
+  type ActionExecutor as ReplayActionExecutor,
+  type ConfirmFn as ReplayConfirmFn,
+  type ReplayOptions,
+} from "./computer-use/action-replay.js";
+
+// ── bash-arity execpolicy (port from DeepSeek-TUI) ───────────────────
+export {
+  evaluateArity,
+  evaluateAritySimple,
+  DEFAULT_ARITY_RULES,
+  type ArityVerdict,
+  type ArityRule,
+  type AritySeverity,
+} from "./security/bash-arity-policy.js";
+
+// ── results-log TSV (port from karpathy/autoresearch) ────────────────
+export {
+  serializeRow as serializeResultRow,
+  parseRow as parseResultRow,
+  appendRow as appendResultRow,
+  readRows as readResultRows,
+  applySimplicityCriterion,
+  bestRunPerObjective,
+  type ResultRow,
+  type ResultStatus,
+  type ParseResult as ResultParseResult,
+} from "./intelligence/research-loops/results-log.js";
+
+// ── branch-summarization compaction (port from pi-mono) ──────────────
+export {
+  branchify,
+  summarizeBranches,
+  mergeBranchSummaries,
+  compactByBranchSummarization,
+  type BranchableMessage,
+  type Branch,
+  type BranchSummary,
+  type SummarizeFn,
+} from "./context/branch-summarization.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
