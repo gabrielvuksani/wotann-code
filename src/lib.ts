@@ -907,6 +907,19 @@ export {
   type ThemeMode,
 } from "./design/theme-presets.js";
 
+// ── apply_patch DSL parser (Codex codex-rs/apply-patch port) ─────────
+export {
+  parsePatch,
+  isPatchSource,
+  countOperations,
+  extractTouchedPaths,
+  type ParsedPatch,
+  type FileOperation,
+  type PatchHunk,
+  type ParseResult as PatchParseResult,
+  type OperationCounts,
+} from "./intelligence/apply-patch-dsl.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
