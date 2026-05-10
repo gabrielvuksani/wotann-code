@@ -170,6 +170,29 @@ describe("skill.telemetry_record + skill.telemetry_corpus", () => {
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/skill required/);
   });
+
+  it("telemetry_mark_outcome accepts ok|regret|unknown and rejects others", async () => {
+    const handler = new KairosRPCHandler();
+    // Valid outcome
+    const okResp = (await call(handler, "skill.telemetry_mark_outcome", {
+      sessionId: "rpc-mark-test",
+      outcome: "regret",
+    })) as { ok: boolean; patched: boolean };
+    expect(okResp.ok).toBe(true);
+    // Invalid outcome
+    const badResp = (await call(handler, "skill.telemetry_mark_outcome", {
+      sessionId: "rpc-mark-test",
+      outcome: "garbage",
+    })) as { ok: boolean; error: string };
+    expect(badResp.ok).toBe(false);
+    expect(badResp.error).toMatch(/ok.*regret.*unknown/);
+    // Missing sessionId
+    const missingResp = (await call(handler, "skill.telemetry_mark_outcome", {
+      outcome: "ok",
+    })) as { ok: boolean; error: string };
+    expect(missingResp.ok).toBe(false);
+    expect(missingResp.error).toMatch(/sessionId required/);
+  });
 });
 
 describe("effort.classify (effort-cascade tier classifier)", () => {

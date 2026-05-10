@@ -4922,6 +4922,34 @@ export class KairosRPCHandler {
       }
     });
 
+    // skill.telemetry_mark_outcome — flag the last activation for a
+    // session as ok | regret | unknown. The patch is appended to the
+    // shared telemetry JSONL so a reload sees the corrected outcome.
+    this.handlers.set("skill.telemetry_mark_outcome", async (params) => {
+      try {
+        const sessionId = params["sessionId"] as string | undefined;
+        const outcome = params["outcome"] as string | undefined;
+        if (!sessionId) return { ok: false, error: "sessionId required" };
+        if (outcome !== "ok" && outcome !== "regret" && outcome !== "unknown") {
+          return {
+            ok: false,
+            error: 'outcome must be "ok" | "regret" | "unknown"',
+          };
+        }
+        const { SkillActivationTelemetry } = await import("../skills/activation-telemetry.js");
+        const t = new SkillActivationTelemetry({
+          path: resolveWotannHomeSubdir("skill-telemetry.jsonl"),
+        });
+        const patched = await t.markOutcome(sessionId, outcome);
+        return { ok: true, patched };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    });
+
     // skill.telemetry_corpus — mine a positive/negative corpus for the
     // named skill from the telemetry log. Surfaces extractCorpusForSkill
     // so GUIs can preview what the optimizer will see before running it.
