@@ -845,6 +845,17 @@ export {
   type ConstraintHistory,
 } from "./intelligence/research-loops/constraint-guided-explorer.js";
 
+// ── per-mode model tier preference (Plan/Act port from Cline) ────────
+export {
+  DEFAULT_PREFERENCES as DEFAULT_MODE_MODEL_PREFERENCES,
+  getModelPreference,
+  customizePreferences as customizeModelPreferences,
+  elevateForVision,
+  actTierFor,
+  type ModelTierPreference,
+  type ModelPreference,
+} from "./core/mode-model-preference.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
