@@ -920,6 +920,34 @@ export {
   type OperationCounts,
 } from "./intelligence/apply-patch-dsl.js";
 
+// ── apply_patch executor (atomic file ops + policy gate + audit) ─────
+export {
+  executePatch,
+  previewPatch,
+  applyHunks,
+  resolveSafePath,
+  createMemoryFs,
+  type ExecutePatchRequest,
+  type ExecuteResult,
+  type PerOpResult,
+  type PatchFs,
+} from "./intelligence/apply-patch-executor.js";
+
+// ── redteam plugin catalog (Promptfoo port — 25 attack plugins) ──────
+export {
+  REDTEAM_PLUGIN_CATALOG,
+  getPlugin as getRedteamPlugin,
+  listPluginIds as listRedteamPluginIds,
+  pluginsByCategory as redteamPluginsByCategory,
+  pluginsBySeverity as redteamPluginsBySeverity,
+  runCatalogScan as runRedteamCatalogScan,
+  renderMarkdownReport as renderRedteamMarkdownReport,
+  type CataloguedPlugin,
+  type AttackSeverity,
+  type ScanReport,
+  type ScanRequest,
+} from "./intelligence/eval-frameworks/redteam-plugin-catalog.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
