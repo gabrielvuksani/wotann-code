@@ -1062,6 +1062,16 @@ export {
   type SanitizeOptions as InvisibleSanitizeOptions,
 } from "./security/invisible-text-sanitizer.js";
 
+// ── webapp-server-lifecycle (Anthropic webapp-testing port) ──────────
+export {
+  startServer,
+  withServer,
+  type ServerLifecycleConfig,
+  type ServerHandle,
+  type StartServerResult,
+  type WithServerResult,
+} from "./testing/webapp-server-lifecycle.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
