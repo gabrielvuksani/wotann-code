@@ -895,6 +895,18 @@ export {
   type ScopePolicyConfig,
 } from "./agents/file-scope-policy.js";
 
+// ── theme presets (10 curated themes; anthropics theme-factory port) ─
+export {
+  THEME_PRESETS,
+  getPreset as getThemePreset,
+  listPresetNames as listThemePresetNames,
+  listPresetsByMode as listThemePresetsByMode,
+  presetToCssVars,
+  presetToCssBlock,
+  type ThemePreset,
+  type ThemeMode,
+} from "./design/theme-presets.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
