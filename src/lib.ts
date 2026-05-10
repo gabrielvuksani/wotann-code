@@ -1109,6 +1109,19 @@ export {
   type CliCommandBinding,
 } from "./integrations/integration-manifest.js";
 
+// ── credential broker (Codex responses-api-proxy port — secret holder)
+export {
+  createCredentialBroker,
+  mintFromEnv,
+  type CredentialBroker,
+  type CredentialDescriptor,
+  type CredentialKind,
+  type CredentialAuditEntry,
+  type BrokerRequest,
+  type BrokerResponse,
+  type MintResult,
+} from "./security/credential-broker.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
