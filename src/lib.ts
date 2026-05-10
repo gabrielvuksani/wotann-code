@@ -1181,6 +1181,18 @@ export {
   type OrchestratorOptions as SubRecipeOrchestratorOptions,
 } from "./recipes/sub-recipe-orchestrator.js";
 
+// ── web-artifacts-builder (Anthropic skill port — single-HTML output) ─
+export {
+  buildArtifact,
+  buildReactArtifact,
+  buildHtmlArtifact,
+  writeArtifact,
+  type ArtifactRequest,
+  type ArtifactResult,
+  type ArtifactKind,
+  type ArtifactWriter,
+} from "./desktop/web-artifacts-builder.js";
+
 // ── two-phase memory consolidator (Codex memories/{read,write} port) ─
 export {
   heuristicExtractor,
