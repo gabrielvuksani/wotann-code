@@ -88,6 +88,15 @@ export type AtomicAction =
         readonly w: number;
         readonly h: number;
       };
+    }
+  | {
+      readonly type: "zoom";
+      readonly region: {
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+      };
     };
 
 export type AtomicActionType = AtomicAction["type"];
@@ -112,6 +121,7 @@ const KNOWN_TYPES: ReadonlySet<AtomicActionType> = new Set<AtomicActionType>([
   "cursor_position",
   "screen_size",
   "take_screenshot",
+  "zoom",
 ]);
 
 const KNOWN_MODIFIERS: ReadonlySet<Modifier> = new Set<Modifier>(["shift", "ctrl", "alt", "super"]);
@@ -241,6 +251,25 @@ export function validateAction(input: unknown): ValidationResult {
       }
       break;
     }
+    case "zoom": {
+      const region = (ax as { region?: unknown }).region;
+      if (!region || typeof region !== "object") {
+        return { ok: false, error: "zoom.region required" };
+      }
+      const r = region as { x?: unknown; y?: unknown; w?: unknown; h?: unknown };
+      if (
+        !isFiniteNumber(r.x) ||
+        !isFiniteNumber(r.y) ||
+        !isFiniteNumber(r.w) ||
+        !isFiniteNumber(r.h)
+      ) {
+        return { ok: false, error: "zoom.region requires finite x,y,w,h" };
+      }
+      if ((r.w as number) <= 0 || (r.h as number) <= 0) {
+        return { ok: false, error: "zoom.region w,h must be > 0" };
+      }
+      break;
+    }
     case "screenshot":
     case "cursor_position":
     case "screen_size":
@@ -267,4 +296,5 @@ export const allAtomicActionTypes: readonly AtomicActionType[] = Object.freeze([
   "cursor_position",
   "screen_size",
   "take_screenshot",
+  "zoom",
 ]);

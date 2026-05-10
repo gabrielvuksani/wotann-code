@@ -13,12 +13,34 @@ import {
 
 describe("action-repertoire", () => {
   it("enumerates exactly the AtomicAction union variants", () => {
-    expect(allAtomicActionTypes).toHaveLength(13);
+    expect(allAtomicActionTypes).toHaveLength(14);
     expect(allAtomicActionTypes).toContain("click");
     expect(allAtomicActionTypes).toContain("screenshot");
     expect(allAtomicActionTypes).toContain("take_screenshot");
     expect(allAtomicActionTypes).toContain("cursor_position");
     expect(allAtomicActionTypes).toContain("screen_size");
+    expect(allAtomicActionTypes).toContain("zoom");
+  });
+
+  it("validates zoom action with region", () => {
+    const r = validateAction({
+      type: "zoom",
+      region: { x: 100, y: 50, w: 200, h: 100 },
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("rejects zoom without region", () => {
+    const r = validateAction({ type: "zoom" });
+    expect(r.ok).toBe(false);
+  });
+
+  it("rejects zoom with non-positive region size", () => {
+    const r = validateAction({
+      type: "zoom",
+      region: { x: 0, y: 0, w: 0, h: 100 },
+    });
+    expect(r.ok).toBe(false);
   });
 
   it("validates a click action with at + modifiers", () => {

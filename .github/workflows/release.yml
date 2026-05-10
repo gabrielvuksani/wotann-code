@@ -277,12 +277,37 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Release version: $VERSION"
 
+      # When TAURI_SIGNING_PRIVATE_KEY is absent the bundler errors with
+      # "A public key has been found, but no private key" and the entire
+      # build fails. Pre-1.0 we accept un-signed updater artifacts so the
+      # release pipeline can finish even before the user adds the secret
+      # in repo Settings -> Secrets. Strategy: when secret missing, strip
+      # the pubkey + disable createUpdaterArtifacts in tauri.conf.json
+      # for this run only. The committed file is untouched on developer
+      # machines.
+      - name: Configure Tauri updater signing for this run
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONF="desktop-app/src-tauri/tauri.conf.json"
+          if [ "$HAS_TAURI_KEY" = "true" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY present — building with signed updater bundle"
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set — disabling updater bundle for this build"
+            tmp="$(mktemp)"
+            jq '(.bundle.createUpdaterArtifacts) = false | (.plugins.updater.pubkey) = ""' "$CONF" > "$tmp"
+            mv "$tmp" "$CONF"
+          fi
+
       # Tauri's bundler runs `vite build` first (via beforeBuildCommand in
       # tauri.conf.json) then compiles Rust, then assembles the .app and
       # wraps it in a .dmg via create-dmg. Output lives at
       # src-tauri/target/aarch64-apple-darwin/release/bundle/{macos,dmg}/.
       - name: Tauri build (arm64 DMG)
         working-directory: desktop-app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           npm run tauri -- build --target aarch64-apple-darwin
