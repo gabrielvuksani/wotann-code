@@ -985,6 +985,57 @@ export {
   type MemoryMcpFs,
 } from "./mcp/memory-mcp.js";
 
+// ── 12-factor unified execution-state thread (humanlayer factor #5) ──
+export {
+  createThread as createUnifiedStateThread,
+  appendEvent as appendThreadEvent,
+  forkThread,
+  serializeThread,
+  deserializeThread,
+  eventsByTurn,
+  lastEventOfKind,
+  countByKind,
+  errorsForTurn,
+  decisionsAcross,
+  diffThreads,
+  appendCheckpoint,
+  type UnifiedStateThread,
+  type CreateThreadOpts,
+  type ThreadDiff,
+  type EventKind,
+  type TurnId,
+  type CallId,
+} from "./orchestration/unified-state-thread.js";
+
+// ── Cline-style Kanban dashboard (multi-agent orchestration) ─────────
+export {
+  createKanban,
+  applyAction as applyKanbanAction,
+  applyActions as applyKanbanActions,
+  cardsInLane,
+  cardById,
+  laneCounts,
+  blockingComments,
+  throughput as kanbanThroughput,
+  renderTextBoard,
+  renderMarkdownBoard,
+  exportJson as exportKanbanJson,
+  LANES,
+  type Lane,
+  type AgentCard,
+  type KanbanState,
+  type KanbanAction,
+  type CardStatus,
+} from "./orchestration/agent-kanban.js";
+
+// ── review pipeline (composes parser + policy + arena + counter) ─────
+export {
+  runReviewPipeline,
+  renderReviewSummary,
+  type ReviewPipelineRequest,
+  type ReviewPipelineResult,
+} from "./orchestration/review-pipeline.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
