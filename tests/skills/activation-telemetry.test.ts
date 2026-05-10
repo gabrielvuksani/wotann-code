@@ -104,15 +104,37 @@ describe("SkillActivationTelemetry — markOutcome", () => {
       triggered: { skill: "y", kind: "auto" },
       candidates: [],
     });
-    expect(t.markOutcome("s1", "regret")).toBe(true);
+    expect(await t.markOutcome("s1", "regret")).toBe(true);
     const events = t.snapshot();
     expect(events[0]?.outcome).toBe("unknown");
     expect(events[1]?.outcome).toBe("regret");
   });
 
-  it("returns false when no event has been recorded for the session", () => {
+  it("appends an outcome-patch JSONL line that loadTelemetryLog folds in", async () => {
+    const path = join(work, "log.jsonl");
+    const t = new SkillActivationTelemetry({ path });
+    await t.record({
+      sessionId: "s",
+      prompt: "p",
+      triggered: { skill: "x", kind: "auto" },
+      candidates: [],
+    });
+    expect(await t.markOutcome("s", "regret")).toBe(true);
+    // Reload from disk: the patch must have folded into the activation.
+    const result = loadTelemetryLog(path);
+    expect(result.events.length).toBe(1);
+    expect(result.events[0]?.outcome).toBe("regret");
+  });
+
+  it("returns enabled-flag fallback when no event recorded for session but enabled:true", async () => {
     const t = new SkillActivationTelemetry({ path: join(work, "log.jsonl") });
-    expect(t.markOutcome("never-recorded", "ok")).toBe(false);
+    // enabled is the default → true → patch is still useful for offline analysis.
+    expect(await t.markOutcome("never-recorded", "ok")).toBe(true);
+  });
+
+  it("returns false when telemetry is disabled and no in-memory event", async () => {
+    const t = new SkillActivationTelemetry({ enabled: false });
+    expect(await t.markOutcome("never-recorded", "ok")).toBe(false);
   });
 });
 
@@ -160,7 +182,7 @@ describe("SkillActivationTelemetry — memory cap behavior", () => {
     });
     // After cap=2 + three writes, "old" is rotated out. markOutcome
     // for "old" must not corrupt the kept-session pointer.
-    expect(t.markOutcome("kept", "ok")).toBe(true);
+    expect(await t.markOutcome("kept", "ok")).toBe(true);
     expect(t.snapshot()[t.snapshot().length - 1]?.outcome).toBe("ok");
   });
 });
