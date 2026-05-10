@@ -1122,6 +1122,51 @@ export {
   type MintResult,
 } from "./security/credential-broker.js";
 
+// ── harness self-introspect (npm-doctor style audit) ─────────────────
+export {
+  introspect as introspectHarness,
+  renderSummaryText as renderHarnessText,
+  renderSummaryMarkdown as renderHarnessMarkdown,
+  type HarnessSummary,
+  type IntrospectFs,
+  type IntrospectOptions,
+  type ProviderSection,
+  type FreeTierSection,
+  type CapabilitiesSection,
+  type CliSurfaceSection,
+  type McpToolsSection,
+  type SkillsSection,
+  type FeatureFlagsSection,
+} from "./intelligence/harness-introspect.js";
+
+// ── adaptive-selectors (Scrapling stealth-scraper port) ──────────────
+export {
+  buildFingerprint,
+  buildAdaptiveSelector,
+  score as scoreAdaptiveCandidate,
+  findBestMatch as findBestAdaptiveMatch,
+  mergeFingerprints,
+  SCORE_WEIGHTS,
+  DEFAULT_MATCH_THRESHOLD,
+  type ElementShape,
+  type ElementFingerprint,
+  type AdaptiveSelector,
+} from "./browser/adaptive-selectors.js";
+
+// ── MCP scaffolder (Cline add-a-tool port) ───────────────────────────
+export {
+  scaffoldMcpServer,
+  validateScaffoldRequest,
+  writeScaffold as writeMcpScaffold,
+  createInMemoryScaffoldFs,
+  createNodeScaffoldFs,
+  type ToolScaffoldRequest,
+  type ToolDef as ScaffoldToolDef,
+  type ScaffoldFiles,
+  type ScaffoldResult as McpScaffoldResult,
+  type ScaffoldFs,
+} from "./mcp/mcp-scaffolder.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
