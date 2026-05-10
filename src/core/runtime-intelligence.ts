@@ -12,6 +12,14 @@ export interface SkillActivationResult {
   readonly names: readonly string[];
   readonly prompt: string;
   readonly referencedPaths: readonly string[];
+  /**
+   * Top scoring candidates considered during activation. Used by the
+   * activation-telemetry sink to mine near-miss negatives for the
+   * description-optimizer (skills/description-optimizer.ts). Always
+   * populated, even when a path-driven detect already won, so the
+   * mining heuristic has full visibility into what almost fired.
+   */
+  readonly candidates: readonly { readonly skill: string; readonly score: number }[];
 }
 
 export interface MemoryActivationResult {
@@ -67,14 +75,15 @@ export function buildSkillActivationPrompt(
   const terms = tokenize(prompt);
   const alwaysActive = skillRegistry.getAlwaysActive();
 
-  const keywordMatches = summaries
+  const scoredCandidates = summaries
     .map((summary) => ({
       name: summary.name,
       score: scoreSkillSummary(summary.name, summary.description, terms),
     }))
     .filter((entry) => entry.score > 0)
-    .sort((left, right) => right.score - left.score)
-    .map((entry) => entry.name);
+    .sort((left, right) => right.score - left.score);
+
+  const keywordMatches = scoredCandidates.map((entry) => entry.name);
 
   const selectedNames: string[] = [];
   const pushName = (name: string) => {
@@ -85,6 +94,21 @@ export function buildSkillActivationPrompt(
 
   for (const skill of detected) pushName(skill.name);
   for (const name of keywordMatches) pushName(name);
+
+  // Path-detected skills get an implicit max-score (they're the most
+  // confident signal we have). Build a unified candidate list so the
+  // telemetry consumer sees both file-driven AND keyword-driven
+  // candidates with sensible numeric scores.
+  const detectedNames = new Set(detected.map((s) => s.name));
+  const unifiedCandidates: Array<{ skill: string; score: number }> = [];
+  for (const name of detectedNames) {
+    unifiedCandidates.push({ skill: name, score: 1.0 });
+  }
+  for (const c of scoredCandidates) {
+    if (!detectedNames.has(c.name)) {
+      unifiedCandidates.push({ skill: c.name, score: c.score });
+    }
+  }
 
   const alwaysSummary =
     alwaysActive.length > 0
@@ -121,6 +145,7 @@ export function buildSkillActivationPrompt(
     names: selectedNames,
     prompt: promptText,
     referencedPaths,
+    candidates: Object.freeze(unifiedCandidates.slice(0, 8)),
   };
 }
 
