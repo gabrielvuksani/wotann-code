@@ -856,6 +856,45 @@ export {
   type ModelPreference,
 } from "./core/mode-model-preference.js";
 
+// ── consecutive error counter (12-factor #9 port) ────────────────────
+export {
+  createCounter as createConsecutiveErrorCounter,
+  recordOutcome as recordToolOutcome,
+  checkEscalation,
+  checkAnyEscalation,
+  resetTool,
+  resetAll as resetAllTools,
+  compactErrors,
+  type CounterState,
+  type EscalationDecision,
+  type CounterConfig,
+} from "./intelligence/consecutive-error-counter.js";
+
+// ── Node process hardening (Codex pre-main hardening port) ───────────
+export {
+  hardenProcess,
+  isHardened,
+  DANGEROUS_ENV_VARS,
+  type HardeningResult,
+  type HardeningOptions,
+  type StrippedVar,
+} from "./security/process-hardening.js";
+
+// ── per-agent file-scope policy (Roo-Code .roomodes fileRegex port) ──
+export {
+  createPolicy as createFileScopePolicy,
+  checkFileScope,
+  isAllowed as isFileAllowedForAgent,
+  globToRegex as fileScopeGlobToRegex,
+  READ_ONLY_POLICY,
+  TESTS_ONLY_POLICY,
+  DOCS_ONLY_POLICY,
+  I18N_ONLY_POLICY,
+  type AgentScopePolicy,
+  type ScopeDecision,
+  type ScopePolicyConfig,
+} from "./agents/file-scope-policy.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
