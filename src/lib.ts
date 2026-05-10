@@ -1048,6 +1048,20 @@ export {
   type PolicyConfig as AutoVerifyPolicyConfig,
 } from "./verification/auto-verify-policy.js";
 
+// ── invisible-text-sanitizer (Unicode tag smuggling + bidi defense) ──
+export {
+  inspect as inspectInvisibleText,
+  sanitize as sanitizeInvisibleText,
+  sanitizeAndReport,
+  decodeTagSmuggling,
+  hasInvisibleAttack,
+  isTagSmugglingOnly,
+  type AttackKind,
+  type AttackFinding,
+  type InspectionReport,
+  type SanitizeOptions as InvisibleSanitizeOptions,
+} from "./security/invisible-text-sanitizer.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
