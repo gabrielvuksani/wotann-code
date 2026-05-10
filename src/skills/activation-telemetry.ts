@@ -117,7 +117,7 @@ export class SkillActivationTelemetry {
       } catch (e) {
         // Non-fatal — record() will retry on first append; in-memory
         // ring is the safety net.
-        // eslint-disable-next-line no-console
+         
         console.warn(
           `[skill-telemetry] failed to ensure dir for ${this.path}: ${(e as Error).message}`,
         );
@@ -147,7 +147,7 @@ export class SkillActivationTelemetry {
       try {
         await appendFile(this.path, JSON.stringify(event) + "\n", "utf-8");
       } catch (e) {
-        // eslint-disable-next-line no-console
+         
         console.warn(
           `[skill-telemetry] disk write failed (${(e as Error).message}); continuing with in-memory log`,
         );
@@ -187,7 +187,7 @@ export class SkillActivationTelemetry {
         };
         await appendFile(this.path, JSON.stringify(patch) + "\n", "utf-8");
       } catch (e) {
-        // eslint-disable-next-line no-console
+         
         console.warn(`[skill-telemetry] outcome-patch disk write failed (${(e as Error).message})`);
       }
     }
