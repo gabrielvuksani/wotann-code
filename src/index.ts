@@ -11281,6 +11281,11 @@ skillCmd
   .option("--corpus <path>", "JSON file with {positives: string[], negatives: string[]}")
   .option("--write", "Overwrite the SKILL.md description with the best variant", false)
   .option("--threshold <n>", "Trigger threshold ∈ [0,1]", "0.5")
+  .option(
+    "--from-telemetry [path]",
+    "Mine the corpus from skill-activation telemetry (default ~/.wotann/skill-telemetry.jsonl)",
+  )
+  .option("--max-each <n>", "Cap on positives/negatives mined from telemetry", "200")
   .option("--json", "Emit JSON instead of a human-readable report", false)
   .action(
     async (
@@ -11289,6 +11294,8 @@ skillCmd
         corpus?: string;
         write?: boolean;
         threshold?: string;
+        fromTelemetry?: string | boolean;
+        maxEach?: string;
         json?: boolean;
       },
     ) => {
@@ -11343,10 +11350,33 @@ skillCmd
           process.exit(1);
         }
       }
+      // --from-telemetry: mine the corpus directly from observed activations.
+      // This closes the loop end-to-end: real usage → telemetry log → corpus
+      // → optimizer → improved description.
+      if (options.fromTelemetry !== undefined) {
+        const telemetryPath =
+          typeof options.fromTelemetry === "string" && options.fromTelemetry.length > 0
+            ? options.fromTelemetry
+            : resolveWotannHomeSubdir("skill-telemetry.jsonl");
+        const { loadTelemetryLog, extractCorpusForSkill } =
+          await import("./skills/activation-telemetry.js");
+        const result = loadTelemetryLog(telemetryPath);
+        const maxEach = Number(options.maxEach ?? 200);
+        const corpus = extractCorpusForSkill(result.events, name, {
+          maxEach: Number.isFinite(maxEach) && maxEach > 0 ? maxEach : 200,
+        });
+        positives = [...positives, ...corpus.positives];
+        negatives = [...negatives, ...corpus.negatives];
+        console.error(
+          chalk.dim(
+            `  telemetry: ${result.events.length} events scanned (skipped ${result.skipped} malformed) → ${corpus.positives.length} positives + ${corpus.negatives.length} negatives mined for "${name}"`,
+          ),
+        );
+      }
       if (positives.length === 0) {
         console.error(
           chalk.yellow(
-            "no labeled prompts (use --corpus). Showing baseline eval against empty set.",
+            "no labeled prompts (use --corpus or --from-telemetry). Showing baseline eval against empty set.",
           ),
         );
       }
