@@ -11438,6 +11438,98 @@ skillCmd
     },
   );
 
+// `wotann skill mark-outcome <sessionId> <outcome>` — manually flag the
+// last activation for a session as ok|regret|unknown. Lets users
+// retroactively correct false positives so the description-optimizer
+// corpus reflects real intent.
+skillCmd
+  .command("mark-outcome <sessionId> <outcome>")
+  .description("Flag the last skill activation in a session (ok | regret | unknown)")
+  .action(async (sessionId: string, outcome: string) => {
+    if (outcome !== "ok" && outcome !== "regret" && outcome !== "unknown") {
+      console.error(chalk.red(`error: outcome must be ok | regret | unknown (got "${outcome}")`));
+      process.exit(2);
+    }
+    const { SkillActivationTelemetry } = await import("./skills/activation-telemetry.js");
+    const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+    const t = new SkillActivationTelemetry({
+      path: resolveWotannHomeSubdir("skill-telemetry.jsonl"),
+    });
+    const ok = await t.markOutcome(sessionId, outcome as "ok" | "regret" | "unknown");
+    if (ok) {
+      console.log(chalk.green(`✓ Patched session ${sessionId} → ${outcome}`));
+    } else {
+      console.log(chalk.dim("Telemetry disabled — no patch written."));
+    }
+  });
+
+// `wotann skill telemetry-stats` — show how many activation events
+// the local log has, plus per-skill positive/negative counts via the
+// optimizer corpus extractor.
+skillCmd
+  .command("telemetry-stats")
+  .description("Summarise the skill-activation telemetry log")
+  .option("--skill <name>", "Show per-skill corpus counts for one skill")
+  .option("--json", "Emit JSON instead of a human-readable summary", false)
+  .action(async (options: { skill?: string; json?: boolean }) => {
+    const { loadTelemetryLog, extractCorpusForSkill } =
+      await import("./skills/activation-telemetry.js");
+    const { resolveWotannHomeSubdir } = await import("./utils/wotann-home.js");
+    const path = resolveWotannHomeSubdir("skill-telemetry.jsonl");
+    const result = loadTelemetryLog(path);
+
+    // Aggregate counts by triggered skill (or "<none>" for null).
+    const counts = new Map<string, number>();
+    let regretCount = 0;
+    for (const e of result.events) {
+      const key = e.triggered?.skill ?? "<none>";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      if (e.outcome === "regret") regretCount++;
+    }
+    const summary = {
+      path,
+      events: result.events.length,
+      malformed: result.skipped,
+      regrets: regretCount,
+      bySkill: Object.fromEntries([...counts.entries()].sort((a, b) => b[1] - a[1])),
+      ...(options.skill
+        ? {
+            skill: options.skill,
+            corpus: extractCorpusForSkill(result.events, options.skill, { maxEach: 1000 }),
+          }
+        : {}),
+    };
+
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
+      return;
+    }
+    console.log(chalk.bold(`\nSkill activation telemetry — ${path}`));
+    console.log(
+      chalk.dim(
+        `  events: ${summary.events}  malformed: ${summary.malformed}  regrets: ${summary.regrets}`,
+      ),
+    );
+    if (summary.events === 0) {
+      console.log(
+        chalk.yellow(
+          "\n  No telemetry yet. Run a few queries through `wotann run` to populate the log.",
+        ),
+      );
+      return;
+    }
+    console.log(chalk.bold("\nActivations by skill:"));
+    for (const [name, count] of Object.entries(summary.bySkill)) {
+      console.log(`  ${chalk.cyan(String(name).padEnd(28))} ${String(count).padStart(5)}`);
+    }
+    if (options.skill) {
+      const extracted = extractCorpusForSkill(result.events, options.skill, { maxEach: 1000 });
+      console.log(chalk.bold(`\nCorpus for "${options.skill}":`));
+      console.log(`  positives: ${extracted.positives.length}`);
+      console.log(`  negatives: ${extracted.negatives.length}`);
+    }
+  });
+
 // ── wotann manifest <trajectoryPath> ────────────────────────
 //
 // Surfaces src/autopilot/run-manifest.ts. Reads a Trajectory JSON
