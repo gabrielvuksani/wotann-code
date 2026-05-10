@@ -32,6 +32,8 @@ import { registerArchonWire } from "./archon-cmd.js";
 import { registerN8nTemplateWire } from "./n8n-template-cmd.js";
 import { registerCliAnythingWire } from "./cli-anything-cmd.js";
 import { registerPromptfooAssertWire } from "./promptfoo-assert-cmd.js";
+import { registerPatchWire } from "./patch-cmd.js";
+import { registerRedteamScanWire } from "./redteam-scan-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -62,4 +64,6 @@ export function registerOrphanWires(program: Command): void {
   registerN8nTemplateWire(ow);
   registerCliAnythingWire(ow);
   registerPromptfooAssertWire(ow);
+  registerPatchWire(ow);
+  registerRedteamScanWire(ow);
 }
