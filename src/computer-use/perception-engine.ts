@@ -191,8 +191,36 @@ export class PerceptionEngine {
    * magnified frame retains useful surrounding context. The region is
    * clamped to the active window's bounds so we never request a crop
    * outside the screen.
+   *
+   * Overload: when called with a pre-computed `{x,y,width,height}`
+   * region, returns the corresponding zoom action verbatim (after
+   * clamping width/height to a sane minimum). This is the recovery
+   * call-site used by `ComputerUseAgent.recoverWithZoom` — when an
+   * action fails or comes back low-confidence, the agent already knows
+   * the screen coordinates of the failed click and can build the zoom
+   * region directly without re-running small-target detection.
    */
-  buildZoomAction(target: ScreenElement, screenBounds: ActiveWindow["bounds"]): CUAction {
+  buildZoomAction(target: ScreenElement, screenBounds: ActiveWindow["bounds"]): CUAction;
+  buildZoomAction(region: { x: number; y: number; width: number; height: number }): CUAction;
+  buildZoomAction(
+    targetOrRegion: ScreenElement | { x: number; y: number; width: number; height: number },
+    screenBounds?: ActiveWindow["bounds"],
+  ): CUAction {
+    // Region-based overload — caller already computed the crop window.
+    if (screenBounds === undefined) {
+      const region = targetOrRegion as { x: number; y: number; width: number; height: number };
+      return {
+        type: "zoom",
+        region: {
+          x: Math.max(0, Math.round(region.x)),
+          y: Math.max(0, Math.round(region.y)),
+          width: Math.max(MIN_ZOOM_REGION_SIZE_PX, Math.round(region.width)),
+          height: Math.max(MIN_ZOOM_REGION_SIZE_PX, Math.round(region.height)),
+        },
+      };
+    }
+
+    const target = targetOrRegion as ScreenElement;
     const regionWidth = Math.max(MIN_ZOOM_REGION_SIZE_PX, target.width * ZOOM_REGION_MULTIPLIER);
     const regionHeight = Math.max(MIN_ZOOM_REGION_SIZE_PX, target.height * ZOOM_REGION_MULTIPLIER);
     // Center the region on the target. Clamp so the region stays inside
@@ -271,8 +299,45 @@ export class PerceptionEngine {
       readonly action: Extract<CUAction, { type: "zoom" }>;
       readonly target: ScreenElement;
     } | null;
-  }> {
+  }>;
+  /**
+   * Region-based overload — perceive screen state inside a caller-
+   * specified zoom region. Used by the recovery path in
+   * `ComputerUseAgent.recoverWithZoom`: when an action fails or comes
+   * back low-confidence, the agent already has the failed coordinates
+   * and constructs a region around them directly. We re-perceive the
+   * full screen and tag the result with the requested region so callers
+   * can crop / annotate / pass to a vision model. The perception itself
+   * is full-screen (cropping is the executor's job) but the region is
+   * preserved so the caller knows what zoom window to apply.
+   */
+  async perceiveWithZoom(region: { x: number; y: number; width: number; height: number }): Promise<{
+    readonly perception: Perception;
+    readonly region: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+  }>;
+  async perceiveWithZoom(region?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }): Promise<unknown> {
     const perception = await this.perceive();
+    if (region !== undefined) {
+      return {
+        perception,
+        region: {
+          x: region.x,
+          y: region.y,
+          width: region.width,
+          height: region.height,
+        },
+      };
+    }
     const target = this.detectSmallTarget(perception);
     if (!target) {
       return { perception, zoom: null };
