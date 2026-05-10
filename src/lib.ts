@@ -1814,3 +1814,144 @@ export {
   type WaterfallOptions,
   type ConverseFn,
 } from "./ports/chatdev-waterfall.js";
+
+// ── Backlog ports (public API surface) ─────────────────────
+//
+// Modules shipped in the May-2026 backlog-port pass. Re-exporting via
+// the lib entrypoint so embedders (Tauri shell, iOS bridge, future
+// third-party packages) reach them via `import { ... } from "wotann/lib"`
+// instead of digging into `wotann/dist/security/...` private paths.
+
+// OSV.dev malware/CVE pre-flight (gates MCP install).
+export {
+  preflight as osvPreflight,
+  checkServer as osvCheckServer,
+  checkServers as osvCheckServers,
+  classifySeverity as osvClassifySeverity,
+  extractPackage as osvExtractPackage,
+  blockedServers as osvBlockedServers,
+  warningServers as osvWarningServers,
+  formatReport as osvFormatReport,
+  type OsvCheckResult,
+  type OsvVulnerability,
+  type PackageRef,
+  type Severity as OsvSeverity,
+  type PreflightOptions as OsvPreflightOptions,
+  type PreflightVerdict as OsvPreflightVerdict,
+  type CheckOptions as OsvCheckOptions,
+} from "./security/osv-check.js";
+
+// Effort-cascade tier router.
+export {
+  classifyEffort,
+  cascadeProbe,
+  nextTier as nextEffortTier,
+  tierAtLeast as effortTierAtLeast,
+  EFFORT_ORDER,
+  DEFAULT_TIER_CLASSES,
+  type EffortTier,
+  type ClassifyHints as EffortClassifyHints,
+  type CascadeOptions as EffortCascadeOptions,
+  type ProbeAttempt as EffortProbeAttempt,
+  type ProbeResult as EffortProbeResult,
+  type ProbeCallback as EffortProbeCallback,
+} from "./providers/effort-cascade.js";
+
+// Recipe `__final_output` JSON-Schema-subset validator.
+export {
+  validateFinalOutput,
+  formatErrors as formatFinalOutputErrors,
+  type JsonSchema as FinalOutputSchema,
+  type JsonSchemaPrimitive,
+  type ValidationError as FinalOutputValidationError,
+  type ValidationResult as FinalOutputValidationResult,
+} from "./recipes/final-output.js";
+
+// Skill description trigger-optimizer + activation telemetry.
+export {
+  optimizeDescription,
+  evaluateDescription,
+  generateHeuristicRewrites,
+  heuristicScorer as descriptionHeuristicScorer,
+  type DescriptionEval,
+  type OptimizerInput as DescriptionOptimizerInput,
+  type OptimizerResult as DescriptionOptimizerResult,
+  type TriggerScorer,
+} from "./skills/description-optimizer.js";
+export {
+  SkillActivationTelemetry,
+  extractCorpusForSkill,
+  loadTelemetryLog,
+  type ActivationEvent,
+  type ActivationKind,
+  type ActivationOutcome,
+  type ActivationCandidate,
+  type TelemetryOptions as SkillTelemetryOptions,
+  type ExtractedCorpus,
+  type LoadResult as TelemetryLoadResult,
+} from "./skills/activation-telemetry.js";
+
+// Session rewind (turn-level + message-level).
+export {
+  rewindByMessages,
+  rewindBySteps,
+  turnCount,
+  userMessageIndices,
+  type RewindResult,
+} from "./core/session-rewind.js";
+
+// Chrome DevTools — accessibility refs + perf insights.
+export {
+  axTreeSnapshot,
+  parseAxTree,
+  findAxNode,
+  perfTraceInsights,
+  perfTraceWithInsights,
+  lighthouseAudit,
+  perfTraceRecord,
+  memorySnapshot,
+  allDevtoolsToolKinds,
+  type AxNodeRef,
+  type AxTreeSnapshotOptions,
+  type PerfTraceInsights,
+  type ChromeDevtoolsBridge,
+  type DevtoolsResult,
+  type DevtoolsSuccess,
+  type DevtoolsFailure,
+  type DevtoolsToolKind,
+  type LighthouseAuditOptions,
+  type PerfTraceRecordOptions,
+  type MemorySnapshotOptions,
+} from "./mcp/chrome-devtools.js";
+
+// Research strategies — dual-confidence + recursive decompose + IterDRAG.
+export {
+  dualConfidenceSearch,
+  recursivelyDecompose,
+  iterDrag,
+  iterDragNodes,
+  rephraseQuery,
+  defaultCompoundCheck,
+  type Hit as ResearchHit,
+  type SearchFn as ResearchSearchFn,
+  type DecomposeFn as ResearchDecomposeFn,
+  type DualConfidenceResult,
+  type DualConfidenceOptions,
+  type DecomposedQuestion,
+  type DecomposeOptions,
+  type IterDragNode,
+  type IterDragOptions,
+} from "./intelligence/research-strategies.js";
+
+// Overnight-run manifest (autopilot trajectory → human-reviewable digest).
+export {
+  buildManifest,
+  renderManifestMarkdown,
+  renderManifestJson,
+  type RunManifest,
+  type FileChange as ManifestFileChange,
+  type BashEntry as ManifestBashEntry,
+  type ErrorEntry as ManifestErrorEntry,
+  type ToolUsage as ManifestToolUsage,
+  type BuildManifestOptions,
+} from "./autopilot/run-manifest.js";
