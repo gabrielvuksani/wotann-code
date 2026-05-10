@@ -1167,6 +1167,20 @@ export {
   type ScaffoldFs,
 } from "./mcp/mcp-scaffolder.js";
 
+// ── isolated sub-recipe orchestrator (Goose composition pattern) ─────
+export {
+  computeBatches as computeSubRecipeBatches,
+  orchestrateSubRecipes,
+  renderSubRecipeReport,
+  type SubRecipeRef,
+  type RunRecipeFn,
+  type RunRecipeResult,
+  type SubRecipeRun,
+  type DependencyEdge,
+  type OrchestratorResult,
+  type OrchestratorOptions,
+} from "./recipes/sub-recipe-orchestrator.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
