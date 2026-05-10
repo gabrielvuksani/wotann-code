@@ -287,6 +287,13 @@ jobs:
       # machines.
       - name: Configure Tauri updater signing for this run
         shell: bash
+        env:
+          # Job-level env vars are only inherited if the step references
+          # them through its OWN env block — otherwise `set -u` errors
+          # with "unbound variable" because GH Actions exports them via
+          # the wrapper script, not the step subshell. The 2026-05-10
+          # v0.5.22 release tag failed for exactly this reason.
+          HAS_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           CONF="desktop-app/src-tauri/tauri.conf.json"
