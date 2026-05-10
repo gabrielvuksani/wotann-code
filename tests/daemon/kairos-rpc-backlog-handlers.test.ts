@@ -128,6 +128,50 @@ describe("manifest.render", () => {
   });
 });
 
+describe("skill.telemetry_record + skill.telemetry_corpus", () => {
+  it("records an event then mines a corpus for the same skill", async () => {
+    const handler = new KairosRPCHandler();
+    const recordResult = (await call(handler, "skill.telemetry_record", {
+      sessionId: "test-rpc",
+      prompt: "Add a SQL migration via daemon RPC",
+      triggered: { skill: "sql-rpc-test", kind: "auto" },
+      candidates: [{ skill: "sql-rpc-test", score: 0.9 }],
+    })) as { ok: boolean; event?: { triggered?: { skill?: string } } };
+    expect(recordResult.ok).toBe(true);
+    expect(recordResult.event?.triggered?.skill).toBe("sql-rpc-test");
+
+    const corpusResult = (await call(handler, "skill.telemetry_corpus", {
+      skill: "sql-rpc-test",
+    })) as {
+      ok: boolean;
+      positives: string[];
+      negatives: string[];
+      scanned: number;
+    };
+    expect(corpusResult.ok).toBe(true);
+    expect(corpusResult.positives).toContain("Add a SQL migration via daemon RPC");
+  });
+
+  it("rejects telemetry_record missing sessionId", async () => {
+    const handler = new KairosRPCHandler();
+    const r = (await call(handler, "skill.telemetry_record", {
+      prompt: "missing session",
+    })) as { ok: boolean; error: string };
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/sessionId \+ prompt required/);
+  });
+
+  it("rejects telemetry_corpus missing skill", async () => {
+    const handler = new KairosRPCHandler();
+    const r = (await call(handler, "skill.telemetry_corpus", {})) as {
+      ok: boolean;
+      error: string;
+    };
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/skill required/);
+  });
+});
+
 describe("effort.classify (effort-cascade tier classifier)", () => {
   it("classifies a long-reasoning prompt as high tier", async () => {
     const handler = new KairosRPCHandler();
