@@ -49,6 +49,20 @@ import {
   normalizeComputerAction,
   type ComputerActionResult,
 } from "../computer-use/driver-contract.js";
+// V9 T1.x — `computer.session.safeStep` routes the same step payload as
+// `computer.session.step` through the safe-execute composer, layering
+// validateAction → confidence-gate → coordinate-scaling → action-replay
+// on top of the existing platform-bindings dispatch. The four sibling
+// modules already exist; this wire turns kairos-rpc.ts from "step → drive
+// the machine + dispatch" into the runtime caller of the safe-execute
+// pipeline so guardrails apply at the daemon RPC boundary.
+import { safeExecute, type SafeExecuteRequest } from "../computer-use/safe-execute.js";
+import {
+  startRecording,
+  type ReplaySession,
+  type ActionExecutor,
+} from "../computer-use/action-replay.js";
+import type { ScaleContext } from "../computer-use/coordinate-scaling.js";
 import type { DispatchRoutePolicy } from "../channels/dispatch.js";
 import type { BackgroundTaskConfig } from "../agents/background-agent.js";
 import type { BenchmarkType } from "../intelligence/benchmark-harness.js";
@@ -302,6 +316,96 @@ function serializeEvent(e: ComputerSessionEvent): Record<string, unknown> {
     type: e.type,
     payload: e.payload,
   };
+}
+
+// ── safe-execute → desktop translation ────────────────────────
+//
+// `computer.session.safeStep` accepts the AtomicAction shape from
+// action-repertoire (model-friendly: {type:"click", at:{x,y}}). The
+// existing dispatch surface (executeComputerAction → executeDesktopAction)
+// expects the {action:"click", params:{x:"…",y:"…"}} envelope used by the
+// legacy `computer.session.step` handler. This helper bridges the two
+// shapes WITHOUT duplicating the dispatch table — translation is a flat
+// switch and every variant maps onto a normalizeComputerAction-known
+// action name. Returns null when the atomic action has no desktop
+// counterpart (e.g. `zoom` is a perception-side concern, not a dispatch).
+function atomicToDesktopShape(
+  atomic: Readonly<Record<string, unknown>>,
+): { readonly action: string; readonly params: Readonly<Record<string, string>> } | null {
+  const type = atomic["type"];
+  if (typeof type !== "string") return null;
+  const stringify = (params: Readonly<Record<string, unknown>>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null) continue;
+      out[k] = String(v);
+    }
+    return out;
+  };
+  switch (type) {
+    case "click":
+    case "double_click":
+    case "right_click": {
+      const at = atomic["at"] as { x?: number; y?: number } | undefined;
+      const button =
+        type === "right_click" ? "right" : ((atomic["button"] as string | undefined) ?? "left");
+      const clicks = type === "double_click" ? 2 : 1;
+      return {
+        action: "click",
+        params: stringify({ x: at?.x, y: at?.y, button, clicks }),
+      };
+    }
+    case "type": {
+      return { action: "type", params: stringify({ text: atomic["text"] }) };
+    }
+    case "key": {
+      const keys = atomic["keys"];
+      if (!Array.isArray(keys) || keys.length === 0) return null;
+      return { action: "key", params: { key: keys.join("+") } };
+    }
+    case "scroll": {
+      const at = atomic["at"] as { x?: number; y?: number } | undefined;
+      return {
+        action: "scroll",
+        params: stringify({
+          x: at?.x,
+          y: at?.y,
+          direction: atomic["direction"],
+          amount: atomic["amount"],
+        }),
+      };
+    }
+    case "drag": {
+      const path = atomic["path"];
+      if (!Array.isArray(path) || path.length < 2) return null;
+      const start = path[0] as { x?: number; y?: number };
+      const end = path[path.length - 1] as { x?: number; y?: number };
+      return {
+        action: "drag",
+        params: stringify({ x: start.x, y: start.y, endX: end.x, endY: end.y }),
+      };
+    }
+    case "mouse_move": {
+      const to = atomic["to"] as { x?: number; y?: number } | undefined;
+      return { action: "move", params: stringify({ x: to?.x, y: to?.y }) };
+    }
+    case "screenshot":
+    case "take_screenshot": {
+      return { action: "screenshot", params: {} };
+    }
+    case "wait": {
+      return { action: "wait", params: stringify({ ms: atomic["ms"] }) };
+    }
+    case "cursor_position":
+      return { action: "get-active-window", params: {} };
+    case "screen_size":
+      return { action: "screen-size", params: {} };
+    case "zoom":
+      // perception-side action — no desktop dispatch counterpart
+      return null;
+    default:
+      return null;
+  }
 }
 
 const SECRET_ARG_NAME_PATTERN =
@@ -6914,6 +7018,227 @@ export class KairosRPCHandler {
           execution: execution ?? null,
           ...(computerResult ? { computerResult } : {}),
           ...(actionError ? { actionError } : {}),
+        };
+      } catch (err) {
+        throw toRpcError(err);
+      }
+    });
+
+    // computer.session.safeStep — guardrailed sibling of computer.session.step.
+    //
+    // Same state-machine advance as `step`, but the action is routed through
+    // the safe-execute composer so it is:
+    //   1. Validated against the AtomicAction schema (validateAction)
+    //   2. Tagged with a sensitivity (caller override > inferSensitivity)
+    //   3. Gated on confidence (gateAction → execute / ask-user / abort)
+    //   4. Coordinate-remapped from view-space → screen-space when a
+    //      ScaleContext is supplied (so model-emitted clicks land at the
+    //      correct OS pixel even on retina / downscaled displays)
+    //   5. Dispatched to executeComputerAction → executeDesktopAction
+    //      (the same Layer-4 surface the legacy `step` handler uses)
+    //   6. Recorded into the caller-threaded ReplaySession so step history
+    //      survives the RPC boundary and can be returned for replay UI
+    //
+    // The legacy `computer.session.step` handler is intentionally untouched
+    // — callers that need raw dispatch keep it; new callers (computer-agent
+    // step loop, iOS guarded-step UI) opt into safe-execute via this RPC.
+    this.handlers.set("computer.session.safeStep", async (params) => {
+      const sessionId = params["sessionId"];
+      const deviceId = params["deviceId"];
+      const action = params["action"];
+      const confidence = params["confidence"];
+      if (typeof sessionId !== "string") throw new Error("sessionId required");
+      if (typeof deviceId !== "string") throw new Error("deviceId required");
+      if (!action || typeof action !== "object") {
+        throw new Error("action (object) required");
+      }
+      if (typeof confidence !== "number" || !Number.isFinite(confidence)) {
+        throw new Error("confidence (finite number 0..1) required");
+      }
+
+      // Optional sensitivity override — when omitted, safe-execute infers
+      // it from the action.type via inferSensitivity().
+      const rawSensitivity = params["sensitivity"];
+      let sensitivityOverride: SafeExecuteRequest["sensitivity"];
+      if (rawSensitivity !== undefined) {
+        if (
+          rawSensitivity !== "read-only" &&
+          rawSensitivity !== "navigation" &&
+          rawSensitivity !== "input" &&
+          rawSensitivity !== "destructive"
+        ) {
+          throw new Error("sensitivity must be one of: read-only|navigation|input|destructive");
+        }
+        sensitivityOverride = rawSensitivity;
+      }
+
+      // Optional ScaleContext — when provided, all coordinate fields on the
+      // action are remapped from view-space → screen-space before dispatch.
+      const rawScale = params["scale"];
+      let scaleContext: ScaleContext | undefined;
+      if (rawScale !== undefined) {
+        if (!rawScale || typeof rawScale !== "object") {
+          throw new Error("scale must be an object");
+        }
+        const s = rawScale as Record<string, unknown>;
+        const sw = s["screenWidth"];
+        const sh = s["screenHeight"];
+        const vw = s["viewWidth"];
+        const vh = s["viewHeight"];
+        if (
+          typeof sw !== "number" ||
+          typeof sh !== "number" ||
+          typeof vw !== "number" ||
+          typeof vh !== "number"
+        ) {
+          throw new Error(
+            "scale requires numeric screenWidth, screenHeight, viewWidth, viewHeight",
+          );
+        }
+        scaleContext = {
+          screenWidth: sw,
+          screenHeight: sh,
+          viewWidth: vw,
+          viewHeight: vh,
+        };
+      }
+
+      // Optional caller-threaded ReplaySession — when omitted, a fresh one
+      // is started using the sessionId so each RPC call still produces a
+      // recorded step. Threading lets agents accumulate steps across calls.
+      const rawSession = params["session"];
+      let replaySession: ReplaySession;
+      if (rawSession === undefined) {
+        replaySession = startRecording(sessionId);
+      } else {
+        if (!rawSession || typeof rawSession !== "object") {
+          throw new Error("session must be an object");
+        }
+        const rs = rawSession as Record<string, unknown>;
+        const rsId = rs["id"];
+        const rsStartedAt = rs["startedAt"];
+        const rsSteps = rs["steps"];
+        if (
+          typeof rsId !== "string" ||
+          typeof rsStartedAt !== "number" ||
+          !Array.isArray(rsSteps)
+        ) {
+          throw new Error("session requires {id: string, startedAt: number, steps: array}");
+        }
+        // Honest stub: we accept the caller's session shape but freeze it
+        // before threading so the immutability contract holds.
+        replaySession = Object.freeze({
+          id: rsId,
+          startedAt: rsStartedAt,
+          steps: Object.freeze(rsSteps.slice()) as ReplaySession["steps"],
+        });
+      }
+
+      try {
+        // Layer 1: advance the session state machine — same as `step`.
+        // We feed the entire safeStep payload into the store so the audit
+        // trail records BOTH the action and its confidence/sensitivity for
+        // post-hoc analysis (this is why guardrailed steps exist).
+        const session = this.computerSessionStore.step({
+          sessionId,
+          deviceId,
+          step: {
+            action,
+            confidence,
+            ...(sensitivityOverride ? { sensitivity: sensitivityOverride } : {}),
+          } as Readonly<Record<string, unknown>>,
+        });
+
+        // Build the executor by wrapping executeComputerAction so that
+        // safe-execute can dispatch through the same Layer-4 surface as the
+        // legacy `step` handler. The atomic-action shape from
+        // action-repertoire is converted on-the-fly into the
+        // ComputerAction shape that executeComputerAction consumes.
+        const executor: ActionExecutor = {
+          async execute(atomic) {
+            // Translate AtomicAction → {action: string, params} envelope so
+            // normalizeComputerAction can produce the ComputerAction shape
+            // the dispatch table expects. We mirror the same translation
+            // surface as the legacy `step` handler so route-table behavior
+            // is identical between guarded and raw paths.
+            const translated = atomicToDesktopShape(atomic);
+            if (!translated) {
+              return {
+                outcome: "",
+                error: `unsupported atomic action: ${atomic.type}`,
+              };
+            }
+            const normalized = normalizeComputerAction({
+              action: translated.action,
+              params: translated.params,
+            });
+            if (!normalized.ok) {
+              return { outcome: "", error: normalized.error };
+            }
+            try {
+              const result = await executeComputerAction({
+                action: normalized.action,
+                executeDesktopAction,
+              });
+              if (!result.ok) {
+                return {
+                  outcome: result.output ?? "",
+                  error: result.error ?? "executor reported failure",
+                };
+              }
+              return { outcome: result.output ?? "ok" };
+            } catch (err) {
+              return {
+                outcome: "",
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
+          },
+        };
+
+        const safeReq: SafeExecuteRequest = {
+          action,
+          confidence,
+          ...(sensitivityOverride ? { sensitivity: sensitivityOverride } : {}),
+          ...(scaleContext ? { scale: scaleContext } : {}),
+          session: replaySession,
+          executor,
+        };
+
+        const outcome = await safeExecute(safeReq);
+
+        // Build a return envelope that mirrors safe-execute's tagged union
+        // so callers can switch on `status` without re-deriving types.
+        // `replaySession` is included on every branch (rejected returns
+        // the unmodified session; executed/skipped return the appended one).
+        if (outcome.status === "executed") {
+          return {
+            ...serializeSession(session),
+            status: outcome.status,
+            action: outcome.action,
+            outcome: outcome.outcome,
+            decision: outcome.decision,
+            replaySession: outcome.session,
+          };
+        }
+        if (outcome.status === "skipped") {
+          return {
+            ...serializeSession(session),
+            status: outcome.status,
+            action: outcome.action,
+            outcome: outcome.reason,
+            decision: outcome.decision,
+            replaySession: outcome.session,
+          };
+        }
+        // rejected — no action narrowed, no decision was made.
+        return {
+          ...serializeSession(session),
+          status: outcome.status,
+          action: null,
+          outcome: outcome.reason,
+          decision: null,
+          replaySession: outcome.session,
         };
       } catch (err) {
         throw toRpcError(err);
