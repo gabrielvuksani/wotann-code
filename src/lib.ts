@@ -1036,6 +1036,18 @@ export {
   type ReviewPipelineResult,
 } from "./orchestration/review-pipeline.js";
 
+// ── auto-verify policy (per-turn risk classifier + verifier elevation)
+export {
+  classifyRisk,
+  decideAutoVerify,
+  shouldAutoVerify,
+  explainDecision as explainAutoVerifyDecision,
+  type RiskLevel,
+  type TurnArtifact,
+  type AutoVerifyDecision,
+  type PolicyConfig as AutoVerifyPolicyConfig,
+} from "./verification/auto-verify-policy.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
