@@ -40,6 +40,10 @@ import { registerHarnessIntrospectWire } from "./harness-introspect-cmd.js";
 import { registerArtifactWire } from "./artifact-cmd.js";
 import { registerWebappTestWire } from "./webapp-test-cmd.js";
 import { registerMcpScaffoldWire } from "./mcp-scaffold-cmd.js";
+import { registerAgentManifestWire } from "./agent-manifest-cmd.js";
+import { registerScrapeAdaptWire } from "./scrape-adapt-cmd.js";
+import { registerSubRecipesWire } from "./sub-recipes-cmd.js";
+import { registerMemoryConsolidateWire } from "./memory-consolidate-cmd.js";
 
 /**
  * Register every orphan-wire subcommand under `wotann ow <verb>`. Idempotent
@@ -78,4 +82,8 @@ export function registerOrphanWires(program: Command): void {
   registerArtifactWire(ow);
   registerWebappTestWire(ow);
   registerMcpScaffoldWire(ow);
+  registerAgentManifestWire(ow);
+  registerScrapeAdaptWire(ow);
+  registerSubRecipesWire(ow);
+  registerMemoryConsolidateWire(ow);
 }
