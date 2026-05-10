@@ -953,6 +953,16 @@ export class WotannRuntime {
   private editTracker: PerFileEditTracker;
   private sessionAnalytics: SessionAnalytics;
   private skillRegistry: SkillRegistry;
+  /**
+   * Skill activation telemetry sink (per-runtime, not module-global —
+   * QB #7). Records every skill activation to a JSONL log so the
+   * description-optimizer can mine its corpus from real usage.
+   * Lazily constructed on first use to avoid a synchronous import in
+   * the hot path of WotannRuntime construction; opt-out via env var.
+   */
+  private skillTelemetry:
+    | import("../skills/activation-telemetry.js").SkillActivationTelemetry
+    | null = null;
   private ttsrEngine: TTSREngine;
   private qmdContext: QMDContextEngine;
   private modelPerformanceStore: RepoModelPerformanceStore;
@@ -3174,6 +3184,33 @@ export class WotannRuntime {
         options.prompt,
         this.config.workingDir,
       );
+
+      // Skill-activation telemetry — closes the description-optimizer
+      // loop. Records the chosen skill (if any) plus all considered
+      // candidates so future descriptions can be tuned against real
+      // usage. Disk write is best-effort; failure never aborts the
+      // active query (QB #3 honest stub). Disable via WOTANN_SKILL_TELEMETRY_OFF=1.
+      if (process.env["WOTANN_SKILL_TELEMETRY_OFF"] !== "1") {
+        try {
+          if (!this.skillTelemetry) {
+            const { SkillActivationTelemetry } = await import("../skills/activation-telemetry.js");
+            const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
+            this.skillTelemetry = new SkillActivationTelemetry({
+              path: resolveWotannHomeSubdir("skill-telemetry.jsonl"),
+            });
+          }
+          const winningSkill = skillActivation.names[0] ?? null;
+          await this.skillTelemetry.record({
+            sessionId: this.session.id,
+            prompt: options.prompt,
+            triggered: winningSkill ? { skill: winningSkill, kind: "auto" } : null,
+            candidates: skillActivation.candidates,
+          });
+        } catch (err) {
+          // Telemetry MUST NOT crash the run.
+          console.warn(`[runtime] skill-telemetry record failed: ${(err as Error).message}`);
+        }
+      }
 
       const currentFile = skillActivation.referencedPaths[0];
       const memoryActivation = buildMemoryActivationPrompt(
