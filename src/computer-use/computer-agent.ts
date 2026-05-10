@@ -11,6 +11,8 @@ import {
 } from "./perception-adapter.js";
 import type { CUAction, APIRoute, CUGuardrails, Perception } from "./types.js";
 import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
+import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
+import { startRecording, type ReplaySession } from "./action-replay.js";
 import {
   CamoufoxBrowser,
   isAvailable as isCamoufoxAvailable,
@@ -450,4 +452,30 @@ export class ComputerUseAgent {
   // what calls it — this reference keeps the import from being
   // erroneously flagged as unused during tree-shaking analysis).
   static readonly _routePerceptionRef: typeof routePerception = routePerception;
+
+  /**
+   * Execute a model-emitted action through the full safety pipeline:
+   *   validateAction → inferSensitivity → gateAction → coord-remap →
+   *   executor.execute → appendStep into ReplaySession.
+   *
+   * Replaces the raw action-execution path with the guarded composer so
+   * every CU action emitted by an agent gets:
+   *   - schema validation (rejects malformed actions before dispatch)
+   *   - confidence-gate decision (execute / ask-user / abort)
+   *   - coordinate remap when model sees a downscaled screenshot
+   *   - replay session record (auditable trail of every step)
+   *
+   * The `request.session` field defaults to a fresh recording when
+   * omitted, so callers that don't yet thread sessions still get the
+   * other guardrails. Returns the SafeExecuteOutcome verbatim — callers
+   * decide how to surface skipped/rejected results to their UI.
+   */
+  async executeWithGuardrails(
+    request: Omit<SafeExecuteRequest, "session"> & {
+      readonly session?: ReplaySession;
+    },
+  ): Promise<SafeExecuteOutcome> {
+    const session = request.session ?? startRecording(`cu-${Date.now()}`);
+    return safeExecute({ ...request, session });
+  }
 }
