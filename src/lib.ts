@@ -1181,6 +1181,23 @@ export {
   type OrchestratorOptions as SubRecipeOrchestratorOptions,
 } from "./recipes/sub-recipe-orchestrator.js";
 
+// ── two-phase memory consolidator (Codex memories/{read,write} port) ─
+export {
+  heuristicExtractor,
+  dedupConsolidator,
+  runPhaseOne as runMemoryPhaseOne,
+  runPhaseTwo as runMemoryPhaseTwo,
+  createInMemoryStore as createInMemoryMemoryStore,
+  type RolloutTurn,
+  type ExtractedFact,
+  type MemoryEntry as TwoPhaseMemoryEntry,
+  type ExtractorFn,
+  type ConsolidatorFn,
+  type MemoryStore as TwoPhaseMemoryStore,
+  type PhaseOneResult,
+  type PhaseTwoResult,
+} from "./memory/two-phase-consolidator.js";
+
 // ── Phase H Memory Stack (Supermemory/MemPalace SOTA parity) ─────────
 // LongMemEval leader EverMemOS 83% / Supermemory 98.60% ensemble — WOTANN
 // ships every primitive; wire via `ingestSession()` + abstention gate.
