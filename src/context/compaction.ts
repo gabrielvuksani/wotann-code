@@ -8,6 +8,44 @@
  * instead of creating a fresh summary from scratch.
  */
 
+import { shouldCompact as shouldCompactByFloor, floorFor } from "./compaction-floor.js";
+
+/**
+ * Decide whether to auto-compact, gated by the per-model floor from
+ * `compaction-floor.ts`. Pure wrapper — when the floor isn't crossed
+ * the answer is always `false` regardless of any pressure-based plan;
+ * once crossed, the original `needed` decision passes through.
+ *
+ * Manual `/compact` MUST NOT call this helper — it should bypass the
+ * floor entirely (explicit user agency).
+ *
+ * Wire site: src/core/runtime.ts auto-compaction gate (V9 follow-up).
+ * The runtime should compose this on top of `contextIntelligence.shouldCompact()`
+ * so V4-class models (Claude Opus 4.7, Sonnet 4.6) don't burn their
+ * 1M-window prefix cache on tiny reclaim sweeps.
+ *
+ * @param needed       Result of the pressure-based trigger (e.g.
+ *                     `contextIntelligence.shouldCompact().needed`).
+ * @param tokensUsed   Current total token count across all zones.
+ * @param threshold    Token threshold the engine wants to honor once the
+ *                     floor is crossed. Pass the engine's existing trigger
+ *                     threshold here (raw token count, not a percentage).
+ * @param provider     Model identifier (e.g. "claude-opus-4-7"). Optional
+ *                     — unknown models fall back to the `default` floor.
+ */
+export function shouldAutoCompactWithFloor(
+  needed: boolean,
+  tokensUsed: number,
+  threshold: number,
+  provider?: string,
+): boolean {
+  if (!needed) return false;
+  return shouldCompactByFloor(tokensUsed, { threshold, provider });
+}
+
+/** Re-export the floor lookup for callers that want telemetry / UI display. */
+export { floorFor as compactionFloorFor };
+
 export type CompactionStrategy =
   | "summarize"
   | "evict-oldest"

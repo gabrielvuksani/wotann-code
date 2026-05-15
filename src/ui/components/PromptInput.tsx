@@ -15,12 +15,34 @@
  *     the mode prompt visually agrees with the StatusBar's mode pill.
  */
 
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import { glyph, rune } from "../theme/tokens.js";
 import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Pill, Spinner } from "./primitives/index.js";
+import { ComposerHistory } from "../../tui/composer-history.js";
+
+/**
+ * Persistent composer history singleton (module-level). Stored at
+ * ~/.wotann/composer-history.txt — Up/Down arrows can recall prompts
+ * from previous sessions, not just the current React mount.
+ *
+ * The in-memory `history` prop array stays as the current-session
+ * scratchpad; this singleton is the cross-session persistence layer.
+ * Construction is wrapped in try/catch so any I/O hiccup (read-only
+ * homedir, etc.) is non-fatal — the composer still works in-memory.
+ */
+let persistentComposerHistory: ComposerHistory | null = null;
+function getPersistentHistory(): ComposerHistory | null {
+  if (persistentComposerHistory !== null) return persistentComposerHistory;
+  try {
+    persistentComposerHistory = new ComposerHistory();
+  } catch {
+    persistentComposerHistory = null;
+  }
+  return persistentComposerHistory;
+}
 
 /**
  * Streaming-state phrase rotation — same idea as ChatView's
@@ -140,6 +162,24 @@ export function PromptInput({
   const { tone } = useThemeTone();
   const [internalValue, setInternalValue] = useState("");
   const [historyIndex, setHistoryIndex] = useState(-1);
+  // Persistent history — survives across processes via ~/.wotann/composer-history.txt.
+  // The in-memory `history` prop covers the current session; this covers prior ones.
+  // Stable per-mount instance via useRef so navigation cursor state survives
+  // re-renders. The shared module-level singleton owns the on-disk file.
+  const persistentHistoryRef = useRef<ComposerHistory | null>(null);
+  if (persistentHistoryRef.current === null) {
+    persistentHistoryRef.current = getPersistentHistory();
+  }
+  const persistentHistory = persistentHistoryRef.current;
+  // Snapshot of persistent entries — used as a fallback when in-memory
+  // `history` is exhausted. Memoised so we don't re-read every render.
+  const persistentEntries = useMemo(() => {
+    try {
+      return persistentHistory?.getAll() ?? [];
+    } catch {
+      return [] as readonly string[];
+    }
+  }, [persistentHistory]);
   // Slash popup cursor — index into the filtered match list. Reset
   // to 0 whenever the value changes so freshly-typed characters
   // start from the top match.
@@ -195,10 +235,17 @@ export function PromptInput({
   const handleSubmit = useCallback(() => {
     const trimmed = value.trim();
     if (trimmed.length === 0) return;
+    // Persist to cross-session history BEFORE clearing. Slash commands and
+    // dupes are filtered inside ComposerHistory.add(); errors are swallowed.
+    try {
+      persistentHistory?.add(trimmed);
+    } catch {
+      // Best-effort — history is a UX nicety, not correctness.
+    }
     onSubmit(trimmed);
     setValue("");
     setHistoryIndex(-1);
-  }, [value, onSubmit]);
+  }, [value, onSubmit, persistentHistory, setValue]);
 
   useInput((input, key) => {
     // Ctrl+C aborts streaming or exits
@@ -262,15 +309,36 @@ export function PromptInput({
     // history-recall behaviour collapsing the popup. When the popup
     // is closed (no leading "/"), arrows resume their history-walk
     // role.
+    //
+    // History composition: in-memory `history` (current session, newest
+    // first) is concatenated with persistent entries from prior sessions
+    // (oldest first → reversed to newest first) so Up keeps walking back
+    // in time once the session-local list is exhausted. Dedup against
+    // adjacent entries keeps a fresh session from doubling its own first
+    // prompt.
+    const persistentNewestFirst =
+      persistentEntries.length > 0 ? [...persistentEntries].reverse() : [];
+    const combinedHistory: readonly string[] = (() => {
+      if (history.length === 0) return persistentNewestFirst;
+      if (persistentNewestFirst.length === 0) return history;
+      // Avoid duplicating the most recent session prompt at the seam.
+      const lastInMemory = history[history.length - 1];
+      const trimmedPersistent =
+        persistentNewestFirst[0] === lastInMemory
+          ? persistentNewestFirst.slice(1)
+          : persistentNewestFirst;
+      return [...history, ...trimmedPersistent];
+    })();
+
     if (key.upArrow) {
       if (showSlashPopup) {
         setSlashIndex((prev) => Math.max(0, prev - 1));
         return;
       }
-      if (history.length > 0) {
-        const newIndex = Math.min(historyIndex + 1, history.length - 1);
+      if (combinedHistory.length > 0) {
+        const newIndex = Math.min(historyIndex + 1, combinedHistory.length - 1);
         setHistoryIndex(newIndex);
-        setValue(history[newIndex] ?? "");
+        setValue(combinedHistory[newIndex] ?? "");
         return;
       }
     }
@@ -282,7 +350,7 @@ export function PromptInput({
       }
       const newIndex = Math.max(historyIndex - 1, -1);
       setHistoryIndex(newIndex);
-      setValue(newIndex >= 0 ? (history[newIndex] ?? "") : "");
+      setValue(newIndex >= 0 ? (combinedHistory[newIndex] ?? "") : "");
       return;
     }
 
@@ -291,9 +359,10 @@ export function PromptInput({
       // Esc-Esc edit-prev: empty input + double-tap within 500ms
       // recalls the most recent prompt. Mirrors Codex CLI's pattern
       // ("Esc Esc edit prev when empty"); footer hint surfaces it
-      // when the input is empty.
-      if (value.length === 0 && now - lastEscapeAt < 500 && history.length > 0) {
-        const last = history[0] ?? "";
+      // when the input is empty. Falls back to persistent history when
+      // the current session has no entries yet (V9 ComposerHistory wire).
+      if (value.length === 0 && now - lastEscapeAt < 500 && combinedHistory.length > 0) {
+        const last = combinedHistory[0] ?? "";
         if (last.length > 0) {
           setValue(last);
           setHistoryIndex(0);
