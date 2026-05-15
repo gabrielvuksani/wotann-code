@@ -1,0 +1,123 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  buildShellCommand,
+  chmodBestEffort,
+  getPathDelimiter,
+  getPlatformShell,
+  getHomeDir,
+  getTempDir,
+  isMacOS,
+  isWindows,
+  PATH_DELIMITER,
+  whichBinary,
+} from "../../src/utils/platform.js";
+
+describe("getPlatformShell", () => {
+  it("returns cmd.exe on Windows", () => {
+    const s = getPlatformShell("win32");
+    expect(s.cmd).toBe("cmd.exe");
+    expect(s.args).toEqual(["/c"]);
+  });
+
+  it("returns /bin/sh -c on darwin", () => {
+    const s = getPlatformShell("darwin");
+    expect(s.cmd).toBe("/bin/sh");
+    expect(s.args).toEqual(["-c"]);
+  });
+
+  it("returns /bin/sh -c on linux", () => {
+    const s = getPlatformShell("linux");
+    expect(s.cmd).toBe("/bin/sh");
+    expect(s.args).toEqual(["-c"]);
+  });
+
+  it("frozen return — readers cannot mutate", () => {
+    const s = getPlatformShell("linux");
+    expect(Object.isFrozen(s)).toBe(true);
+    expect(Object.isFrozen(s.args)).toBe(true);
+  });
+});
+
+describe("buildShellCommand", () => {
+  it("Windows: cmd.exe /c <command>", () => {
+    const r = buildShellCommand("echo hi", "win32");
+    expect(r.file).toBe("cmd.exe");
+    expect(r.argv).toEqual(["/c", "echo hi"]);
+  });
+
+  it("POSIX: /bin/sh -c <command>", () => {
+    const r = buildShellCommand("ls -la", "linux");
+    expect(r.file).toBe("/bin/sh");
+    expect(r.argv).toEqual(["-c", "ls -la"]);
+  });
+
+  it("preserves the command string verbatim — no shell escape mangling", () => {
+    const cmd = `echo "hello && world" | grep h`;
+    const r = buildShellCommand(cmd, "linux");
+    expect(r.argv[1]).toBe(cmd);
+  });
+});
+
+describe("whichBinary", () => {
+  it("returns 'where' on Windows", () => {
+    expect(whichBinary("win32")).toBe("where");
+  });
+  it("returns 'which' on POSIX", () => {
+    expect(whichBinary("darwin")).toBe("which");
+    expect(whichBinary("linux")).toBe("which");
+  });
+});
+
+describe("getPathDelimiter", () => {
+  it("returns ';' on Windows", () => {
+    expect(getPathDelimiter("win32")).toBe(";");
+  });
+  it("returns ':' on POSIX", () => {
+    expect(getPathDelimiter("darwin")).toBe(":");
+    expect(getPathDelimiter("linux")).toBe(":");
+  });
+});
+
+describe("PATH_DELIMITER constant", () => {
+  it("matches the current OS", () => {
+    expect(PATH_DELIMITER).toBe(process.platform === "win32" ? ";" : ":");
+  });
+});
+
+describe("getHomeDir / getTempDir", () => {
+  it("home returns a non-empty string on every supported OS", () => {
+    expect(getHomeDir().length).toBeGreaterThan(0);
+  });
+  it("tmp returns a non-empty string on every supported OS", () => {
+    expect(getTempDir().length).toBeGreaterThan(0);
+  });
+});
+
+describe("chmodBestEffort", () => {
+  it("returns true when chmod succeeds", () => {
+    const fakeFs = { chmodSync: vi.fn() };
+    expect(chmodBestEffort(fakeFs, "/some/path", 0o755)).toBe(true);
+    expect(fakeFs.chmodSync).toHaveBeenCalledWith("/some/path", 0o755);
+  });
+  it("returns false when chmod throws (e.g. Windows FAT)", () => {
+    const fakeFs = {
+      chmodSync: vi.fn(() => {
+        throw new Error("EINVAL");
+      }),
+    };
+    expect(chmodBestEffort(fakeFs, "/some/path", 0o755)).toBe(false);
+  });
+});
+
+describe("isWindows / isMacOS", () => {
+  it("isWindows true only for win32", () => {
+    expect(isWindows("win32")).toBe(true);
+    expect(isWindows("darwin")).toBe(false);
+    expect(isWindows("linux")).toBe(false);
+  });
+  it("isMacOS true only for darwin", () => {
+    expect(isMacOS("darwin")).toBe(true);
+    expect(isMacOS("linux")).toBe(false);
+    expect(isMacOS("win32")).toBe(false);
+  });
+});

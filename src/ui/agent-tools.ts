@@ -40,6 +40,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { promises as fs, existsSync, statSync } from "node:fs";
 import { basename, resolve as resolvePath, relative as relativePath, isAbsolute } from "node:path";
+import { buildShellCommand } from "../utils/platform.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -211,7 +212,12 @@ async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): 
   }
 
   try {
-    const { stdout, stderr } = await execFileAsync("bash", ["-c", command], {
+    // Route through the platform-aware shell builder so the agent's
+    // bash tool works on Windows (cmd.exe /c) without breaking the
+    // POSIX semantics. The user's command goes through the shell
+    // verbatim as a single argument — no shell-escape mangling.
+    const shell = buildShellCommand(command);
+    const { stdout, stderr } = await execFileAsync(shell.file, [...shell.argv], {
       cwd: ctx.workingDir,
       timeout,
       maxBuffer: 16 * 1024 * 1024,

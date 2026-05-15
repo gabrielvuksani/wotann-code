@@ -172,8 +172,13 @@ function isLinux(): boolean {
 }
 
 function commandExists(cmd: string): boolean {
-  // Check PATH for the binary. Synchronous + cheap.
-  const paths = (process.env["PATH"] ?? "").split(":");
+  // Check PATH for the binary. Synchronous + cheap. Platform-aware
+  // delimiter (':' on POSIX, ';' on Windows) keeps the PATH split
+  // working on every supported OS.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { getPathDelimiter } =
+    require("../utils/platform.js") as typeof import("../utils/platform.js");
+  const paths = (process.env["PATH"] ?? "").split(getPathDelimiter());
   const fs = requireFsSync();
   for (const p of paths) {
     if (!p) continue;

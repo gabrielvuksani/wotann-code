@@ -1,0 +1,165 @@
+/**
+ * platform — single source of truth for OS-aware system calls.
+ *
+ * WOTANN runs on macOS, Linux, AND Windows. POSIX assumptions
+ * scattered across the codebase (hardcoded `bash`, `/bin/sh`,
+ * `which`, literal `/tmp`, `process.env.HOME`, `:` PATH separator)
+ * silently break on Windows. This module centralizes the
+ * platform branches so callers route everything through one
+ * helper instead of duplicating `process.platform === "win32"`
+ * checks at every call site.
+ *
+ * Quality bars:
+ *   - Pure functions (no module-level state, no env mutation)
+ *   - Frozen return objects for shape stability
+ *   - Tests live in tests/utils/platform.test.ts and exercise
+ *     win32/darwin/linux branches via explicit overrides
+ */
+
+import { homedir, tmpdir } from "node:os";
+import { delimiter as pathDelimiter } from "node:path";
+
+export type SupportedPlatform = NodeJS.Platform;
+
+export interface PlatformShell {
+  /** The shell binary to invoke (e.g. "cmd.exe" or "/bin/sh"). */
+  readonly cmd: string;
+  /**
+   * Argument prefix for `execFile`/`spawn`. Combine with the actual
+   * command via a single trailing string argument so shell injection
+   * surface stays minimal. e.g. `[...args, "echo hello"]`.
+   */
+  readonly args: readonly string[];
+}
+
+/**
+ * Resolve the appropriate shell for the current platform.
+ *
+ * On Windows, returns cmd.exe with /c so callers can pass a single
+ * command string. POSIX systems use /bin/sh -c by default; bash is
+ * preferred when explicitly available but /bin/sh is the POSIX
+ * lowest-common-denominator (avoids "bash not on PATH" failures on
+ * minimal containers).
+ *
+ * Callers that need bash specifically (e.g. for arrays, [[ ]],
+ * process substitution) should branch on `process.platform` AND
+ * verify `bash` is on PATH via `whichBinary("bash")` first.
+ */
+export function getPlatformShell(platformOverride?: SupportedPlatform): PlatformShell {
+  const p = platformOverride ?? process.platform;
+  if (p === "win32") {
+    return Object.freeze({
+      cmd: "cmd.exe",
+      args: Object.freeze(["/c"]),
+    });
+  }
+  return Object.freeze({
+    cmd: "/bin/sh",
+    args: Object.freeze(["-c"]),
+  });
+}
+
+/**
+ * Build the argv for executing a single shell command portably.
+ * Returns the full argv ready to pass to `execFile` / `spawn`.
+ */
+export function buildShellCommand(
+  command: string,
+  platformOverride?: SupportedPlatform,
+): { readonly file: string; readonly argv: readonly string[] } {
+  const shell = getPlatformShell(platformOverride);
+  return Object.freeze({
+    file: shell.cmd,
+    argv: Object.freeze([...shell.args, command]),
+  });
+}
+
+/**
+ * Return the OS-appropriate "which" binary name. Windows ships
+ * `where.exe`; POSIX has `which` on PATH by default.
+ *
+ * Callers should invoke this and check exit code rather than parsing
+ * stdout — the `where`/`which` output formats differ (where emits
+ * absolute paths separated by CRLF; which emits one path per line).
+ */
+export function whichBinary(platformOverride?: SupportedPlatform): "where" | "which" {
+  const p = platformOverride ?? process.platform;
+  return p === "win32" ? "where" : "which";
+}
+
+/**
+ * PATH list separator. POSIX uses `:`, Windows uses `;`. Centralized
+ * here so callers never inline the literal — that's a class of bug
+ * the prior audit caught at src/sandbox/extended-backends.ts:176.
+ */
+export function getPathDelimiter(platformOverride?: SupportedPlatform): ":" | ";" {
+  const p = platformOverride ?? process.platform;
+  return p === "win32" ? ";" : ":";
+}
+
+/**
+ * Re-export from `node:path` for callers that want the canonical
+ * separator without re-importing node:path. Identical to
+ * `getPathDelimiter()` on every modern Node.
+ */
+export const PATH_DELIMITER: string = pathDelimiter;
+
+/**
+ * Resolve the user's home directory, OS-aware. `process.env.HOME`
+ * is empty on Windows by default — Node's `os.homedir()` reads from
+ * USERPROFILE on Windows and HOME elsewhere.
+ */
+export function getHomeDir(): string {
+  return homedir();
+}
+
+/**
+ * Resolve the OS-appropriate temp directory. Hardcoded `/tmp`
+ * literals fail on Windows; `process.env.TMPDIR` is POSIX-only.
+ * Node's `os.tmpdir()` is the canonical source.
+ */
+export function getTempDir(): string {
+  return tmpdir();
+}
+
+/**
+ * Best-effort chmod wrapper. POSIX file modes are meaningless on
+ * Windows FAT/exFAT; the SDK throws EINVAL/ENOSYS on those layers.
+ * Wraps the sync chmod in a try/catch so callers don't have to.
+ *
+ * Returns true when chmod succeeded, false when it threw — callers
+ * that need to confirm POSIX-mode semantics should branch on the
+ * return value. For pure "let me try to make this executable"
+ * use-cases, the return value can be ignored.
+ */
+export function chmodBestEffort(
+  fs: { chmodSync: (path: string, mode: number) => void },
+  filePath: string,
+  mode: number,
+): boolean {
+  try {
+    fs.chmodSync(filePath, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Convenience predicate for branches that need to know "are we on
+ * Windows right now". Equivalent to `process.platform === "win32"`
+ * but accepts an override for tests.
+ */
+export function isWindows(platformOverride?: SupportedPlatform): boolean {
+  const p = platformOverride ?? process.platform;
+  return p === "win32";
+}
+
+/**
+ * Convenience predicate for macOS. Used by macOS-only paths like
+ * the seatbelt sandbox executor.
+ */
+export function isMacOS(platformOverride?: SupportedPlatform): boolean {
+  const p = platformOverride ?? process.platform;
+  return p === "darwin";
+}

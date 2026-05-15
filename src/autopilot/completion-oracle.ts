@@ -18,6 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { buildShellCommand } from "../utils/platform.js";
 import type { CompletionCriterion, VerificationEvidence } from "./types.js";
 import {
   captureScreenshot as nativeCaptureScreenshot,
@@ -317,7 +318,8 @@ export function getDefaultCriteria(
 /** Run a known-safe command. Only call with hardcoded strings — never interpolate user input. */
 function runSilentCommand(cmd: string, cwd: string): { success: boolean; output: string } {
   try {
-    const output = execFileSync("bash", ["-c", cmd], {
+    const shell = buildShellCommand(cmd);
+    const output = execFileSync(shell.file, [...shell.argv], {
       cwd,
       timeout: 120_000,
       maxBuffer: 10 * 1024 * 1024,
