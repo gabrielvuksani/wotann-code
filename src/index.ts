@@ -8388,6 +8388,148 @@ intentByoaCmd
     });
 }
 
+// ── wotann learning — inspect daemon-internal learning state ──
+//
+// The learning subsystem (DreamPipeline, FeedbackCollector,
+// PatternCrystallizer, DecisionLedger) runs ONLY inside the daemon
+// and accumulates state in .wotann/memory.db + .wotann/.dreams/ +
+// .wotann/LESSONS.md. Until this wire there was no way for users to
+// see what the agent had learned. Pure handler in
+// cli/commands/learning.ts reads SQLite + disk directly (no runtime
+// or daemon coupling).
+{
+  const learningCmd = program
+    .command("learning")
+    .description("Inspect dreams, patterns, decisions, lessons, and learning stats");
+
+  const dotWotann = (): string => join(process.cwd(), ".wotann");
+
+  const wireSimpleSubcommand = (
+    name: string,
+    description: string,
+    action: "dreams" | "patterns" | "decisions" | "lessons" | "stats",
+  ): void => {
+    learningCmd
+      .command(name)
+      .description(description)
+      .action(async () => {
+        const { runLearningCommand } = await import("./cli/commands/learning.js");
+        const result = await runLearningCommand({ action, wotannDir: dotWotann() });
+        for (const line of result.lines) process.stdout.write(`${line}\n`);
+        if (!result.success) {
+          process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+          process.exit(1);
+        }
+      });
+  };
+
+  wireSimpleSubcommand(
+    "dreams",
+    "List crystallized dreams from the daemon's dream pipeline",
+    "dreams",
+  );
+  wireSimpleSubcommand(
+    "patterns",
+    "List patterns from PatternCrystallizer (SQLite layer=patterns)",
+    "patterns",
+  );
+  wireSimpleSubcommand(
+    "decisions",
+    "List decisions from the DecisionLedger SQLite table",
+    "decisions",
+  );
+  wireSimpleSubcommand("lessons", "List gotchas extracted from .wotann/LESSONS.md", "lessons");
+  wireSimpleSubcommand("stats", "Summary counts across all learning surfaces", "stats");
+}
+
+// ── wotann evolve — evolutionary skill optimisation ──
+//
+// The evolution subsystem (Optimizer / Mutator / Evaluator / constraints,
+// ~711 LOC) was reachable only via dream-runner inside the daemon. This
+// wire exposes status / history / constraints inspection plus the real
+// runOptimization() entry-point for user-driven evolution runs.
+{
+  const evolveCmd = program
+    .command("evolve")
+    .description("Inspect or run skill evolution (Optimizer / Mutator / Evaluator)");
+
+  const dotWotann = (): string => join(process.cwd(), ".wotann");
+
+  evolveCmd
+    .command("status")
+    .description("Show last evolution-run timestamp + fitness")
+    .action(async () => {
+      const { runEvolveCommand } = await import("./cli/commands/evolve.js");
+      const result = await runEvolveCommand({ action: "status", wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  evolveCmd
+    .command("history [count]")
+    .description("Last N generations (default 10) from .wotann/evolution-log.jsonl")
+    .action(async (count?: string) => {
+      const { runEvolveCommand } = await import("./cli/commands/evolve.js");
+      const parsedCount = count ? Number.parseInt(count, 10) : undefined;
+      const result = await runEvolveCommand({
+        action: "history",
+        wotannDir: dotWotann(),
+        ...(typeof parsedCount === "number" && Number.isFinite(parsedCount)
+          ? { count: parsedCount }
+          : {}),
+      });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  evolveCmd
+    .command("constraints")
+    .description("Print FORBIDDEN_TOKENS + structural caps")
+    .action(async () => {
+      const { runEvolveCommand } = await import("./cli/commands/evolve.js");
+      const result = await runEvolveCommand({ action: "constraints", wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  evolveCmd
+    .command("run <skill-path>")
+    .description("Run one evolution round on the skill file at <skill-path>")
+    .option("--population <n>", "Population size", (v) => Number(v))
+    .option("--generations <n>", "Number of generations", (v) => Number(v))
+    .option("--target-fitness <n>", "Stop when fitness reaches this", (v) => Number(v))
+    .action(
+      async (
+        skillPath: string,
+        opts: { population?: number; generations?: number; targetFitness?: number },
+      ) => {
+        const { runEvolveCommand } = await import("./cli/commands/evolve.js");
+        const result = await runEvolveCommand({
+          action: "run",
+          wotannDir: dotWotann(),
+          skillPath,
+          ...(typeof opts.population === "number" ? { population: opts.population } : {}),
+          ...(typeof opts.generations === "number" ? { generations: opts.generations } : {}),
+          ...(typeof opts.targetFitness === "number" ? { targetFitness: opts.targetFitness } : {}),
+        });
+        for (const line of result.lines) process.stdout.write(`${line}\n`);
+        if (!result.success) {
+          process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+          process.exit(1);
+        }
+      },
+    );
+}
+
 // ── wotann grep — B9 ParallelGrep semantic-search wire (P1-B9 wire) ─
 //
 // ParallelGrep (src/tools/parallel-grep.ts + grep-subagent.ts, 716 LOC,
