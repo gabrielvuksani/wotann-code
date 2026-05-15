@@ -8553,6 +8553,61 @@ intentByoaCmd
   registerGrepCommand(program);
 }
 
+// ── wotann blast-radius — cross-file symbol usage tracer ───────
+//
+// Companion to grep — instead of free-text search, walks the AST (or
+// ripgrep fallback) for a named symbol and lists every call site
+// across the workspace. Emits a "LOW USAGE" warning when a symbol
+// has ≤1 call site, flagging likely dead exports or unused
+// identifiers. Pure handler in cli/commands/blast-radius.ts; this
+// shell only translates commander args into handler options.
+program
+  .command("blast-radius <symbol>")
+  .description(
+    "List cross-file usage sites for a symbol (function/class/variable). Warns when usage ≤1.",
+  )
+  .option("--root <dir>", "Project root to scan (defaults to cwd)")
+  .option(
+    "--language <lang>",
+    "Restrict to a language (typescript|javascript|python|rust|go|swift). Repeatable.",
+    (value: string, prev: string[] = []) => [...prev, value],
+    [] as string[],
+  )
+  .option("--max <n>", "Maximum usages to report (default 200)", (v) => Number(v))
+  .option("--json", "Emit machine-readable JSON instead of pretty text", false)
+  .action(
+    async (
+      symbol: string,
+      opts: {
+        root?: string;
+        language?: readonly string[];
+        max?: number;
+        json?: boolean;
+      },
+    ) => {
+      const { runBlastRadiusCommand } = await import("./cli/commands/blast-radius.js");
+      const validLangs = ["typescript", "javascript", "python", "rust", "go", "swift"] as const;
+      type Lang = (typeof validLangs)[number];
+      const requested: Lang[] = (opts.language ?? []).filter((l): l is Lang =>
+        (validLangs as readonly string[]).includes(l),
+      );
+      const result = await runBlastRadiusCommand({
+        symbol,
+        rootDir: opts.root ?? process.cwd(),
+        ...(requested.length > 0 ? { languages: requested } : {}),
+        ...(typeof opts.max === "number" && Number.isFinite(opts.max)
+          ? { maxUsages: opts.max }
+          : {}),
+        ...(opts.json === true ? { json: true } : {}),
+      });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "blast-radius failed"}\n`));
+        process.exit(1);
+      }
+    },
+  );
+
 // ── wotann replay — V9 T14.7 trajectory replay ───────────────
 //
 // `wotann replay <trajectory.json>` plays back a recorded session
