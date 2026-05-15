@@ -1532,6 +1532,70 @@ export function WotannApp({
           return true;
         }
 
+        case "/tui": {
+          // Toggle the alt-screen mode at runtime. Codex parity:
+          // /tui always | never | auto | status. No arg = status.
+          const sub = (arg || "status").toLowerCase();
+          if (sub === "status") {
+            const current = process.env["WOTANN_TUI_ALT_SCREEN"] ?? "auto (default)";
+            sysMsg(
+              `Alt-screen mode: ${current}\n` +
+                `(Effective at next launch. Use /tui always|never|auto to override.)`,
+            );
+            return true;
+          }
+          if (sub !== "always" && sub !== "never" && sub !== "auto") {
+            sysMsg(`Unknown /tui argument "${sub}". Use one of: always, never, auto, status.`);
+            return true;
+          }
+          // Set the env var for this process so child processes (e.g.
+          // re-launched daemon, sub-agent) inherit the setting. The
+          // current TUI's alt-screen state was set at boot — restarting
+          // the TUI is the only way to apply mid-session.
+          process.env["WOTANN_TUI_ALT_SCREEN"] = sub;
+          sysMsg(
+            `Alt-screen mode set to "${sub}" for this session.\n` +
+              `Restart WOTANN for the change to take effect on the alt-screen entry. ` +
+              `For a persistent setting, run: /terminal-setup save`,
+          );
+          return true;
+        }
+
+        case "/terminal-setup": {
+          // Detect the current terminal + render the recommended profile.
+          // /terminal-setup save → persist the recommended profile to
+          // ~/.wotann/terminal-config.json so subsequent launches skip
+          // the detection round-trip.
+          (async () => {
+            try {
+              const {
+                detectTerminalKind,
+                recommendedProfile,
+                persistProfile,
+                renderProfileSummary,
+                configPath,
+              } = await import("./terminal-setup.js");
+              const kind = detectTerminalKind(process.env);
+              const profile = recommendedProfile(kind, process.env);
+              const summary = renderProfileSummary(profile);
+              const verb = arg.trim().toLowerCase();
+              if (verb === "save") {
+                const path = persistProfile(profile);
+                sysMsg(`${summary}\n\nSaved profile to ${path}`);
+              } else {
+                sysMsg(
+                  `${summary}\n\nTo persist: /terminal-setup save\n` +
+                    `Config path: ${configPath()}`,
+                );
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              sysMsg(`terminal-setup failed: ${msg}`);
+            }
+          })();
+          return true;
+        }
+
         case "/help":
           sysMsg(
             [
@@ -1612,6 +1676,10 @@ export function WotannApp({
               "│  /incognito        Toggle incognito (pause memory)        │",
               "│  /actions          Message actions (copy/retry/fork)      │",
               "│  /context-panel    Toggle context source panel             │",
+              "│                                                          │",
+              "│  ── Terminal ──                                          │",
+              "│  /tui [always|never|auto] Toggle alt-screen mode         │",
+              "│  /terminal-setup [save]   Detect terminal + save config  │",
               "│                                                          │",
               "│  ── Shortcuts ──                                         │",
               "│  Ctrl+C  Abort streaming    Ctrl+O  Cycle model           │",
