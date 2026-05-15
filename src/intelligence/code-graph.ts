@@ -2,14 +2,44 @@
  * code-graph — port of abhigyanpatwari/GitNexus.
  *
  * GitNexus parses a repo into a `{nodes, edges}` symbol graph using
- * tree-sitter. Tree-sitter is not in the WOTANN dep set, so this
- * module ships two paths:
- *   - buildWithTreeSitter(): caller-supplied parser. Honest stub when
- *     no parser is given (QB#6 — typed failure with hint).
+ * tree-sitter. Tree-sitter is an OPTIONAL peer dep — this module
+ * ships three paths:
+ *   - buildWithTreeSitter() with `parser === undefined`: auto-detect.
+ *     Dynamic-imports `tree-sitter`, `tree-sitter-javascript`,
+ *     `tree-sitter-typescript`. If any is missing, returns
+ *     `{ok:false, error:"tree-sitter-not-installed", ...}`.
+ *     Enable by running:
+ *       npm install --save-optional tree-sitter tree-sitter-javascript tree-sitter-typescript
+ *   - buildWithTreeSitter() with explicit shim: caller-supplied parser
+ *     (back-compat — host environments can plug in any tree-sitter
+ *     binding without WOTANN owning the dep).
+ *   - buildWithTreeSitter() with `parser === null`: honest "not
+ *     supplied" stub (QB#6 — typed failure with hint).
  *   - buildWithGrep(): pure-Node regex fallback for TS/JS/Py/Go.
+ *
+ * Tree-sitter API references (cited so future maintainers can find
+ * the surface we depend on without re-reading the bindings):
+ *   - node-tree-sitter (main JS binding):
+ *       https://github.com/tree-sitter/node-tree-sitter
+ *       https://www.npmjs.com/package/tree-sitter
+ *     Public surface used here: `new Parser()`, `parser.setLanguage(lang)`,
+ *     `parser.parse(source) -> Tree`, `tree.rootNode -> SyntaxNode`.
+ *   - tree-sitter-javascript: https://github.com/tree-sitter/tree-sitter-javascript
+ *   - tree-sitter-typescript: https://github.com/tree-sitter/tree-sitter-typescript
+ *     Exports two languages: `typescript` and `tsx`. Both consumed below.
+ *   - SyntaxNode docs:
+ *       https://tree-sitter.github.io/tree-sitter/using-parsers#syntax-nodes
+ *     Properties used: `type`, `text`, `startPosition.{row,column}`,
+ *     `children`, `childForFieldName(name)`, `namedChildren`.
+ *   - Grammar node-type taxonomy (the type strings we match against):
+ *       https://github.com/tree-sitter/tree-sitter-javascript/blob/master/src/node-types.json
+ *       https://github.com/tree-sitter/tree-sitter-typescript/blob/master/typescript/src/node-types.json
+ *
  * Persistence: `~/.wotann/code-graph.json` via atomicWriteJson.
  *
- * Quality bars: stateless (Bar #7), wired persistence (Bar #19).
+ * Quality bars: stateless (Bar #7), wired persistence (Bar #19),
+ * immutable cache (set-once parser registry), honest per-file failure
+ * (one parse throw does not abort the whole build).
  */
 
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
@@ -249,27 +279,352 @@ export function buildWithGrep(rootDir: string, options: BuildOptions = {}): Buil
   return { ok: true, graph };
 }
 
-/** Tree-sitter path. Caller supplies a parser; honest stub when null (QB#6). */
-export function buildWithTreeSitter(
-  _rootDir: string,
-  parser: TreeSitterShim | null,
-  _options: BuildOptions = {},
-): BuildResult {
-  if (!parser) {
+// ── Tree-sitter walker ────────────────────────────────────────
+//
+// Tree-sitter is loaded via dynamic import so a missing dep does NOT
+// break consumers of this module. The shim registry is built once,
+// cached at module scope, and never mutated after assignment (QB:
+// immutable parser instances).
+interface ParserCache {
+  readonly attempted: true;
+  readonly parsers: Readonly<Record<string, TreeSitterShim>>;
+  readonly missing: readonly string[];
+}
+
+// Module-scoped, write-once. We never re-assign after the first non-null
+// value, so the cache behaves like a frozen singleton.
+let _cachedParsers: ParserCache | null = null;
+
+// Spec-safe dynamic import. Wrapped in a separate function so callers
+// can mock it in tests if needed, and so any future tsc-emit quirks
+// stay contained to this one site.
+async function dynImport(specifier: string): Promise<unknown> {
+  return import(specifier);
+}
+
+/**
+ * Lazily load `tree-sitter`, `tree-sitter-javascript`, and
+ * `tree-sitter-typescript`. Caches the result (success or failure)
+ * so we only pay the import cost once per process.
+ */
+async function loadTreeSitterParsers(): Promise<ParserCache> {
+  if (_cachedParsers !== null) return _cachedParsers;
+  const missing: string[] = [];
+  const parsers: Record<string, TreeSitterShim> = {};
+
+  type ParserInstance = {
+    setLanguage: (lang: unknown) => void;
+    parse: (src: string) => { rootNode: TreeSitterNode };
+  };
+  type ParserCtor = new () => ParserInstance;
+  type ParserMod = ParserCtor & { default?: ParserCtor };
+
+  let ParserCtor: ParserCtor | null = null;
+  try {
+    const mod = (await dynImport("tree-sitter")) as ParserMod;
+    ParserCtor = mod.default ?? mod;
+  } catch {
+    missing.push("tree-sitter");
+  }
+
+  let jsLang: unknown = null;
+  try {
+    const mod = (await dynImport("tree-sitter-javascript")) as {
+      default?: unknown;
+    };
+    jsLang = mod.default ?? mod;
+  } catch {
+    missing.push("tree-sitter-javascript");
+  }
+
+  let tsLang: unknown = null;
+  let tsxLang: unknown = null;
+  try {
+    const mod = (await dynImport("tree-sitter-typescript")) as {
+      typescript?: unknown;
+      tsx?: unknown;
+      default?: { typescript?: unknown; tsx?: unknown };
+    };
+    const root = (mod.default ?? mod) as { typescript?: unknown; tsx?: unknown };
+    tsLang = root.typescript ?? null;
+    tsxLang = root.tsx ?? null;
+    if (tsLang === null && tsxLang === null) {
+      missing.push("tree-sitter-typescript (missing typescript/tsx exports)");
+    }
+  } catch {
+    missing.push("tree-sitter-typescript");
+  }
+
+  if (ParserCtor !== null) {
+    const Ctor = ParserCtor;
+    const buildShim = (lang: unknown, name: string): TreeSitterShim => {
+      const p = new Ctor();
+      p.setLanguage(lang);
+      return Object.freeze({
+        languageName: name,
+        parse: (source: string) => p.parse(source),
+      });
+    };
+    if (jsLang !== null) {
+      const shim = buildShim(jsLang, "javascript");
+      parsers[".js"] = shim;
+      parsers[".jsx"] = shim;
+    }
+    if (tsLang !== null) parsers[".ts"] = buildShim(tsLang, "typescript");
+    if (tsxLang !== null) parsers[".tsx"] = buildShim(tsxLang, "tsx");
+  }
+
+  const cache: ParserCache = Object.freeze({
+    attempted: true as const,
+    parsers: Object.freeze(parsers),
+    missing: Object.freeze(missing.slice()),
+  });
+  // Write-once. The cache is immutable from here on.
+  _cachedParsers = cache;
+  return cache;
+}
+
+/**
+ * Reset the parser cache. Test-only seam so a clean process state can
+ * be simulated. NOT part of the public API contract.
+ *
+ * @internal
+ */
+export function __resetTreeSitterCacheForTests(): void {
+  _cachedParsers = null;
+}
+
+// ── AST → CodeGraph adapter ──────────────────────────────────
+
+/**
+ * Best-effort name extraction. Tree-sitter exposes named children
+ * via the grammar's field names; we read the `name` field first
+ * and fall back to the first identifier child.
+ */
+function nodeName(node: TreeSitterNode): string {
+  const enriched = node as TreeSitterNode & {
+    childForFieldName?: (name: string) => TreeSitterNode | null;
+  };
+  const named = enriched.childForFieldName?.("name");
+  if (named && typeof named.text === "string") return named.text;
+  for (const child of node.children) {
+    if (
+      child.type === "identifier" ||
+      child.type === "property_identifier" ||
+      child.type === "type_identifier"
+    ) {
+      return child.text;
+    }
+  }
+  return "";
+}
+
+/**
+ * Walk the AST emitting nodes/edges. The walker is structural — it
+ * does NOT mutate the input tree and pushes new CodeNode/CodeEdge
+ * records onto the supplied arrays (consumed by the caller).
+ *
+ * Supported node types (intersection of JS + TS grammars):
+ *   - function_declaration         → function
+ *   - generator_function_declaration → function
+ *   - class_declaration            → class + methods (method_definition)
+ *   - method_definition            → function (inside class)
+ *   - interface_declaration (TS)   → interface
+ *   - type_alias_declaration (TS)  → type
+ *   - lexical_declaration (const/let) holding arrow_function
+ *     or function_expression       → function
+ *   - import_statement             → imports edge
+ *   - export_statement w/ source   → imports edge (re-export)
+ */
+function walkAst(node: TreeSitterNode, rel: string, nodes: CodeNode[], edges: CodeEdge[]): void {
+  const stack: TreeSitterNode[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) break;
+    const type = cur.type;
+    const line = cur.startPosition.row + 1;
+
+    if (type === "function_declaration" || type === "generator_function_declaration") {
+      const name = nodeName(cur);
+      if (name) nodes.push({ id: `${rel}::${name}`, name, kind: "function", path: rel, line });
+    } else if (type === "class_declaration") {
+      const name = nodeName(cur);
+      if (name) nodes.push({ id: `${rel}::${name}`, name, kind: "class", path: rel, line });
+    } else if (type === "method_definition") {
+      const name = nodeName(cur);
+      if (name) nodes.push({ id: `${rel}::${name}`, name, kind: "function", path: rel, line });
+    } else if (type === "interface_declaration") {
+      const name = nodeName(cur);
+      if (name) nodes.push({ id: `${rel}::${name}`, name, kind: "interface", path: rel, line });
+    } else if (type === "type_alias_declaration") {
+      const name = nodeName(cur);
+      if (name) nodes.push({ id: `${rel}::${name}`, name, kind: "type", path: rel, line });
+    } else if (type === "lexical_declaration" || type === "variable_declaration") {
+      // const foo = () => …  /  const foo = function() {…}
+      for (const child of cur.children) {
+        if (child.type !== "variable_declarator") continue;
+        let bindingName = "";
+        let hasFunctionInit = false;
+        for (const sub of child.children) {
+          if (sub.type === "identifier" && bindingName === "") bindingName = sub.text;
+          if (sub.type === "arrow_function" || sub.type === "function_expression") {
+            hasFunctionInit = true;
+          }
+        }
+        if (bindingName && hasFunctionInit) {
+          nodes.push({
+            id: `${rel}::${bindingName}`,
+            name: bindingName,
+            kind: "function",
+            path: rel,
+            line: child.startPosition.row + 1,
+          });
+        }
+      }
+    } else if (type === "import_statement" || type === "export_statement") {
+      const sourceText = extractStringLiteral(cur);
+      if (sourceText) edges.push({ from: rel, to: sourceText, kind: "imports" });
+    }
+
+    // Descend (right-to-left so iteration is left-to-right after pop).
+    for (let i = cur.children.length - 1; i >= 0; i--) {
+      const c = cur.children[i];
+      if (c) stack.push(c);
+    }
+  }
+}
+
+function extractStringLiteral(node: TreeSitterNode): string | null {
+  const stack: TreeSitterNode[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur) break;
+    if (cur.type === "string_fragment") return cur.text;
+    for (const child of cur.children) stack.push(child);
+  }
+  // Fallback: regex strip on the node's full text.
+  const m = node.text.match(/["'`]([^"'`]+)["'`]/);
+  return m ? (m[1] ?? null) : null;
+}
+
+function parseFileWithTreeSitter(
+  filePath: string,
+  rootDir: string,
+  parsers: Readonly<Record<string, TreeSitterShim>>,
+  nodes: CodeNode[],
+  edges: CodeEdge[],
+  parseErrors: { file: string; reason: string }[],
+): void {
+  const ext = extname(filePath).toLowerCase();
+  const shim = parsers[ext];
+  if (!shim) return;
+  let content: string;
+  try {
+    content = readFileSync(filePath, "utf-8");
+  } catch {
+    return;
+  }
+  const rel = relative(rootDir, filePath);
+  nodes.push({ id: rel, name: basename(rel), kind: "module", path: rel, line: 0 });
+  try {
+    const tree = shim.parse(content);
+    walkAst(tree.rootNode, rel, nodes, edges);
+  } catch (err) {
+    // Honest fallback: one bad file does not abort the build.
+    const reason = err instanceof Error ? err.message : String(err);
+    parseErrors.push({ file: rel, reason });
+    console.warn(`[code-graph] tree-sitter parse failed for ${rel}: ${reason}`);
+  }
+}
+
+/**
+ * Tree-sitter path.
+ *
+ * Modes (chosen by the value of `parser`):
+ *   - `undefined` (omitted): auto-detect via dynamic import. If
+ *     tree-sitter and its grammar packages are not installed,
+ *     returns `{ok:false, error:"tree-sitter-not-installed"}`.
+ *   - `null`: honest "not supplied" stub (QB#6, preserved for
+ *     back-compat with callers that pass an explicit null).
+ *   - `TreeSitterShim`: caller-supplied parser (host plugs in any
+ *     binding satisfying our minimal shim interface).
+ *
+ * To enable the auto-detect path:
+ *   npm install --save-optional tree-sitter tree-sitter-javascript tree-sitter-typescript
+ */
+export async function buildWithTreeSitter(
+  rootDir: string,
+  parser?: TreeSitterShim | null,
+  options: BuildOptions = {},
+): Promise<BuildResult> {
+  if (parser === null) {
     return {
       ok: false,
       error: "tree-sitter parser not supplied",
-      hint: "Install tree-sitter and call buildWithTreeSitter(rootDir, parser). Or use buildWithGrep().",
+      hint: "Install tree-sitter and call buildWithTreeSitter(rootDir) for auto-detect, or pass a TreeSitterShim. Or use buildWithGrep().",
     };
   }
-  // Caller has a parser but full tree-sitter walking + edge inference is
-  // beyond a single-file ≤300 LOC port. Honest signal that this lane is
-  // wired but not yet implemented.
-  return {
-    ok: false,
-    error: "buildWithTreeSitter is a wired stub — supply your own walker via TreeSitterShim",
-    hint: "Use buildWithGrep for the dependency-free heuristic builder.",
+  if (!existsSync(rootDir)) {
+    return { ok: false, error: `rootDir does not exist: ${rootDir}` };
+  }
+
+  // Build the parser registry. If an explicit shim was supplied, use
+  // it for ALL JS/TS extensions. Otherwise auto-detect.
+  let parsers: Readonly<Record<string, TreeSitterShim>>;
+  if (parser !== undefined) {
+    const shim = parser;
+    parsers = Object.freeze({
+      ".js": shim,
+      ".jsx": shim,
+      ".ts": shim,
+      ".tsx": shim,
+    });
+  } else {
+    const cache = await loadTreeSitterParsers();
+    if (Object.keys(cache.parsers).length === 0) {
+      return {
+        ok: false,
+        error: "tree-sitter-not-installed",
+        hint: `Run: npm install --save-optional tree-sitter tree-sitter-javascript tree-sitter-typescript. Missing: ${cache.missing.join(", ")}. Fallback: use buildWithGrep().`,
+      };
+    }
+    parsers = cache.parsers;
+  }
+
+  const exts = new Set((options.extensions ?? Object.keys(parsers)).map((e) => e.toLowerCase()));
+  // Restrict to extensions the registry can actually parse.
+  for (const e of Array.from(exts)) {
+    if (!parsers[e]) exts.delete(e);
+  }
+  if (exts.size === 0) {
+    return {
+      ok: false,
+      error: "no parseable extensions for tree-sitter path",
+      hint: `Available: ${Object.keys(parsers).join(", ")}`,
+    };
+  }
+  const skipDirs = new Set(options.skipDirs ?? DEFAULT_SKIP_DIRS);
+  const maxFiles = options.maxFiles ?? DEFAULT_MAX_FILES;
+  const files = walkSync(rootDir, exts, skipDirs, maxFiles);
+
+  const nodes: CodeNode[] = [];
+  const edges: CodeEdge[] = [];
+  const parseErrors: { file: string; reason: string }[] = [];
+  for (const f of files) {
+    parseFileWithTreeSitter(f, rootDir, parsers, nodes, edges, parseErrors);
+  }
+  const graph: CodeGraph = {
+    nodes,
+    edges,
+    stats: {
+      files: files.length,
+      nodes: nodes.length,
+      edges: edges.length,
+      builtAt: new Date().toISOString(),
+      builder: "tree-sitter",
+    },
   };
+  return { ok: true, graph };
 }
 
 // ── Persistence ────────────────────────────────────────────────

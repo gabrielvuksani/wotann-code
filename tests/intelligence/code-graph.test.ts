@@ -145,8 +145,8 @@ describe("code-graph persistence", () => {
 });
 
 describe("code-graph buildWithTreeSitter (honest stub)", () => {
-  it("returns ok:false with hint when no parser supplied", () => {
-    const result = buildWithTreeSitter("/tmp/anything", null);
+  it("returns ok:false with hint when null parser explicitly supplied", async () => {
+    const result = await buildWithTreeSitter("/tmp/anything", null);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toContain("not supplied");
