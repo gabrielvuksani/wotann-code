@@ -427,6 +427,9 @@ export class KairosDaemon {
   private telemetryTickCounter = 0;
   private statusJsonPath: string | null = null;
   private fileWatcher: import("node:fs").FSWatcher | null = null;
+  // Cross-platform non-blocking workspace watcher (replaces the disabled
+  // fs.watch recursive call that used to hang Linux boot for 2-3 min).
+  private workspaceWatcher: import("./file-watcher.js").WorkspaceWatcher | null = null;
   private contextPressureTickCounter = 0;
   private modelRefreshTickCounter = 0;
 
@@ -799,14 +802,44 @@ export class KairosDaemon {
           this.appendLog({ type: "error", message: "File dependency graph build failed" });
         });
 
-      // Phase A6f: File watcher DISABLED — fs.watch with recursive:true blocks
-      // daemon startup for 2-3 minutes on large workspaces. File change detection
-      // is handled by the FileDependencyGraph rebuild on heartbeat instead.
-      // TODO: Re-enable with chokidar (non-blocking) or targeted directory watching.
-      this.appendLog({
-        type: "heartbeat",
-        message: "File watcher disabled (use heartbeat-based detection)",
-      });
+      // Phase A6f re-enabled — file watcher restored via the
+      // src/daemon/file-watcher.ts module. macOS / Windows watch the
+      // root recursively (FSEvents / ReadDirectoryChangesW are O(1)
+      // to start). Linux watches a curated top-level allow-list
+      // non-recursively to avoid the per-subdirectory inotify
+      // enumeration cost that previously blocked boot for 2-3 minutes.
+      // Setup is deferred via queueMicrotask so the daemon boot path
+      // returns immediately. Events feed into the heartbeat-driven
+      // FileDependencyGraph rebuild that already exists.
+      try {
+        const {
+          createWorkspaceWatcher,
+        }: typeof import("./file-watcher.js") = require("./file-watcher.js");
+        this.workspaceWatcher = createWorkspaceWatcher({
+          rootDir: this.workingDir,
+          onChange: (event) => {
+            // Throttle by hot-path discipline — only one log line per
+            // debounced batch so the audit log doesn't flood on bulk
+            // edits. The FileDependencyGraph rebuild happens on the
+            // next heartbeat tick (Phase A6e above).
+            this.appendLog({
+              type: "heartbeat",
+              message: `fs-${event.type}: ${event.relPath}`,
+              data: { path: event.relPath, eventType: event.type, at: event.at },
+            });
+          },
+        });
+        this.appendLog({
+          type: "heartbeat",
+          message: "Workspace file watcher armed",
+        });
+      } catch (err) {
+        this.appendLog({
+          type: "error",
+          message: `File watcher init failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        this.workspaceWatcher = null;
+      }
 
       // Phase A7: Initialize previously-unwired subsystems
       // Marketplace: MCP plugin discovery + skill marketplace
@@ -1163,9 +1196,11 @@ export class KairosDaemon {
       this.ideBridge = null;
     }
 
-    // Phase A6f: Clean up file watcher
+    // Phase A6f: Clean up file watchers (legacy + new workspace watcher).
     this.fileWatcher?.close();
     this.fileWatcher = null;
+    this.workspaceWatcher?.close();
+    this.workspaceWatcher = null;
 
     // Phase A: Clean up runtime hosting
     if (this.ipcServer) {
