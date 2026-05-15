@@ -22,6 +22,12 @@ import YAML from "yaml";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { generateManifest, writeManifest, type MarketplaceManifest } from "./manifest.js";
+import {
+  parseGitSource,
+  fetchGitSource,
+  type ExecFileFn,
+  type GitMarketplaceSource,
+} from "./marketplace-source-git.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -484,14 +490,46 @@ export interface GitHubSkillResult {
 }
 
 export class SkillMarketplace {
-  private readonly searchRoots: readonly string[];
+  // Wave 9.x: `searchRoots` is internally mutable so `addGitSource` can
+  // graft an on-disk git checkout into the registry's discovery surface
+  // without reconstructing the SkillMarketplace. The public surface
+  // (`getSearchRoots`) returns a readonly view so consumers can't poke
+  // at internals. Constructor input remains `readonly string[]`.
+  private readonly searchRoots: string[];
   private readonly gitBinary: string;
   private readonly marketplaceDir: string;
 
   constructor(options: SkillMarketplaceOptions = {}) {
-    this.searchRoots = options.searchRoots ?? defaultSearchRoots(process.cwd());
+    this.searchRoots = [...(options.searchRoots ?? defaultSearchRoots(process.cwd()))];
     this.gitBinary = options.gitBinary ?? "git";
     this.marketplaceDir = options.marketplaceDir ?? resolveWotannHomeSubdir("marketplace");
+  }
+
+  /**
+   * Wave 9.x: Read-only view of the current search roots. Useful for
+   * tests / introspection. Mutating the returned array does NOT mutate
+   * the registry — callers wanting to add a root must use
+   * `addSearchRoot` (or `addGitSource` for remote git sources).
+   */
+  getSearchRoots(): readonly string[] {
+    return [...this.searchRoots];
+  }
+
+  /**
+   * Wave 9.x: Add a local directory to the registry's search roots.
+   * Idempotent — adding the same root twice is a no-op. Returns true
+   * when the root was added, false when it was already present.
+   *
+   * This is the seam `addGitSource` uses after a successful clone to
+   * graft a remote git source's working tree into the local discovery
+   * pipeline. Callers can also use it directly for one-off local
+   * sources discovered outside the constructor.
+   */
+  addSearchRoot(dir: string): boolean {
+    const resolved = resolve(dir);
+    if (this.searchRoots.includes(resolved)) return false;
+    this.searchRoots.push(resolved);
+    return true;
   }
 
   /**
@@ -1081,4 +1119,138 @@ interface RawGitHubSearchResult {
   readonly url: string;
   readonly stargazersCount: number;
   readonly updatedAt: string;
+}
+
+// Wave 9.x: addGitSource — git-shorthand to registry
+
+/**
+ * Result envelope from {@link addGitSource}. Mirrors the
+ * `parseGitSource` discriminated-union style for consistency with the
+ * underlying primitive — callers do `if (!result.ok) { ... }` rather
+ * than checking for thrown errors.
+ */
+export type AddGitSourceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Optional knobs for {@link addGitSource}. The first two
+ * (`gh`, `sparsePaths`) are the public knobs called out in the port
+ * spec; the latter two (`cacheDir`, `execFile`) are test seams — they
+ * exist for hermetic tests but are perfectly safe for production
+ * callers that want to override the default `~/.wotann/marketplace-cache`
+ * staging location.
+ */
+export interface AddGitSourceOptions {
+  /** Override the `git` binary path. Forwarded to `fetchGitSource`. */
+  readonly gh?: string;
+  /** Restrict the clone to the listed paths via `sparse-checkout set`. */
+  readonly sparsePaths?: readonly string[];
+  /**
+   * Override the cache-staging root. Defaults to
+   * `~/.wotann/marketplace-cache/`. The full staging directory is
+   * `<cacheRoot>/<owner>--<repo>--<ref>/` so every (owner, repo, ref)
+   * triple gets its own working tree — re-fetching the same triple is
+   * idempotent (existing checkout is removed first).
+   */
+  readonly cacheDir?: string;
+  /**
+   * Test seam: a drop-in for node:child_process.execFile. Forwarded
+   * verbatim to `fetchGitSource`. Tests inject a stub that records argv
+   * and replays a canned exit status; production callers should leave
+   * this undefined so the real `git` binary is invoked.
+   */
+  readonly execFile?: ExecFileFn;
+}
+
+/**
+ * Ingest a codex-style `owner/repo[@ref]` (or `owner/repo#sha`) git
+ * source into an existing {@link SkillMarketplace} registry.
+ *
+ * Pipeline:
+ *   1. `parseGitSource(spec)` — pure parse, returns error envelope on
+ *      malformed input. Surfaces the parser's error verbatim so the
+ *      caller can show the exact diagnostic.
+ *   2. Build the cache directory at
+ *      `<cacheRoot>/<owner>--<repo>--<ref>/` (where `<ref>` defaults
+ *      to "HEAD" for ref-less sources). If the directory already
+ *      exists, it's removed so a stale half-checkout doesn't corrupt
+ *      the next fetch.
+ *   3. `fetchGitSource()` — shallow + treeless + (optionally) sparse
+ *      clone. The fetcher never throws — it returns `{ok:false,error}`
+ *      whenever git reports a non-zero status. We forward that error
+ *      envelope to our own caller.
+ *   4. On fetch success, append the cache directory to the registry's
+ *      search roots via `addSearchRoot`. Subsequent `search()` /
+ *      `listInstalled()` calls will now see the items in that dir.
+ *
+ * The helper is intentionally throw-free: every documented failure
+ * mode resolves to `{ok:false, error}`. Unexpected runtime errors
+ * (e.g. an EROFS filesystem) are caught and wrapped with the same
+ * envelope, so callers never need a try/catch.
+ */
+export async function addGitSource(
+  registry: SkillMarketplace,
+  spec: string,
+  opts: AddGitSourceOptions = {},
+): Promise<AddGitSourceResult> {
+  const parsed = parseGitSource(spec);
+  if ("error" in parsed) {
+    return { ok: false, error: parsed.error };
+  }
+
+  const cacheRoot = opts.cacheDir ?? resolveWotannHomeSubdir("marketplace-cache");
+  const destDir = gitCacheDirFor(cacheRoot, parsed);
+
+  try {
+    mkdirSync(cacheRoot, { recursive: true });
+    // Idempotency: if a previous fetch left a tree behind (even a
+    // partial one from a failed run), remove it so we always end up
+    // with a clean working copy.
+    if (existsSync(destDir)) {
+      rmSync(destDir, { recursive: true, force: true });
+    }
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `failed to prepare cache dir ${destDir}: ${message}` };
+  }
+
+  const fetchOpts: {
+    destDir: string;
+    gh?: string;
+    execFile?: ExecFileFn;
+  } = { destDir };
+  if (opts.gh !== undefined) fetchOpts.gh = opts.gh;
+  if (opts.execFile !== undefined) fetchOpts.execFile = opts.execFile;
+
+  // sparsePaths may come from the spec OR opts. Opts wins (caller can
+  // narrow further than the URL implies). Build the effective source.
+  const effectiveSrc: GitMarketplaceSource =
+    opts.sparsePaths !== undefined && opts.sparsePaths.length > 0
+      ? { ...parsed, sparsePaths: opts.sparsePaths }
+      : parsed;
+
+  const fetchResult = await fetchGitSource(effectiveSrc, fetchOpts);
+  if (!fetchResult.ok) {
+    return { ok: false, error: fetchResult.error ?? "git fetch failed" };
+  }
+
+  registry.addSearchRoot(destDir);
+  return { ok: true };
+}
+
+/**
+ * Build the deterministic per-source cache subdirectory under the
+ * registry's cache root. The directory name encodes (owner, repo, ref)
+ * with `--` separators so different triples never collide and a glob
+ * like `*--*--HEAD` finds every ref-less checkout.
+ */
+function gitCacheDirFor(cacheRoot: string, src: GitMarketplaceSource): string {
+  const ref = src.ref ?? "HEAD";
+  // Filesystem-safe slug: any character outside [A-Za-z0-9._-] becomes
+  // '_'. owner/repo/ref are already restricted by the parser to that
+  // alphabet, but ref can be a full git tag like "release/v1.0" which
+  // contains '/' — keeping the slugger defensive future-proofs us.
+  const slug = `${src.owner}--${src.repo}--${ref}`.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(cacheRoot, slug);
 }
