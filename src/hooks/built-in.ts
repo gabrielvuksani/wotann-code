@@ -11,6 +11,7 @@ import type { HookHandler, HookPayload, HookResult } from "./engine.js";
 import { DoomLoopDetector } from "./doom-loop-detector.js";
 import { detectFrustration } from "../middleware/layers.js";
 import { writeSnapshot, readAndConsumeSnapshot, type SnapshotInputs } from "./compact-snapshot.js";
+import { evaluateApprovalRules as evaluateApprovalRulesSecurity } from "../sandbox/security.js";
 
 // ── Secret Scanner (minimal) ────────────────────────────────
 
@@ -1286,18 +1287,12 @@ export const approvalRuleGate: HookHandler = {
     const toolName = payload.toolName ?? "";
     if (!toolName) return { action: "allow" };
     try {
-      // Lazy import to keep hook module light at load time.
-      const security = require("../sandbox/security.js") as {
-        evaluateApprovalRules: (
-          name: string,
-          input: unknown,
-        ) => {
-          readonly action: "allow" | "deny" | "ask";
-          readonly matchedRuleId: string | null;
-          readonly reason: string;
-        };
-      };
-      const result = security.evaluateApprovalRules(toolName, payload.toolInput);
+      // CRIT audit fix: previously `require("../sandbox/security.js")`
+      // which silently fails open in ESM (no `require` global) — the
+      // catch block returned allow on every call, defeating the
+      // approval-rule gate. Static ESM import at top-of-file makes
+      // the gate actually fire instead of failing open.
+      const result = evaluateApprovalRulesSecurity(toolName, payload.toolInput);
       if (result.action === "allow") {
         return {
           action: "allow",
