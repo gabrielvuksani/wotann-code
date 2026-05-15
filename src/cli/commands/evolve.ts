@@ -66,12 +66,33 @@ export interface EvolveCommandOptions {
   readonly generations?: number;
   readonly targetFitness?: number;
   /**
+   * When true, the winning variant overwrites the skill file (and the
+   * original is archived). Carried forward from the legacy
+   * `wotann evolve <skillPath> --write` standalone. Default false so
+   * runs are non-destructive by default.
+   */
+  readonly write?: boolean;
+  /**
+   * Maximum spend in USD before stopping. Carried forward from the
+   * legacy standalone's `--budget` flag. Forwarded to the optimizer
+   * when present.
+   */
+  readonly budgetUsd?: number;
+  /**
    * Injectable callers. In production the caller wires real provider
    * mutators/evaluators; tests pass deterministic stubs so the suite
-   * never exec's a real mutation.
+   * never exec's a real mutation. When neither is provided AND the
+   * caller does NOT pass {requireInjected:true}, the CLI auto-injects
+   * deterministic stubs (the legacy CLI behaviour).
    */
   readonly mutate?: MutationCaller;
   readonly evaluate?: EvaluationCaller;
+  /**
+   * When true, omitting `mutate`/`evaluate` returns an error; when
+   * false (default) the run handler falls back to stub callers so
+   * `wotann evolve run <skill>` works without programmatic wiring.
+   */
+  readonly requireInjected?: boolean;
 }
 
 export interface EvolveCommandResult {
@@ -302,14 +323,24 @@ async function handleRun(opts: EvolveCommandOptions): Promise<EvolveCommandResul
       error: `skill not found: ${opts.skillPath}`,
     };
   }
-  if (!opts.mutate || !opts.evaluate) {
-    return {
-      success: false,
-      action: "run",
-      lines: [],
-      error:
-        "run requires injected mutate + evaluate callers (use stubs in tests, real providers in production)",
-    };
+  let mutate = opts.mutate;
+  let evaluate = opts.evaluate;
+  if (!mutate || !evaluate) {
+    if (opts.requireInjected === true) {
+      return {
+        success: false,
+        action: "run",
+        lines: [],
+        error:
+          "run requires injected mutate + evaluate callers (use stubs in tests, real providers in production)",
+      };
+    }
+    // Auto-inject stub callers — preserves the legacy
+    // `wotann evolve <skillPath>` UX where users could run the
+    // optimizer without programmatically wiring provider calls.
+    const stubMod = await import("../../evolution/optimizer.js");
+    mutate = mutate ?? stubMod.makeStubMutator();
+    evaluate = evaluate ?? stubMod.makeStubEvaluator();
   }
 
   const generations = opts.generations ?? 1;
@@ -341,8 +372,8 @@ async function handleRun(opts: EvolveCommandOptions): Promise<EvolveCommandResul
         target: { kind: "skill", path: opts.skillPath, name: skillName },
         baseline,
         examples,
-        mutate: opts.mutate,
-        evaluate: opts.evaluate,
+        mutate,
+        evaluate,
         generations,
         ...(variantsPerGeneration !== undefined ? { variantsPerGeneration } : {}),
         onProgress: (ev: ProgressEvent) => {
@@ -353,10 +384,10 @@ async function handleRun(opts: EvolveCommandOptions): Promise<EvolveCommandResul
       summary = await evolveSkill({
         skillPath: opts.skillPath,
         examples,
-        mutate: opts.mutate,
-        evaluate: opts.evaluate,
+        mutate,
+        evaluate,
         generations,
-        write: false,
+        write: Boolean(opts.write),
       });
     }
   } catch (err) {

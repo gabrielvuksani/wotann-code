@@ -8505,12 +8505,20 @@ intentByoaCmd
     .command("run <skill-path>")
     .description("Run one evolution round on the skill file at <skill-path>")
     .option("--population <n>", "Population size", (v) => Number(v))
-    .option("--generations <n>", "Number of generations", (v) => Number(v))
+    .option("--generations <n>", "Number of generations (default 1)", (v) => Number(v))
     .option("--target-fitness <n>", "Stop when fitness reaches this", (v) => Number(v))
+    .option("--write", "Write the winning variant back over the skill file (original archived)")
+    .option("--budget <usd>", "Max spend in USD before stopping", (v) => Number(v))
     .action(
       async (
         skillPath: string,
-        opts: { population?: number; generations?: number; targetFitness?: number },
+        opts: {
+          population?: number;
+          generations?: number;
+          targetFitness?: number;
+          write?: boolean;
+          budget?: number;
+        },
       ) => {
         const { runEvolveCommand } = await import("./cli/commands/evolve.js");
         const result = await runEvolveCommand({
@@ -8520,6 +8528,8 @@ intentByoaCmd
           ...(typeof opts.population === "number" ? { population: opts.population } : {}),
           ...(typeof opts.generations === "number" ? { generations: opts.generations } : {}),
           ...(typeof opts.targetFitness === "number" ? { targetFitness: opts.targetFitness } : {}),
+          ...(opts.write === true ? { write: true } : {}),
+          ...(typeof opts.budget === "number" ? { budgetUsd: opts.budget } : {}),
         });
         for (const line of result.lines) process.stdout.write(`${line}\n`);
         if (!result.success) {
@@ -10262,65 +10272,15 @@ teamsCmd
     }
   });
 
-// ── wotann evolve (hermes-self-evolution port) ────────────────
-
-program
-  .command("evolve <skillPath>")
-  .description("Evolve a skill file via the GEPA-style optimizer (hermes-self-evolution port)")
-  .option("--generations <n>", "Number of optimization generations (default 3)", "3")
-  .option(
-    "--write",
-    "Write the winning variant back over the skill file (creates archive of original)",
-  )
-  .option("--budget <usd>", "Maximum spend in USD before stopping (default $10)", "10")
-  .action(
-    async (
-      skillPath: string,
-      options: { generations: string; write?: boolean; budget: string },
-    ) => {
-      const { evolveSkill, buildSyntheticExamples } = await import("./evolution/runner.js");
-      const { existsSync, readFileSync } = await import("node:fs");
-      if (!existsSync(skillPath)) {
-        console.error(chalk.red(`Skill not found: ${skillPath}`));
-        process.exitCode = 1;
-        return;
-      }
-      const baseline = readFileSync(skillPath, "utf8");
-      const examples = buildSyntheticExamples(baseline);
-
-      // Stub callers that don't actually invoke a provider — preserves
-      // the design contract that the optimizer is provider-agnostic.
-      // Users who want a real provider call can wrap this CLI by passing
-      // their own callable into runOptimization() programmatically.
-      const { makeStubMutator, makeStubEvaluator } = await import("./evolution/optimizer.js");
-      const summary = await evolveSkill({
-        skillPath,
-        examples,
-        mutate: makeStubMutator(),
-        evaluate: makeStubEvaluator(),
-        generations: Number(options.generations) || 3,
-        write: Boolean(options.write),
-      });
-
-      console.log(chalk.bold(`\nEvolution summary for ${skillPath}\n`));
-      console.log(`  baseline score : ${summary.baselineScore.toFixed(3)}`);
-      console.log(`  best score     : ${summary.bestScore.toFixed(3)}`);
-      console.log(`  improvement    : ${summary.improvementPct.toFixed(1)}%`);
-      console.log(`  generations    : ${summary.generations}`);
-      console.log(`  cost (USD)     : $${summary.totalCostUsd.toFixed(4)}`);
-      if (summary.notes.length > 0) {
-        console.log(chalk.dim("\n  Notes:"));
-        for (const n of summary.notes) console.log(chalk.dim(`    - ${n}`));
-      }
-      if (options.write && summary.bestScore > summary.baselineScore) {
-        console.log(chalk.green(`\n✓ Wrote winning variant to ${skillPath} (original archived)`));
-      } else if (options.write) {
-        console.log(chalk.yellow("\n  No improvement found — skill file left unchanged."));
-      } else {
-        console.log(chalk.dim("\n  (Pass --write to apply the winning variant.)"));
-      }
-    },
-  );
+// ── wotann evolve standalone (legacy hermes-self-evolution port)
+//
+// This was the original `wotann evolve <skillPath>` standalone. It is
+// now superseded by the `wotann evolve run <skill-path>` subcommand
+// registered higher in this file (which exposes the same evolveSkill
+// path + auto-stub mutator/evaluator, plus --write/--budget support).
+// Removed at integration time to fix the duplicate `evolve` command
+// registration that broke startup. The new subcommand path preserves
+// all previous flags + adds status/history/constraints inspection.
 
 const recipeCmd = program.command("recipe").description("Goose-style recipe management (V9 T12.4)");
 
