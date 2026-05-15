@@ -43,6 +43,7 @@ import { AuditLogPanel } from "./components/AuditLogPanel.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
+import { MarkdownStreamState } from "./markdown-stream.js";
 import type { AgentMessage, ProviderName, ProviderStatus } from "../core/types.js";
 import type { WotannRuntime } from "../core/runtime.js";
 import type {
@@ -146,7 +147,9 @@ function chooseProviderCredentialMethod(
   throw new Error(`${spec.name} has no supported credential flow`);
 }
 
-function providerServiceMethodToStatusMethod(method: ProviderServiceAuthMethod): ProviderStatus["authMethod"] {
+function providerServiceMethodToStatusMethod(
+  method: ProviderServiceAuthMethod,
+): ProviderStatus["authMethod"] {
   switch (method) {
     case "apiKey":
       return "api-key";
@@ -161,7 +164,10 @@ function providerServiceMethodToStatusMethod(method: ProviderServiceAuthMethod):
   }
 }
 
-function providerServiceBilling(state: ProviderState, previous: ProviderStatus): ProviderStatus["billing"] {
+function providerServiceBilling(
+  state: ProviderState,
+  previous: ProviderStatus,
+): ProviderStatus["billing"] {
   const method = state.credential?.method;
   if (method === "subscription") return "subscription";
   if (method === "local" || method === "cli" || state.tier === "local" || state.tier === "free") {
@@ -547,7 +553,9 @@ export function WotannApp({
   const [themeName, setThemeName] = useState(themeManagerRef.current.getCurrent().name);
   const [activePanel, setActivePanel] = useState<UIPanel>(() => {
     const persistedPanel = themeManagerRef.current.readPersistedState().panel;
-    return persistedPanel === "agents" || persistedPanel === "tasks" || persistedPanel === "computer"
+    return persistedPanel === "agents" ||
+      persistedPanel === "tasks" ||
+      persistedPanel === "computer"
       ? persistedPanel
       : "diff";
   });
@@ -1754,7 +1762,9 @@ export function WotannApp({
               const refreshed = await service.getSnapshot({ force: true });
               setLiveProviders((prev) =>
                 prev.map((provider) => {
-                  const fresh = refreshed.providers.find((candidate) => candidate.id === provider.provider);
+                  const fresh = refreshed.providers.find(
+                    (candidate) => candidate.id === provider.provider,
+                  );
                   return fresh ? mergeProviderState(provider, fresh) : provider;
                 }),
               );
@@ -1768,7 +1778,9 @@ export function WotannApp({
                 `${known.name} ${method} credential saved. ${model ? `Active model: ${model}` : "Refresh providers to discover models."}`,
               );
             } catch (err) {
-              appendSystemMessage(`/login failed: ${err instanceof Error ? err.message : String(err)}`);
+              appendSystemMessage(
+                `/login failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
             }
           })();
           return true;
@@ -2907,9 +2919,7 @@ export function WotannApp({
                     : ([source] as const);
                 const invalid = sources.find((s) => !(s in importers));
                 if (invalid) {
-                  appendSystemMessage(
-                    "Usage: /mcp import claude|cursor|windsurf|codex|vscode|all",
-                  );
+                  appendSystemMessage("Usage: /mcp import claude|cursor|windsurf|codex|vscode|all");
                   break;
                 }
                 const counts = sources.map((s) => ({ source: s, count: importers[s]!() }));
@@ -2952,7 +2962,11 @@ export function WotannApp({
                   );
                   break;
                 }
-                registry.register({ ...existing, enabled: true, autoStart: existing.autoStart ?? true });
+                registry.register({
+                  ...existing,
+                  enabled: true,
+                  autoStart: existing.autoStart ?? true,
+                });
                 const persisted = persistRegistry();
                 if ("error" in persisted) {
                   appendSystemMessage(
@@ -3045,7 +3059,11 @@ export function WotannApp({
                     ? "(none)"
                     : envNames.map((name) => `${name}=••••`).join(", ");
                 let commandHealth = "not checked";
-                if (server.transport === "stdio" && server.command && !server.command.includes("/")) {
+                if (
+                  server.transport === "stdio" &&
+                  server.command &&
+                  !server.command.includes("/")
+                ) {
                   try {
                     execFileSync("which", [server.command], { stdio: "ignore" });
                     commandHealth = "binary found";
@@ -5067,6 +5085,26 @@ export function WotannApp({
             setStreamingContent("");
             setStreamingThinking("");
 
+            // Fence-aware streamed-render buffer (per-stream).
+            //
+            // Why: LLM tokens arrive in tiny deltas. When the model is
+            // mid-fence — e.g. it has emitted ```ts\nconst x  but the
+            // closing ``` is still in flight — naive
+            // setStreamingContent(fullContent) flashes a partial fence
+            // through ChatView's `(```[\\s\\S]*?```)` segmenter as
+            // unstyled inline text, then redraws as a styled code block
+            // once the closer lands. The flicker reads like a UI bug.
+            //
+            // MarkdownStreamState holds tokens back at fence-safe
+            // boundaries (closed fences / blank lines outside fences),
+            // releasing only `readyToFlush` chunks the renderer can paint
+            // without mid-fence flicker. The raw `fullContent`
+            // accumulator is preserved for downstream consumers —
+            // message commit, codex round-trip, voice TTS — that need
+            // the unbuffered text.
+            const markdownStream = new MarkdownStreamState();
+            let safeFlushedContent = "";
+
             for await (const chunk of runtime.query({
               // Subsequent iterations use a tiny anchor prompt so the
               // model knows tool results are fresh. The full user
@@ -5091,14 +5129,27 @@ export function WotannApp({
 
               if (chunk.type === "text") {
                 fullContent += chunk.content;
-                setStreamingContent(fullContent);
+                // Route the delta through the fence-aware boundary
+                // detector. `readyToFlush` is the slice that crossed a
+                // safe boundary on THIS push — it can be appended to
+                // the rendered surface without risk of mid-fence flash.
+                // `pending` (anything still mid-fence or mid-line) stays
+                // inside markdownStream and surfaces on the next safe
+                // push or the post-stream flush().
+                const released = markdownStream.push(chunk.content);
+                if (released.readyToFlush.length > 0) {
+                  safeFlushedContent = safeFlushedContent + released.readyToFlush;
+                  setStreamingContent(safeFlushedContent);
+                }
                 // Only flip the receivedAnyContent gate on REAL content —
                 // whitespace-only middleware preambles (TTSR retry markers,
                 // empty newlines) shouldn't suppress the 30s no-content
                 // watchdog. The user's repeated "75s with nothing visible"
                 // hits were the runtime emitting empty/whitespace text
                 // chunks, flipping the gate true, and silencing the
-                // diagnostic.
+                // diagnostic. Gated on the raw delta (not on what the
+                // fence buffer chose to flush) so an in-fence stream
+                // still counts as live activity.
                 if (chunk.content.trim().length > 0) {
                   receivedAnyContent = true;
                 }
@@ -5144,6 +5195,17 @@ export function WotannApp({
               if (chunk.tokensUsed) tokensUsed = chunk.tokensUsed;
               if (chunk.model) responseModel = chunk.model;
               if (chunk.provider) responseProvider = chunk.provider;
+            }
+
+            // Stream ended — drain whatever the fence buffer still holds
+            // so the closing ``` of the final code block (or any
+            // trailing prose held back by an open boundary) reaches the
+            // renderer. flush() returns "" when only whitespace was
+            // buffered, which keeps a clean tail.
+            const finalChunk = markdownStream.flush();
+            if (finalChunk.length > 0) {
+              safeFlushedContent = safeFlushedContent + finalChunk;
+              setStreamingContent(safeFlushedContent);
             }
 
             // ── Agent-loop continuation gate ──
@@ -5615,7 +5677,9 @@ export function WotannApp({
                   setLiveProviders((prev) =>
                     prev.map((provider) => {
                       const models = catalog[provider.provider];
-                      return models && models.length > 0 ? { ...provider, available: true, models } : provider;
+                      return models && models.length > 0
+                        ? { ...provider, available: true, models }
+                        : provider;
                     }),
                   );
                 }
@@ -5632,7 +5696,9 @@ export function WotannApp({
               const refreshed = await service.getSnapshot({ force: true });
               setLiveProviders((prev) =>
                 prev.map((provider) => {
-                  const fresh = refreshed.providers.find((candidate) => candidate.id === provider.provider);
+                  const fresh = refreshed.providers.find(
+                    (candidate) => candidate.id === provider.provider,
+                  );
                   return fresh ? mergeProviderState(provider, fresh) : provider;
                 }),
               );

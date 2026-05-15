@@ -279,3 +279,233 @@ describe("end-to-end: normalize -> stream", () => {
     expect(state.pending).toBe("");
   });
 });
+
+/**
+ * Streaming-renderer integration pattern.
+ *
+ * These tests pin the contract used by src/ui/App.tsx around line 5110
+ * — the streamed-token write path that pushes LLM deltas through a
+ * per-stream MarkdownStreamState. The pattern:
+ *
+ *   for each delta:
+ *     fullContent += delta                      // raw concat for commits
+ *     const { readyToFlush } = state.push(d)
+ *     if (readyToFlush) {
+ *       safeFlushedContent += readyToFlush
+ *       setStreamingContent(safeFlushedContent) // UI render
+ *     }
+ *   // stream end:
+ *   safeFlushedContent += state.flush()
+ *
+ * The behavior the integration must guarantee:
+ *
+ *   1. Mid-fence deltas DO NOT trigger renderer updates — partial
+ *      ```` ```ts\nconst x  ```` never reaches setStreamingContent and
+ *      therefore never flashes unstyled through ChatView's
+ *      `(```[\\s\\S]*?```)` segmenter.
+ *   2. A code block delivered across many deltas flushes exactly once,
+ *      after the closing ```` ``` ```` arrives.
+ *   3. fullContent (the raw accumulator) stays the unbuffered concat
+ *      because downstream consumers — message commit, codex round-trip,
+ *      voice TTS — need the full text.
+ *   4. The post-stream flush() drains any tail content.
+ */
+describe("App.tsx streaming-renderer integration (markdown-stream wire)", () => {
+  /**
+   * Mirror the App.tsx loop. Each "render" entry is a snapshot the UI
+   * would have seen after one delta — i.e. an argument actually passed
+   * to setStreamingContent(). The integration MUST suppress renders
+   * while mid-fence.
+   */
+  function simulateStream(deltas: readonly string[]): {
+    readonly renders: readonly string[];
+    readonly finalRendered: string;
+    readonly fullContent: string;
+  } {
+    const state = new MarkdownStreamState();
+    let safeFlushedContent = "";
+    let fullContent = "";
+    const renders: string[] = [];
+
+    for (const delta of deltas) {
+      fullContent = fullContent + delta;
+      const released = state.push(delta);
+      if (released.readyToFlush.length > 0) {
+        safeFlushedContent = safeFlushedContent + released.readyToFlush;
+        renders.push(safeFlushedContent);
+      }
+    }
+
+    // Stream end — drain remainder.
+    const tail = state.flush();
+    if (tail.length > 0) {
+      safeFlushedContent = safeFlushedContent + tail;
+      renders.push(safeFlushedContent);
+    }
+
+    return { renders, finalRendered: safeFlushedContent, fullContent };
+  }
+
+  it("flushes a partial fence delivered in 5 deltas exactly once, at the end", () => {
+    // Five deltas reconstructing one closed code block. The opener
+    // arrives in delta 0, body splits across 1-3, closer in delta 4.
+    // The renderer must NOT see anything until the closer lands.
+    const deltas = [
+      "```ts\n",
+      "const x = ",
+      "1;\n",
+      "const y = 2;\n",
+      "```\n",
+    ];
+
+    const { renders, finalRendered, fullContent } = simulateStream(deltas);
+
+    // Renderer received exactly ONE update — the closed-fence flush.
+    expect(renders).toHaveLength(1);
+
+    // That single render contains the full closed code block.
+    expect(renders[0]).toContain("```ts");
+    expect(renders[0]).toContain("const x = 1;");
+    expect(renders[0]).toContain("const y = 2;");
+    expect(renders[0]).toMatch(/```\s*$/);
+
+    // Mid-fence partials were NEVER passed to setStreamingContent —
+    // none of the intermediate states leak through.
+    for (const r of renders) {
+      // No render contains an unclosed fence (opener count == closer count).
+      const openers = (r.match(/^```/gm) ?? []).length;
+      expect(openers % 2).toBe(0);
+    }
+
+    // The raw concat accumulator (used for message commit + voice TTS)
+    // is the unbuffered, untruncated text — fullContent must equal the
+    // concatenation of every delta.
+    expect(fullContent).toBe(deltas.join(""));
+    // And finalRendered must equal fullContent once the fence closed
+    // (no characters lost).
+    expect(finalRendered).toBe(fullContent);
+  });
+
+  it("never paints mid-fence: every render snapshot has balanced fences", () => {
+    // Pathological splitting — opener, language tag, body, and closer
+    // each split across multiple tiny deltas. The classic flicker case.
+    const deltas = [
+      "Some prose.\n\n",
+      "``",
+      "`",
+      "py",
+      "thon\n",
+      "def f",
+      "():\n",
+      "    return ",
+      "42\n",
+      "``",
+      "`\n",
+      "\nMore prose.\n\n",
+    ];
+
+    const { renders, finalRendered, fullContent } = simulateStream(deltas);
+
+    // No mid-fence render should ever reach the UI.
+    for (const r of renders) {
+      const openers = (r.match(/^```/gm) ?? []).length;
+      expect(openers % 2).toBe(0);
+    }
+
+    // The final rendered output preserves the closed fence and the
+    // surrounding prose.
+    expect(finalRendered).toContain("Some prose.");
+    expect(finalRendered).toContain("```python");
+    expect(finalRendered).toContain("def f():");
+    expect(finalRendered).toContain("return 42");
+    expect(finalRendered).toContain("More prose.");
+
+    // fullContent is untouched.
+    expect(fullContent).toBe(deltas.join(""));
+  });
+
+  it("releases prose before a fence promptly, but holds the fence until close", () => {
+    // The renderer SHOULD see prose-only progress (the blank-line
+    // boundary releases it). It should NOT see the half-open fence.
+    const deltas = [
+      "Here is some code:\n",
+      "\n", // blank-line boundary → safe flush
+      "```js\n",
+      "console.",
+      "log('hi');\n",
+      "```\n",
+    ];
+
+    const { renders, fullContent } = simulateStream(deltas);
+
+    // At least one render before the fence closes (the prose flushed
+    // after the blank line). And at least one render at fence close.
+    expect(renders.length).toBeGreaterThanOrEqual(2);
+
+    // Find the FIRST render — it must be prose only, no fence chars.
+    const firstRender = renders[0]!;
+    expect(firstRender).toContain("Here is some code:");
+    expect(firstRender).not.toContain("```");
+
+    // Find the LAST render — it must include the closed fence.
+    const lastRender = renders[renders.length - 1]!;
+    expect(lastRender).toContain("```js");
+    expect(lastRender).toContain("console.log('hi');");
+    const lastOpeners = (lastRender.match(/^```/gm) ?? []).length;
+    expect(lastOpeners % 2).toBe(0);
+
+    // No intermediate render exposed a half-open fence.
+    for (const r of renders) {
+      const openers = (r.match(/^```/gm) ?? []).length;
+      expect(openers % 2).toBe(0);
+    }
+
+    // fullContent equals raw concat.
+    expect(fullContent).toBe(deltas.join(""));
+  });
+
+  it("post-stream flush() drains a half-open fence so no text is lost", () => {
+    // Pathological case — provider abruptly ends mid-fence (rate-limit,
+    // network blip). The wire must still surface what was buffered so
+    // the user sees something rather than a silently-eaten code block.
+    const deltas = [
+      "```ts\n",
+      "const x = 1;\n",
+      // Stream ends here — no closer.
+    ];
+
+    const { renders, finalRendered, fullContent } = simulateStream(deltas);
+
+    // Push-time renders: zero — the fence never closed mid-stream.
+    // Flush-time render: one — the orphaned content surfaces so it is
+    // not silently dropped.
+    expect(renders).toHaveLength(1);
+    expect(finalRendered).toContain("```ts");
+    expect(finalRendered).toContain("const x = 1;");
+
+    // fullContent still has the raw deltas verbatim.
+    expect(fullContent).toBe(deltas.join(""));
+  });
+
+  it("renders single-fence stream (no preceding prose) once, post-close", () => {
+    // The canonical example from the task description: a single code
+    // block delivered in 5 deltas, opener through closer. Renderer
+    // must flush exactly once, at the end.
+    const deltas = [
+      "```",
+      "python\n",
+      "x = ",
+      "42",
+      "\n```\n",
+    ];
+
+    const { renders, finalRendered } = simulateStream(deltas);
+
+    expect(renders).toHaveLength(1);
+    expect(renders[0]).toBe(finalRendered);
+    expect(finalRendered).toContain("```python");
+    expect(finalRendered).toContain("x = 42");
+    // Trailing closer must be present.
+    expect(finalRendered).toMatch(/```\s*$/);
+  });
+});
