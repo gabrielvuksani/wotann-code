@@ -64,7 +64,11 @@ describe("WOTANN_SKILLS registry", () => {
         const absolute = resolve(PROJECT_ROOT, skill.file);
         const content = readFileSync(absolute, "utf-8");
         expect(content.startsWith("---\n"), `no frontmatter in ${skill.file}`).toBe(true);
-        const nameMatch = content.match(/^name:\s*(\S+)/m);
+        // Match optional surrounding double or single quotes — some
+        // imported SKILL.md files (mattpocock, openai/.curated) use
+        // YAML quoted-string form, others use the bare-token form.
+        // Both are valid YAML; the test should accept either.
+        const nameMatch = content.match(/^name:\s*["']?([^"'\s]+)["']?/m);
         expect(nameMatch?.[1]).toBe(skill.id);
       }
     },
