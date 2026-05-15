@@ -731,29 +731,29 @@ jobs:
           registry-url: "https://registry.npmjs.org/"
       - run: npm ci --ignore-scripts
       - run: npm run build
-      - name: Upgrade npm to support OIDC trusted publishing
-        # The setup-node action ships npm 10.x by default; OIDC
-        # trusted publishing requires npm 11.5.1+. Upgrade in-place
-        # before the version check below so the publish step runs.
-        run: npm install -g npm@latest
       - name: Pre-publish bundle-health gates
         run: node scripts/release/prepublish-check.mjs
-      - name: Verify npm CLI version supports trusted publishing
+      - name: Verify npx-resolved npm supports trusted publishing
+        # OIDC trusted publishing requires npm 11.5.1+. setup-node ships
+        # npm 10.x; `npm install -g npm@latest` is brittle on hosted
+        # runners (running npm rewriting its own binary). Use npx so we
+        # pull a fresh npm into ~/.npm/_npx without mutating tool-cache.
         run: |
-          NPM_VERSION=$(npm --version)
+          NPM_VERSION=$(npx --yes --package=npm@latest -- npm --version)
+          echo "npx-resolved npm: $NPM_VERSION"
           MIN_VERSION="11.5.1"
           if [ "$(printf '%s\n%s\n' "$MIN_VERSION" "$NPM_VERSION" | sort -V | head -n1)" != "$MIN_VERSION" ]; then
-            echo "::error::npm $NPM_VERSION is older than $MIN_VERSION; OIDC trusted publishing requires 11.5.1+. Upgrade with 'npm install -g npm@latest'."
+            echo "::error::npm $NPM_VERSION (via npx) is older than $MIN_VERSION; OIDC trusted publishing requires 11.5.1+."
             exit 1
           fi
-          echo "npm $NPM_VERSION supports OIDC trusted publishing."
       - name: npm publish (OIDC trusted publishing + provenance)
         # No NODE_AUTH_TOKEN env — npm 11+ mints the OIDC token from
         # ACTIONS_ID_TOKEN_REQUEST_TOKEN/URL automatically when the job
         # has id-token:write. --provenance emits a verifiable supply-
         # chain attestation linking the published version to this exact
         # workflow run + commit SHA, displayed at npmjs.com/package/wotann.
-        run: npm publish --access public --provenance
+        # Invoke via npx so we use npm@latest, not tool-cache npm 10.x.
+        run: npx --yes --package=npm@latest -- npm publish --access public --provenance
 
   # ───────────────────────────────────────────────────────────────────────
   # Job 7 (optional, post-publish): verify-aasa-deployment (SB-N5)
