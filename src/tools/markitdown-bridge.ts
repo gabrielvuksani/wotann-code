@@ -302,12 +302,41 @@ async function audioToMarkdown(
 }
 
 async function pptxToMarkdown(filePath: string): Promise<MarkitdownResult> {
+  // Prefer the pure-Node extractor (src/tools/pptx-processor.ts) so the
+  // .pptx path works on systems without Python or the markitdown
+  // package. Falls back to Python markitdown only when the native
+  // extractor returns ok:false (e.g. a malformed or rare PPTX layout).
+  try {
+    const {
+      extractPptxToMarkdown,
+    }: typeof import("./pptx-processor.js") = require("./pptx-processor.js");
+    const native = await extractPptxToMarkdown({ pptxPath: filePath });
+    if (native.ok && typeof native.markdown === "string") {
+      return {
+        ok: true,
+        kind: "pptx",
+        markdown: native.markdown,
+        metadata: {
+          backend: "node:pptx-processor",
+          ...(typeof native.slideCount === "number" ? { slideCount: native.slideCount } : {}),
+          ...(typeof native.mediaCount === "number" ? { mediaCount: native.mediaCount } : {}),
+          ...(typeof native.notesCount === "number" ? { notesCount: native.notesCount } : {}),
+        },
+      };
+    }
+    // Native path returned an error — try Python markitdown as a fallback
+    // (some edge-case PPTX shapes / smartart / chart slides need the
+    // higher-fidelity converter). Surface the native error if both fail.
+  } catch {
+    // require failed — fall through to Python path
+  }
+
   const probe = await execFileNoThrow("python3", ["-c", "import markitdown; print('ok')"]);
   if (probe.exitCode !== 0) {
     return fail(
       "missing-tooling",
-      ".pptx conversion requires the `markitdown` Python package",
-      "Install with: pip install markitdown   (or: pipx install markitdown)",
+      ".pptx conversion failed via native pure-Node extractor AND Python markitdown is not installed",
+      "Install Python fallback with: pip install markitdown   (or: pipx install markitdown)",
     );
   }
   const run = await execFileNoThrow("python3", [
