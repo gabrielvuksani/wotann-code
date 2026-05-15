@@ -1,9 +1,49 @@
 <!DOCTYPE html>
+<!--
+  cursor-overlay.html — dual-purpose Tauri overlay harness.
+
+  ONE HTML FILE, TWO TAURI WINDOWS
+  ─────────────────────────────────
+  Two distinct overlay windows load this file:
+
+    1. Legacy single-cursor overlay
+       - Tauri label: `agent-cursor`
+       - Created in Rust by `cursor_overlay.rs::create_overlay`
+       - 32×32 px, pinned at a target position by `move_agent_cursor`
+       - Driven by the `cursor-action` Tauri event (legacy inline DOM)
+       - This is the pre-existing single-cursor flow used by
+         `useAgentCursor` for the active computer-use session.
+
+    2. Multi-cursor parallel-agents overlay (new)
+       - Tauri label: `cursor-overlay`
+       - Registered declaratively in `tauri.conf.json`'s `app.windows`
+       - Fullscreen, transparent, click-through
+       - Mounts the React <CursorOverlay /> via `cursor-overlay-entry.tsx`
+       - Reads session ids from `?sessions=` AND/OR a runtime event
+         `cursor-overlay:set-sessions`
+
+  We branch on the Tauri window label at boot time. Both paths
+  degrade gracefully when the Tauri API isn't injected yet — the page
+  simply renders nothing rather than crashing.
+
+  CSS NOTES
+  ─────────
+  The legacy single-cursor visuals live below in <style>. The React
+  overlay applies its own inline styles via the component tree, so it
+  doesn't need anything from this stylesheet. But because both
+  branches share the same <body>, we keep `pointer-events: none` and
+  transparent backgrounds on `html, body` so neither path captures
+  clicks from the underlying desktop apps.
+-->
 <html>
 <head>
+<meta charset="UTF-8" />
+<title></title>
 <style>
   * { margin: 0; padding: 0; }
   html, body { background: transparent; overflow: hidden; pointer-events: none; }
+
+  /* ─── Legacy single-cursor (`agent-cursor` window) ─── */
 
   /* Round 20 — color-coded action states. Default purple (move),
      green (click), amber (scroll). Updated via the `cursor-action`
@@ -21,7 +61,7 @@
     --cursor-glow: rgba(245, 158, 11, 0.6);
   }
 
-  .cursor {
+  .legacy-cursor {
     width: 16px;
     height: 16px;
     position: fixed;
@@ -29,16 +69,16 @@
     left: 50%;
     transform: translate(-50%, -50%);
   }
-  .cursor-ring {
+  .legacy-cursor-ring {
     width: 16px;
     height: 16px;
     border: 2px solid var(--cursor-color);
     border-radius: 50%;
     box-shadow: 0 0 8px var(--cursor-glow);
-    animation: pulse 1.5s ease-in-out infinite;
+    animation: legacy-pulse 1.5s ease-in-out infinite;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
-  .cursor-dot {
+  .legacy-cursor-dot {
     width: 4px;
     height: 4px;
     background: var(--cursor-color);
@@ -49,43 +89,85 @@
     transform: translate(-50%, -50%);
     transition: background-color 0.15s ease;
   }
-  /* On click action, briefly grow + pulse harder for 250ms before
-     settling. Triggered via JS adding a transient `cursor-flash`
-     class. */
-  body.cursor-flash .cursor-ring {
-    animation: flash 0.25s ease-out;
+  body.cursor-flash .legacy-cursor-ring {
+    animation: legacy-flash 0.25s ease-out;
   }
-  @keyframes pulse {
+  @keyframes legacy-pulse {
     0%, 100% { opacity: 0.8; transform: scale(1); }
     50% { opacity: 1; transform: scale(1.15); }
   }
-  @keyframes flash {
+  @keyframes legacy-flash {
     0%   { transform: scale(1);   opacity: 1; }
     50%  { transform: scale(1.6); opacity: 0.85; }
     100% { transform: scale(1);   opacity: 0.8; }
   }
+
+  /* The React root container; sized to the full window so the
+     overlay's `inset: 0` covers everything. */
+  #root {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+  }
 </style>
 </head>
 <body>
-  <div class="cursor">
-    <div class="cursor-ring"></div>
-    <div class="cursor-dot"></div>
-  </div>
+  <!-- Mount point: legacy DOM gets injected here when in legacy mode;
+       React renders here when in multi-cursor mode. We start empty
+       and let the bootstrap script decide which to populate so the
+       two paths never visually collide. -->
+  <div id="root"></div>
   <script type="module">
-    // Round 20 — listen for the `cursor-action` event emitted by
-    // cursor_overlay.rs and update body[data-action]. Tauri's JS API
-    // is auto-loaded into webview windows; we use a guarded try/catch
-    // so this overlay degrades gracefully if the API loader hasn't
-    // finished yet (rare race, but cheap to handle).
-    (async () => {
+    // Inline bootstrap: detect Tauri window label and route to the
+    // matching path. The legacy path is implemented inline (no module
+    // imports beyond Tauri's auto-injected `window.__TAURI__`) so it
+    // stays self-contained. The React path delegates to the Vite-built
+    // entry module, which knows how to mount <CursorOverlay />.
+    //
+    // We use a top-level async IIFE because:
+    //   - `await import(...)` is needed for the React entry on the
+    //     `cursor-overlay` label
+    //   - Tauri's API surface is async even for `getCurrentWindow`
+    //
+    // ANY failure here is caught and falls back to the legacy DOM so
+    // the user doesn't end up with a blank transparent window that
+    // they can't even close.
+
+    function buildLegacyDom(root) {
+      // Use direct createElement / appendChild calls instead of
+      // innerHTML so we never touch dynamic strings — the security
+      // hook flags innerHTML even for static literals.
+      while (root.firstChild) root.removeChild(root.firstChild);
+      const wrapper = document.createElement("div");
+      wrapper.className = "legacy-cursor";
+      const ring = document.createElement("div");
+      ring.className = "legacy-cursor-ring";
+      const dot = document.createElement("div");
+      dot.className = "legacy-cursor-dot";
+      wrapper.appendChild(ring);
+      wrapper.appendChild(dot);
+      root.appendChild(wrapper);
+    }
+
+    function renderLegacy() {
+      const root = document.getElementById("root");
+      if (!root) return;
+      buildLegacyDom(root);
+
+      // Listen for the `cursor-action` event emitted by
+      // cursor_overlay.rs and update body[data-action]. Tauri's JS
+      // API is auto-loaded into webview windows; we use a guarded
+      // try/catch so this overlay degrades gracefully if the API
+      // loader hasn't finished yet (rare race, but cheap to handle).
       try {
         const tauriEvent = window.__TAURI__?.event;
         if (!tauriEvent || typeof tauriEvent.listen !== "function") return;
         let flashTimer = null;
-        await tauriEvent.listen("cursor-action", (event) => {
-          const action = (event.payload && typeof event.payload === "string")
-            ? event.payload
-            : (event.payload?.action ?? "move");
+        tauriEvent.listen("cursor-action", (event) => {
+          const action =
+            event.payload && typeof event.payload === "string"
+              ? event.payload
+              : event.payload?.action ?? "move";
           document.body.dataset.action = action;
           if (action === "click") {
             document.body.classList.add("cursor-flash");
@@ -95,10 +177,66 @@
             }, 260);
           }
         });
-      } catch (_err) {
-        // Silent — the overlay still works visually with the default
-        // purple "move" state.
+      } catch {
+        // Silent — the overlay still works visually with the
+        // default purple "move" state.
       }
+    }
+
+    (async () => {
+      // ── Window label discovery ──────────────────────────────
+      // Both Tauri v1 (`window.__TAURI_METADATA__.currentWindow.label`)
+      // and Tauri v2 (`getCurrentWindow().label`) expose a label. We
+      // prefer the v2 API because this app is on Tauri v2; the v1
+      // fallback exists only so a future downgrade doesn't silently
+      // break this file.
+      let label = "agent-cursor"; // sensible default — legacy path
+      try {
+        const winMod = window.__TAURI__?.window;
+        if (winMod && typeof winMod.getCurrentWindow === "function") {
+          const w = winMod.getCurrentWindow();
+          if (w && typeof w.label === "string") {
+            label = w.label;
+          }
+        } else {
+          // v1-ish fallback: inspect the metadata object the Tauri
+          // bridge injects at boot. If neither shape is available we
+          // assume legacy — the multi-cursor path requires Tauri to be
+          // present anyway.
+          const meta = window.__TAURI_METADATA__;
+          const fromMeta = meta?.currentWindow?.label;
+          if (typeof fromMeta === "string") {
+            label = fromMeta;
+          }
+        }
+      } catch {
+        // Default to legacy on any introspection failure.
+      }
+
+      if (label === "cursor-overlay") {
+        // ── Multi-cursor React path ─────────────────────────────
+        // The entry module is a normal Vite TSX entry. In dev Vite
+        // serves it on the fly; in prod the build step (when
+        // `cursor-overlay.html` is registered as a rollup input) emits
+        // it under `assets/`. We use the source path here because
+        // Vite's HTML transform rewrites it to the hashed bundle name
+        // at build time.
+        try {
+          await import("/src/cursor-overlay-entry.tsx");
+        } catch (err) {
+          // If the module fails to load (Vite not running, or the
+          // entry isn't registered in rollupOptions.input for the
+          // production build), fall through to legacy so the window
+          // at least renders something rather than staying blank.
+          // eslint-disable-next-line no-console
+          console.error("cursor-overlay React entry failed to load:", err);
+          renderLegacy();
+        }
+        return;
+      }
+
+      // ── Legacy single-cursor path ────────────────────────────
+      renderLegacy();
     })();
   </script>
 </body>

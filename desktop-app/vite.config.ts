@@ -32,6 +32,15 @@ export default defineConfig({
     sourcemap: true,
     chunkSizeWarningLimit: 500,
     rollupOptions: {
+      // Multiple HTML entry points so production builds emit cursor-
+      // overlay alongside the main app. Without this Vite only emits
+      // index.html in dist/, and the Tauri cursor-overlay window
+      // (registered in src-tauri/tauri.conf.json with url:
+      // "cursor-overlay.html") would 404 at runtime.
+      input: {
+        main: "index.html",
+        cursorOverlay: "cursor-overlay.html",
+      },
       output: {
         manualChunks(id: string) {
           // Vendor splits — keyed on node_modules paths so Rollup can

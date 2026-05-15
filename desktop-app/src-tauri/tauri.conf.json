@@ -21,6 +21,20 @@
         "fullscreen": false,
         "decorations": true,
         "transparent": false
+      },
+      {
+        "label": "cursor-overlay",
+        "url": "cursor-overlay.html",
+        "title": "",
+        "fullscreen": true,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "acceptFirstMouse": false
       }
     ],
     "security": {
