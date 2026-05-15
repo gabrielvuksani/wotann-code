@@ -43,7 +43,12 @@ import {
 import { AutoInstallMiddleware, createAutoInstallMiddleware } from "./auto-install.js";
 import { StaleDetectionMiddleware, createStaleDetectionMiddleware } from "./stale-detection.js";
 import { DoomLoopMiddleware, createDoomLoopMiddleware } from "./doom-loop.js";
-import { LoopDetector, createLoopDetectionMiddleware } from "./loop-detection.js";
+import {
+  LoopDetector,
+  MultisetLoopDetector,
+  createLoopDetectionMiddleware,
+} from "./loop-detection.js";
+import type { ToolCall as MultisetToolCall, MultisetObserveResult } from "./loop-detection.js";
 import { createToolFlowGateMiddleware } from "./tool-flow-gate.js";
 import { SkillRulesProvider } from "../orchestration/skill-rules-provider.js";
 import {
@@ -98,6 +103,16 @@ const defaultAutoInstallInstance = new AutoInstallMiddleware();
 const defaultStaleDetectionInstance = new StaleDetectionMiddleware();
 const defaultDoomLoopInstance = new DoomLoopMiddleware();
 const defaultLoopDetectorInstance = new LoopDetector();
+// Audit finding #4 wire — MultisetLoopDetector chains AFTER the legacy
+// LoopDetector to catch loop classes the legacy hash-window misses:
+//   1. Order-independent multiset (catches ABC / BCA reordering)
+//   2. Per-tool frequency cap (catches `read_file × 50` on distinct paths)
+//   3. read_file line-range bucketing (catches re-reads of overlapping ranges)
+// Defaults match deer-flow (window=10, warn@30, hard-stop@50, hashRepeatWarn@3,
+// hashRepeatHardStop@5). The legacy detector keeps its existing nudge
+// untouched; multiset appends a SEPARATE nudge ONLY on warn / hard-stop so
+// backward-compatible consumers that grep for the legacy message still match.
+const defaultMultisetLoopDetectorInstance = new MultisetLoopDetector();
 const defaultOutputTruncationInstance = new OutputTruncationMiddleware();
 const defaultToolPairValidatorInstance = new ToolPairValidatorMiddleware();
 // Lane 2 deer-flow ports (6 new middleware — closes Lane 2 parity gap).
@@ -181,6 +196,98 @@ const defaultTrifectaContextProvider = (
 };
 const defaultDenyApprovalHandler = async (): Promise<"approve" | "deny"> => "deny";
 
+// ── Multiset Loop Detection Adapter ──────────────────────────
+//
+// Audit finding #4 — zombie module wire. MultisetLoopDetector ports
+// deer-flow's three-axis detector and lives at src/middleware/loop-detection.ts
+// alongside the legacy LoopDetector. Until this adapter, it had ZERO
+// production callers.
+//
+// Decision: AUGMENT (chain), not REPLACE.
+//   - The legacy LoopDetector ("LoopDetection" layer at order 24.5) keeps
+//     its existing surface untouched (backward-compatibility for anything
+//     watching for its specific nudge text).
+//   - This adapter wires the multiset detector immediately AFTER at order
+//     24.55. It fires ONLY when status is "warn" or "hard-stop", appending
+//     a distinct, clearly-labeled nudge to `result.followUp`.
+//   - APIs differ ({record + buildNudge} vs {observe}). The adapter
+//     translates the AgentResult into a `ToolCall` shape, calls observe,
+//     and converts non-"ok" statuses into a system_reminder block.
+//
+// Conservatism (per task constraint — DO NOT make the pipeline more
+// aggressive about looping):
+//   - Multiset defaults (warn@30, hard-stop@50, hashRepeatWarn@3,
+//     hashRepeatHardStop@5) come straight from deer-flow's published
+//     thresholds — a generous bar that catches genuine loops, not
+//     short-term repeats the legacy detector already handles.
+//   - Status "ok" → adapter is a no-op (returns result unchanged).
+//   - Status "warn" / "hard-stop" → APPEND to existing followUp (preserving
+//     any prior legacy or DoomLoop message), never replace.
+//   - Per-hash and per-tool warns fire AT MOST ONCE per session (the
+//     detector itself tracks `warnedHashes` / `warnedTools` to silence
+//     spam).
+function buildMultisetArgs(result: AgentResult): Record<string, unknown> {
+  // Mirror the shape used by the legacy adapter so the args surface is
+  // consistent across both detectors. AgentResult is a coarse view —
+  // pendingToolInput is not yet threaded through, so we use what's
+  // available without inventing fields.
+  const args: Record<string, unknown> = {};
+  if (result.filePath) args["path"] = result.filePath;
+  if (result.content) args["content"] = result.content.slice(0, 500);
+  return args;
+}
+
+function buildMultisetNudge(observe: MultisetObserveResult, toolName: string): string | null {
+  if (observe.status === "ok") return null;
+  const severity = observe.status === "hard-stop" ? "STOP" : "warning";
+  return [
+    "<system_reminder>",
+    `Loop detector (multiset) raised a ${severity}: ${observe.reason ?? "repetition threshold crossed"}.`,
+    `Tool: ${toolName}. The current trajectory is not making progress —`,
+    "step back, reconsider, and try a fundamentally different strategy.",
+    "</system_reminder>",
+  ].join("\n");
+}
+
+/**
+ * Wire a {@link MultisetLoopDetector} into the middleware pipeline. Sits
+ * at order 24.55 — immediately after the legacy LoopDetection (24.5) so
+ * its append-only nudge concatenates onto any legacy / DoomLoop message
+ * rather than replacing it.
+ *
+ * The adapter is intentionally side-effect-only: it mutates nothing on
+ * `result` other than `followUp` (and only on detection). For "ok"
+ * outcomes — by far the common case — it returns the input result
+ * unchanged.
+ *
+ * Local to pipeline.ts (constraint: DO NOT modify loop-detection.ts).
+ */
+function createMultisetLoopDetectionMiddleware(instance: MultisetLoopDetector): Middleware {
+  return {
+    name: "MultisetLoopDetection",
+    order: 24.55,
+    after(ctx: MiddlewareContext, result: AgentResult): AgentResult {
+      if (!result.toolName) return result;
+
+      const call: MultisetToolCall = {
+        name: result.toolName,
+        args: buildMultisetArgs(result),
+      };
+      const observe = instance.observe(call, ctx.sessionId);
+      const nudge = buildMultisetNudge(observe, result.toolName);
+      if (!nudge) return result;
+
+      // APPEND, never replace — preserves legacy LoopDetection / DoomLoop
+      // follow-ups (backward-compatibility for any consumer watching for
+      // those specific texts).
+      return {
+        ...result,
+        followUp: result.followUp ? `${result.followUp}\n\n${nudge}` : nudge,
+      };
+    },
+  };
+}
+
 // ── Pipeline Definition (31 layers in order, 6 Lane 2 additions) ─
 
 const PIPELINE: readonly Middleware[] = [
@@ -224,6 +331,7 @@ const PIPELINE: readonly Middleware[] = [
   createStaleDetectionMiddleware(defaultStaleDetectionInstance), // 23. Stale-read detection
   createDoomLoopMiddleware(defaultDoomLoopInstance), // 24. Doom loop detection
   createLoopDetectionMiddleware(defaultLoopDetectorInstance), // 24.5. Loop detection (Crush port, per-session)
+  createMultisetLoopDetectionMiddleware(defaultMultisetLoopDetectorInstance), // 24.55. Loop detection (deer-flow multiset port — augments 24.5, append-only nudge)
   // Round 29 + Wave A3.2 — tool-flow-gate wired to a real
   // SkillRulesProvider. Until callers register rules per-session
   // via `addRulesFromSkill`, the provider returns [] for every
@@ -327,6 +435,7 @@ export function createPipelineWithInstances(
   readonly staleDetection: StaleDetectionMiddleware;
   readonly doomLoop: DoomLoopMiddleware;
   readonly loopDetector: LoopDetector;
+  readonly multisetLoopDetector: MultisetLoopDetector;
   readonly outputTruncation: OutputTruncationMiddleware;
   readonly toolPairValidator: ToolPairValidatorMiddleware;
   readonly guardrailProvider: GuardrailProviderMiddleware;
@@ -344,6 +453,7 @@ export function createPipelineWithInstances(
   const staleDetection = new StaleDetectionMiddleware();
   const doomLoop = new DoomLoopMiddleware();
   const loopDetector = new LoopDetector();
+  const multisetLoopDetector = new MultisetLoopDetector();
   const outputTruncation = new OutputTruncationMiddleware();
   const toolPairValidator = new ToolPairValidatorMiddleware();
   const guardrailProvider = new GuardrailProviderMiddleware(new AllowlistProvider({}));
@@ -391,6 +501,7 @@ export function createPipelineWithInstances(
     createStaleDetectionMiddleware(staleDetection),
     createDoomLoopMiddleware(doomLoop),
     createLoopDetectionMiddleware(loopDetector),
+    createMultisetLoopDetectionMiddleware(multisetLoopDetector),
     createToolFlowGateMiddleware({
       rulesProvider: skillRulesProvider.asProvider(),
     }),
@@ -407,6 +518,7 @@ export function createPipelineWithInstances(
     staleDetection,
     doomLoop,
     loopDetector,
+    multisetLoopDetector,
     outputTruncation,
     toolPairValidator,
     guardrailProvider,
@@ -480,6 +592,16 @@ export function getDefaultDoomLoop(): DoomLoopMiddleware {
  */
 export function getDefaultLoopDetector(): LoopDetector {
   return defaultLoopDetectorInstance;
+}
+
+/**
+ * Get the default shared MultisetLoopDetector instance (deer-flow port —
+ * order-independent multiset + per-tool frequency cap + read_file
+ * bucketing). Wired at pipeline order 24.55, immediately after the legacy
+ * LoopDetector at 24.5. Audit finding #4 — zombie module resurrection.
+ */
+export function getDefaultMultisetLoopDetector(): MultisetLoopDetector {
+  return defaultMultisetLoopDetectorInstance;
 }
 
 /**
