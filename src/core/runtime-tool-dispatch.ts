@@ -466,7 +466,7 @@ export function dispatchPlanAdvance(
     const task = planStore.advanceTask(planId);
     return {
       type: "text",
-      content: `\n[plan_advance] Task "${task.title}" -> ${task.status}\n`,
+      content: `\n[plan_advance] Task "${task.title}" → ${task.status}\n`,
       provider: ctx.responseProvider,
       model: ctx.responseModel,
     };

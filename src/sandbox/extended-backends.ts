@@ -24,6 +24,7 @@
  */
 
 import type { ExecutionEnvironment } from "./execution-environments.js";
+import { getPathDelimiter } from "../utils/platform.js";
 
 // ── Extended catalog ──────────────────────────────────
 
@@ -174,10 +175,9 @@ function isLinux(): boolean {
 function commandExists(cmd: string): boolean {
   // Check PATH for the binary. Synchronous + cheap. Platform-aware
   // delimiter (':' on POSIX, ';' on Windows) keeps the PATH split
-  // working on every supported OS.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { getPathDelimiter } =
-    require("../utils/platform.js") as typeof import("../utils/platform.js");
+  // working on every supported OS — getPathDelimiter is imported at
+  // top of file (ESM static import; works under both Node and the
+  // vitest tsx transform).
   const paths = (process.env["PATH"] ?? "").split(getPathDelimiter());
   const fs = requireFsSync();
   for (const p of paths) {

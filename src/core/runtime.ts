@@ -12,6 +12,56 @@
  * - DoomLoop detector monitors for infinite loops
  * - Cost tracker records spend per query
  * - Session management tracks state
+ *
+ * ── Sibling-module ownership map ────────────────────────────────────
+ * The runtime is intentionally large; surface boundaries with the two
+ * extracted siblings keep the god-object honest:
+ *
+ *   src/core/runtime-tools.ts          (627 LOC)
+ *     Owns: `buildEffectiveTools()` — assembles the FULL runtime-tool
+ *     surface (computer_use [narrow], web_fetch, monitor, terminal_run,
+ *     image_read, tmux_pull, parallel_search, plan_*, find_symbol,
+ *     find_references, rename_symbol, 36 connector tools, 5 browser
+ *     tools). Also exports `RUNTIME_TOOL_NAMES`, `isRuntimeTool`,
+ *     `buildLspToolsForAgent` (Serena-parity LSP bundle), and the
+ *     connector/browser passthroughs.
+ *     NOT used by runtime.ts for inline registration — runtime.ts
+ *     registers a NARROWER set (`computer_use` [rich], `web_fetch`,
+ *     `plan_*`, aux-tools via dynamic import) because the wider surface
+ *     advertised by `buildEffectiveTools` would expose tools that have
+ *     no inline dispatch wiring here. Used directly by:
+ *       • `tests/unit/connector-tools.test.ts`
+ *       • `tests/tools/monitor.test.ts`
+ *       • runtime.ts (only `buildLspToolsForAgent` for the Serena
+ *         agent-tools bundle used by `lspAgentTools` dispatch path)
+ *
+ *   src/core/runtime-tool-dispatch.ts   (1102 LOC)
+ *     Owns: `dispatchRuntimeTool()` + per-tool handlers (web_fetch,
+ *     plan_create/list/advance, monitor, find_symbol, find_references,
+ *     rename_symbol, terminal_run, image_read, tmux_pull,
+ *     parallel_search) + connector dispatch adapter + ToolTimingTracker
+ *     + tool-result annotation. The unified `dispatchRuntimeTool`
+ *     dispatcher is wired into runtime.ts via
+ *     `dispatchAndSanitizeRuntimeTool()` for the byte-identical 7
+ *     tools (web_fetch / plan_* / find_symbol / find_references /
+ *     rename_symbol). The other tool dispatchers (monitor with
+ *     bespoke `[stdout]`/`[exit]` formatting, terminal_run / image_read
+ *     / tmux_pull / parallel_search which aren't yet registered, and
+ *     connector tools which need a registry handle) stay inline in the
+ *     runtime stream loop because their wiring differs (streaming
+ *     event format, sandbox gates, or `attemptContentParts` +
+ *     `streamCheckpointStore` accumulation).
+ *
+ * ── Why the dispatch IS partially extracted but registration ISN'T ──
+ * `runtime-tool-dispatch.ts` produces byte-identical output envelopes
+ * for the 7 tools we migrated (`web_fetch` / `plan_*` / `find_symbol` /
+ * `find_references` / `rename_symbol`), so substituting it preserves
+ * behavior down to the byte. `runtime-tools.ts` registers a strict
+ * superset of tools (and uses a narrower `computer_use` schema), so
+ * substituting it would change what the model is told it can call —
+ * that's behavior change. Until the inline dispatch path is broadened
+ * (or `buildEffectiveTools` gains opt-out flags for the extra surface),
+ * registration stays inline.
  */
 
 import type {
@@ -376,7 +426,12 @@ import { ReflectionBuffer } from "../learning/reflection-buffer.js";
 import { WebFetchTool } from "../tools/web-fetch.js";
 import { PlanStore } from "../orchestration/plan-store.js";
 import { spawnMonitor } from "../tools/monitor.js";
-import { MONITOR_MAX_DURATION_MS, MONITOR_MAX_EVENTS_PER_RESULT } from "./runtime-tool-dispatch.js";
+import {
+  MONITOR_MAX_DURATION_MS,
+  MONITOR_MAX_EVENTS_PER_RESULT,
+  dispatchRuntimeTool,
+  type ToolDispatchContext,
+} from "./runtime-tool-dispatch.js";
 import { SteeringServer, type SteeringCommand } from "./steering-server.js";
 import { executeDesktopAction } from "../computer-use/platform-bindings.js";
 
@@ -3270,13 +3325,18 @@ export class WotannRuntime {
         currentFile,
       );
 
-      // TODO(god-object-extraction): Replace this tool registration section with:
-      // const runtimeTools = buildEffectiveTools(options.tools ?? [], {
-      //   computerUseEnabled: true,
-      //   planStoreAvailable: !!this.planStore,
-      // });
-      // const effectiveTools: ToolDefinition[] = [...runtimeTools];
-
+      // ── Tool-registration extraction analysis ──────────────────
+      // The extracted `buildEffectiveTools()` in `runtime-tools.ts`
+      // assembles a DIFFERENT surface area from what is registered
+      // inline below — it adds `monitor`, `terminal_run`, `image_read`,
+      // `tmux_pull`, `parallel_search`, the LSP symbol tools, the 36
+      // connector tools, and 5 browser tools, AND it uses a narrower
+      // `computer_use` schema (no open_path/open_url/open_app/button/
+      // clicks). Several of those advertised tools have NO inline
+      // dispatch wiring here; advertising them would let the model
+      // emit calls that fall through silently. So registration stays
+      // inline and the dispatch-side consolidation handles the only
+      // genuine duplication (web_fetch / plan_* / Serena LSP tools).
       // ── Register computer_use tool in agent tool schema ──
       const computerUseTool: ToolDefinition = {
         name: "computer_use",
@@ -4003,19 +4063,16 @@ export class WotannRuntime {
             };
 
             // ── Tier 2B: Runtime-handled tool execution ──
-            // TODO(god-object-extraction): Replace individual tool dispatch cases below with:
-            // if (isRuntimeTool(toolName) && chunk.toolInput) {
-            //   const dispatchResult = await dispatchRuntimeTool(toolName, chunk.toolInput as Record<string, unknown>, {
-            //     webFetch: this.webFetchTool,
-            //     planStore: this.planStore,
-            //     timingLogger: this.toolTimingLogger,
-            //     sessionId: this.session.id,
-            //   }, {
-            //     responseProvider: chunk.provider ?? responseProvider,
-            //     responseModel: chunk.model ?? responseModel,
-            //   });
-            //   if (dispatchResult) { yield dispatchResult; continue; }
-            // }
+            // The web_fetch / plan_* / find_symbol / find_references /
+            // rename_symbol branches below delegate to
+            // `dispatchAndSanitizeRuntimeTool()`, which calls the
+            // extracted `dispatchRuntimeTool` in `runtime-tool-dispatch.ts`
+            // and routes the result through `fireToolResultReceivedHook`.
+            // bash / computer_use / monitor / lsp-agent-tools remain
+            // inline because they need bespoke wiring
+            // (`attemptContentParts` + `streamCheckpointStore`,
+            // streaming event format, or features the extracted
+            // dispatcher doesn't yet support).
             if (toolName === "bash" && chunk.toolInput) {
               const input = chunk.toolInput as Record<string, unknown>;
               const command =
@@ -4062,101 +4119,47 @@ export class WotannRuntime {
               continue;
             }
 
-            if (toolName === "web_fetch" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const url = String(input["url"] ?? "");
-              const maxLength =
-                typeof input["maxLength"] === "number" ? (input["maxLength"] as number) : undefined;
-              let resultContent: string;
-              try {
-                const result = await this.webFetchTool.fetch(url);
-                const text = maxLength ? result.markdown.slice(0, maxLength) : result.markdown;
-                resultContent = `\n[web_fetch] ${result.title ?? url} (${result.status}): ${text.slice(0, 200)}...\n`;
-              } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                resultContent = `\n[web_fetch] Error: ${msg}\n`;
+            // ── God-object extraction (web_fetch / plan_*) ──
+            // The per-case dispatch for `web_fetch` and the three
+            // `plan_*` tools now delegates to
+            // `dispatchAndSanitizeRuntimeTool`, which calls the
+            // extracted `dispatchRuntimeTool` in `runtime-tool-dispatch.ts`
+            // and threads the result through `fireToolResultReceivedHook`
+            // for virtual-path scrubbing + ResultInjectionScanner.
+            // Output bytes are identical to the previous inline branches.
+            //
+            // Per-tool gating matches the legacy semantics:
+            //  - `web_fetch` requires `chunk.toolInput`
+            //  - `plan_create`/`plan_advance` require `chunk.toolInput && planStore`
+            //  - `plan_list` requires `planStore` only (no toolInput needed)
+            if (
+              toolName === "web_fetch" ||
+              toolName === "plan_create" ||
+              toolName === "plan_list" ||
+              toolName === "plan_advance"
+            ) {
+              const requiresInput = toolName !== "plan_list";
+              const requiresPlanStore = toolName !== "web_fetch";
+              const hasInput = chunk.toolInput !== undefined && chunk.toolInput !== null;
+              if ((!requiresInput || hasInput) && (!requiresPlanStore || this.planStore !== null)) {
+                const sanitised = await this.dispatchAndSanitizeRuntimeTool(
+                  toolName,
+                  (chunk.toolInput ?? {}) as Record<string, unknown>,
+                  {
+                    responseProvider: chunk.provider ?? responseProvider,
+                    responseModel: chunk.model ?? responseModel,
+                  },
+                  toolName,
+                );
+                if (sanitised) {
+                  yield {
+                    type: "text" as const,
+                    content: sanitised.content,
+                    provider: chunk.provider ?? responseProvider,
+                    model: chunk.model ?? responseModel,
+                  };
+                }
               }
-              // Session-5: fire ToolResultReceived so ResultInjectionScanner
-              // sees the raw tool output before the model does. Blocked
-              // results are replaced with a sanitised error notice.
-              const sanitised = await this.fireToolResultReceivedHook("web_fetch", resultContent);
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
-            }
-
-            if (toolName === "plan_create" && chunk.toolInput && this.planStore) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const title = String(input["title"] ?? "Untitled");
-              const description = String(input["description"] ?? "");
-              let resultContent: string;
-              try {
-                const plan = this.planStore.createPlan(title, description);
-                resultContent = `\n[plan_create] Created plan "${plan.title}" (${plan.id})\n`;
-              } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                resultContent = `\n[plan_create] Error: ${msg}\n`;
-              }
-              const sanitised = await this.fireToolResultReceivedHook("plan_create", resultContent);
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
-            }
-
-            if (toolName === "plan_list" && this.planStore) {
-              let resultContent: string;
-              try {
-                const plans = this.planStore.listPlans();
-                const summary =
-                  plans.length === 0
-                    ? "No active plans."
-                    : plans
-                        .map(
-                          (p) =>
-                            `- ${p.title} (${p.planId}): ${p.completedTasks}/${p.taskCount} tasks`,
-                        )
-                        .join("\n");
-                resultContent = `\n[plan_list]\n${summary}\n`;
-              } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                resultContent = `\n[plan_list] Error: ${msg}\n`;
-              }
-              const sanitised = await this.fireToolResultReceivedHook("plan_list", resultContent);
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
-            }
-
-            if (toolName === "plan_advance" && chunk.toolInput && this.planStore) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const planId = String(input["planId"] ?? "");
-              let resultContent: string;
-              try {
-                const task = this.planStore.advanceTask(planId);
-                resultContent = `\n[plan_advance] Task "${task.title}" → ${task.status}\n`;
-              } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                resultContent = `\n[plan_advance] Error: ${msg}\n`;
-              }
-              const sanitised = await this.fireToolResultReceivedHook(
-                "plan_advance",
-                resultContent,
-              );
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
             }
 
             // ── Session-6: Monitor tool (Claude Code v2.1.98 port) ──
@@ -4267,108 +4270,34 @@ export class WotannRuntime {
             // Exposes workspace-wide symbol search / reference lookup /
             // rename refactor as first-class agent tools backed by the
             // TypeScript LanguageService via this.lspManager.
-            if (toolName === "find_symbol" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const name = typeof input["name"] === "string" ? (input["name"] as string) : "";
-              let resultContent: string;
-              if (!name) {
-                resultContent = `\n[find_symbol] Error: missing \`name\` argument\n`;
-              } else {
-                try {
-                  const hits = await this.symbolOperations.findSymbol(name);
-                  const summary =
-                    hits.length === 0
-                      ? `No matches for "${name}"`
-                      : hits
-                          .slice(0, 20)
-                          .map((h) => `  ${h.kind} ${h.name} — ${h.uri}`)
-                          .join("\n");
-                  resultContent = `\n[find_symbol] ${hits.length} match(es) for "${name}":\n${summary}\n`;
-                } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : String(err);
-                  resultContent = `\n[find_symbol] Error: ${msg}\n`;
-                }
-              }
-              const sanitised = await this.fireToolResultReceivedHook("find_symbol", resultContent);
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
-            }
-
-            if (toolName === "find_references" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const uri = typeof input["uri"] === "string" ? (input["uri"] as string) : "";
-              const line = typeof input["line"] === "number" ? (input["line"] as number) : -1;
-              const character =
-                typeof input["character"] === "number" ? (input["character"] as number) : -1;
-              let resultContent: string;
-              if (!uri || line < 0 || character < 0) {
-                resultContent = `\n[find_references] Error: requires uri + line + character\n`;
-              } else {
-                try {
-                  const refs = await this.symbolOperations.findReferences(uri, {
-                    line,
-                    character,
-                  });
-                  const summary = refs
-                    .slice(0, 20)
-                    .map((r: { readonly uri: string }) => `  ${r.uri}`)
-                    .join("\n");
-                  resultContent = `\n[find_references] ${refs.length} reference(s):\n${summary}\n`;
-                } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : String(err);
-                  resultContent = `\n[find_references] Error: ${msg}\n`;
-                }
-              }
-              const sanitised = await this.fireToolResultReceivedHook(
-                "find_references",
-                resultContent,
+            // ── God-object extraction (Serena LSP tools) ──
+            // find_symbol / find_references / rename_symbol delegate to
+            // the extracted `dispatchRuntimeTool` (which calls the same
+            // SymbolOperations methods with identical envelope text).
+            // Output bytes are byte-identical to the legacy inline branches.
+            if (
+              chunk.toolInput &&
+              (toolName === "find_symbol" ||
+                toolName === "find_references" ||
+                toolName === "rename_symbol")
+            ) {
+              const sanitised = await this.dispatchAndSanitizeRuntimeTool(
+                toolName,
+                chunk.toolInput as Record<string, unknown>,
+                {
+                  responseProvider: chunk.provider ?? responseProvider,
+                  responseModel: chunk.model ?? responseModel,
+                },
+                toolName,
               );
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
-            }
-
-            if (toolName === "rename_symbol" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
-              const uri = typeof input["uri"] === "string" ? (input["uri"] as string) : "";
-              const line = typeof input["line"] === "number" ? (input["line"] as number) : -1;
-              const character =
-                typeof input["character"] === "number" ? (input["character"] as number) : -1;
-              const newName =
-                typeof input["newName"] === "string" ? (input["newName"] as string) : "";
-              let resultContent: string;
-              if (!uri || line < 0 || character < 0 || !newName) {
-                resultContent = `\n[rename_symbol] Error: requires uri + line + character + newName\n`;
-              } else {
-                try {
-                  const result = await this.symbolOperations.rename(
-                    uri,
-                    { line, character },
-                    newName,
-                  );
-                  resultContent = `\n[rename_symbol] Renamed: ${result.editsApplied} edit(s) across ${result.filesAffected} file(s)\n`;
-                } catch (err: unknown) {
-                  const msg = err instanceof Error ? err.message : String(err);
-                  resultContent = `\n[rename_symbol] Error: ${msg}\n`;
-                }
+              if (sanitised) {
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
               }
-              const sanitised = await this.fireToolResultReceivedHook(
-                "rename_symbol",
-                resultContent,
-              );
-              yield {
-                type: "text" as const,
-                content: sanitised.content,
-                provider: chunk.provider ?? responseProvider,
-                model: chunk.model ?? responseModel,
-              };
             }
 
             // Wave 4G: log tool-dispatch timing. `success` flag reflects
@@ -6424,6 +6353,45 @@ export class WotannRuntime {
       };
     }
     return { content: contentForHooks, blocked: false };
+  }
+
+  /**
+   * God-object extraction shim — delegate the per-tool dispatch for the
+   * runtime-handled tools (`web_fetch`, `plan_*`, `find_symbol`,
+   * `find_references`, `rename_symbol`) to the extracted
+   * `dispatchRuntimeTool` instead of repeating the per-case logic inline.
+   *
+   * Behavioral contract is preserved byte-for-byte:
+   *  - the input parsing, tool execution, and `[tool] ...` envelope are
+   *    identical to the previous inline branches (verified against
+   *    `runtime-tool-dispatch.ts` output formats); and
+   *  - the caller still fires `ToolResultReceived` via
+   *    `fireToolResultReceivedHook` so virtual-path scrubbing and the
+   *    result-injection scanner observe every tool envelope, exactly as
+   *    before. The hook label matches the legacy inline call sites.
+   *
+   * Returns `null` when the tool name isn't one this shim handles, so
+   * the caller can fall through to its remaining inline branches
+   * (bash / computer_use / monitor / LSP-agent-tools / etc.).
+   */
+  private async dispatchAndSanitizeRuntimeTool(
+    toolName: string,
+    toolInput: Record<string, unknown>,
+    ctx: ToolDispatchContext,
+    hookLabel: string,
+  ): Promise<{ readonly content: string; readonly blocked: boolean } | null> {
+    const dispatchResult = await dispatchRuntimeTool(
+      toolName,
+      toolInput,
+      {
+        webFetch: this.webFetchTool,
+        planStore: this.planStore,
+        lsp: this.symbolOperations,
+      },
+      ctx,
+    );
+    if (!dispatchResult) return null;
+    return this.fireToolResultReceivedHook(hookLabel, dispatchResult.content);
   }
   getCanvasEditor(): CanvasEditor {
     return this.canvasEditor;
