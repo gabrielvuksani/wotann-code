@@ -34,27 +34,32 @@ const CAPABILITY_CATEGORIES: readonly SecurityCapability[] = [
   {
     category: "Web Application",
     tools: ["burpsuite", "OWASP ZAP"],
-    description: "Proxy interception, active scanning, fuzzing, authentication bypass, OWASP Top 10",
+    description:
+      "Proxy interception, active scanning, fuzzing, authentication bypass, OWASP Top 10",
   },
   {
     category: "Reverse Engineering",
     tools: ["ghidra", "radare2"],
-    description: "Binary analysis, disassembly, decompilation, malware analysis, firmware extraction",
+    description:
+      "Binary analysis, disassembly, decompilation, malware analysis, firmware extraction",
   },
   {
     category: "Forensics",
     tools: ["volatility", "autopsy"],
-    description: "Memory forensics, disk imaging, timeline analysis, artifact recovery, evidence handling",
+    description:
+      "Memory forensics, disk imaging, timeline analysis, artifact recovery, evidence handling",
   },
   {
     category: "OSINT",
     tools: ["maltego", "recon-ng"],
-    description: "Open source intelligence, entity mapping, social engineering reconnaissance, data correlation",
+    description:
+      "Open source intelligence, entity mapping, social engineering reconnaissance, data correlation",
   },
   {
     category: "CTF",
     tools: ["pwntools", "binwalk"],
-    description: "Binary exploitation, firmware extraction, crypto challenges, steganography, pwn scripting",
+    description:
+      "Binary exploitation, firmware extraction, crypto challenges, steganography, pwn scripting",
   },
 ];
 
@@ -126,6 +131,7 @@ function buildFindingFormatLines(): readonly string[] {
 export const securityPromptModule: PromptModuleEntry = {
   name: "security",
   priority: 58,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     if (ctx.mode !== "exploit") return [];
 

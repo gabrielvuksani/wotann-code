@@ -17,6 +17,7 @@ import type { PromptContext, PromptModuleEntry } from "../engine.js";
 export const userPromptModule: PromptModuleEntry = {
   name: "user",
   priority: 75,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     if (!ctx.userContext) return [];
     return ["## User Profile", ctx.userContext];

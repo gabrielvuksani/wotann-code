@@ -36,6 +36,7 @@ function loadBootstrapFile(name: string, workingDir?: string): string | null {
 export const identityPromptModule: PromptModuleEntry = {
   name: "identity",
   priority: 100,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     const lines: string[] = [];
 

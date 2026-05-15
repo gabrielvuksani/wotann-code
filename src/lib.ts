@@ -2028,6 +2028,7 @@ export {
 // ── Principle 4A — Dynamic Prompt Modules ──────────────
 export {
   assemblePromptModules,
+  assembleStableAndVolatile,
   estimateModuleTokens,
   getModuleNames,
   type PromptModule,

@@ -112,19 +112,65 @@ function toPromptContext(ctx: ModuleContext): PromptContext {
 // ── Assembly Functions ─────────────────────────────────────
 
 /**
+ * Assemble the modules into two pools — `stable` (cacheable prefix
+ * content) and `volatile` (per-query dynamic suffix content) — based on
+ * each module's `stable` flag.
+ *
+ * Why this split exists: Anthropic's `buildSystemBlocks` splits the
+ * system prompt on `\n{2,}` boundaries and applies `cache_control` to
+ * the first 4 large (>=4096 char) blocks. Before this split, ALL
+ * runtime modules landed in the dynamic suffix (after the `---`
+ * divider), so they never picked up `cache_control` markers and the
+ * prompt cache missed on every request. Now the stable pool joins
+ * `cachedParts` upstream in the engine and rides the cache window;
+ * the volatile pool stays in `dynamicParts` so per-query variability
+ * (mode switches, memory updates, cost accumulation, channel state)
+ * doesn't churn the cache prefix.
+ *
+ * Both pools preserve priority ordering (highest first) so each pool's
+ * internal layout matches the previous single-pool ordering. Empty
+ * modules are excluded at zero cost.
+ */
+export function assembleStableAndVolatile(context: ModuleContext): {
+  stable: string;
+  volatile: string;
+} {
+  const promptCtx = toPromptContext(context);
+  const sorted = [...ALL_MODULES].sort((a, b) => b.priority - a.priority);
+
+  const stableTexts: string[] = [];
+  const volatileTexts: string[] = [];
+
+  for (const m of sorted) {
+    const lines = m.build(promptCtx);
+    if (lines.length === 0) continue;
+    const text = lines.join("\n");
+    if (text.length === 0) continue;
+    if (m.stable === true) {
+      stableTexts.push(text);
+    } else {
+      volatileTexts.push(text);
+    }
+  }
+
+  return {
+    stable: stableTexts.join("\n\n"),
+    volatile: volatileTexts.join("\n\n"),
+  };
+}
+
+/**
  * Assemble all prompt modules into a single system prompt section.
  * Modules sorted by priority (highest first). Empty modules excluded.
+ *
+ * Backward-compat thin wrapper: concatenates both pools so callers that
+ * predate the cache-aware split keep working. New callers should prefer
+ * `assembleStableAndVolatile` and route the two pools to cached/dynamic
+ * parts separately.
  */
 export function assemblePromptModules(context: ModuleContext): string {
-  const promptCtx = toPromptContext(context);
-  return [...ALL_MODULES]
-    .sort((a, b) => b.priority - a.priority)
-    .map((m) => {
-      const lines = m.build(promptCtx);
-      return lines.length > 0 ? lines.join("\n") : "";
-    })
-    .filter((text) => text.length > 0)
-    .join("\n\n");
+  const { stable, volatile } = assembleStableAndVolatile(context);
+  return [stable, volatile].filter((s) => s.length > 0).join("\n\n");
 }
 
 /**

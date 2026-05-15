@@ -8,6 +8,7 @@ import type { PromptContext, PromptModuleEntry } from "../engine.js";
 export const skillsPromptModule: PromptModuleEntry = {
   name: "skills",
   priority: 65,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     if (!ctx.skillNames || ctx.skillNames.length === 0) return [];
 

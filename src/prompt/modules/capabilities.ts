@@ -115,6 +115,7 @@ function getProviderProfile(provider: string, model: string): ProviderProfile {
 export const capabilitiesPromptModule: PromptModuleEntry = {
   name: "capabilities",
   priority: 95,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     const profile = getProviderProfile(ctx.provider, ctx.model);
     const lines: string[] = [];
