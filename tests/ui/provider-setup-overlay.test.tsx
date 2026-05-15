@@ -83,10 +83,18 @@ describe("ProviderSetupOverlay", () => {
       <ProviderSetupOverlay providers={providers} onSave={onSave} onCancel={() => {}} />,
     );
 
+    // Pre-warm: Ink mount + stdin handler. Under CI parallel-worker
+    // load the first arrow-down sometimes lands before the input
+    // effect is registered, leaving the selection at index 0.
+    await tick(40);
     stdin.write("\u001B[B");
     await waitForFrame(lastFrame, (frame) => /▸\s+Ollama/.test(frame));
     stdin.write("\r");
-    await tick();
+    // Poll for onSave call up to ~400ms (CI sched-jitter defence).
+    for (let i = 0; i < 10; i++) {
+      if (onSave.mock.calls.length > 0) break;
+      await tick(40);
+    }
 
     expect(onSave).toHaveBeenCalledWith("ollama", "");
   });
