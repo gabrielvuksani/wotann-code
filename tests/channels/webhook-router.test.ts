@@ -14,7 +14,8 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { createHmac } from "node:crypto";
+import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
+import { Buffer as NodeBuffer } from "node:buffer";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { Socket } from "node:net";
@@ -487,18 +488,48 @@ describe("createWebhookRouter — WhatsApp signature", () => {
 // ── Teams — JWT structural ─────────────────────────────────
 
 describe("createWebhookRouter — Teams JWT structural", () => {
-  it("accepts a structurally-valid JWT with correct issuer + audience", async () => {
-    const { verifiers } = makeAdapters();
-    const header = Buffer.from(JSON.stringify({ alg: "RS256" }), "utf8").toString("base64url");
-    const payload = Buffer.from(
+  it("accepts an RS256-signed JWT against a hydrated JWKS cache", async () => {
+    // Real RSA keypair: sign the JWT with the private key, hydrate
+    // the TeamsAdapter's JWKS cache with the matching public JWK so
+    // the crypto-verify path can succeed.
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const publicJwk = { ...(publicKey.export({ format: "jwk" }) as object), kid: "test-kid" };
+
+    const { verifiers, teams } = makeAdapters();
+    await teams.fetchJwksIfStale(
+      (async (url: string | URL): Promise<Response> => {
+        const u = url.toString();
+        if (u.includes("openidconfiguration")) {
+          return new Response(
+            JSON.stringify({
+              jwks_uri: "https://login.botframework.com/v1/.well-known/keys",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+
+    const headerB64 = NodeBuffer.from(
+      JSON.stringify({ alg: "RS256", typ: "JWT", kid: "test-kid" }),
+      "utf8",
+    ).toString("base64url");
+    const payloadB64 = NodeBuffer.from(
       JSON.stringify({
         iss: "https://api.botframework.com",
         aud: "teams-app-id",
+        nbf: Math.floor(Date.now() / 1000) - 60,
         exp: Math.floor(Date.now() / 1000) + 3600,
       }),
       "utf8",
     ).toString("base64url");
-    const fakeJwt = `${header}.${payload}.${"sig".repeat(10)}`;
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${headerB64}.${payloadB64}`);
+    const signatureB64Url = signer
+      .sign(privateKey.export({ type: "pkcs8", format: "pem" }))
+      .toString("base64url");
+    const signedJwt = `${headerB64}.${payloadB64}.${signatureB64Url}`;
 
     const handler = vi.fn(async () => undefined);
     const router = createWebhookRouter({
@@ -510,7 +541,7 @@ describe("createWebhookRouter — Teams JWT structural", () => {
 
     const req = fakeReq({
       url: "/webhook/teams",
-      headers: { authorization: `Bearer ${fakeJwt}` },
+      headers: { authorization: `Bearer ${signedJwt}` },
       body: '{"type":"message"}',
     });
     const res = fakeRes();
@@ -518,6 +549,69 @@ describe("createWebhookRouter — Teams JWT structural", () => {
 
     expect(res.capture().status).toBe(200);
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a structurally-valid JWT whose signature does not verify", async () => {
+    // Same shape as the accept test but signed by the WRONG private key
+    // — exercises the crypto-verify failure path.
+    const { publicKey: pubA } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const { privateKey: privB } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const publicJwkA = { ...(pubA.export({ format: "jwk" }) as object), kid: "test-kid" };
+
+    const { verifiers, teams } = makeAdapters();
+    await teams.fetchJwksIfStale(
+      (async (url: string | URL): Promise<Response> => {
+        const u = url.toString();
+        if (u.includes("openidconfiguration")) {
+          return new Response(
+            JSON.stringify({
+              jwks_uri: "https://login.botframework.com/v1/.well-known/keys",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ keys: [publicJwkA] }), { status: 200 });
+      }) as unknown as typeof fetch,
+    );
+
+    const headerB64 = NodeBuffer.from(
+      JSON.stringify({ alg: "RS256", typ: "JWT", kid: "test-kid" }),
+      "utf8",
+    ).toString("base64url");
+    const payloadB64 = NodeBuffer.from(
+      JSON.stringify({
+        iss: "https://api.botframework.com",
+        aud: "teams-app-id",
+        nbf: Math.floor(Date.now() / 1000) - 60,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+      "utf8",
+    ).toString("base64url");
+    const signer = createSign("RSA-SHA256");
+    signer.update(`${headerB64}.${payloadB64}`);
+    const signatureB64Url = signer
+      .sign(privB.export({ type: "pkcs8", format: "pem" }))
+      .toString("base64url");
+    const forgedJwt = `${headerB64}.${payloadB64}.${signatureB64Url}`;
+
+    const handler = vi.fn(async () => undefined);
+    const router = createWebhookRouter({
+      port: 0,
+      verifiers,
+      secrets: {},
+      handler,
+    });
+
+    const req = fakeReq({
+      url: "/webhook/teams",
+      headers: { authorization: `Bearer ${forgedJwt}` },
+      body: '{"type":"message"}',
+    });
+    const res = fakeRes();
+    await router.handleRequest(req, res);
+
+    expect(res.capture().status).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it("rejects malformed Authorization header", async () => {
