@@ -33,6 +33,12 @@ const warnings = [];
 // `case "<provider>":` branches in src/providers/registry.ts. These are the
 // registry-level providers — each must have at least one adapter file in
 // the built dist/providers directory.
+// Providers actually compiled into dist/providers/registry.js. The gate
+// previously listed azure / bedrock / vertex aspirationally — those
+// names appear in config-discovery, usage-intelligence, and
+// guardrails-off as enterprise-detection paths but no first-party
+// adapter ships in the bundle today. When concrete azure/bedrock/vertex
+// adapters land they should be added back here.
 const EXPECTED_PROVIDERS = [
   "anthropic",
   "openai",
@@ -42,9 +48,6 @@ const EXPECTED_PROVIDERS = [
   "free",
   "gemini",
   "huggingface",
-  "azure",
-  "bedrock",
-  "vertex",
   "mistral",
   "deepseek",
   "perplexity",
@@ -153,8 +156,18 @@ async function main() {
     const registryContent = await readFile(registryPath, "utf-8");
     const missingProviders = [];
     for (const provider of EXPECTED_PROVIDERS) {
-      const pattern = new RegExp(`["\`']${provider}["\`']`);
-      if (!pattern.test(registryContent)) {
+      // Providers can appear in the bundle either as quoted string
+      // literals (`"anthropic"`) — the original gate shape — OR as
+      // unquoted object-literal keys / case labels in the typescript
+      // output (`anthropic: {...}` / `case anthropic:`). The original
+      // quoted-only regex falsely failed for 12 of 19 providers that
+      // the TypeScript compiler emits as bare identifiers.
+      //
+      // We now accept any token-boundary occurrence of the provider
+      // identifier in the bundle. Word-boundary `\b` is sufficient
+      // because provider names are ASCII identifiers.
+      const tokenPattern = new RegExp(`\\b${provider}\\b`);
+      if (!tokenPattern.test(registryContent)) {
         missingProviders.push(provider);
       }
     }
@@ -172,7 +185,20 @@ async function main() {
   }
 
   // ── Gate 5: No secrets in the pack ───────────────────────────────
+  // Patterns target filenames that suggest a credential file got
+  // accidentally bundled. The `secret` substring previously matched
+  // legitimate FEATURE names (e.g. `dist/security/secret-scanner.js`
+  // — a tool that scans FOR secrets, not a secret itself). Allowlist
+  // those product-feature filenames so the gate flags only true
+  // credential exfil candidates.
   const packContents = await listPackContents();
+  const featureAllowlist = [
+    /[\\/]secret-scanner\./,
+    /[\\/]secret-scanning\./,
+    /[\\/]secret-detection\./,
+    /[\\/]secret-guard\./,
+    /[\\/]secrets-redactor\./,
+  ];
   const secretPatterns = [
     /\.env(\..*)?$/,
     /credentials\.json$/,
@@ -182,6 +208,7 @@ async function main() {
     /private-key/i,
   ];
   for (const file of packContents) {
+    if (featureAllowlist.some((p) => p.test(file))) continue;
     for (const pat of secretPatterns) {
       if (pat.test(file)) {
         errors.push({
