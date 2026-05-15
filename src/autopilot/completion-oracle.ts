@@ -25,10 +25,55 @@ import {
   extractTextFromImage,
   verifyVisual,
 } from "../testing/visual-verifier.js";
+import {
+  selectRippleTests,
+  type ImportGraph,
+  type TestCatalog,
+} from "../optimize/ripple-test-scope.js";
+
+/**
+ * Opt-in ripple-test-scope context for the `tests-pass` criterion.
+ *
+ * When provided, the test runner narrows `npx vitest run` to only the
+ * tests whose covered source files overlap with the changed file set.
+ * This is OPT-IN; default behavior is unchanged (full suite still runs).
+ *
+ * Ported from EveryInc/compound-engineering-plugin v3.4.0 (ce-simplify-code).
+ */
+export interface RippleScopeContext {
+  /** Files the user (or autopilot) just edited. */
+  readonly changedFiles: readonly string[];
+  /** Import graph for the source tree. */
+  readonly graph: ImportGraph;
+  /** Index of test → covered source files. */
+  readonly allTests: TestCatalog;
+  /**
+   * Hop limit override. Default 1 (matches the ce-simplify-code "blast radius"
+   * recommendation). Values >4 saturate at 4.
+   */
+  readonly maxHops?: number;
+  /**
+   * Optional sink for the metric line. Defaults to console.error so it's
+   * visible during autopilot runs but doesn't pollute stdout (which may be
+   * machine-parsed). Tests inject a recorder.
+   */
+  readonly onMetric?: (line: string) => void;
+}
 
 export interface OracleConfig {
   readonly workingDir: string;
   readonly threshold: number; // 0-1
+  /**
+   * Opt-in ripple-test-scope context. When set AND the criterion (or oracle)
+   * has `useRippleScope: true`, the tests-pass step narrows vitest to the
+   * intersected test files. Absence preserves current full-suite behavior.
+   */
+  readonly rippleScope?: RippleScopeContext;
+  /**
+   * Default `useRippleScope` for ALL criteria. Individual criterion configs
+   * can override (criterion.config.useRippleScope). Default false (opt-in).
+   */
+  readonly useRippleScope?: boolean;
 }
 
 /**
@@ -61,9 +106,15 @@ export async function evaluateCompletion(
 
     switch (criterion.type) {
       case "tests-pass": {
-        const result = runSilentCommand("npx vitest run --reporter=dot", config.workingDir);
+        const { command, metricLine } = buildTestsPassCommand(criterion, config);
+        if (metricLine && config.rippleScope?.onMetric) {
+          config.rippleScope.onMetric(metricLine);
+        }
+        const result = runSilentCommand(command, config.workingDir);
         passed = result.success;
-        evidenceText = result.output.slice(-500);
+        // Prepend the metric line so it shows up in evidence (truncated to 500).
+        const combined = metricLine ? `${metricLine}\n${result.output}` : result.output;
+        evidenceText = combined.slice(-500);
         break;
       }
       case "typecheck-pass": {
@@ -313,6 +364,71 @@ export function getDefaultCriteria(
         },
       ];
   }
+}
+
+/**
+ * Build the vitest invocation for the `tests-pass` criterion.
+ *
+ * Default: `npx vitest run --reporter=dot` (full suite — unchanged).
+ *
+ * When ripple scope is opt-in (criterion.config.useRippleScope === true OR
+ * oracle-level config.useRippleScope === true) AND a `rippleScope` context
+ * is supplied, we call selectRippleTests and pass only the matched test
+ * file paths to vitest. We also emit a metric line:
+ *
+ *     "ran X of Y tests (ripple-narrowed)"
+ *
+ * Edge cases:
+ *  - changedFiles is empty -> we have nothing to scope on -> fall through to
+ *    full suite (default-true contract from the spec: ripple active when we
+ *    HAVE a changed-files list; this protects against accidental zero-test
+ *    runs from an empty edit set).
+ *  - selectRippleTests returns saturated:true -> the zone grew on the last
+ *    hop, suggesting the change ripples broadly; fall back to full suite
+ *    rather than over-trust a partial graph.
+ *  - matched test list is empty (no test covers any changed file) -> still
+ *    fall back to full suite (we'd rather over-test than miss a regression).
+ *
+ * Exported for unit testing the wire decision logic.
+ *
+ * @internal
+ */
+export function buildTestsPassCommand(
+  criterion: CompletionCriterion,
+  config: OracleConfig,
+): { command: string; metricLine: string | undefined } {
+  const fallback = { command: "npx vitest run --reporter=dot", metricLine: undefined } as const;
+
+  const criterionOptIn = criterion.config?.["useRippleScope"];
+  const oracleDefault = config.useRippleScope ?? false;
+  const useRipple = criterionOptIn === undefined ? oracleDefault : criterionOptIn === true;
+  if (!useRipple) return fallback;
+
+  const ripple = config.rippleScope;
+  if (!ripple) return fallback;
+  if (ripple.changedFiles.length === 0) return fallback;
+
+  const totalTests = ripple.allTests.coverage.size;
+  if (totalTests === 0) return fallback;
+
+  const selection = selectRippleTests({
+    editedFiles: ripple.changedFiles,
+    graph: ripple.graph,
+    tests: ripple.allTests,
+    ...(ripple.maxHops !== undefined ? { maxHops: ripple.maxHops } : {}),
+  });
+
+  if (selection.saturated || selection.tests.length === 0) return fallback;
+
+  // Sanitize: only allow whitelist chars to keep the shell quoting trivial.
+  // (Test paths are repo-controlled; defense in depth.)
+  const safe = selection.tests.filter((t) => /^[a-zA-Z0-9._/\-]+$/.test(t));
+  if (safe.length === 0) return fallback;
+
+  const args = safe.join(" ");
+  const command = `npx vitest run --reporter=dot ${args}`;
+  const metricLine = `ran ${safe.length} of ${totalTests} tests (ripple-narrowed)`;
+  return { command, metricLine };
 }
 
 /** Run a known-safe command. Only call with hardcoded strings — never interpolate user input. */
