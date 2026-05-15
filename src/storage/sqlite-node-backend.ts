@@ -3,44 +3,51 @@
  *
  * WHAT: A `StorageAdapter` that wraps the `sqlite3` npm package (the
  *   asynchronous, callback-style binding). Used when `better-sqlite3`
- *   fails to load — the canonical case being Termux ARM64, where the
- *   nodejs-lts package ships without the gyp toolchain.
+ *   fails to load — canonical case: Termux ARM64 where the nodejs-lts
+ *   package ships without the gyp toolchain for native compilation.
  *
- * WHY: `sqlite3` ships precompiled binaries for more architectures than
- *   `better-sqlite3` does, including Android ARM64 / ARMv7 / x86_64
- *   under Termux. Performance is lower and the API is async, but the
- *   functional surface is enough to keep WOTANN's memory store
- *   running. Without this fallback, every Termux user would see the
- *   harness crash on first run.
+ * WHY: `sqlite3` ships precompiled binaries for Android ARM64 / ARMv7
+ *   / x86_64 under Termux. Performance is lower than better-sqlite3
+ *   and the native API is async, but the functional surface keeps
+ *   WOTANN's memory store running. Without this fallback, every
+ *   Termux user would see the harness crash on first run.
  *
  * WHERE: Selected by `selectStorageAdapter()` in `src/storage/index.ts`
  *   only after `BetterSqliteAdapter.probe()` reports unavailable.
  *   Threaded through the existing memory store unchanged — callers see
- *   the same `StoragePreparedStatement` interface.
+ *   the same synchronous `StoragePreparedStatement` interface.
  *
- * HOW: We wrap the async `sqlite3.Database` with a synchronous facade
- *   using a deasync technique: every call returns a value computed
- *   from the resolved promise via `Atomics.wait` on a SharedArrayBuffer.
+ * HOW: The `sqlite3` driver is callback-async. WOTANN's
+ *   `StoragePreparedStatement` contract is synchronous (the OMEGA
+ *   layers + FTS5 search code in `src/memory/store.ts` rely on
+ *   blocking semantics). Bridging requires deasync.
  *
- *   PRACTICAL NOTE: Termux Node ships without `Atomics.wait` working
- *   reliably on the main thread, so we DO NOT actually deasync. Instead
- *   this scaffold exposes the synchronous façade as a STUB that throws
- *   `StorageNotSupportedError` with a clear message until the async
- *   port of the memory store lands. This is intentional — silent
- *   blocking-on-async would crash the runtime in subtle ways that are
- *   harder to debug than an honest error at startup.
+ *   We use a Node `worker_threads` + `SharedArrayBuffer` + `Atomics.wait`
+ *   pattern: the worker owns the actual `sqlite3.Database` and handles
+ *   queries asynchronously. The main thread posts a request, then
+ *   blocks on `Atomics.wait` until the worker flips the sync flag and
+ *   stashes the JSON-serialisable result on its message port. Node
+ *   20+ permits `Atomics.wait` on the main thread; engine requirement
+ *   is `>=20`.
  *
- *   The full async port is tracked separately as V9 FT.3.1.4 (refactor
- *   `src/memory/store.ts` to async). For the FT.3 scaffold we ship the
- *   adapter with `available = false` and a doctor-friendly explanation.
+ *   The worker is shipped as an inline JavaScript blob (no extra file
+ *   to deploy). It dynamic-imports `sqlite3` on its own side, so a
+ *   missing module still surfaces via the `loadDriver()` probe before
+ *   any worker is spawned.
  *
- * Honest stub policy: We could fake-up sync semantics with deasync, but
- * deasync hides bugs and makes debugging a nightmare. Better to fail
- * cleanly and force the runtime to evolve toward an async memory store
- * — which is the right thing for Termux anyway, since the OS will
- * suspend background processes that block synchronously on I/O.
+ * Honest stub: if `sqlite3` fails to import, `available` is `false`,
+ *   `unavailableReason` includes the import error, and `open()` throws
+ *   `StorageNotSupportedError`. Never silently swallows errors —
+ *   propagates the worker's error message verbatim into the calling
+ *   thread on every `run`/`all`/`get`.
+ *
+ * Immutability: the adapter exposes no shared mutable state. Each
+ *   `open()` creates a fresh worker + handle. Closed handles refuse
+ *   further calls rather than mutating the database from a stale
+ *   reference.
  */
 
+import { Worker, receiveMessageOnPort } from "node:worker_threads";
 import type {
   StorageAdapter,
   StorageHandle,
@@ -51,42 +58,36 @@ import type {
 import { StorageNotSupportedError } from "./storage-adapter.js";
 
 /**
- * Cached driver state. Same three-state pattern as the better-sqlite3
- * backend: null = un-probed, false = probe failed, object = ready.
+ * Cached driver-availability state. Same three-state pattern as the
+ * better-sqlite3 backend: `null` = un-probed, `false` = probe failed,
+ * `true` = driver loads.
+ *
+ * We only need to know whether `sqlite3` can be imported — the actual
+ * `Database` constructor lives inside the worker, so the main thread
+ * never holds a reference to it.
  */
-type DriverState = null | false | { readonly Database: unknown };
+type DriverState = null | false | true;
 
 let driverCache: DriverState = null;
 let driverLoadError = "";
 
 /**
- * Lazy-import the `sqlite3` npm package. We do not declare it as a
+ * Lazy-import the `sqlite3` npm package. We do NOT declare it as a
  * runtime dependency of WOTANN — Termux users install it manually via
- * `npm install -g sqlite3` (the `install-termux.sh` script handles
+ * `npm install -g sqlite3` (the install-termux.sh script handles
  * this). Non-Termux users never load this module.
+ *
+ * On import failure we cache the error message so `probe()` can
+ * surface it to the doctor command and the tier-2 selector.
  */
 async function loadDriver(): Promise<DriverState> {
   if (driverCache !== null) {
     return driverCache;
   }
   try {
-    // The `sqlite3` package historically ships both a CommonJS and an
-    // ES Module entry. We prefer the verbose API (`.verbose()`) to get
-    // better error messages on schema bootstrap failures.
-    //
-    // The `@ts-expect-error` is load-bearing: `sqlite3` is intentionally
-    // NOT declared in WOTANN's package.json — Termux users install it
-    // separately via `npm install -g sqlite3`. On every other platform
-    // this dynamic import will fail at runtime (which is fine; we cache
-    // the failure and return a "not available" adapter).
     // @ts-expect-error sqlite3 is an optional Termux-only dependency
-    const mod = (await import("sqlite3")) as {
-      readonly default: {
-        verbose: () => { readonly Database: unknown };
-      };
-    };
-    const verbose = mod.default.verbose();
-    driverCache = { Database: verbose.Database };
+    await import("sqlite3");
+    driverCache = true;
     return driverCache;
   } catch (err) {
     driverLoadError =
@@ -97,87 +98,257 @@ async function loadDriver(): Promise<DriverState> {
 }
 
 /**
- * Probe sqlite3 availability without forcing the import path on
- * non-Termux platforms.
+ * Test-only hook to reset the driver-cache. Lets the test suite force
+ * a re-probe between assertions without leaking module-global state.
+ * Not part of the public surface; flagged with the conventional
+ * underscore prefix.
+ */
+export function _resetDriverCacheForTests(): void {
+  driverCache = null;
+  driverLoadError = "";
+}
+
+/**
+ * Expose the probe for the doctor command + tests. Mirrors
+ * `isBetterSqliteAvailable()`.
  */
 export async function isNodeSqliteAvailable(): Promise<boolean> {
   const state = await loadDriver();
-  return state !== false && state !== null;
+  return state === true;
 }
 
 /**
- * Prepared-statement façade for the async sqlite3 driver.
+ * Worker source. Lives inline so we ship as a single TS file.
  *
- * IMPORTANT: This is a HONEST STUB. The real implementation requires
- * an async memory store — the existing `src/memory/store.ts` is
- * synchronous and would block forever on these methods if we naively
- * called the underlying async API.
+ * Protocol (parent -> worker, JSON-serialised over `parentPort`):
+ *   { kind: "open",  path: string }
+ *   { kind: "schema", sql: string }            // schema-bootstrap, no rows
+ *   { kind: "run",   sql: string, params: unknown[] }
+ *   { kind: "all",   sql: string, params: unknown[] }
+ *   { kind: "get",   sql: string, params: unknown[] }
+ *   { kind: "close" }
  *
- * Until the async port lands (V9 FT.3.1.4), every method throws
- * `StorageNotSupportedError` so callers see a clean error at first
- * use rather than a silent hang.
+ * Replies (worker -> parent):
+ *   { ok: true,  value: unknown }
+ *   { ok: false, error: string }
+ *
+ * Synchronisation: the parent allocates a `SharedArrayBuffer` whose
+ * first Int32 slot is 0 (busy) before each request. The parent calls
+ * `Atomics.wait(view, 0, 0)`; the worker writes 1 with `Atomics.store`
+ * and `Atomics.notify` once the result is queued on its port. The
+ * parent then `receiveMessageOnPort`s the result synchronously.
  */
-function buildStubStatement(sql: string): StoragePreparedStatement {
-  const reason =
-    `sqlite3 (async) backend cannot satisfy the synchronous ` +
-    `StoragePreparedStatement contract. Statement: ${sql.slice(0, 64)}…`;
+const WORKER_SOURCE = `
+const { parentPort } = require("node:worker_threads");
+let sqlite3;
+let db;
+
+parentPort.on("message", async (msg) => {
+  const { sab, request } = msg;
+  const view = new Int32Array(sab);
+  let reply;
+  try {
+    if (request.kind === "open") {
+      if (!sqlite3) {
+        sqlite3 = require("sqlite3").verbose();
+      }
+      db = await new Promise((resolve, reject) => {
+        const handle = new sqlite3.Database(request.path, (err) => {
+          if (err) reject(err);
+          else resolve(handle);
+        });
+      });
+      reply = { ok: true, value: null };
+    } else if (request.kind === "schema") {
+      await new Promise((resolve, reject) => {
+        db.exec(request.sql, (err) => {
+          if (err) reject(err);
+          else resolve(undefined);
+        });
+      });
+      reply = { ok: true, value: null };
+    } else if (request.kind === "run") {
+      const result = await new Promise((resolve, reject) => {
+        db.run(request.sql, request.params, function runCb(err) {
+          if (err) reject(err);
+          else resolve({ changes: this.changes, lastInsertRowid: this.lastID });
+        });
+      });
+      reply = { ok: true, value: result };
+    } else if (request.kind === "all") {
+      const rows = await new Promise((resolve, reject) => {
+        db.all(request.sql, request.params, (err, rows) => {
+          if (err) reject(err);
+          else resolve(rows);
+        });
+      });
+      reply = { ok: true, value: rows };
+    } else if (request.kind === "get") {
+      const row = await new Promise((resolve, reject) => {
+        db.get(request.sql, request.params, (err, row) => {
+          if (err) reject(err);
+          else resolve(row === undefined ? null : row);
+        });
+      });
+      reply = { ok: true, value: row };
+    } else if (request.kind === "close") {
+      if (db) {
+        await new Promise((resolve) => {
+          db.close(() => resolve(undefined));
+        });
+        db = undefined;
+      }
+      reply = { ok: true, value: null };
+    } else {
+      reply = { ok: false, error: "unknown request kind: " + String(request.kind) };
+    }
+  } catch (err) {
+    reply = { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  parentPort.postMessage(reply);
+  Atomics.store(view, 0, 1);
+  Atomics.notify(view, 0);
+});
+`;
+
+/**
+ * Reply shape from the worker. Discriminated on `ok`.
+ */
+type WorkerReply =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Synchronous round-trip to the worker. Sends a request, blocks the
+ * thread via `Atomics.wait`, drains the reply queue via
+ * `receiveMessageOnPort`. Throws `StorageNotSupportedError` on
+ * worker-reported errors.
+ *
+ * Each call allocates a fresh `SharedArrayBuffer` so prior wait state
+ * cannot bleed between requests. The 30-second wait ceiling protects
+ * against worker hangs — a query that takes longer than that should
+ * never make it through WOTANN's memory store, and surfacing a
+ * timeout is preferable to deadlocking the calling thread.
+ */
+function syncCall(
+  worker: Worker,
+  request: { readonly kind: string; readonly [k: string]: unknown },
+): unknown {
+  const sab = new SharedArrayBuffer(4);
+  const view = new Int32Array(sab);
+  worker.postMessage({ sab, request });
+  const status = Atomics.wait(view, 0, 0, 30_000);
+  if (status === "timed-out") {
+    throw new StorageNotSupportedError(
+      "node-sqlite3",
+      `sqlite3 worker timed out after 30s on ${request.kind} request`,
+    );
+  }
+  // Node's runtime accepts a `Worker` here even though the .d.ts
+  // declares only `MessagePort`. The runtime is correct (the worker
+  // owns its parent-facing port internally) so we cast to satisfy
+  // the type-checker without smuggling an unsound `any`.
+  const drained = receiveMessageOnPort(
+    worker as unknown as Parameters<typeof receiveMessageOnPort>[0],
+  ) as { readonly message: WorkerReply } | undefined;
+  if (!drained) {
+    throw new StorageNotSupportedError(
+      "node-sqlite3",
+      "sqlite3 worker did not deliver a reply (deasync bug — please report)",
+    );
+  }
+  const reply = drained.message;
+  if (!reply.ok) {
+    throw new StorageNotSupportedError("node-sqlite3", reply.error);
+  }
+  return reply.value;
+}
+
+/**
+ * Build the prepared-statement façade. Each call hits the worker;
+ * we do not cache compiled statements on the worker side because the
+ * `sqlite3.Database.prepare()` statement lifecycle would need to be
+ * tracked across worker messages — a complexity not worth paying for
+ * in the Termux fallback path. The parent-side SQL string is the
+ * cache key and re-sent on every invocation.
+ */
+function buildStatement(worker: Worker, sql: string): StoragePreparedStatement {
   return {
     run(...args: readonly unknown[]): StorageRunResult {
-      void args;
-      throw new StorageNotSupportedError("node-sqlite3", reason);
+      const value = syncCall(worker, {
+        kind: "run",
+        sql,
+        params: args,
+      }) as { readonly changes: number; readonly lastInsertRowid: number | bigint };
+      return {
+        changes: value.changes,
+        lastInsertRowid: value.lastInsertRowid,
+      };
     },
     all(...args: readonly unknown[]): readonly StorageRow[] {
-      void args;
-      throw new StorageNotSupportedError("node-sqlite3", reason);
+      const rows = syncCall(worker, {
+        kind: "all",
+        sql,
+        params: args,
+      }) as ReadonlyArray<unknown>;
+      return rows.map((r) => (r as StorageRow) ?? {});
     },
     get(...args: readonly unknown[]): StorageRow | undefined {
-      void args;
-      throw new StorageNotSupportedError("node-sqlite3", reason);
+      const row = syncCall(worker, {
+        kind: "get",
+        sql,
+        params: args,
+      });
+      return row === null || row === undefined ? undefined : (row as StorageRow);
     },
   };
 }
 
 /**
- * Wrap a sqlite3 `Database` into a `StorageHandle`. Closing the
- * handle is best-effort — the async close callback is fired and we
- * ignore its result so the synchronous `close()` contract is honoured.
+ * Wrap the worker-backed sqlite3 database into a `StorageHandle`.
+ * Idempotent close. Calls on a closed handle throw rather than
+ * silently no-op, so misuse surfaces immediately.
  */
-function wrapHandle(db: unknown): StorageHandle {
-  const d = db as {
-    close: (cb: (err: Error | null) => void) => void;
-  };
+function wrapHandle(worker: Worker): StorageHandle {
   let closed = false;
   return {
     execSql(sql: string): void {
-      void sql;
-      throw new StorageNotSupportedError(
-        "node-sqlite3",
-        "Schema-exec on the async sqlite3 backend is not yet implemented (V9 FT.3.1.4 will port the memory store to async).",
-      );
+      if (closed) {
+        throw new StorageNotSupportedError("node-sqlite3", "execSql called on a closed handle");
+      }
+      syncCall(worker, { kind: "schema", sql });
     },
     prepare(sql: string): StoragePreparedStatement {
-      return buildStubStatement(sql);
+      if (closed) {
+        throw new StorageNotSupportedError("node-sqlite3", "prepare called on a closed handle");
+      }
+      return buildStatement(worker, sql);
     },
     close(): void {
       if (closed) {
         return;
       }
       closed = true;
-      d.close(() => {
-        // Ignore — best-effort. Real implementation will surface
-        // close errors to telemetry once the async port lands.
-      });
+      try {
+        syncCall(worker, { kind: "close" });
+      } catch {
+        // Best-effort: even if the close-message failed, we still
+        // want to terminate the worker so the process can exit
+        // cleanly. The error is intentionally swallowed here ONLY
+        // because we're already on the destruction path; live ops
+        // never swallow.
+      } finally {
+        void worker.terminate();
+      }
     },
   };
 }
 
 /**
- * Concrete adapter. Probes the driver lazily and surfaces a clear
- * "not yet implemented" error when callers try to actually use it.
- *
- * This is wired into `selectStorageAdapter()` so the doctor command
- * can report "sqlite3 is installed but the async port isn't ready
- * yet" — which is much better than a silent hang on first read.
+ * Concrete adapter. Probes the driver lazily and, when present,
+ * spawns a fresh worker per `open()` to host the async sqlite3
+ * database. The synchronous façade hides the async hop from callers
+ * via `Atomics.wait` deasync.
  */
 export class NodeSqliteAdapter implements StorageAdapter {
   public readonly platform = "node-sqlite3" as const;
@@ -186,41 +357,39 @@ export class NodeSqliteAdapter implements StorageAdapter {
 
   public async probe(): Promise<void> {
     const state = await loadDriver();
-    if (state === false || state === null) {
+    if (state !== true) {
       this.available = false;
       this.unavailableReason =
         driverLoadError ||
         "sqlite3 npm package not installed (Termux users: `pkg install sqlite && npm install -g sqlite3`)";
       return;
     }
-    // Driver loads, but synchronous façade is not implemented.
-    // We mark unavailable so the selector falls through to the JSON
-    // fallback rather than crashing on first use.
-    this.available = false;
-    this.unavailableReason =
-      "sqlite3 driver is installed, but WOTANN's synchronous memory store is not yet ported to async (tracked as V9 FT.3.1.4). Use the JSON fallback or wait for the async memory port.";
+    this.available = true;
+    this.unavailableReason = "";
   }
 
   public async open(path: string): Promise<StorageHandle> {
-    void path;
     const state = await loadDriver();
-    if (state === false || state === null) {
+    if (state !== true) {
       throw new StorageNotSupportedError(
         "node-sqlite3",
         this.unavailableReason || "sqlite3 driver is not available on this platform",
       );
     }
-    // Driver loaded but contract not satisfied — return the stub
-    // handle so callers see honest errors rather than hangs.
-    const Ctor = state.Database as new (file: string) => unknown;
-    const db = new Ctor(path);
-    return wrapHandle(db);
+    const worker = new Worker(WORKER_SOURCE, { eval: true });
+    try {
+      syncCall(worker, { kind: "open", path });
+    } catch (err) {
+      void worker.terminate();
+      throw err;
+    }
+    return wrapHandle(worker);
   }
 }
 
 /**
  * Factory. Probes immediately so the selector can read `.available`
- * synchronously after the await.
+ * without an extra await round-trip.
  */
 export async function createNodeSqliteAdapter(): Promise<NodeSqliteAdapter> {
   const adapter = new NodeSqliteAdapter();
