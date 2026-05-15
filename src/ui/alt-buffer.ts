@@ -26,13 +26,18 @@
  *   - Terminal mouse selection still works (we don't enable mouse
  *     capture mode — that's a separate xterm setting).
  *
- * Activation:
- *   - `--fullscreen` CLI flag, OR
- *   - `WOTANN_FULLSCREEN=1` env var.
+ * Activation (two layers — both must agree to enter alt buffer):
+ *   1. {@link isAltBufferRequested} — the fullscreen opt-in. Off if
+ *      `WOTANN_FULLSCREEN=0`/`=false`; otherwise on when the caller
+ *      passes the CLI flag (or `true` by default at startup).
+ *   2. {@link ./alt-buffer-mode.shouldEnterAltBuffer} — multiplexer
+ *      veto. `WOTANN_TUI_ALT_SCREEN=never` and tmux/Zellij detection
+ *      (in `auto` mode) skip the alt-buffer entry so the multiplexer's
+ *      own scrollback is preserved.
  *
- *   Default OFF because some terminal multiplexers / non-xterm
- *   terminals handle the alt-buffer escape sequences imperfectly.
- *   The opt-in lets power users enable it explicitly.
+ *   When layer 2 vetoes we emit a single stderr breadcrumb explaining
+ *   why scrollback was preserved. Without that, the user is left
+ *   wondering why "fullscreen" looks like a plain inline TUI.
  *
  * Crash safety:
  *   register{ExitHandlers} hooks SIGINT, SIGTERM, SIGHUP,
@@ -40,6 +45,8 @@
  *   a crashed WOTANN never leaves the user staring at an alt-buffer
  *   they can't escape (which forces them to `reset` the terminal).
  */
+
+import { resolveAlternateScreenMode, shouldEnterAltBuffer } from "./alt-buffer-mode.js";
 
 const ENTER_ALT_BUFFER = "[?1049h";
 const EXIT_ALT_BUFFER = "[?1049l";
@@ -75,20 +82,83 @@ export function isAltBufferRequested(cliFlag: boolean): boolean {
 }
 
 /**
+ * Optional injection seam for {@link enterAltBuffer}. Production code
+ * calls `enterAltBuffer()` with no arguments and the defaults wire
+ * through `process.env` / `process.stdout` / `process.stderr` exactly
+ * as before. Tests pass a fake env + fake streams so the alt-screen
+ * decision is observable without an actual TTY.
+ *
+ * Defaulting all four fields keeps the existing callers in src/index.ts
+ * working unchanged (the only public API contract that mattered).
+ */
+export interface EnterAltBufferOptions {
+  /** Env source used to resolve mode + multiplexer detection. */
+  env?: Readonly<NodeJS.ProcessEnv>;
+  /** TTY guard. Production reads `process.stdout.isTTY`; tests can force-on. */
+  isTTY?: boolean;
+  /** Where to write the `[?1049h` enter sequence. */
+  stdout?: { write: (chunk: string) => void };
+  /** Where the multiplexer-veto breadcrumb goes. */
+  stderr?: { write: (chunk: string) => void };
+}
+
+/**
  * Switch into the alternate screen buffer. Idempotent — calling twice
  * is a no-op (we don't want a stack of escape sequences).
  *
- * Returns false when the terminal is non-TTY (piped output, CI) so
- * callers can short-circuit cleanly. There's no point entering alt
- * buffer in a CI log capture.
+ * Returns false when:
+ *   - the terminal is non-TTY (piped output, CI), OR
+ *   - {@link shouldEnterAltBuffer} vetoes the swap because we're inside
+ *     tmux/Zellij (preserves multiplexer scrollback) or because the user
+ *     set `WOTANN_TUI_ALT_SCREEN=never`.
+ *
+ * In the multiplexer-veto case we still register the exit handlers as
+ * a no-op? No — we return early WITHOUT installing handlers, because
+ * there is nothing to clean up. Callers that need a graceful-exit hook
+ * for non-alt-buffer reasons should wire their own handler.
  */
-export function enterAltBuffer(): boolean {
+export function enterAltBuffer(options: EnterAltBufferOptions = {}): boolean {
+  const env = options.env ?? process.env;
+  const isTTY = options.isTTY ?? Boolean(process.stdout.isTTY);
+  const stdout = options.stdout ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
+
   if (state.active) return true;
-  if (!process.stdout.isTTY) return false;
-  process.stdout.write(ENTER_ALT_BUFFER);
+  if (!isTTY) return false;
+
+  // Layer 2 gate: even when the caller wants fullscreen, we honor the
+  // codex-style tri-state + multiplexer detection. This is the wire
+  // that prevents tmux/Zellij scrollback loss.
+  const mode = resolveAlternateScreenMode(env);
+  if (!shouldEnterAltBuffer(mode, env)) {
+    // Single breadcrumb so the user understands why fullscreen looks
+    // like inline mode. We pick stderr to keep stdout clean for the
+    // Ink renderer that will start writing immediately after.
+    stderr.write(
+      `[wotann] alt-screen disabled (mode=${mode}, multiplexer detected or override); scrollback preserved. Set WOTANN_TUI_ALT_SCREEN=always to force.\n`,
+    );
+    return false;
+  }
+
+  stdout.write(ENTER_ALT_BUFFER);
   state.active = true;
   registerExitHandlers();
   return true;
+}
+
+/**
+ * Test-only reset of the module-level singleton state. Production code
+ * MUST NOT call this — the `installed`/`active` flags exist precisely
+ * to be idempotent across the process lifetime. Tests need it because
+ * vitest runs cases in a single Node process and the singleton would
+ * otherwise leak state between cases (one test enters alt-buffer, the
+ * next sees `active=true` and short-circuits).
+ *
+ * Underscore prefix makes the "do not use" intent obvious at call sites.
+ */
+export function _resetAltBufferStateForTests(): void {
+  state.active = false;
+  state.installed = false;
 }
 
 /**
