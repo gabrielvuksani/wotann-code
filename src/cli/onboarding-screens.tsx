@@ -52,6 +52,8 @@ import type { FirstRunQueryRunner } from "./first-run-success.js";
 import type { MigrationPlan } from "../core/config-migration.js";
 import { FirstRunScreen } from "./onboarding-screens/first-run-screen.js";
 import { DoneScreen } from "./onboarding-screens/done-screen.js";
+import { BridgeOptInScreen } from "./onboarding-screens/bridge-opt-in-screen.js";
+import type { BridgeChoice } from "./onboarding-screens/bridge-opt-in-screen.js";
 // SB-07 dual-auth banner — clearly-separated additive surface owned
 // by the SB-07 wave. See src/auth/auth-mode.ts for the policy basis.
 import { AuthModeBanner } from "./components/AuthModeBanner.js";
@@ -211,6 +213,33 @@ export function rungsForStrategy(strategy: OnboardingStrategy): readonly Provide
 }
 
 /**
+ * 2026-05-15: Bridge opt-in gating.
+ *
+ * The Claude SDK bridge (in-process `claude` binary integration) defaults
+ * to OFF since commit f81017e. The wizard surfaces a dedicated opt-in
+ * screen ONLY when:
+ *
+ *   1. The user picked the "app" strategy (Claude Code subscription), AND
+ *   2. The resolved rung is the Anthropic-via-claude-cli OAuth subscription
+ *      (rung.id === "anthropic" AND rung.probe === "claude-cli")
+ *
+ * Every other path skips the screen entirely — non-Anthropic subscriptions
+ * (Codex, Copilot) don't run through the Claude SDK bridge, and BYOK /
+ * free / local strategies never spawn the claude binary.
+ *
+ * Pure helper, exported so tests can lock the gating policy without
+ * mounting the wizard.
+ */
+export function shouldShowBridgeOptIn(
+  strategy: OnboardingStrategy,
+  rung: ProviderRung | null,
+): boolean {
+  if (strategy !== "app") return false;
+  if (rung === null) return false;
+  return rung.id === "anthropic" && rung.probe === "claude-cli";
+}
+
+/**
  * Short label that describes the user's detected hardware tier in one
  * sentence the welcome screen renders under the ASCII banner. The
  * phrasing mirrors the V9 T6.2 mock-up ("Local-model tier: HIGH...").
@@ -283,6 +312,17 @@ export type WizardStep =
       readonly rung: ProviderRung | null;
     }
   | {
+      /**
+       * 2026-05-15: Bridge opt-in screen — only reachable when
+       * `shouldShowBridgeOptIn(strategy, rung)` returns true at the
+       * `confirm` transition. The rung is non-null here because the
+       * gating helper requires it.
+       */
+      readonly kind: "bridgeOptIn";
+      readonly strategy: OnboardingStrategy;
+      readonly rung: ProviderRung;
+    }
+  | {
       readonly kind: "firstRun";
       readonly strategy: OnboardingStrategy;
       readonly rung: ProviderRung;
@@ -312,6 +352,16 @@ export type WizardAction =
     }
   | { readonly type: "pick-rung"; readonly rung: ProviderRung | null }
   | { readonly type: "confirm" }
+  | {
+      /**
+       * 2026-05-15: Bridge opt-in decision from `bridgeOptIn` screen.
+       * The persist side-effect lives in the screen component (so the
+       * reducer stays pure); this action only records the choice and
+       * advances to firstRun.
+       */
+      readonly type: "pick-bridge";
+      readonly choice: BridgeChoice;
+    }
   | {
       readonly type: "finish";
       readonly reason: "success" | "failed";
@@ -360,6 +410,25 @@ export function reduceWizard(state: WizardStep, action: WizardAction): WizardSte
           reason: "skip",
         };
       }
+      // 2026-05-15: route through the bridge opt-in screen only for the
+      // Anthropic-via-claude-cli OAuth subscription. Every other rung
+      // skips straight to firstRun.
+      if (shouldShowBridgeOptIn(state.strategy, state.rung)) {
+        return {
+          kind: "bridgeOptIn",
+          strategy: state.strategy,
+          rung: state.rung,
+        };
+      }
+      return {
+        kind: "firstRun",
+        strategy: state.strategy,
+        rung: state.rung,
+      };
+    case "pick-bridge":
+      if (state.kind !== "bridgeOptIn") return state;
+      // The screen has already persisted the opt-in decision; we just
+      // advance into firstRun with the same strategy + rung.
       return {
         kind: "firstRun",
         strategy: state.strategy,
@@ -379,6 +448,11 @@ export function reduceWizard(state: WizardStep, action: WizardAction): WizardSte
       if (state.kind === "pick") return { kind: "strategy" };
       if (state.kind === "confirm") {
         return { kind: "pick", strategy: state.strategy };
+      }
+      if (state.kind === "bridgeOptIn") {
+        // Back from bridge opt-in returns to the confirm screen so the
+        // user can re-review their rung or pick a different strategy.
+        return { kind: "confirm", strategy: state.strategy, rung: state.rung };
       }
       return state;
   }
@@ -836,6 +910,13 @@ export function OnboardingApp(props: OnboardingAppProps): React.ReactElement {
           rung={step.rung}
           migration={props.migration}
           onConfirm={() => dispatch({ type: "confirm" })}
+          onBack={() => dispatch({ type: "back" })}
+        />
+      );
+    case "bridgeOptIn":
+      return (
+        <BridgeOptInScreen
+          onPick={(choice) => dispatch({ type: "pick-bridge", choice })}
           onBack={() => dispatch({ type: "back" })}
         />
       );

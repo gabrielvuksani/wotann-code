@@ -243,7 +243,12 @@ describe("reduceWizard", () => {
   });
 
   it("confirm with a rung transitions to firstRun", () => {
-    const rung = PROVIDER_LADDER[0]!;
+    // 2026-05-15: pick a non-gated subscription rung (codex-cli) so this
+    // test continues to assert the default `confirm -> firstRun` path.
+    // The Anthropic-via-claude-cli rung at PROVIDER_LADDER[0] now routes
+    // through the bridge-opt-in screen first; that branch has its own
+    // dedicated coverage in tests/onboarding/bridge-opt-in-screen.test.tsx.
+    const rung = PROVIDER_LADDER.find((r) => r.probe === "codex-cli")!;
     const next = reduceWizard(
       { kind: "confirm", strategy: "app", rung },
       { type: "confirm" },
