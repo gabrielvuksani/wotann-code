@@ -6143,7 +6143,59 @@ trainCmd
 program
   .command("research <topic>")
   .description("Autonomous multi-step deep research")
-  .action(async (topic: string) => {
+  .option(
+    "--engine <name>",
+    "Route through a research strategy: langgraph-agent | dual-confidence | recursive-decomposition | parallel-constrained",
+  )
+  .action(async (topic: string, options: { engine?: string }) => {
+    // Opt-in: --engine <name> routes through the strategy registry
+    // (RESEARCH_STRATEGIES). Default path (no flag) continues to use the
+    // LLM-driven runtime so existing behaviour is unchanged.
+    if (options.engine !== undefined) {
+      try {
+        const { getStrategy, isKnownStrategy, listStrategies } =
+          await import("./intelligence/research-loops/strategy-registry.js");
+        if (!isKnownStrategy(options.engine)) {
+          console.error(
+            chalk.red(
+              `Unknown research engine "${options.engine}". Known: ${listStrategies().join(", ")}`,
+            ),
+          );
+          process.exit(2);
+        }
+        const strategy = getStrategy(options.engine);
+        if (strategy === null) {
+          // Defensive — isKnownStrategy gated above, but never trust the gate.
+          console.error(chalk.red(`Failed to load engine "${options.engine}".`));
+          process.exit(2);
+        }
+        console.log(chalk.bold(`\nWOTANN Research (engine: ${options.engine})\n`));
+        console.log(chalk.dim(`  Topic: ${topic}\n`));
+        // Honest-stub search provider: each strategy strategy needs a search
+        // backend. Default is an echo-only provider so the flag is exercisable
+        // end-to-end without an external search index. Callers who want real
+        // results should wire DuckDuckGo / SearXNG via the runtime path.
+        const result = await strategy.run(topic, {
+          provider: async (q) => [
+            {
+              title: q,
+              url: `wotann://stub/${encodeURIComponent(q)}`,
+              snippet: `(stub) ${q}`,
+            },
+          ],
+        });
+        process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+        return;
+      } catch (err) {
+        console.error(
+          chalk.red(
+            `research --engine failed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+        process.exit(1);
+      }
+    }
+
     const { createRuntime } = await import("./core/runtime.js");
     const { runRuntimeQuery } = await import("./cli/runtime-query.js");
     const runtime = await createRuntime(process.cwd(), "default");
@@ -12446,6 +12498,66 @@ toolsCmd
       if (capability.notes) process.stdout.write(`  ${chalk.dim(capability.notes)}\n`);
     }
   });
+
+// ── wotann pack [dir] ─────────────────────────────────────────
+// Pack a workspace directory into a single LLM-ready markdown blob via the
+// `workspace-pack.ts` port. Useful for context priming, "review this folder"
+// flows, and offline LLM consumption. The output is deterministic (sorted by
+// relative path) so the prefix cache survives across repeated calls.
+//
+// Honest defaults match the port: 8-deep, 1MB/file, 8MB total. Binary
+// extensions and build dirs (node_modules, .git, dist, ...) are skipped.
+program
+  .command("pack [dir]")
+  .description("Pack a workspace directory into a single LLM-ready markdown blob")
+  .option("--max-depth <n>", "Recursion depth limit", "8")
+  .option("--max-file-mb <n>", "Per-file size cap in MB", "1")
+  .option("--max-total-mb <n>", "Total output cap in MB", "8")
+  .option("-o, --out <path>", "Write to file instead of stdout")
+  .action(
+    async (
+      dir: string | undefined,
+      opts: { maxDepth?: string; maxFileMb?: string; maxTotalMb?: string; out?: string },
+    ) => {
+      try {
+        const { packWorkspace } = await import("./tools/workspace-pack.js");
+        const { writeFileSync } = await import("node:fs");
+        const rootPath = resolve(process.cwd(), dir ?? ".");
+        const maxDepth = Number.parseInt(opts.maxDepth ?? "8", 10);
+        const maxFileMb = Number.parseFloat(opts.maxFileMb ?? "1");
+        const maxTotalMb = Number.parseFloat(opts.maxTotalMb ?? "8");
+        const result = await packWorkspace(rootPath, {
+          maxDepth: Number.isFinite(maxDepth) ? maxDepth : 8,
+          maxBytesPerFile: Number.isFinite(maxFileMb)
+            ? Math.floor(maxFileMb * 1_048_576)
+            : 1_048_576,
+          maxTotalBytes: Number.isFinite(maxTotalMb)
+            ? Math.floor(maxTotalMb * 1_048_576)
+            : 8_388_608,
+        });
+        // Telemetry to stderr — keeps stdout clean for `wotann pack > out.md`.
+        process.stderr.write(
+          chalk.dim(
+            `[pack] files=${result.fileCount} bytes=${result.bytesRead}${
+              result.truncated ? " (truncated)" : ""
+            }\n`,
+          ),
+        );
+        if (opts.out !== undefined) {
+          const outPath = resolve(process.cwd(), opts.out);
+          writeFileSync(outPath, result.content, "utf8");
+          process.stderr.write(chalk.green(`wrote ${outPath}\n`));
+        } else {
+          process.stdout.write(result.content);
+        }
+      } catch (err) {
+        process.stderr.write(
+          chalk.red(`pack failed: ${err instanceof Error ? err.message : String(err)}\n`),
+        );
+        process.exit(1);
+      }
+    },
+  );
 
 // ── Orphan-wires registrar (V9 follow-up) ─────────────────────
 // Mounts 14 previously-orphaned library modules under `wotann ow <verb>`

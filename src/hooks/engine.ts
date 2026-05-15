@@ -730,3 +730,73 @@ export function defineAgentHook(input: AgentConsultInput): HookHandler {
     },
   };
 }
+
+// ── V9 ZW-5: agentmemory event taxonomy wire ────────────────────────
+//
+// Maps WOTANN's PascalCase HookEvent vocab to the canonical kebab-case
+// agentmemory taxonomy (`AgentMemoryEventType`). Used by the agentmemory
+// integration bridge (follow-up commit) to validate that a HookPayload
+// can be safely shipped to an agentmemory-backed memory store without
+// silently dropping events the schema doesn't recognise.
+//
+// `isCanonicalEvent` returns true ONLY when the payload's `event` field
+// translates to one of the 12 agentmemory canonical names. Custom event
+// names (advisory variants, plugin-defined events) return false so
+// downstream consumers know to either skip the event or route it through
+// a non-canonical channel. Backward compat: existing hook handlers fire
+// regardless of canonicity — this is a tagger, not a filter.
+
+import {
+  AGENTMEMORY_EVENT_TYPES,
+  type AgentMemoryEventType,
+} from "./agentmemory-event-taxonomy.js";
+
+/**
+ * Mapping table: WOTANN HookEvent (PascalCase) → AgentMemory event
+ * (kebab-case). Unmapped events stay outside the canonical taxonomy.
+ *
+ * Note: agentmemory uses `notification` for permission prompts; WOTANN
+ * uses `Notification` advisorily and `diagnostics` for engine-emitted
+ * diagnostics. The port deliberately doesn't bridge them — too lossy.
+ */
+const HOOK_EVENT_TO_CANONICAL: Readonly<Partial<Record<string, AgentMemoryEventType>>> =
+  Object.freeze({
+    PreToolUse: "pre-tool-use",
+    PostToolUse: "post-tool-use",
+    PostToolUseFailure: "post-tool-failure",
+    PreCompact: "pre-compact",
+    UserPromptSubmit: "prompt-submit",
+    SessionStart: "session-start",
+    SessionEnd: "session-end",
+    Stop: "stop",
+    SubagentStart: "subagent-start",
+    SubagentStop: "subagent-stop",
+    TaskCompleted: "task-completed",
+  });
+
+/**
+ * Translate a WOTANN HookEvent name into its canonical agentmemory
+ * counterpart, or `null` if the event isn't in the taxonomy.
+ * Pure lookup — no allocation, no validation beyond the table.
+ */
+export function toCanonicalEvent(event: string): AgentMemoryEventType | null {
+  const mapped = HOOK_EVENT_TO_CANONICAL[event];
+  return mapped ?? null;
+}
+
+/**
+ * Returns true when `payload.event` corresponds to one of the 12
+ * canonical agentmemory event types. Plugins emitting custom events
+ * return false. Use this to decide whether to forward an event to an
+ * agentmemory backend.
+ */
+export function isCanonicalEvent(payload: HookPayload): boolean {
+  if (typeof payload.event !== "string") return false;
+  const canonical = toCanonicalEvent(payload.event);
+  if (canonical === null) {
+    // Accept the kebab-case form too — some test harnesses use the
+    // agentmemory vocabulary directly.
+    return (AGENTMEMORY_EVENT_TYPES as readonly string[]).includes(payload.event);
+  }
+  return true;
+}
