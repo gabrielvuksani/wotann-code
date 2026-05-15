@@ -26,6 +26,7 @@ import {
   useState,
   type ReactElement,
 } from "react";
+import { AgentStatusTail } from "./AgentStatusTail.js";
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -377,9 +378,32 @@ function FleetRow({ agent, onSelect }: FleetRowProps): ReactElement {
         >
           ${agent.cost.toFixed(4)}
         </span>
+        <AgentStatusTail
+          isBootstrapping={agent.status === "queued"}
+          agentStatus={mapFleetStatusToAgentStatus(agent.status)}
+          updatedAt={Date.now()}
+          size="sm"
+        />
       </Tag>
     </li>
   );
+}
+
+function mapFleetStatusToAgentStatus(
+  s: FleetAgent["status"],
+): "idle" | "running" | "awaiting" | "error" | "completed" | null {
+  switch (s) {
+    case "running":
+      return "running";
+    case "paused":
+      return "awaiting";
+    case "failed":
+      return "error";
+    case "completed":
+      return "completed";
+    case "queued":
+      return null;
+  }
 }
 
 // ── Helpers ─────────────────────────────────────────────────
