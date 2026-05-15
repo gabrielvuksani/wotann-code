@@ -185,7 +185,7 @@ function parseScopeToken(token: string): ParsedScopeToken | undefined {
   // Be permissive about tool-name characters: dashes, underscores,
   // digits, dots are all valid (Claude tools include `str_replace_editor`,
   // `bash`, `web_search` etc.).
-  const re = /^tool:([A-Za-z0-9_.\-]+)(?:\(([^)]*)\))?$/;
+  const re = /^tool:([A-Za-z0-9_.-]+)(?:\(([^)]*)\))?$/;
   const m = re.exec(trimmed);
   if (m) {
     const name = m[1]?.trim().toLowerCase();
