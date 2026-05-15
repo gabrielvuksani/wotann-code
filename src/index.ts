@@ -6553,9 +6553,10 @@ program
         },
         async (_attempt) =>
           new Promise<{ success: boolean; output: string; error: string }>((resolve) => {
+            const taskShell = buildShellCommand(task);
             execFile(
-              "/bin/sh",
-              ["-c", task],
+              taskShell.file,
+              [...taskShell.argv],
               {
                 cwd: process.cwd(),
                 timeout: 10 * 60 * 1000, // 10-minute safety ceiling per attempt

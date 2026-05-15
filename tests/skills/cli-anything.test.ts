@@ -112,8 +112,14 @@ describe("cli-anything — emitScaffoldedCli", () => {
     const body = emitScaffoldedCli(sampleAnalysis);
     expect(body).toContain('.command("build")');
     expect(body).toContain('.command("test")');
-    expect(body).toContain('execFileSync("npm", ["run", "build"]');
-    expect(body).toContain('execFileSync("npm", ["run", "test"]');
+    // Generated CLI now resolves `npm` to `npm.cmd` on win32 inline so
+    // it runs cross-platform. The test asserts the Windows-aware shape.
+    expect(body).toContain(
+      'execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "build"]',
+    );
+    expect(body).toContain(
+      'execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", "test"]',
+    );
   });
 
   it("respects cliName override", () => {
@@ -126,7 +132,8 @@ describe("cli-anything — emitScaffoldedCli", () => {
     const empty: ProjectAnalysis = { ...sampleAnalysis, scripts: [] };
     const body = emitScaffoldedCli(empty);
     expect(body).toContain("No npm scripts found");
-    expect(body).not.toContain('execFileSync("npm"');
+    // The "no commands" stub also must not contain the npm-aware ternary.
+    expect(body).not.toContain('"npm.cmd" : "npm"');
   });
 });
 
