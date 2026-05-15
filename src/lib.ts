@@ -2437,3 +2437,73 @@ export {
   type ToolUsage as ManifestToolUsage,
   type BuildManifestOptions,
 } from "./autopilot/run-manifest.js";
+
+// ── Blast-Radius — contextplus `get_blast_radius` port (zombie wire) ──
+//
+// `src/intelligence/blast-radius.ts` was implemented but never reachable:
+// no lib.ts re-export, no CLI command. This block closes the public-API
+// half of the wire so external consumers can call `getBlastRadius()`
+// without spelunking deep paths. The CLI half lives in
+// `src/cli/commands/blast-radius.ts` and is registered by
+// `src/index.ts`.
+export {
+  getBlastRadius,
+  type BlastRadiusOptions,
+  type BlastRadiusResult,
+  type UsageSite,
+} from "./intelligence/blast-radius.js";
+
+// ── Elo Tournament — zombie wire (Swiss pairwise ranking primitive) ──
+//
+// `src/orchestration/elo-tournament.ts` shipped without any consumer.
+// Surface the public API here so embedders (eval harnesses, prompt-
+// variant rankers, multi-model contests) can run a deterministic
+// Swiss-style Elo tournament without spelunking the orchestration
+// folder. The same module is now ALSO wired as an opt-in `strategy`
+// of `voteOnPatches()` in `src/intelligence/multi-patch-voter.ts` —
+// see the `multi-patch-voter` export block below.
+export {
+  runEloTournament,
+  eloExpectedScore,
+  eloUpdateRating,
+  type EloContestant,
+  type EloMatchResult,
+  type EloTournamentOptions,
+  type EloRatingEntry,
+  type EloRanking,
+} from "./orchestration/elo-tournament.js";
+
+// ── Adversarial Cut — zombie wire (generalizable artifact shrinker) ──
+//
+// `src/orchestration/adversarial-cut.ts` is a vendor-agnostic primitive
+// for iteratively shrinking any text artifact (prompt, plan, spec,
+// summary) via an injected judge callback. The module is domain-
+// agnostic — its natural single call site is a future CLI command
+// (`wotann adversarial-cut <file> --target-words N`) tracked as a
+// follow-up — so for now we surface it via the public lib.ts barrel
+// so embedders (prompt shrinkers, spec editors, summary compressors)
+// can call it directly: `import { adversarialCut } from "wotann/lib"`.
+export {
+  adversarialCut,
+  AdversarialCutParseError,
+  type AdversarialCutOptions,
+  type AdversarialCutResult,
+  type CutCandidate,
+  type CutCategory,
+} from "./orchestration/adversarial-cut.js";
+
+// ── Multi-Patch Voter — public API + new `strategy` option ──────────
+//
+// `voteOnPatches()` now accepts `strategy: "single-score" | "elo-tournament"`.
+// Default `single-score` preserves the original highest-composite pick;
+// `elo-tournament` runs the Elo tournament wired above over the same
+// scored patches and picks the #1 Elo rank. Surfaced via lib.ts so
+// external callers can pick patches via either strategy without
+// importing from `intelligence/` directly.
+export {
+  voteOnPatches,
+  summariseVote,
+  type VoteResult,
+  type VotingOptions,
+  type VotingStrategy,
+} from "./intelligence/multi-patch-voter.js";
