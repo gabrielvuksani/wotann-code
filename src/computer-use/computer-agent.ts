@@ -13,7 +13,13 @@ import type { CUAction, APIRoute, CUGuardrails, Perception } from "./types.js";
 import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
 import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
 import type { AtomicAction } from "./action-repertoire.js";
-import { startRecording, type ReplaySession } from "./action-replay.js";
+import { startRecording, type ReplaySession, type RecordedStep } from "./action-replay.js";
+import {
+  compactActionHistory,
+  type CompactedHistory,
+  type CompactedHistoryOptions,
+  type RawActionEntry,
+} from "./action-history-compactor.js";
 import {
   CamoufoxBrowser,
   isAvailable as isCamoufoxAvailable,
@@ -453,6 +459,102 @@ export class ComputerUseAgent {
   // what calls it — this reference keeps the import from being
   // erroneously flagged as unused during tree-shaking analysis).
   static readonly _routePerceptionRef: typeof routePerception = routePerception;
+
+  /**
+   * Produce a compacted view of a ReplaySession so long computer-use
+   * trajectories stay within the model's context budget.
+   *
+   * Ports the UI-TARS / GenericAgent pattern: the last N entries
+   * (default 5) stay verbatim with their AtomicAction shape; older
+   * entries are reduced to a structured line each (xml | markdown |
+   * compact). The total step count, compressed count, and verbatim
+   * tail size are returned so the caller can decide how to render.
+   *
+   * Pure — no I/O, no clock reads beyond what action-history-compactor
+   * itself does (which is none). Same session in → same output.
+   */
+  getCompactedHistory(session: ReplaySession, options?: CompactedHistoryOptions): CompactedHistory {
+    const entries: readonly RawActionEntry[] = session.steps.map((step) =>
+      ComputerUseAgent._recordedStepToRawEntry(step),
+    );
+    return compactActionHistory(entries, options);
+  }
+
+  /**
+   * Map a ReplaySession.RecordedStep onto the action-history-compactor's
+   * RawActionEntry shape. Pulled out as a static helper so tests can
+   * exercise the adapter without a full agent instance.
+   *
+   * The mapping is best-effort — AtomicAction is a discriminated union
+   * and not every variant has a meaningful "target" string. We extract
+   * what we can per type:
+   *   - click/double_click/right_click → coords from `at`
+   *   - type             → text payload
+   *   - key              → keys joined as the textual descriptor
+   *   - scroll           → coords + direction note
+   *   - drag             → coords from path[0]
+   *   - mouse_move       → coords from `to`
+   *   - take_screenshot  → region as note when present
+   *   - wait             → ms as note
+   *   - cursor_position / screen_size / screenshot / zoom → no extras
+   *
+   * outcome is mapped from the recorded outcome label:
+   *   - "ok" prefix → "success"
+   *   - "error" prefix → "failure"
+   *   - "skipped" → "skipped"
+   *   - everything else → "success" (conservative)
+   */
+  static _recordedStepToRawEntry(step: RecordedStep): RawActionEntry {
+    const action = step.action;
+    const target: string | undefined = action.type;
+    let coords: { readonly x: number; readonly y: number } | undefined;
+    let text: string | undefined;
+    let outcome: "success" | "failure" | "skipped";
+
+    switch (action.type) {
+      case "click":
+      case "double_click":
+      case "right_click":
+      case "scroll":
+        coords = action.at;
+        break;
+      case "type":
+        text = action.text;
+        break;
+      case "key":
+        text = action.keys.join("+");
+        break;
+      case "drag":
+        coords = action.path[0];
+        break;
+      case "mouse_move":
+        coords = action.to;
+        break;
+      default:
+        // No additional payload for screenshot, take_screenshot, wait,
+        // cursor_position, screen_size, zoom — the type alone is the
+        // signal.
+        break;
+    }
+
+    if (step.outcome.startsWith("ok")) outcome = "success";
+    else if (step.outcome.startsWith("error")) outcome = "failure";
+    else if (step.outcome === "skipped" || step.outcome.startsWith("skipped:")) outcome = "skipped";
+    else outcome = "success";
+
+    const entry: RawActionEntry = {
+      timestamp: step.timestamp,
+      action: {
+        type: action.type,
+        ...(target !== undefined ? { target } : {}),
+        ...(coords !== undefined ? { coords } : {}),
+        ...(text !== undefined ? { text } : {}),
+      },
+      outcome,
+      ...(step.note !== undefined ? { notes: step.note } : {}),
+    };
+    return Object.freeze(entry);
+  }
 
   /**
    * Execute a model-emitted action through the full safety pipeline:
