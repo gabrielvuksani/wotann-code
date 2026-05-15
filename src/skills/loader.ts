@@ -27,6 +27,11 @@ import { SkillsGuard, type SkillScanResult } from "../security/skills-guard.js";
 import type { ToolRule } from "../orchestration/tool-rules.js";
 import { parseToolRulesFrontmatter } from "./tool-rules-parser.js";
 import { sanitizeSkillInput } from "./input-sanitizer.js";
+import {
+  validateSkillFileSize,
+  validateSkillDescriptionsTotal,
+  SkillTooLargeError,
+} from "./limits.js";
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -377,15 +382,26 @@ export class SkillRegistry {
 
   /**
    * Get all skill summaries (~10 tokens each for progressive disclosure).
+   *
+   * Zed port: gates the aggregate description budget before returning.
+   * `getSummaries()` is the single funnel for progressive-disclosure text
+   * that flows into the system prompt assembly (see prompt/engine.ts +
+   * index.ts:3443), so validating here covers every downstream consumer.
+   * Throws SkillDescriptionsTooBigError when the sum of all descriptions
+   * exceeds MAX_SKILL_DESCRIPTIONS_SIZE — that is loud-by-design: if the
+   * registry has bloated past the system-prompt budget, the user needs
+   * to see it (a silent truncation would degrade triggering accuracy).
    */
   getSummaries(): readonly SkillSummary[] {
-    return [...this.skills.values()].map((s) => ({
+    const summaries = [...this.skills.values()].map((s) => ({
       name: s.name,
       description: s.description,
       category: s.category,
       version: s.version,
       always: s.always,
     }));
+    validateSkillDescriptionsTotal(summaries.map((s) => s.description));
+    return summaries;
   }
 
   /**
@@ -756,6 +772,21 @@ function parseSkillFrontmatter(content: string): SkillMetadata | null {
 function resolveSkillEntry(entryPath: string): ResolvedSkill | null {
   const source = resolveSkillSource(entryPath);
   if (!source) return null;
+
+  // Zed port: cap single-file size before reading into memory. We use
+  // statSync().size (true on-disk byte count) rather than content.length
+  // (string code-unit count, which under-counts multi-byte UTF-8). Throws
+  // SkillTooLargeError when over MAX_SKILL_FILE_SIZE — that propagates out
+  // of registerFromFile()/loadSkill() and is recorded by the caller's
+  // try/catch wrapper if present; bare callers receive the throw.
+  try {
+    const stat = statSync(source.skillFilePath);
+    validateSkillFileSize(source.skillFilePath, stat.size);
+  } catch (e) {
+    if (e instanceof SkillTooLargeError) throw e;
+    // statSync failures (vanished file, permission) -> treat as not-resolvable.
+    return null;
+  }
 
   const content = sanitizeSkillInput(readFileSync(source.skillFilePath, "utf-8"));
   const metadata = parseSkillFrontmatter(content);
