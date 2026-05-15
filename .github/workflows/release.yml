@@ -731,6 +731,11 @@ jobs:
           registry-url: "https://registry.npmjs.org/"
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Upgrade npm to support OIDC trusted publishing
+        # The setup-node action ships npm 10.x by default; OIDC
+        # trusted publishing requires npm 11.5.1+. Upgrade in-place
+        # before the version check below so the publish step runs.
+        run: npm install -g npm@latest
       - name: Pre-publish bundle-health gates
         run: node scripts/release/prepublish-check.mjs
       - name: Verify npm CLI version supports trusted publishing
