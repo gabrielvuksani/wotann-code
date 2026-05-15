@@ -16,6 +16,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { whichBinary } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -50,7 +51,7 @@ const CLI_TIMEOUT = 30_000;
 
 function isPdftotextAvailable(): boolean {
   try {
-    execFileSync("which", ["pdftotext"], { stdio: "pipe", timeout: 5000 });
+    execFileSync(whichBinary(), ["pdftotext"], { stdio: "pipe", timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -59,7 +60,7 @@ function isPdftotextAvailable(): boolean {
 
 function isPdfinfoAvailable(): boolean {
   try {
-    execFileSync("which", ["pdfinfo"], { stdio: "pipe", timeout: 5000 });
+    execFileSync(whichBinary(), ["pdfinfo"], { stdio: "pipe", timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -97,7 +98,10 @@ function extractTextFallback(filePath: string): string {
       const chunk = match[1];
       if (chunk) {
         // Keep only printable ASCII and common whitespace
-        const printable = chunk.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s{3,}/g, " ").trim();
+        const printable = chunk
+          .replace(/[^\x20-\x7E\n\r\t]/g, " ")
+          .replace(/\s{3,}/g, " ")
+          .trim();
         if (printable.length > 10) {
           textChunks.push(printable);
         }
@@ -192,9 +196,9 @@ function extractOutline(text: string): readonly string[] {
   // - Lines matching common patterns like "Chapter N", "Section N.N", numbered headings
   const headerPatterns = [
     /^(?:chapter|section|part)\s+\d/i,
-    /^\d+(?:\.\d+)*\s+[A-Z]/,           // "1.2 Some Heading"
-    /^[IVXLCDM]+\.\s+/,                  // Roman numeral headings
-    /^[A-Z][A-Z\s]{4,}$/,                // ALL CAPS lines (min 5 chars)
+    /^\d+(?:\.\d+)*\s+[A-Z]/, // "1.2 Some Heading"
+    /^[IVXLCDM]+\.\s+/, // Roman numeral headings
+    /^[A-Z][A-Z\s]{4,}$/, // ALL CAPS lines (min 5 chars)
   ];
 
   for (const line of lines) {

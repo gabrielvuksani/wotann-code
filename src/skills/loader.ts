@@ -15,6 +15,7 @@ import { join, extname, basename, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { platform } from "node:os";
 import { parse as parseYaml } from "yaml";
+import { whichBinary } from "../utils/platform.js";
 import type { AgentTool } from "../core/config-discovery.js";
 import {
   SkillCompositor,
@@ -1021,7 +1022,7 @@ function matchGlob(filePath: string, pattern: string): boolean {
 
 function hasBinary(name: string): boolean {
   try {
-    execFileSync("which", [name], { stdio: "pipe" });
+    execFileSync(whichBinary(), [name], { stdio: "pipe" });
     return true;
   } catch {
     return false;

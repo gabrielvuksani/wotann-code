@@ -16,6 +16,7 @@
 import { execFileSync } from "node:child_process";
 import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
+import { whichBinary } from "../utils/platform.js";
 
 // V9 T1.1 follow-up: keep CamoufoxBrowser as a type-only top-level
 // import + lazy runtime-value import inside launchStealthBrowser().
@@ -74,7 +75,7 @@ export function detectPlatform(): PlatformType {
 
 function isAvailable(cmd: string): boolean {
   try {
-    execFileSync("which", [cmd], { stdio: "pipe", timeout: 3000 });
+    execFileSync(whichBinary(), [cmd], { stdio: "pipe", timeout: 3000 });
     return true;
   } catch {
     // Best-effort path — caller gets a safe fallback, no user-facing error.
@@ -931,9 +932,9 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
   [
     "scroll",
     (p: Record<string, string>) => {
-      const direction = (["up", "down", "left", "right"].includes(p["direction"] ?? "")
-        ? p["direction"]
-        : "down") as "up" | "down" | "left" | "right";
+      const direction = (
+        ["up", "down", "left", "right"].includes(p["direction"] ?? "") ? p["direction"] : "down"
+      ) as "up" | "down" | "left" | "right";
       const amount = Math.max(1, Math.round(parseFiniteNumber(p["amount"]) ?? 3));
       const ok = scroll(direction, amount);
       return ok
