@@ -114,6 +114,7 @@ function getRelevantTools(ctx: PromptContext): readonly string[] {
 export const toolsPromptModule: PromptModuleEntry = {
   name: "tools",
   priority: 92,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     if (ctx.isMinimal) {
       // Sub-agents get minimal tool list

@@ -100,6 +100,7 @@ export function parseCavemanLevel(
 export const cavemanPromptModule: PromptModuleEntry = {
   name: "caveman",
   priority: 70,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     const clause = getCavemanPrompt(ctx.cavemanLevel);
     return clause ? [clause] : [];

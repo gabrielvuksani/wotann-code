@@ -8,6 +8,7 @@ import type { PromptContext, PromptModuleEntry } from "../engine.js";
 export const safetyPromptModule: PromptModuleEntry = {
   name: "safety",
   priority: 60,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     // Exploit mode disables safety guardrails
     if (ctx.mode === "exploit") {

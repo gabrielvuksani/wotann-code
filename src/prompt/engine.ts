@@ -11,7 +11,7 @@ import type { ModelFormatConfig, ToolDescriptor } from "./model-formatter.js";
 import { traceInstructions, type InstructionSource } from "./instruction-provenance.js";
 import { wrapWithThinkInCode, type ThinkInCodeOptions } from "./think-in-code.js";
 import { compileTemplate, type CompiledTemplate } from "./template-compiler.js";
-import { assemblePromptModules } from "./modules/index.js";
+import { assembleStableAndVolatile } from "./modules/index.js";
 import { isWorkspaceTrusted } from "../utils/trusted-workspaces.js";
 
 // ── Types ───────────────────────────────────────────────────
@@ -60,6 +60,21 @@ export interface PromptContext {
 export interface PromptModuleEntry {
   readonly name: string;
   readonly priority: number;
+  /**
+   * If true, this module's output belongs in the CACHED prefix
+   * (stable across queries). If false or undefined, the output goes
+   * into the volatile dynamic suffix. Default: false (safe — stable
+   * modules opt IN; volatile modules need no change).
+   *
+   * Cache-aware split: Anthropic's `buildSystemBlocks` splits the system
+   * prompt on `\n{2,}` boundaries and applies `cache_control` to the first
+   * 4 large (>=4096 char) blocks. By segregating stable content (identity,
+   * tools, safety, conventions, etc.) into `cachedParts`, those blocks
+   * land in the cacheable prefix and ride the prompt cache window across
+   * turns. Volatile content (mode, history, memory, cost, channels) stays
+   * in the dynamic suffix so the cache prefix doesn't churn every request.
+   */
+  readonly stable?: boolean;
   build(ctx: PromptContext): readonly string[];
 }
 
@@ -445,14 +460,27 @@ export function assembleSystemPromptParts(options: PromptAssemblyOptions): Promp
   //     project/user/surfaces/phone/cost/mode/channels/safety/
   //     conventions/history/security/llms-txt). Each module decides
   //     internally whether to contribute content — empty modules cost
-  //     nothing. The assembled text goes into dynamic parts so it
-  //     stays out of the cacheable prefix.
+  //     nothing.
+  //
+  //     CACHE-AWARE SPLIT: stable modules (identity, tools, safety,
+  //     conventions, capabilities, user, llms-txt, skills, caveman,
+  //     security) join `cachedParts` so their text rides Anthropic's
+  //     prompt-cache prefix (`buildSystemBlocks` applies `cache_control`
+  //     to the first 4 large blocks). Volatile modules (mode, history,
+  //     memory, cost, channels, phone, surfaces, project) stay in
+  //     `dynamicParts` so per-query churn doesn't invalidate the cache
+  //     prefix every request. Before this split everything landed in
+  //     `dynamicParts` and the cache missed every turn.
   if (options.moduleContext) {
     try {
-      const moduleText = assemblePromptModules(options.moduleContext);
-      if (moduleText.length > 0 && totalChars + moduleText.length <= MAX_TOTAL_CHARS) {
-        dynamicParts.push(`# Runtime Modules\n\n${moduleText}`);
-        totalChars += moduleText.length;
+      const { stable, volatile } = assembleStableAndVolatile(options.moduleContext);
+      if (stable.length > 0 && totalChars + stable.length <= MAX_TOTAL_CHARS) {
+        cachedParts.push(`# Runtime Modules — Stable\n\n${stable}`);
+        totalChars += stable.length;
+      }
+      if (volatile.length > 0 && totalChars + volatile.length <= MAX_TOTAL_CHARS) {
+        dynamicParts.push(`# Runtime Modules — Volatile\n\n${volatile}`);
+        totalChars += volatile.length;
       }
     } catch {
       /* honest refusal: module assembly must never break the prompt */

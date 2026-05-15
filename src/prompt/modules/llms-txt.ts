@@ -17,15 +17,13 @@ const MAX_LLMS_TXT_CHARS = 15_000;
 export const llmsTxtPromptModule: PromptModuleEntry = {
   name: "llms-txt",
   priority: 72,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     const workingDir = ctx.workingDir;
     if (!workingDir) return [];
 
     // Prefer llms-full.txt (more detailed), fall back to llms.txt
-    const candidates = [
-      join(workingDir, "llms-full.txt"),
-      join(workingDir, "llms.txt"),
-    ];
+    const candidates = [join(workingDir, "llms-full.txt"), join(workingDir, "llms.txt")];
 
     for (const filePath of candidates) {
       if (existsSync(filePath)) {

@@ -71,6 +71,7 @@ function extractConventions(workingDir: string): readonly string[] {
 export const conventionsModule: PromptModuleEntry = {
   name: "conventions",
   priority: 55,
+  stable: true,
   build(ctx: PromptContext): readonly string[] {
     const lines: string[] = [];
 
