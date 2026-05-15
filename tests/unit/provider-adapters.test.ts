@@ -151,20 +151,44 @@ describe("Provider Adapters", () => {
     });
 
     it("reports unavailable when token exchange fails", async () => {
-      const adapter = createCopilotAdapter("invalid-token");
-      const available = await adapter.isAvailable();
-      expect(available).toBe(false);
+      // Stub global fetch so the test never reaches api.github.com
+      // (sandboxed CI can hang for >20s on real DNS). The behavior
+      // under test is "token exchange returns non-2xx → isAvailable
+      // is false"; the network call itself is incidental.
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ message: "Bad credentials" }), {
+          status: 401,
+        })) as unknown as typeof fetch;
+      try {
+        const adapter = createCopilotAdapter("invalid-token");
+        const available = await adapter.isAvailable();
+        expect(available).toBe(false);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
     });
 
     it("yields error chunk on auth failure", async () => {
-      const adapter = createCopilotAdapter("invalid-token");
-      const chunks: Array<{ type: string; content: string }> = [];
-      for await (const chunk of adapter.query({ prompt: "test" })) {
-        chunks.push({ type: chunk.type, content: chunk.content });
+      // Same stubbing rationale as above — the test asserts the error
+      // surface, not the network plumbing.
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ message: "Bad credentials" }), {
+          status: 401,
+        })) as unknown as typeof fetch;
+      try {
+        const adapter = createCopilotAdapter("invalid-token");
+        const chunks: Array<{ type: string; content: string }> = [];
+        for await (const chunk of adapter.query({ prompt: "test" })) {
+          chunks.push({ type: chunk.type, content: chunk.content });
+        }
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(chunks[0]?.type).toBe("error");
+        expect(chunks[0]?.content).toContain("Copilot");
+      } finally {
+        globalThis.fetch = originalFetch;
       }
-      expect(chunks.length).toBeGreaterThan(0);
-      expect(chunks[0]?.type).toBe("error");
-      expect(chunks[0]?.content).toContain("Copilot");
     });
   });
 });
