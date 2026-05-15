@@ -53,7 +53,18 @@ import {
   voteOnPatches,
   type VoteResult,
   type VotingOptions,
+  type VotingStrategy,
 } from "../intelligence/multi-patch-voter.js";
+// Zombie-wire: src/recipes/sop-crystallizer.ts has no production caller.
+// We invoke it on the success completion path so a passing autopilot
+// run promotes its tool-call sequence into an invokable SKILL.md under
+// `<skillsDir>/<task-slug>.md`. Gated behind config.sopCrystallization
+// so backward-compat callers see no behavior change unless they opt in.
+import {
+  crystallizeSop,
+  type CrystallizeResult,
+  type TrajectoryStep,
+} from "../recipes/sop-crystallizer.js";
 import {
   TrajectoryRecorder,
   saveTrajectory,
@@ -136,6 +147,47 @@ export interface AutonomousConfig {
    * share the same runtime.
    */
   readonly selfHealingPipeline?: SelfHealingPipeline;
+  /**
+   * SOP crystallization wire-up (zombie-port for src/recipes/sop-crystallizer.ts).
+   *
+   * When `enabled: true`, every SUCCESSFUL autopilot run (testsOk + typecheckOk
+   * + lintOk, all configured gates passing) calls `crystallizeSop()` on the
+   * recorded trajectory and writes the resulting SKILL.md to `skillsDir`.
+   *
+   * Default `enabled: false` — preserves the backward-compat contract that
+   * callers who don't opt in see EXACTLY the previous behavior. Tests and
+   * headless modes can keep the default; full-fat sessions opt in.
+   *
+   * `skillsDir` defaults to `<HOME>/.wotann/skills/auto-crystallized` so the
+   * file lands beside the existing `~/.wotann/skills/auto/` tree used by
+   * crystallizeSuccessHook (different schema, parallel directories).
+   *
+   * Crystallization failures NEVER fail the parent run — they are caught
+   * and logged via console.warn. The `onSopCrystallize` callback (when
+   * supplied) is called on EVERY success path so callers can observe
+   * skipped/promoted/failed outcomes.
+   */
+  readonly sopCrystallization?: {
+    readonly enabled: boolean;
+    readonly skillsDir?: string;
+  };
+  /**
+   * Voter strategy gate (zombie-wire for elo-tournament strategy on
+   * multi-patch-voter.ts).
+   *
+   * - "auto" (default): when the multi-patch wire fires, auto-pick
+   *   "elo-tournament" if candidate count >= 3 (Swiss-pairing pays off
+   *   at 3+ contestants) and "single-score" otherwise.
+   * - "elo-tournament": always run Elo when there are >= 2 candidates;
+   *   single-candidate eligibility short-circuits to the lone patch.
+   * - "single-score": preserve the original highest-composite pick.
+   *
+   * Backward-compat invariant: when neither `voterStrategy` is explicitly
+   * passed NOR `getMultiPatchCandidates` callback supplied AND
+   * WOTANN_MULTI_PATCH is unset, the voter wire never fires and the
+   * old behavior is preserved verbatim.
+   */
+  readonly voterStrategy?: "auto" | "elo-tournament" | "single-score";
 }
 
 export interface AutonomousCycleResult {
@@ -225,6 +277,13 @@ const DEFAULT_CONFIG: AutonomousConfig = {
   contextPressureCritical: 0.9,
   enableSelfTroubleshoot: false,
   goalDriftCheckEveryNCycles: 5,
+  // Zombie wires: both default to "off-by-default opt-in".
+  // - sopCrystallization: undefined => no SKILL.md write on success.
+  // - voterStrategy: "auto" — but the voter wire itself is gated by the
+  //   WOTANN_MULTI_PATCH env var AND a candidate provider; the auto-switch
+  //   only fires inside that gated path, so unopted-in callers see no
+  //   behavior change.
+  voterStrategy: "auto",
 };
 
 /**
@@ -582,6 +641,34 @@ export class AutonomousExecutor {
         readonly votingOptions?: VotingOptions;
       } | null>;
       onMultiPatchVote?: (result: VoteResult) => void;
+      /**
+       * SOP-crystallization observer (zombie-wire for sop-crystallizer.ts).
+       *
+       * Called on EVERY success path when `config.sopCrystallization.enabled`
+       * is true — both for ok-promoted writes AND for skipped-by-threshold
+       * outcomes. Honest stubs: no silent no-ops. Failures from crystallizeSop
+       * surface as `{ ok: false, reason }` and DO NOT fail the parent run.
+       *
+       * When omitted, the crystallization still runs (writes the file) but
+       * the result is logged via console.warn on errors only.
+       */
+      onSopCrystallize?: (result: CrystallizeResult) => void;
+      /**
+       * SOP trajectory provider (zombie-wire for sop-crystallizer.ts).
+       *
+       * If supplied, the executor calls this on success to obtain the
+       * trajectory steps + taskSummary for the SKILL.md. When omitted,
+       * the executor synthesizes a default trajectory from `cycles` —
+       * each successful cycle becomes a "success" step with the cycle
+       * action + strategy as the tool/args payload. The default is a
+       * coarse approximation that nevertheless meets crystallizeSop's
+       * shape contract; callers wanting a real tool-call trace override.
+       */
+      getSopTrajectory?: () => Promise<{
+        readonly trajectory: readonly TrajectoryStep[];
+        readonly taskSummary: string;
+        readonly skillsDir?: string;
+      } | null>;
       saveCheckpointPath?: string;
       trajectoryPath?: string;
       resumeCheckpoint?: AutopilotCheckpoint;
@@ -986,18 +1073,59 @@ export class AutonomousExecutor {
         }
       }
 
-      // ── Phase-13: sandboxed multi-patch voting ──
+      // ── Phase-13: sandboxed multi-patch voting + elo-tournament wire ──
+      //
+      // Zombie-wire for the "elo-tournament" strategy of multi-patch-voter.
+      // Two opt-in mechanisms preserve backward-compat:
+      //   1. Caller supplies `getMultiPatchCandidates` (original behavior).
+      //   2. Caller sets `voterStrategy !== undefined` AND env opts in
+      //      via `WOTANN_MULTI_PATCH > 1` — the default candidate provider
+      //      below kicks in. The default provider gathers patches from
+      //      the session's parallel approaches (currently just synthesizes
+      //      a single-candidate package keyed off the most recent output
+      //      — `voteOnPatches` short-circuits below the >1 threshold so
+      //      this is a no-op until real parallel-approach plumbing arrives).
+      //
+      // Auto-strategy logic: when `voterStrategy === "auto"` and the
+      // candidate count is >= 3, elo-tournament's Swiss-pairing buys real
+      // confidence. Below 3 candidates the elo wash collapses to a 1v1
+      // showdown which is equivalent to single-score with extra overhead,
+      // so we stay on single-score there.
       const multiN = Number(process.env["WOTANN_MULTI_PATCH"] ?? "0");
-      if (multiN > 1 && callbacks?.getMultiPatchCandidates) {
+      const voterStrategyConfig = this.config.voterStrategy ?? "auto";
+      const wantVoter =
+        callbacks?.getMultiPatchCandidates !== undefined ||
+        (multiN > 1 && voterStrategyConfig !== "auto");
+      if (multiN > 1 && wantVoter) {
         try {
-          const pkg = await callbacks.getMultiPatchCandidates();
+          const pkg = callbacks?.getMultiPatchCandidates
+            ? await callbacks.getMultiPatchCandidates()
+            : this.defaultMultiPatchCandidatesProvider();
           if (pkg && pkg.patches.length > 1) {
+            // Compute the effective voting strategy:
+            //   "auto" + >=3 candidates  => elo-tournament
+            //   "auto" + <3 candidates   => single-score
+            //   explicit                 => caller's choice
+            // Callers can override per-call via `pkg.votingOptions.strategy`,
+            // which wins over the config-level default.
+            const callerStrategy = pkg.votingOptions?.strategy;
+            const autoResolved: VotingStrategy =
+              voterStrategyConfig === "auto"
+                ? pkg.patches.length >= 3
+                  ? "elo-tournament"
+                  : "single-score"
+                : voterStrategyConfig;
+            const effectiveStrategy: VotingStrategy = callerStrategy ?? autoResolved;
+            const votingOptions: VotingOptions = {
+              ...(pkg.votingOptions ?? {}),
+              strategy: effectiveStrategy,
+            };
             const voteResult = await voteOnPatches(
               pkg.patches,
               { workDir: pkg.workDir },
-              pkg.votingOptions ?? {},
+              votingOptions,
             );
-            callbacks.onMultiPatchVote?.(voteResult);
+            callbacks?.onMultiPatchVote?.(voteResult);
           }
         } catch (err) {
           console.warn(`[autonomous] multi-patch-voter failed: ${(err as Error).message}`);
@@ -1311,6 +1439,55 @@ export class AutonomousExecutor {
           });
         }
 
+        // ── SOP crystallization (zombie-wire for src/recipes/sop-crystallizer.ts) ──
+        // Tier-procedural promotion: a successful autopilot run becomes
+        // an invokable SKILL.md under `<skillsDir>/<task-slug>.md`. Distinct
+        // from the crystallizeSuccessHook above — that writes to
+        // `~/.wotann/skills/auto/` via a different schema (prompt + diff
+        // summary), this writes the full numbered procedure of
+        // `tool` calls + outcomes via the recipes module.
+        //
+        // Gated behind `config.sopCrystallization.enabled` — defaults to
+        // off so backward-compat callers see no behavior change. Honest:
+        // failures are caught + logged, never thrown back to the caller.
+        if (this.config.sopCrystallization?.enabled) {
+          try {
+            const sopPkg = callbacks?.getSopTrajectory
+              ? await callbacks.getSopTrajectory()
+              : this.synthesizeDefaultSopTrajectory(task, cycles);
+            if (sopPkg) {
+              // Skills directory precedence:
+              //   1. Per-call override on the package (advanced caller).
+              //   2. Config-level skillsDir.
+              //   3. Default: `~/.wotann/skills/auto-crystallized/`.
+              const skillsDir =
+                sopPkg.skillsDir ??
+                this.config.sopCrystallization.skillsDir ??
+                (await this.defaultSopSkillsDir());
+              const sopResult = await crystallizeSop({
+                trajectory: sopPkg.trajectory,
+                taskSummary: sopPkg.taskSummary,
+                skillsDir,
+              });
+              callbacks?.onSopCrystallize?.(sopResult);
+              if (!sopResult.ok) {
+                console.warn(
+                  `[autonomous] sop-crystallizer skipped: ${sopResult.reason ?? "unknown"}`,
+                );
+              }
+            }
+          } catch (err) {
+            // sop-crystallizer should NEVER fail a passing run. Surface
+            // via the callback and log; preserve the success exit.
+            const reason = err instanceof Error ? err.message : String(err);
+            callbacks?.onSopCrystallize?.({
+              ok: false,
+              reason: `sop-crystallizer threw: ${reason}`,
+            });
+            console.warn(`[autonomous] sop-crystallizer threw: ${reason}`);
+          }
+        }
+
         this.exitMode();
         await this.persistTrajectoryBestEffort(trajectory, callbacks?.trajectoryPath);
         return this.buildResult(
@@ -1390,6 +1567,76 @@ export class AutonomousExecutor {
     } catch (err) {
       console.warn(`[autonomous] trajectory save failed: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Default candidate provider for the multi-patch voter wire when the
+   * caller opts into `voterStrategy !== undefined` (via config) but does
+   * NOT supply a `getMultiPatchCandidates` callback.
+   *
+   * Today this returns an empty candidate set keyed off the current
+   * working directory — the `voteOnPatches` call short-circuits because
+   * `patches.length > 1` is false. The shape stays correct so future
+   * parallel-approach plumbing (multiple agents writing speculative
+   * patches into the session) can drop candidates here without
+   * touching the autonomous loop again.
+   *
+   * Honest stub: returns a typed package rather than `null` so the
+   * wire is observable in tests (callers know the default fired vs.
+   * the early-exit path took over).
+   */
+  private defaultMultiPatchCandidatesProvider(): {
+    readonly patches: readonly PatchDescriptor[];
+    readonly workDir: string;
+    readonly votingOptions?: VotingOptions;
+  } {
+    return {
+      patches: [],
+      workDir: process.cwd(),
+    };
+  }
+
+  /**
+   * Synthesize a default SOP trajectory from the executor's own cycle
+   * record. Each successful (testsPass+typecheckPass+lintPass-gated)
+   * cycle becomes a "success" TrajectoryStep keyed by strategy; failed
+   * cycles become "failure" steps. The result is a coarse approximation
+   * of the agent's tool-call trace — callers wanting the real trace
+   * (tool name, args, output) override via `callbacks.getSopTrajectory`.
+   *
+   * Task summary is derived from the original prompt, truncated to keep
+   * filenames sane (sop-crystallizer caps slugs at 64 chars).
+   */
+  private synthesizeDefaultSopTrajectory(
+    task: string,
+    cycles: readonly AutonomousCycleResult[],
+  ): {
+    readonly trajectory: readonly TrajectoryStep[];
+    readonly taskSummary: string;
+    readonly skillsDir?: string;
+  } {
+    const trajectory: TrajectoryStep[] = cycles.map((c) => ({
+      tool: `cycle:${c.strategy}`,
+      args: { action: c.action.slice(0, 200), cycle: c.cycle },
+      outcome: c.testsPass && c.typecheckPass && c.lintPass ? "success" : "failure",
+      resultSummary: c.output.slice(0, 120),
+    }));
+    return {
+      trajectory,
+      taskSummary: task.slice(0, 200),
+    };
+  }
+
+  /**
+   * Default `skillsDir` for SOP crystallization. Resolves to
+   * `<HOME>/.wotann/skills/auto-crystallized/` and ensures the dir
+   * exists (atomicWriteFile would create it via `ensureDir`, but
+   * resolving the path here keeps the call-site readable).
+   */
+  private async defaultSopSkillsDir(): Promise<string> {
+    const { homedir }: typeof import("node:os") = await import("node:os");
+    const { join: pathJoin }: typeof import("node:path") = await import("node:path");
+    return pathJoin(homedir(), ".wotann", "skills", "auto-crystallized");
   }
 
   private async heartbeatWatchdog(): Promise<string> {
