@@ -146,6 +146,20 @@ export function chmodBestEffort(
 }
 
 /**
+ * Resolve the platform-specific name of a Node tooling binary. On
+ * Windows, npm/npx/yarn/pnpm install as `.cmd` shims (e.g. npx.cmd)
+ * which spawnSync/execFile MUST receive literally — bare "npx" ENOENTs.
+ * On POSIX the bare name resolves via PATH.
+ */
+export function nodeToolBinary(
+  name: "npx" | "npm" | "yarn" | "pnpm" | "tsc",
+  platformOverride?: SupportedPlatform,
+): string {
+  const p = platformOverride ?? process.platform;
+  return p === "win32" ? `${name}.cmd` : name;
+}
+
+/**
  * Convenience predicate for branches that need to know "are we on
  * Windows right now". Equivalent to `process.platform === "win32"`
  * but accepts an override for tests.

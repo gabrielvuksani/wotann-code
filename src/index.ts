@@ -31,6 +31,8 @@ import { execFileNoThrow } from "./utils/execFileNoThrow.js";
 import { setupProxyFromEnv } from "./utils/proxy-setup.js";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "./utils/wotann-home.js";
 import { installProcessHandlers } from "./utils/process-handlers.js";
+import { resolveDaemonSocketPath } from "./daemon/transport/socket-path.js";
+import { buildShellCommand } from "./utils/platform.js";
 
 // V9 Wave 6-RR (SB-9): install uncaughtException + unhandledRejection
 // handlers BEFORE any subsystem boots. Without this, a single async
@@ -6308,7 +6310,10 @@ function getDaemonPaths(): { pidPath: string; statusPath: string; socketPath: st
   return {
     pidPath: join(wotannDir, "daemon.pid"),
     statusPath: join(wotannDir, "daemon.status.json"),
-    socketPath: join(wotannDir, "kairos.sock"),
+    socketPath:
+      process.platform === "win32"
+        ? resolveDaemonSocketPath({ daemonId: "kairos" })
+        : join(wotannDir, "kairos.sock"),
   };
 }
 
@@ -8185,7 +8190,8 @@ program
       const maxIter = parseInt(opts.maxIterations ?? "0", 10);
       const executor = async (cmd: string): Promise<boolean> => {
         return new Promise<boolean>((resolvePromise) => {
-          const child = spawn("sh", ["-c", cmd], {
+          const shell = buildShellCommand(cmd);
+          const child = spawn(shell.file, [...shell.argv], {
             stdio: "inherit",
             cwd: process.cwd(),
             env: process.env,
@@ -9192,7 +9198,8 @@ program
       }
       const { execFileNoThrow } = await import("./utils/execFileNoThrow.js");
       const probe = async () => {
-        const result = await execFileNoThrow("/bin/sh", ["-c", options.probeCmd!]);
+        const probeShell = buildShellCommand(options.probeCmd!);
+        const result = await execFileNoThrow(probeShell.file, [...probeShell.argv]);
         if (result.exitCode !== 0) {
           throw new Error(`probe-cmd exited ${result.exitCode}: ${result.stderr}`);
         }
@@ -11502,10 +11509,8 @@ program
           return [{ url: `wotann://stub/${encodeURIComponent(q)}`, title: q }];
         }
         try {
-          const { stdout } = await execFileAsync("sh", [
-            "-c",
-            `${options.searchCmd} ${JSON.stringify(q)}`,
-          ]);
+          const searchShell = buildShellCommand(`${options.searchCmd} ${JSON.stringify(q)}`);
+          const { stdout } = await execFileAsync(searchShell.file, [...searchShell.argv]);
           const parsed = JSON.parse(stdout) as unknown;
           if (Array.isArray(parsed)) {
             return parsed.filter(

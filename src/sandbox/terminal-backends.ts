@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { createFlyIoSandbox } from "./flyio-backend.js";
 import { CompositeBackend } from "./composite-backend.js";
 import type { CloudSandboxBackend, CloudSandboxConfig } from "./cloud-sandbox-types.js";
+import { buildShellCommand } from "../utils/platform.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -112,7 +113,8 @@ export class LocalBackend implements TerminalBackend {
     const startTime = Date.now();
 
     try {
-      const { stdout, stderr } = await execFileAsync("/bin/sh", ["-c", command], {
+      const localShell = buildShellCommand(command);
+      const { stdout, stderr } = await execFileAsync(localShell.file, [...localShell.argv], {
         timeout,
         maxBuffer: MAX_BUFFER,
         cwd: options?.cwd,

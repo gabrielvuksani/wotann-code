@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import type { HookHandler } from "../hooks/engine.js";
+import { nodeToolBinary } from "../utils/platform.js";
 
 export interface InstalledPlugin {
   readonly name: string;
@@ -96,7 +97,7 @@ export class PluginManager {
     const tempDir = mkdtempSync(join(tmpdir(), "wotann-plugin-"));
 
     try {
-      const tarball = execFileSync("npm", ["pack", spec], {
+      const tarball = execFileSync(nodeToolBinary("npm"), ["pack", spec], {
         cwd: tempDir,
         encoding: "utf-8",
       })

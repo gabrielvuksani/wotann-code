@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import YAML from "yaml";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { whichBinary } from "../utils/platform.js";
 import { generateManifest, writeManifest, type MarketplaceManifest } from "./manifest.js";
 import {
   parseGitSource,
@@ -995,7 +996,7 @@ function commandExists(command: string): boolean {
   if (command.startsWith("/") && existsSync(command)) return true;
 
   try {
-    execFileSync("which", [command], { stdio: "ignore" });
+    execFileSync(whichBinary(), [command], { stdio: "ignore" });
     return true;
   } catch {
     return false;

@@ -41,6 +41,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { requireSafeUrl, SSRFBlockedError } from "../security/ssrf-guard.js";
+import { whichBinary } from "../utils/platform.js";
 
 // ── Wire shapes (registry JSON contract) ────────────────────
 
@@ -583,7 +584,7 @@ function defaultCommandExists(command: string): boolean {
   if (!command) return false;
   if (command.startsWith("/") && existsSync(command)) return true;
   try {
-    execFileSync("which", [command], { stdio: "ignore" });
+    execFileSync(whichBinary(), [command], { stdio: "ignore" });
     return true;
   } catch {
     return false;
