@@ -29,12 +29,19 @@
  *     are actually called by `extractMultimodal()` — wired, not zombie.
  */
 
-import { extname } from "node:path";
+import os from "node:os";
+import path, { extname } from "node:path";
 import {
   convertToMarkdown,
   type MarkitdownResult,
   type MarkitdownOptions,
 } from "../tools/markitdown-bridge.js";
+import {
+  createMineruExtractor,
+  detectMineru,
+  type MineruDeps,
+  type MineruDetection,
+} from "./extractors/mineru.js";
 
 // ── Public types ───────────────────────────────────────────────
 
@@ -254,4 +261,68 @@ export async function extractMultimodal(
   options: ExtractMultimodalOptions = {},
 ): Promise<MultimodalResult> {
   return runExtraction(filePath, [], options);
+}
+
+// ── Default registry (opt-in MinerU auto-wiring) ───────────────
+
+/**
+ * Options for `createDefaultRegistry`.
+ *
+ * `detect` and `env`/`deps` exist so tests can inject deterministic
+ * detection without depending on host state. Production callers should
+ * pass at most `outputDir` and rely on `process.env` + the default
+ * detector.
+ */
+export interface DefaultRegistryOptions {
+  /** Where MinerU CLI mode should drop its intermediates. Defaults to
+   *  `<os.tmpdir()>/wotann-mineru`. */
+  readonly outputDir?: string;
+  /** Test-only: pre-resolved detection result. Skips the real probe. */
+  readonly detect?: () => Promise<MineruDetection>;
+  /** Test-only: env overrides for the default `detectMineru` call. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** Test-only: dep overrides for the default `detectMineru` call. */
+  readonly deps?: MineruDeps;
+}
+
+/**
+ * Build a `MultimodalRegistry` pre-populated with whatever extractors
+ * can be activated in the current host environment.
+ *
+ * Today this means: detect MinerU (via `MINERU_URL` env or `magic-pdf`
+ * on PATH) and, if available, register the MinerU PDF extractor. Other
+ * adapters can be folded in here in the future without callers needing
+ * to relearn the wiring.
+ *
+ * Prefer `createDefaultRegistry()` over the bare
+ * `createMultimodalRegistry()` whenever PDF layout fidelity matters —
+ * MinerU preserves tables, formulas, and multi-column structure that
+ * the markitdown-bridge fallback collapses. When MinerU is not
+ * installed, the returned registry is equivalent to the bare one
+ * (markitdown-bridge default + zero registered extractors), so this
+ * is a safe upgrade in all environments.
+ *
+ * Quality bars honored:
+ *   - Bar #7: no module-global state; every call produces a fresh
+ *     registry and a fresh detection probe.
+ *   - Bar #19: detection -> registration -> dispatch path is exercised
+ *     by tests against `detectMineru` injection.
+ */
+export async function createDefaultRegistry(
+  opts: DefaultRegistryOptions = {},
+): Promise<MultimodalRegistry> {
+  const registry = createMultimodalRegistry();
+  const detect = opts.detect ?? (() => detectMineru(opts.env, opts.deps));
+  const detection = await detect();
+  if (detection.available) {
+    const outputDir = opts.outputDir ?? path.join(os.tmpdir(), "wotann-mineru");
+    registry.register(
+      createMineruExtractor({
+        outputDir,
+        ...(opts.env ? { env: opts.env } : {}),
+        ...(opts.deps ? { deps: opts.deps } : {}),
+      }),
+    );
+  }
+  return registry;
 }
