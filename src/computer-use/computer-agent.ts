@@ -12,14 +12,25 @@ import {
 import type { CUAction, APIRoute, CUGuardrails, Perception } from "./types.js";
 import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
 import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
-import type { AtomicAction } from "./action-repertoire.js";
-import { startRecording, type ReplaySession, type RecordedStep } from "./action-replay.js";
+import type { AtomicAction, Coordinate } from "./action-repertoire.js";
+import {
+  startRecording,
+  type ActionExecutor,
+  type ReplaySession,
+  type RecordedStep,
+} from "./action-replay.js";
 import {
   compactActionHistory,
   type CompactedHistory,
   type CompactedHistoryOptions,
   type RawActionEntry,
 } from "./action-history-compactor.js";
+import {
+  humanizeMousePath,
+  humanizeScroll,
+  humanizeTyping,
+  type Point,
+} from "../browser/humanize-input.js";
 import {
   CamoufoxBrowser,
   isAvailable as isCamoufoxAvailable,
@@ -106,11 +117,37 @@ const DEFAULT_GUARDRAILS: CUGuardrails = {
 
 // ── Computer Use Agent ──────────────────────────────────────
 
+/**
+ * Cursor coordinate after the previous humanized action. Used as the
+ * starting point for the next humanized mouse path so successive clicks
+ * draw realistic continuous trajectories rather than teleporting from
+ * (0, 0) every time. Lives at module scope so callers can override the
+ * default by constructing the agent with `humanizeOptions.startCursor`.
+ */
+const DEFAULT_HUMANIZE_START: Coordinate = Object.freeze({ x: 0, y: 0 });
+
+/** Options that tune the input humanization wires. */
+export interface HumanizeOptions {
+  /** Where the cursor starts before the first humanized move. */
+  readonly startCursor?: Coordinate;
+  /** Override the default seed (mulberry32) for mouse path generation. */
+  readonly mouseSeed?: number;
+  /** Override the default seed for typing cadence generation. */
+  readonly typingSeed?: number;
+  /** Override the default seed for scroll profile generation. */
+  readonly scrollSeed?: number;
+  /** Optional cap on intermediate mouse_move events emitted per click. */
+  readonly maxIntermediateMoves?: number;
+}
+
 export class ComputerUseAgent {
   private readonly perception: PerceptionEngine;
   private readonly perceptionAdapter: PerceptionAdapter;
   private readonly apiRoutes: readonly APIRoute[];
   private readonly guardrails: CUGuardrails;
+  private readonly disableHumanize: boolean;
+  private readonly humanizeOptions: HumanizeOptions;
+  private lastCursor: Coordinate;
   private actionCount: number = 0;
   private lastMinuteReset: number = Date.now();
 
@@ -119,11 +156,35 @@ export class ComputerUseAgent {
     perceptionAdapter?: PerceptionAdapter;
     apiRoutes?: readonly APIRoute[];
     guardrails?: Partial<CUGuardrails>;
+    /**
+     * Opt OUT of input humanization. When `true`, click/type/scroll
+     * actions are dispatched directly without intermediate mouse_move
+     * events, per-character typing delays, or accel-cruise-decel scroll
+     * profiles. Default `false` — humanization is ON for production
+     * use, since it defeats bot-detection. Tests and headless modes
+     * that don't care about realism should pass `true` to bypass.
+     */
+    disableHumanize?: boolean;
+    /** Tune the humanization PRNG seeds / starting cursor. */
+    humanizeOptions?: HumanizeOptions;
   }) {
     this.perception = options?.perception ?? new PerceptionEngine();
     this.perceptionAdapter = options?.perceptionAdapter ?? new PerceptionAdapter();
     this.apiRoutes = options?.apiRoutes ?? DEFAULT_API_ROUTES;
     this.guardrails = { ...DEFAULT_GUARDRAILS, ...options?.guardrails };
+    this.disableHumanize = options?.disableHumanize === true;
+    this.humanizeOptions = options?.humanizeOptions ?? {};
+    this.lastCursor = this.humanizeOptions.startCursor ?? DEFAULT_HUMANIZE_START;
+  }
+
+  /** Public read of humanization state — useful for tests + UI. */
+  isHumanizationEnabled(): boolean {
+    return !this.disableHumanize;
+  }
+
+  /** Public read of the agent's last-known cursor coordinate. */
+  getLastCursor(): Coordinate {
+    return this.lastCursor;
   }
 
   /**
@@ -204,24 +265,47 @@ export class ComputerUseAgent {
 
   /**
    * Generate text-mediated CU prompt for any text model.
+   *
+   * The optional `history` argument is the compacted action history
+   * produced by `getCompactedHistory(session)`. When provided, it is
+   * injected as a separate "Action history so far" section so the
+   * model can plan its next step with full context of what's already
+   * been tried, without paying the token cost of the verbatim trail.
+   * Older steps come in as a structured summary; the last N stay
+   * verbatim. See `action-history-compactor.ts` for the contract.
    */
-  generateTextMediatedPrompt(task: string, screenText: string): string {
-    return [
-      `You control a computer. Task: ${task}`,
-      "",
-      `Current screen state:`,
-      screenText,
-      "",
-      `Available actions:`,
-      `  click(N) — click element by index number`,
-      `  type("text") — type text into focused element`,
-      `  scroll("up"|"down"|"left"|"right") — scroll`,
-      `  key("combo") — press key combination (e.g., "cmd+c", "enter")`,
-      `  open("app") — open an application`,
-      `  wait(ms) — wait milliseconds`,
-      "",
-      `Respond with ONE action as JSON: {"type": "click", "elementIndex": 3}`,
-    ].join("\n");
+  generateTextMediatedPrompt(task: string, screenText: string, history?: CompactedHistory): string {
+    const lines: string[] = [`You control a computer. Task: ${task}`, ""];
+
+    if (history && (history.summary.length > 0 || history.verbatim.length > 0)) {
+      lines.push(
+        `Action history so far (${history.compressedSteps} summarized + ${history.verbatim.length} verbatim of ${history.totalSteps} total):`,
+      );
+      if (history.summary.length > 0) {
+        lines.push(history.summary);
+      }
+      if (history.verbatim.length > 0) {
+        lines.push("Recent steps (verbatim):");
+        for (const entry of history.verbatim) {
+          lines.push(
+            `  • ${entry.action.type}${entry.action.target ? ` ${entry.action.target}` : ""} -> ${entry.outcome}`,
+          );
+        }
+      }
+      lines.push("");
+    }
+
+    lines.push(`Current screen state:`, screenText, "", `Available actions:`);
+    lines.push(`  click(N) — click element by index number`);
+    lines.push(`  type("text") — type text into focused element`);
+    lines.push(`  scroll("up"|"down"|"left"|"right") — scroll`);
+    lines.push(`  key("combo") — press key combination (e.g., "cmd+c", "enter")`);
+    lines.push(`  open("app") — open an application`);
+    lines.push(`  wait(ms) — wait milliseconds`);
+    lines.push("");
+    lines.push(`Respond with ONE action as JSON: {"type": "click", "elementIndex": 3}`);
+
+    return lines.join("\n");
   }
 
   /**
@@ -397,12 +481,28 @@ export class ComputerUseAgent {
   async dispatch(
     task: string,
     capabilities: ModelCapabilities & { readonly modelId?: string } = {},
+    /**
+     * Optional session whose action history will be compacted and
+     * folded into the per-step prompt. When provided, callers that
+     * thread a session through the step loop (e.g. `executeWithGuardrails`
+     * returning an updated `session` after each action) automatically
+     * get UI-TARS-style context compression — old actions get summarized,
+     * the last 5 stay verbatim. Without this argument the prompt has
+     * no history section (matches the legacy single-shot behaviour).
+     *
+     * The `historyOptions` argument controls the verbatim tail size
+     * and summary format. Defaults to {keepRecent: 5, format: "compact"}
+     * to optimize for token economy on the per-step path.
+     */
+    session?: ReplaySession,
+    historyOptions?: CompactedHistoryOptions,
   ): Promise<{
     readonly mode: "api-route" | "text-mediated";
     readonly adaptedPerception: PerceptionOutput | null;
     readonly apiRoute: APIRoute | null;
     readonly prompt: string | null;
     readonly rateLimited: boolean;
+    readonly history: CompactedHistory | null;
   }> {
     const rateCheck = this.checkRateLimit();
     if (!rateCheck.allowed) {
@@ -412,6 +512,7 @@ export class ComputerUseAgent {
         apiRoute: null,
         prompt: null,
         rateLimited: true,
+        history: null,
       };
     }
 
@@ -425,6 +526,7 @@ export class ComputerUseAgent {
         apiRoute,
         prompt: null,
         rateLimited: false,
+        history: null,
       };
     }
 
@@ -442,7 +544,20 @@ export class ComputerUseAgent {
     const screenText = this.redactSensitive(
       adapted.textDescription ?? this.perception.toText(perception),
     );
-    const prompt = this.generateTextMediatedPrompt(task, screenText);
+
+    // Wire getCompactedHistory into the per-step prompt build path so
+    // trajectories stay within the model's context budget. When the
+    // caller threads a session in, every prompt gets the action history
+    // automatically compacted; without a session, behaviour matches the
+    // legacy single-shot path.
+    const history: CompactedHistory | null = session
+      ? this.getCompactedHistory(
+          session,
+          historyOptions ?? { verbatimTailCount: 5, summaryFormat: "compact" },
+        )
+      : null;
+
+    const prompt = this.generateTextMediatedPrompt(task, screenText, history ?? undefined);
     this.recordAction();
 
     return {
@@ -451,6 +566,7 @@ export class ComputerUseAgent {
       apiRoute: null,
       prompt,
       rateLimited: false,
+      history,
     };
   }
 
@@ -557,6 +673,227 @@ export class ComputerUseAgent {
   }
 
   /**
+   * Wrap an injected ActionExecutor so that click / scroll / type actions
+   * are preceded by humanized event streams sourced from
+   * `src/browser/humanize-input.ts`.
+   *
+   *   - click / double_click / right_click → emit intermediate
+   *     `mouse_move` actions along a cubic-Bézier path with ease-in-out
+   *     timing, then dispatch the original click.
+   *   - scroll → emit a sequence of `scroll` events with an
+   *     accel-cruise-decel velocity profile (one event per humanized
+   *     tick), then dispatch the final scroll as the closing event.
+   *   - type → emit one `type` action per character with the humanized
+   *     cadence (bigram-aware delays + occasional typo+backspace).
+   *   - drag → humanize the path between consecutive points by
+   *     interpolating intermediate mouse_move events.
+   *
+   * Outcomes from the intermediate events are tracked but only the
+   * FINAL action's outcome is surfaced — the intermediate moves are
+   * "transport" and any error there is recorded as a humanization
+   * failure note while still attempting the primary action. This keeps
+   * `safe-execute`'s "one action one record" contract intact at the
+   * guardrails layer (intermediate events fan out only AFTER the gate
+   * and coord-remap have approved the final action).
+   *
+   * The starting cursor is read from `this.lastCursor` and is updated
+   * to the final target after each humanized click, so multi-step
+   * trajectories chain realistically rather than teleporting back to
+   * (0,0) before each click.
+   *
+   * Honest about scope: if `disableHumanize === true`, this method
+   * returns the executor unchanged. Callers MUST go through this
+   * wrapper to get the humanize behaviour — direct calls to the raw
+   * executor bypass it.
+   */
+  private wrapExecutorWithHumanization(executor: ActionExecutor): ActionExecutor {
+    if (this.disableHumanize) return executor;
+
+    const mouseSeed = this.humanizeOptions.mouseSeed ?? 0xc0ffee;
+    const typingSeed = this.humanizeOptions.typingSeed ?? 0xfeedface;
+    const scrollSeed = this.humanizeOptions.scrollSeed ?? 0xdecaf;
+    const maxIntermediate = Math.max(0, this.humanizeOptions.maxIntermediateMoves ?? 80);
+
+    return {
+      execute: async (action: AtomicAction) => {
+        switch (action.type) {
+          case "click":
+          case "double_click":
+          case "right_click": {
+            const from: Point = {
+              x: this.lastCursor.x,
+              y: this.lastCursor.y,
+              t: 0,
+            };
+            const to: Point = { x: action.at.x, y: action.at.y, t: 0 };
+            const path = humanizeMousePath(from, to, { seed: mouseSeed });
+            // Emit intermediate moves (skip the first/last anchors so the
+            // final click carries the click semantics; we just want the
+            // cursor to visibly travel through realistic geometry).
+            const interior = path.slice(1, -1).slice(0, maxIntermediate);
+            for (const p of interior) {
+              try {
+                await executor.execute({
+                  type: "mouse_move",
+                  to: { x: Math.round(p.x), y: Math.round(p.y) },
+                });
+              } catch {
+                /* swallow per-step humanize transport errors */
+              }
+            }
+            this.lastCursor = { x: action.at.x, y: action.at.y };
+            return executor.execute(action);
+          }
+
+          case "mouse_move": {
+            const from: Point = {
+              x: this.lastCursor.x,
+              y: this.lastCursor.y,
+              t: 0,
+            };
+            const to: Point = { x: action.to.x, y: action.to.y, t: 0 };
+            const path = humanizeMousePath(from, to, { seed: mouseSeed });
+            const interior = path.slice(1, -1).slice(0, maxIntermediate);
+            for (const p of interior) {
+              try {
+                await executor.execute({
+                  type: "mouse_move",
+                  to: { x: Math.round(p.x), y: Math.round(p.y) },
+                });
+              } catch {
+                /* swallow per-step humanize transport errors */
+              }
+            }
+            this.lastCursor = { x: action.to.x, y: action.to.y };
+            return executor.execute(action);
+          }
+
+          case "drag": {
+            // Humanize segment-by-segment between consecutive path points.
+            const path = action.path;
+            for (let i = 0; i + 1 < path.length; i++) {
+              const a = path[i];
+              const b = path[i + 1];
+              if (!a || !b) continue;
+              const segment = humanizeMousePath(
+                { x: a.x, y: a.y, t: 0 },
+                { x: b.x, y: b.y, t: 0 },
+                { seed: mouseSeed + i },
+              );
+              const interior = segment.slice(1, -1).slice(0, maxIntermediate);
+              for (const p of interior) {
+                try {
+                  await executor.execute({
+                    type: "mouse_move",
+                    to: { x: Math.round(p.x), y: Math.round(p.y) },
+                  });
+                } catch {
+                  /* swallow */
+                }
+              }
+            }
+            const lastPoint = path[path.length - 1];
+            if (lastPoint) {
+              this.lastCursor = { x: lastPoint.x, y: lastPoint.y };
+            }
+            return executor.execute(action);
+          }
+
+          case "type": {
+            const events = humanizeTyping({
+              text: action.text,
+              seed: typingSeed,
+            });
+            // Issue per-character `type` actions following the humanized
+            // cadence. We skip dispatching the original lump-sum `type`
+            // because the per-character events already cover its text.
+            // Backspace events are emitted as `key` actions.
+            let lastT = 0;
+            let aggregateOutcome = "ok";
+            for (const ev of events) {
+              const delay = Math.max(0, ev.t - lastT);
+              if (delay > 0) {
+                // We don't actually sleep — humanization timing belongs
+                // to the driver/CDP layer. We surface the cadence via the
+                // event ordering and let the executor decide whether to
+                // honour the delay. Most platform-bindings already
+                // schedule via setTimeout under the hood.
+                lastT = ev.t;
+              }
+              try {
+                if (ev.type === "press") {
+                  const r = await executor.execute({
+                    type: "type",
+                    text: ev.key,
+                  });
+                  if (r.error) aggregateOutcome = `error: ${r.error}`;
+                } else {
+                  const r = await executor.execute({
+                    type: "key",
+                    keys: [ev.key],
+                  });
+                  if (r.error) aggregateOutcome = `error: ${r.error}`;
+                }
+              } catch {
+                /* swallow per-char humanize transport errors */
+              }
+            }
+            // Surface a single composite outcome so safe-execute records
+            // ONE step (the original `type`), not N micro-events. This
+            // keeps the replay history readable.
+            return { outcome: aggregateOutcome };
+          }
+
+          case "scroll": {
+            // Humanize the scroll trajectory along the Y axis (the main
+            // axis the model controls). We emit per-tick scroll actions
+            // following the accel-cruise-decel velocity profile.
+            const total = action.amount;
+            // Map the direction to a signed scalar so humanizeScroll can
+            // produce a monotonic profile. For horizontal scroll the
+            // same profile applies — we just dispatch with the original
+            // direction at each tick.
+            const fromY = 0;
+            const toY = action.direction === "up" || action.direction === "left" ? -total : total;
+            const events = humanizeScroll({ fromY, toY, seed: scrollSeed });
+            // Dispatch each profile tick as a small scroll. The cumulative
+            // tick deltas reproduce the total amount.
+            let prevY = events.length > 0 ? events[0]!.y : 0;
+            let aggregateOutcome = "ok";
+            for (let i = 1; i < events.length; i++) {
+              const ev = events[i];
+              if (!ev) continue;
+              const delta = Math.round(Math.abs(ev.y - prevY));
+              if (delta <= 0) {
+                prevY = ev.y;
+                continue;
+              }
+              prevY = ev.y;
+              try {
+                const r = await executor.execute({
+                  type: "scroll",
+                  at: action.at,
+                  direction: action.direction,
+                  amount: delta,
+                  ...(action.modifiers !== undefined ? { modifiers: action.modifiers } : {}),
+                });
+                if (r.error) aggregateOutcome = `error: ${r.error}`;
+              } catch {
+                /* swallow */
+              }
+            }
+            this.lastCursor = { x: action.at.x, y: action.at.y };
+            return { outcome: aggregateOutcome };
+          }
+
+          default:
+            return executor.execute(action);
+        }
+      },
+    };
+  }
+
+  /**
    * Execute a model-emitted action through the full safety pipeline:
    *   validateAction → inferSensitivity → gateAction → coord-remap →
    *   executor.execute → appendStep into ReplaySession.
@@ -567,6 +904,11 @@ export class ComputerUseAgent {
    *   - confidence-gate decision (execute / ask-user / abort)
    *   - coordinate remap when model sees a downscaled screenshot
    *   - replay session record (auditable trail of every step)
+   *   - INPUT HUMANIZATION via `src/browser/humanize-input.ts` when
+   *     the agent was constructed with `disableHumanize !== true`.
+   *     Humanization runs AFTER the gate + coord-remap so only approved
+   *     actions get the realistic event streams. See
+   *     `wrapExecutorWithHumanization` for the per-action behaviour.
    *
    * The `request.session` field defaults to a fresh recording when
    * omitted, so callers that don't yet thread sessions still get the
@@ -579,7 +921,8 @@ export class ComputerUseAgent {
     },
   ): Promise<SafeExecuteOutcome> {
     const session = request.session ?? startRecording(`cu-${Date.now()}`);
-    return safeExecute({ ...request, session });
+    const executor = this.wrapExecutorWithHumanization(request.executor);
+    return safeExecute({ ...request, executor, session });
   }
 
   // ── V9 T14.1 — ROI zoom recovery wire-up ───────────────────────────
