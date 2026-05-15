@@ -230,6 +230,7 @@ import { AutonomousExecutor } from "../orchestration/autonomous.js";
 import { NotificationManager } from "../desktop/notification-manager.js";
 import { ContextSourceInspector } from "../context/inspector.js";
 import { PersonaManager } from "../identity/persona.js";
+import { ReasoningEngine } from "../identity/reasoning-engine.js";
 import { getActivePersonaName } from "../cli/commands/persona.js";
 import { SelfHealingPipeline } from "../orchestration/self-healing-pipeline.js";
 import { LSPManager, SymbolOperations } from "../lsp/symbol-operations.js";
@@ -969,6 +970,16 @@ export class WotannRuntime {
   private modelPerformanceStore: RepoModelPerformanceStore;
   private pluginPanels: readonly string[] = [];
   private memoryStore: MemoryStore | null = null;
+
+  /**
+   * Per-session formal reasoning engine (deductive / inductive / abductive).
+   * Lazily instantiated when memoryStore is available so conclusions
+   * can be persisted to the SQLite layer="reasoning" table. On each
+   * user turn, query() feeds the user prompt through `extractPremises`
+   * — explicit "I prefer X" / "always Y" patterns build a per-session
+   * premise list the downstream prompt assembler can consult.
+   */
+  private reasoningEngine: ReasoningEngine | null = null;
   /**
    * Round 8: cross-surface prompt library. Lives in the same .wotann
    * state dir as memory.db so users can back up both with one tar.
@@ -1504,6 +1515,19 @@ export class WotannRuntime {
       }
       try {
         this.memoryStore = new MemoryStore(dbPath);
+        // ReasoningEngine reads + writes the same SQLite store under
+        // layer="reasoning". Instantiate alongside MemoryStore so the
+        // per-turn extractPremises() call has a destination for any
+        // conclusions it derives. Best-effort — failure here does
+        // not break the runtime.
+        try {
+          this.reasoningEngine = new ReasoningEngine(this.memoryStore);
+        } catch (err) {
+          console.warn(
+            `[WOTANN] ReasoningEngine init failed (continuing without inference): ${err instanceof Error ? err.message : String(err)}`,
+          );
+          this.reasoningEngine = null;
+        }
         // V9 T1.3 — auto-attach sqlite-vec backend if the native
         // extension is loadable. Returns false silently when the
         // extension or required prebuilt is missing; TEMPR then
@@ -2708,6 +2732,28 @@ export class WotannRuntime {
       console.warn(
         `[WotannRuntime] checkDailyBudgetCap failed; allowing query: ${(err as Error).message}`,
       );
+    }
+
+    // ReasoningEngine — feed every user turn through extractPremises
+    // so the per-session premise pool grows as the user expresses
+    // preferences / decisions / constraints. Side-effect-only: the
+    // engine writes derived conclusions to memoryStore under
+    // layer="reasoning"; never throws into the caller. Wrapped in
+    // try/catch (QB #6) so a regex regression doesn't break the
+    // hot query path.
+    if (this.reasoningEngine && typeof options.prompt === "string" && options.prompt.length > 0) {
+      try {
+        const newPremises = this.reasoningEngine.extractPremises([options.prompt]);
+        if (newPremises.length > 0) {
+          // Periodically promote premises to deductive conclusions.
+          // Cheap — pure in-memory grouping + persistence.
+          this.reasoningEngine.deductiveReason(newPremises);
+        }
+      } catch (err) {
+        console.warn(
+          `[WotannRuntime] ReasoningEngine premise extraction failed: ${(err as Error).message}`,
+        );
+      }
     }
 
     const queryStart = Date.now();
@@ -6401,6 +6447,15 @@ export class WotannRuntime {
   getContextInspector(): ContextSourceInspector {
     return this.contextInspector;
   }
+  /**
+   * Per-session ReasoningEngine instance. Null until MemoryStore is
+   * initialized. Used by RPC + tests to inspect the per-session
+   * premise pool and derived conclusions.
+   */
+  getReasoningEngine(): ReasoningEngine | null {
+    return this.reasoningEngine;
+  }
+
   getPersonaManager(): PersonaManager {
     return this.personaManager;
   }
