@@ -19,8 +19,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { resolveDaemonSocketPath, isNamedPipe } from "../daemon/transport/socket-path.js";
 
-const IPC_SOCKET_PATH = resolveWotannHomeSubdir("kairos.sock");
+// POSIX: ~/.wotann/kairos.sock (matches kairos-ipc.ts server default).
+// Windows: \\.\pipe\wotann-kairos — server and client must agree.
+const IPC_SOCKET_PATH =
+  process.platform === "win32"
+    ? resolveDaemonSocketPath({ daemonId: "kairos" })
+    : resolveWotannHomeSubdir("kairos.sock");
 const SESSION_TOKEN_PATH = "session-token.json";
 const STREAMING_METHODS = new Set(["chat.send", "query", "autonomous.run"]);
 
@@ -80,7 +86,9 @@ export interface ThinStreamEvent {
  */
 export async function detectDaemon(options: ThinClientOptions = {}): Promise<boolean> {
   const path = options.socketPath ?? IPC_SOCKET_PATH;
-  if (!existsSync(path)) return false;
+  // Named pipes don't exist on the filesystem — skip the existsSync
+  // pre-check on Windows and go straight to the connection attempt.
+  if (!isNamedPipe(path) && !existsSync(path)) return false;
   return new Promise<boolean>((resolve) => {
     const sock = createConnection({ path });
     const done = (result: boolean): void => {

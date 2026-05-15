@@ -15,6 +15,7 @@ import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { KairosRPCHandler, type RPCResponse, type RPCStreamEvent } from "./kairos-rpc.js";
 import { attachJsonLineReader, serializeJsonLine } from "./transport/jsonl.js";
+import { resolveDaemonSocketPath, isNamedPipe } from "./transport/socket-path.js";
 
 // ── Session Token (B1) ───────────────────────────────────
 //
@@ -192,7 +193,16 @@ interface IPCMessage {
 
 // ── Default Config ───────────────────────────────────────
 
-const DEFAULT_SOCKET_PATH = resolveWotannHomeSubdir("kairos.sock");
+// POSIX: keep the existing ~/.wotann/kairos.sock convention (user
+// inspection/cleanup tools depend on this path).
+// Windows: use a named pipe in the kernel namespace — Unix domain
+// sockets are partially supported in Node but unreliable on Win10/11
+// (especially across user sessions). Named pipes are the conventional
+// IPC endpoint on Windows and node:net supports them transparently.
+const DEFAULT_SOCKET_PATH =
+  process.platform === "win32"
+    ? resolveDaemonSocketPath({ daemonId: "kairos" })
+    : resolveWotannHomeSubdir("kairos.sock");
 
 const DEFAULT_CONFIG: IPCServerConfig = {
   socketPath: DEFAULT_SOCKET_PATH,
@@ -218,8 +228,12 @@ export class KairosIPCServer {
    * Start the IPC server on the Unix Domain Socket.
    */
   start(): void {
-    // Clean up stale socket file
-    if (existsSync(this.config.socketPath)) {
+    const pipeMode = isNamedPipe(this.config.socketPath);
+
+    // Clean up stale socket file (POSIX only — named pipes live in the
+    // kernel namespace, not the filesystem, so existsSync/unlinkSync
+    // would either return false or throw ENOENT on Windows).
+    if (!pipeMode && existsSync(this.config.socketPath)) {
       unlinkSync(this.config.socketPath);
     }
 
@@ -235,6 +249,10 @@ export class KairosIPCServer {
       // restrict it to mode 0600 so that other users on the system cannot connect.
       // chmod on sockets is a no-op on some platforms (e.g. certain BSDs), but
       // on Linux and macOS this is an effective perimeter control.
+      // Named pipes on Windows enforce access control via the pipe's own ACL
+      // (set by createServer.listen with default user-only ACL), so chmod
+      // doesn't apply — and would throw ENOENT trying to stat the pipe path.
+      if (pipeMode) return;
       try {
         chmodSync(this.config.socketPath, 0o600);
       } catch (err) {
