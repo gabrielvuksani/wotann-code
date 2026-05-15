@@ -45,6 +45,23 @@
 
 import type { Middleware, MiddlewareContext, AgentResult } from "./types.js";
 import { validateToolSequence, type ToolRule } from "../orchestration/tool-rules.js";
+import {
+  loadAutoModeRuleset,
+  evaluateRuleset,
+  defaultRuleset,
+  type AutoModeRuleset,
+  type ToolCall as RulesetToolCall,
+} from "../security/auto-mode-ruleset.js";
+
+/**
+ * Canonical name of the "auto" behavioral mode. Sourced from
+ * `src/core/mode-cycling.ts` (`WotannMode = "auto"`); the gate
+ * consults `ctx.behavioralMode` against this string. We keep the
+ * literal here (rather than re-importing the enum) so this middleware
+ * has zero coupling to the mode module — the mode name is a stable
+ * contract enforced by the test suite.
+ */
+const AUTO_MODE_NAME = "auto";
 
 export interface ToolFlowGateOptions {
   /**
@@ -63,6 +80,27 @@ export interface ToolFlowGateOptions {
    * grow the ledger.
    */
   readonly maxSequenceLength?: number;
+
+  /**
+   * Auto-mode ruleset loader. Receives the active workspace dir
+   * (typically `ctx.workingDir`) and returns either the parsed
+   * `.wotann/auto-mode.json` ruleset or `null` if the file is
+   * absent. Defaults to the real `loadAutoModeRuleset` from
+   * `src/security/auto-mode-ruleset.ts`.
+   *
+   * Tests inject an override so they don't have to write JSON
+   * to a tempdir; production code uses the default loader which
+   * is pure / fail-safe (returns null on missing file, throws
+   * AutoModeRulesetError on schema violation — caller catches).
+   */
+  readonly autoModeRulesetLoader?: (wotannDir: string) => AutoModeRuleset | null;
+
+  /**
+   * When true (default), tool calls running under `behavioralMode === "auto"`
+   * are evaluated against the auto-mode ruleset. When false, the auto-mode
+   * check is skipped entirely (legacy / opt-out path).
+   */
+  readonly autoModeRulesetEnabled?: boolean;
 }
 
 const DEFAULT_MAX_SEQUENCE = 200;
@@ -73,12 +111,67 @@ export const NO_RULES_PROVIDER: ToolFlowGateOptions["rulesProvider"] = () => [];
 export function createToolFlowGateMiddleware(options: ToolFlowGateOptions): Middleware {
   const sequences: Map<string, string[]> = new Map();
   const cap = options.maxSequenceLength ?? DEFAULT_MAX_SEQUENCE;
+  const autoModeEnabled = options.autoModeRulesetEnabled ?? true;
+  const rulesetLoader = options.autoModeRulesetLoader ?? loadAutoModeRuleset;
+
+  // Per-pipeline ruleset cache keyed by workingDir so we don't
+  // re-parse `.wotann/auto-mode.json` on every tool call. The cache
+  // value is the loaded ruleset OR `null` (file absent — we still
+  // fall back to defaultRuleset(); caching the `null` avoids repeated
+  // `existsSync` syscalls). Cache is invalidated only by recreating
+  // the middleware (QB#7 — per-pipeline, never module-global).
+  const rulesetCache: Map<string, AutoModeRuleset | null> = new Map();
+
+  function getRulesetFor(wotannDir: string): AutoModeRuleset {
+    if (rulesetCache.has(wotannDir)) {
+      return rulesetCache.get(wotannDir) ?? defaultRuleset();
+    }
+    let loaded: AutoModeRuleset | null = null;
+    try {
+      loaded = rulesetLoader(wotannDir);
+    } catch {
+      // Honest fallback (QB#3): malformed JSON or schema-violation
+      // collapses to the safe default. The loader already throws an
+      // `AutoModeRulesetError` with detail — we deliberately swallow
+      // here so the gate stays decision-only; surfacing the parse
+      // error is the runtime's job (see `loadAutoModeRuleset` callers
+      // in pipeline.ts / kairos-rpc, which present a user diagnostic).
+      loaded = null;
+    }
+    rulesetCache.set(wotannDir, loaded);
+    return loaded ?? defaultRuleset();
+  }
 
   return {
     name: "ToolFlowGate",
     order: 24.7, // immediately after LoopDetection (24.5)
     after(ctx: MiddlewareContext, result: AgentResult): AgentResult {
       if (!result.toolName) return result;
+
+      // ── Auto-mode ruleset enforcement ──────────────────────────
+      // When the session is running under `behavioralMode === "auto"`,
+      // the auto-mode ruleset (loaded from `.wotann/auto-mode.json`
+      // or the safe default) decides whether this tool/command call
+      // is permitted. Denial surfaces as `success: false` plus a
+      // `followUp` diagnostic so the agent sees a clear reason and
+      // downstream layers see a failed call. For non-auto modes the
+      // check is skipped entirely — existing behavior is preserved
+      // verbatim (regression-safe additive integration).
+      if (autoModeEnabled && ctx.behavioralMode === AUTO_MODE_NAME) {
+        const wotannDir = ctx.workingDir ?? process.cwd();
+        const ruleset = getRulesetFor(wotannDir);
+        const toolCall = buildRulesetToolCall(result.toolName, ctx);
+        const decision = evaluateRuleset(ruleset, toolCall);
+        if (!decision.allowed) {
+          const denial = `auto-mode rule: ${decision.reason}`;
+          const nudge = `tool-flow-gate: ${denial}`;
+          return {
+            ...result,
+            success: false,
+            followUp: result.followUp ? `${result.followUp}\n\n${nudge}` : nudge,
+          };
+        }
+      }
 
       // Append to per-session ledger. Cap at maxSequenceLength.
       let seq = sequences.get(ctx.sessionId);
@@ -113,6 +206,48 @@ export function createToolFlowGateMiddleware(options: ToolFlowGateOptions): Midd
       };
     },
   };
+}
+
+/**
+ * Translate a middleware tool observation into the `ToolCall` shape
+ * the auto-mode ruleset evaluator expects. The middleware context
+ * carries `toolArgs` and (for shell-style tools) optional `command`
+ * payloads as ad-hoc fields — they're not in the formal
+ * `MiddlewareContext` type but pipeline.ts already reads them via
+ * the same cast pattern (see `defaultTrifectaContextProvider` in
+ * pipeline.ts ~line 171). Centralizing the shape coercion here
+ * keeps the cast in ONE place.
+ */
+function buildRulesetToolCall(toolName: string, ctx: MiddlewareContext): RulesetToolCall {
+  const raw = ctx as unknown as {
+    readonly toolArgs?: Readonly<Record<string, unknown>>;
+    readonly toolCommand?: {
+      readonly argv0?: unknown;
+      readonly argv?: ReadonlyArray<unknown>;
+    };
+  };
+
+  const call: {
+    -readonly [K in keyof RulesetToolCall]: RulesetToolCall[K];
+  } = { name: toolName };
+
+  if (raw.toolArgs) {
+    try {
+      call.argsJson = JSON.stringify(raw.toolArgs);
+    } catch {
+      // Argument set has a cycle or BigInt — skip argsJson rather
+      // than throw; regex matchers simply won't fire (safe default).
+    }
+  }
+
+  if (raw.toolCommand && typeof raw.toolCommand.argv0 === "string") {
+    const argv = Array.isArray(raw.toolCommand.argv)
+      ? raw.toolCommand.argv.filter((a): a is string => typeof a === "string")
+      : undefined;
+    call.command = argv ? { argv0: raw.toolCommand.argv0, argv } : { argv0: raw.toolCommand.argv0 };
+  }
+
+  return call;
 }
 
 /**

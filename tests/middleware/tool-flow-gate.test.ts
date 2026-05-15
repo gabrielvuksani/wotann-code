@@ -11,6 +11,12 @@ import type { AgentResult, MiddlewareContext } from "../../src/middleware/types.
 function ctx(sessionId: string): MiddlewareContext {
   return { sessionId } as MiddlewareContext;
 }
+function ctxWith(
+  sessionId: string,
+  fields: Partial<MiddlewareContext> & Readonly<Record<string, unknown>>,
+): MiddlewareContext {
+  return { sessionId, ...fields } as MiddlewareContext;
+}
 function result(toolName: string | undefined, followUp?: string): AgentResult {
   return { toolName, followUp } as AgentResult;
 }
@@ -69,5 +75,193 @@ describe("tool-flow-gate middleware", () => {
     const m = createToolFlowGateMiddleware({ rulesProvider: () => rules });
     const r = await runAfter(m, ctx("s1"), result(undefined));
     expect(r.followUp).toBeUndefined();
+  });
+});
+
+// Auto-mode ruleset wiring — auto-mode-ruleset.ts (loader +
+// defaultRuleset + evaluateRuleset) is consulted BEFORE the
+// existing tool-rules logic when `ctx.behavioralMode === "auto"`.
+// Non-auto modes MUST be unaffected (regression guard).
+describe("tool-flow-gate — auto-mode ruleset enforcement", () => {
+  it("denies `bash -c \"echo hi\"` under auto mode + default ruleset", async () => {
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => null, // force defaultRuleset()
+    });
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "auto",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "bash", argv: ["-c", "echo hi"] },
+      }),
+      result("Bash"),
+    );
+    expect(r.followUp).toBeDefined();
+    expect(r.followUp).toContain("auto-mode rule");
+    expect(r.followUp).toContain("cmd=bash");
+    expect(r.success).toBe(false);
+  });
+
+  it("allows `git status` under auto mode + default ruleset", async () => {
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => null, // force defaultRuleset()
+    });
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "auto",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "git", argv: ["status"] },
+      }),
+      result("Bash"),
+    );
+    // No auto-mode denial surfaced; success stays default (undefined
+    // in test fixtures — the gate must not touch it when allowed).
+    if (r.followUp) {
+      expect(r.followUp).not.toContain("auto-mode rule");
+    }
+    expect(r.success).not.toBe(false);
+  });
+
+  it("does NOT consult the ruleset when behavioralMode !== \"auto\" (regression)", async () => {
+    let loaderCalls = 0;
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => {
+        loaderCalls += 1;
+        return null;
+      },
+    });
+    // bypass mode + a clearly denied bash -c — must still pass through.
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "bypass",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "bash", argv: ["-c", "rm -rf /tmp/x"] },
+      }),
+      result("Bash"),
+    );
+    expect(loaderCalls).toBe(0);
+    if (r.followUp) {
+      expect(r.followUp).not.toContain("auto-mode rule");
+    }
+    expect(r.success).not.toBe(false);
+  });
+
+  it("does NOT consult the ruleset when behavioralMode is undefined (regression)", async () => {
+    let loaderCalls = 0;
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => {
+        loaderCalls += 1;
+        return null;
+      },
+    });
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        toolCommand: { argv0: "rm", argv: ["-rf", "/tmp/x"] },
+      }),
+      result("Bash"),
+    );
+    expect(loaderCalls).toBe(0);
+    if (r.followUp) {
+      expect(r.followUp).not.toContain("auto-mode rule");
+    }
+    expect(r.success).not.toBe(false);
+  });
+
+  it("auto-mode denial composes with existing tool-rules followUp", async () => {
+    // Auto-mode deny short-circuits before the tool-rules check;
+    // followUp should still be a single coherent diagnostic.
+    const rules: ToolRule[] = [{ kind: "init", tool: "explore_dir" }];
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => rules,
+      autoModeRulesetLoader: () => null,
+    });
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "auto",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "curl", argv: ["https://example.com"] },
+      }),
+      result("Bash", "prior advice"),
+    );
+    expect(r.followUp).toContain("prior advice");
+    expect(r.followUp).toContain("auto-mode rule");
+    expect(r.followUp).toContain("curl");
+  });
+
+  it("autoModeRulesetEnabled=false skips the ruleset even in auto mode", async () => {
+    let loaderCalls = 0;
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetEnabled: false,
+      autoModeRulesetLoader: () => {
+        loaderCalls += 1;
+        return null;
+      },
+    });
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "auto",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "bash", argv: ["-c", "echo hi"] },
+      }),
+      result("Bash"),
+    );
+    expect(loaderCalls).toBe(0);
+    if (r.followUp) {
+      expect(r.followUp).not.toContain("auto-mode rule");
+    }
+    expect(r.success).not.toBe(false);
+  });
+
+  it("caches the loaded ruleset across calls (loader fired once per workingDir)", async () => {
+    let loaderCalls = 0;
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => {
+        loaderCalls += 1;
+        return null;
+      },
+    });
+    const c = ctxWith("s1", {
+      behavioralMode: "auto",
+      workingDir: "/tmp/auto-mode-test",
+      toolCommand: { argv0: "git", argv: ["status"] },
+    });
+    await runAfter(m, c, result("Bash"));
+    await runAfter(m, c, result("Bash"));
+    await runAfter(m, c, result("Bash"));
+    expect(loaderCalls).toBe(1);
+  });
+
+  it("falls back to defaultRuleset() when the loader throws (honest stub)", async () => {
+    const m = createToolFlowGateMiddleware({
+      rulesProvider: () => [],
+      autoModeRulesetLoader: () => {
+        throw new Error("schema validation failed at /tmp/auto-mode.json");
+      },
+    });
+    // sudo is denied by defaultRuleset() — proves we fell back rather
+    // than crashing or skipping the gate.
+    const r = await runAfter(
+      m,
+      ctxWith("s1", {
+        behavioralMode: "auto",
+        workingDir: "/tmp/auto-mode-test",
+        toolCommand: { argv0: "sudo", argv: ["rm", "-rf", "/"] },
+      }),
+      result("Bash"),
+    );
+    expect(r.followUp).toContain("auto-mode rule");
+    expect(r.followUp).toContain("cmd=sudo");
+    expect(r.success).toBe(false);
   });
 });
