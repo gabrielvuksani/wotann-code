@@ -14,6 +14,7 @@
  * - Token used for all Bot Framework API calls
  */
 
+import { createPublicKey, createVerify, type KeyObject } from "node:crypto";
 import type { ChannelAdapter, IncomingMessage, OutgoingMessage, ChannelType } from "./adapter.js";
 
 // ── Types ──────────────────────────────────────────────────
@@ -54,47 +55,135 @@ export class TeamsAdapter implements ChannelAdapter {
   private accessToken: string = "";
   private tokenExpiresAt: number = 0;
 
+  // JWKS cache for RS256 signature verification.
+  // Populated by fetchJwksIfStale() which is called from start() and
+  // opportunistically when a kid is not in cache. 24h TTL matches the
+  // Microsoft Bot Framework key-rotation cadence (max 24h advertised).
+  private jwksCache: ReadonlyMap<string, KeyObject> = new Map();
+  private jwksLastFetched = 0;
+  private jwksFetchInFlight: Promise<void> | null = null;
+
+  private static readonly JWKS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  private static readonly BOT_FRAMEWORK_OPENID =
+    "https://login.botframework.com/v1/.well-known/openidconfiguration";
+
   constructor(appId?: string, appPassword?: string) {
     this.appId = appId ?? process.env["TEAMS_APP_ID"] ?? "";
     this.appPassword = appPassword ?? process.env["TEAMS_APP_PASSWORD"] ?? "";
   }
 
   /**
-   * V9 T1.6 — Structural JWT-header validation for Bot Framework webhooks.
+   * Resolve the OpenID-Connect discovery → JWKS chain for the Bot
+   * Framework and hydrate the public-key cache. Coalesces concurrent
+   * callers so we never issue parallel JWKS fetches.
    *
-   * Microsoft Teams webhooks arrive as signed JWT Bearer tokens in the
-   * `Authorization` header. Full cryptographic verification requires
-   * fetching Microsoft's OpenID Connect metadata + public keys from
-   * `https://login.botframework.com/v1/.well-known/openidconfiguration`
-   * and then its JWKS URL, then RS256-verifying the token — that's
-   * 150+ LOC of JWT + JWKS plumbing with a network fetch.
+   * Returns silently on network failure — callers (verifySignature) treat an
+   * empty cache as "verify-fail" so a stale or unreachable JWKS endpoint
+   * never produces a false-positive ACCEPT.
    *
-   * For Tier-1 ship this implements the STRUCTURAL checks a real JWT
-   * verifier must pass BEFORE the crypto step: shape (`x.y.z`), base64
-   * decodability, expected issuer, expected audience (appId), and
-   * non-expired timestamps. Any failure here means the token is
-   * definitely invalid; passing here means crypto-verify is the
-   * remaining step.
+   * Public + injectable `fetchImpl` so tests can supply a fake without
+   * touching the network.
+   */
+  async fetchJwksIfStale(fetchImpl: typeof fetch = fetch): Promise<void> {
+    const now = Date.now();
+    if (this.jwksCache.size > 0 && now - this.jwksLastFetched < TeamsAdapter.JWKS_CACHE_TTL_MS) {
+      return;
+    }
+    if (this.jwksFetchInFlight) return this.jwksFetchInFlight;
+    this.jwksFetchInFlight = (async () => {
+      try {
+        const openid = await fetchImpl(TeamsAdapter.BOT_FRAMEWORK_OPENID);
+        if (!openid.ok) return;
+        const meta = (await openid.json()) as { readonly jwks_uri?: unknown };
+        if (typeof meta.jwks_uri !== "string") return;
+        const jwks = await fetchImpl(meta.jwks_uri);
+        if (!jwks.ok) return;
+        const body = (await jwks.json()) as {
+          readonly keys?: ReadonlyArray<Record<string, unknown>>;
+        };
+        const next = new Map<string, KeyObject>();
+        for (const jwk of body.keys ?? []) {
+          const kid = typeof jwk["kid"] === "string" ? jwk["kid"] : null;
+          const kty = typeof jwk["kty"] === "string" ? jwk["kty"] : null;
+          if (!kid || kty !== "RSA") continue;
+          try {
+            // Strip x5c/x5t so Node's JWK importer doesn't ambiguate.
+            // Reassign instead of using delete so the source JWK is untouched (immutable input contract).
+            const pureJwk: Record<string, unknown> = { ...jwk };
+            delete pureJwk["x5c"];
+            delete pureJwk["x5t"];
+            delete pureJwk["x5t#S256"];
+            const key = createPublicKey({ key: pureJwk as never, format: "jwk" });
+            next.set(kid, key);
+          } catch {
+            // Skip malformed key — others may still verify.
+          }
+        }
+        // Atomic swap — readers see either the old cache or the new
+        // one, never a partial state.
+        this.jwksCache = next;
+        this.jwksLastFetched = Date.now();
+      } catch {
+        // Swallow network errors; verifySignature will fail closed.
+      } finally {
+        this.jwksFetchInFlight = null;
+      }
+    })();
+    return this.jwksFetchInFlight;
+  }
+
+  /**
+   * Crypto-verify the RS256 JWT against the cached JWKS. Returns true
+   * iff `${headerB64}.${payloadB64}` signs to `signatureB64Url`
+   * under the public key identified by `kid`.
    *
-   * A V9 follow-up task should wire the full JWKS path; leaving the
-   * structural wire in place NOW lets the webhook host call
-   * `verifySignature(...)` and get a hard fail on malformed tokens
-   * without waiting for the full plumb.
+   * Internal — exposed for unit testing by the test file's `as never`
+   * cast. Production callers go through verifySignature().
+   */
+  cryptoVerifyJwt(
+    headerB64: string,
+    payloadB64: string,
+    signatureB64Url: string,
+    kid: string,
+  ): boolean {
+    const key = this.jwksCache.get(kid);
+    if (!key) return false;
+    const verifier = createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    return verifier.verify(key, Buffer.from(signatureB64Url, "base64url"));
+  }
+
+  /**
+   * Verify a Bot Framework JWT in the `Authorization` header.
    *
-   * @param authHeader Full `Authorization` header (expected form `Bearer <jwt>`).
-   * @returns true when structural checks pass (NOT a full crypto verify).
+   * Two layers run in order:
+   *   1. Structural validation — shape `x.y.z`, base64 decodability,
+   *      RS256 alg, expected issuer, audience-binding to the bot's
+   *      appId, exp/nbf timestamps.
+   *   2. Cryptographic RS256 signature verification against
+   *      Microsoft's published JWKS keys (24h-cached, hydrated at
+   *      `start()` and on-demand via `fetchJwksIfStale()`).
+   *
+   * Sync by contract — callers in `webhook-router.ts` use this
+   * inline. The crypto step succeeds when (and only when) the JWKS
+   * cache contains the `kid` from the token header. Cache misses
+   * fail-closed (return false) and fire a background refresh so the
+   * NEXT webhook delivery can verify.
+   *
+   * @param authHeader Full `Authorization` header (form `Bearer <jwt>`).
+   * @returns true iff structural + crypto checks both pass.
    */
   verifySignature(authHeader: string): boolean {
     if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
     const jwt = authHeader.slice(7).trim();
     const parts = jwt.split(".");
     if (parts.length !== 3) return false;
-    const [headerB64, payloadB64] = parts;
-    if (!headerB64 || !payloadB64) return false;
+    const [headerB64, payloadB64, signatureB64Url] = parts;
+    if (!headerB64 || !payloadB64 || !signatureB64Url) return false;
     try {
       const header = JSON.parse(
         Buffer.from(headerB64.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
-      ) as { alg?: string; typ?: string };
+      ) as { alg?: string; typ?: string; kid?: string };
       const payload = JSON.parse(
         Buffer.from(payloadB64.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
       ) as { iss?: string; aud?: string; exp?: number; nbf?: number };
@@ -112,9 +201,15 @@ export class TeamsAdapter implements ChannelAdapter {
       const nowSec = Math.floor(Date.now() / 1000);
       if (typeof payload.exp === "number" && payload.exp < nowSec) return false;
       if (typeof payload.nbf === "number" && payload.nbf > nowSec + 60) return false;
-      // Structural check passed. Crypto verify is the next step —
-      // deferred to a V9 follow-up wire.
-      return true;
+      // Crypto-verify against JWKS. RS256 requires a `kid` per RFC.
+      if (typeof header.kid !== "string" || header.kid.length === 0) return false;
+      const verified = this.cryptoVerifyJwt(headerB64, payloadB64, signatureB64Url, header.kid);
+      if (!verified) {
+        // Cache miss or rotated key — kick a refresh so the next call
+        // can succeed. Fire-and-forget; failures are swallowed.
+        void this.fetchJwksIfStale().catch(() => {});
+      }
+      return verified;
     } catch {
       return false;
     }
@@ -130,6 +225,10 @@ export class TeamsAdapter implements ChannelAdapter {
 
     // Authenticate with Bot Framework
     await this.refreshToken();
+    // Preheat the JWKS cache so the first inbound webhook can be
+    // crypto-verified without waiting on a roundtrip. Best-effort —
+    // failures are swallowed; verifySignature() will retry on cache miss.
+    await this.fetchJwksIfStale().catch(() => {});
     this.connected = true;
   }
 
