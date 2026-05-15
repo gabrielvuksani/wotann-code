@@ -49,7 +49,7 @@ import {
 import { MultiTierMemory } from "../../memory/multi-tier.js";
 import { createWebHistoryBank, type WebHistoryBank } from "../../memory/web-history-bank.js";
 import { ingestNotes } from "../../intelligence/note-ingest.js";
-import { extractMultimodal } from "../../intelligence/multimodal-extract.js";
+import { extractMultimodal, createDefaultRegistry } from "../../intelligence/multimodal-extract.js";
 import type { MemoryStore } from "../../memory/store.js";
 
 // ── Types ────────────────────────────────────────────────
@@ -346,8 +346,19 @@ export function createIntelligenceHandlers(options: IntelligenceHandlersOptions 
 
   const handleMultimodalExtract: Handler = async (params) => {
     const path = asStringRequired("intelligence.multimodalExtract:path", params["path"]);
-    const result = await extractMultimodal(path);
-    return result;
+    // Closes audit finding #6 — createDefaultRegistry auto-detects MinerU
+    // (server mode via MINERU_URL env, CLI mode via `magic-pdf` on PATH)
+    // and registers the layout-aware PDF extractor when available. When
+    // MinerU isn't installed the registry is equivalent to the bare
+    // markitdown-bridge fallback, so this is a safe upgrade everywhere.
+    // The fallback to the bare extractMultimodal preserves prior
+    // behavior on any unexpected detection error.
+    try {
+      const registry = await createDefaultRegistry();
+      return await registry.extract(path);
+    } catch {
+      return await extractMultimodal(path);
+    }
   };
 
   const handlers: Record<string, Handler> = {
