@@ -19,11 +19,12 @@ describe("Middleware Pipeline", () => {
       // V9 T10.P0.4 added TrifectaGuard at 5.7 (lethal-trifecta gate).
       // Round 30 added ToolFlowGate at 24.7 (tool-rules consumer).
       // Round 52 added SanitizeToolInputs + ModelCallLimit (open-swe ports).
-      // Total: 37 layers.
+      // Audit-wire wave added MultisetLoopDetection at 24.55 (deer-flow ports).
+      // Total: 38 layers.
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(37);
+      expect(names).toHaveLength(38);
       expect(names[0]).toBe("ToolPairValidator");
       expect(names[1]).toBe("IntentGate");
       expect(names).toContain("TrifectaGuard");
@@ -46,6 +47,7 @@ describe("Middleware Pipeline", () => {
       expect(names).toContain("StaleDetection");
       expect(names).toContain("DoomLoop");
       expect(names).toContain("LoopDetection");
+      expect(names).toContain("MultisetLoopDetection");
       // SelfReflection must remain the final (post-response) layer.
       expect(names[names.length - 1]).toBe("SelfReflection");
     });
