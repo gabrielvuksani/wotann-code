@@ -176,6 +176,22 @@ export function FleetDashboard(props: FleetDashboardProps): ReactElement {
     };
   }, [loadSnapshot, openWatch]);
 
+  // ── Cursor overlay session push ────────────────────────────
+  // When the fleet changes, push the active session IDs to the
+  // standalone cursor-overlay Tauri window so it can subscribe to
+  // each one's frame stream. Lazy-imports the bridge so the
+  // FleetDashboard renders in jsdom tests without Tauri injected.
+  const lastPushedIdsRef = useRef<readonly string[]>([]);
+  useEffect(() => {
+    void (async () => {
+      const bridge = await import("../../lib/cursor-overlay-bridge");
+      const next = bridge.selectActiveSessionIds(agents);
+      if (bridge.sessionIdsEqual(lastPushedIdsRef.current, next)) return;
+      lastPushedIdsRef.current = next;
+      await bridge.emitOverlaySessions(next);
+    })();
+  }, [agents]);
+
   // ── Derived stats ──────────────────────────────────────────
   const stats = useMemo(() => {
     const running = agents.filter((a) => a.status === "running").length;
