@@ -422,7 +422,7 @@ export function buildTestsPassCommand(
 
   // Sanitize: only allow whitelist chars to keep the shell quoting trivial.
   // (Test paths are repo-controlled; defense in depth.)
-  const safe = selection.tests.filter((t) => /^[a-zA-Z0-9._/\-]+$/.test(t));
+  const safe = selection.tests.filter((t) => /^[a-zA-Z0-9._/-]+$/.test(t));
   if (safe.length === 0) return fallback;
 
   const args = safe.join(" ");
