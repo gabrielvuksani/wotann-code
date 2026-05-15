@@ -26,6 +26,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveWotannHome } from "../../utils/wotann-home.js";
 import { join } from "node:path";
+import { resolveDaemonSocketPath, isNamedPipe } from "../../daemon/transport/socket-path.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -106,8 +107,11 @@ async function probeDaemonSocket(): Promise<{
   readonly socketPath: string;
   readonly error?: string;
 }> {
-  const socketPath = join(resolveWotannHome(), "kairos.sock");
-  if (!existsSync(socketPath)) {
+  const socketPath =
+    process.platform === "win32"
+      ? resolveDaemonSocketPath({ daemonId: "kairos" })
+      : join(resolveWotannHome(), "kairos.sock");
+  if (!isNamedPipe(socketPath) && !existsSync(socketPath)) {
     return {
       reachable: false,
       socketPath,

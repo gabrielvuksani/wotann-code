@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { whichBinary } from "../utils/platform.js";
 
 export interface LSPPosition {
   readonly line: number;
@@ -196,7 +197,7 @@ export class LSPManager {
     const available: string[] = [];
     for (const [lang, config] of this.configs) {
       try {
-        const proc = spawn("which", [config.command], { stdio: "pipe" });
+        const proc = spawn(whichBinary(), [config.command], { stdio: "pipe" });
         const exitCode = await new Promise<number>((resolvePromise) => {
           proc.on("close", (code) => resolvePromise(code ?? 1));
           proc.on("error", () => resolvePromise(1));

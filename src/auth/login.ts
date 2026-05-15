@@ -28,6 +28,7 @@ import {
   bannerLabelForMode,
 } from "./auth-mode.js";
 import { PROVIDER_SPECS, type ProviderSpec } from "../providers/provider-service.js";
+import { nodeToolBinary } from "../utils/platform.js";
 
 export type LoginProvider = string;
 
@@ -188,7 +189,7 @@ async function loginCodex(): Promise<LoginResult> {
 
   try {
     const { execFileSync } = await import("node:child_process");
-    execFileSync("npx", ["@openai/codex", "login"], {
+    execFileSync(nodeToolBinary("npx"), ["@openai/codex", "login"], {
       stdio: "inherit",
       timeout: 180_000,
     });

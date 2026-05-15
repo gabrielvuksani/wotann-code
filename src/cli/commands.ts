@@ -214,8 +214,13 @@ export async function runDoctor(targetDir: string): Promise<void> {
   // Ollama reachability, port conflicts, API key validity.
 
   // 4. Daemon socket reachability
-  const socketPath = resolveWotannHomeSubdir("kairos.sock");
-  const daemonSocketExists = existsSync(socketPath);
+  const { resolveDaemonSocketPath, isNamedPipe } =
+    await import("../daemon/transport/socket-path.js");
+  const socketPath =
+    process.platform === "win32"
+      ? resolveDaemonSocketPath({ daemonId: "kairos" })
+      : resolveWotannHomeSubdir("kairos.sock");
+  const daemonSocketExists = isNamedPipe(socketPath) ? true : existsSync(socketPath);
   let daemonAlive = false;
   if (daemonSocketExists) {
     daemonAlive = await new Promise<boolean>((resolve) => {

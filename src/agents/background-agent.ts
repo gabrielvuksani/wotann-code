@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { safeWriteFile } from "../utils/path-realpath.js";
+import { nodeToolBinary } from "../utils/platform.js";
 
 import {
   ciFeedbackLoop,
@@ -227,7 +228,7 @@ export class BackgroundAgentManager {
   private runVerification(cwd: string): { success: boolean; error: string | null } {
     const opts: ExecFileSyncOptions = { cwd, stdio: "pipe", timeout: 120_000 };
     try {
-      execFileSync("npx", ["tsc", "--noEmit"], opts);
+      execFileSync(nodeToolBinary("npx"), ["tsc", "--noEmit"], opts);
       return { success: true, error: null };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

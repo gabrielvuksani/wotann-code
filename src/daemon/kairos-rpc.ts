@@ -10576,7 +10576,8 @@ export class KairosRPCHandler {
           return { ok: true, empty: true, message: "no WOTANN home — nothing to export" };
         }
         const ts = new Date().toISOString().replace(/[:.]/g, "-");
-        const outDir = process.env["TMPDIR"] ?? "/tmp";
+        const { tmpdir } = await import("node:os");
+        const outDir = tmpdir();
         const path = await import("node:path");
         const outPath = path.join(outDir, `wotann-export-${ts}.tar.gz`);
         const { execFileNoThrow } = await import("../utils/execFileNoThrow.js");

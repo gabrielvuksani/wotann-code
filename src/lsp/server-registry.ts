@@ -31,6 +31,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { extname } from "node:path";
+import { whichBinary } from "../utils/platform.js";
 
 // ── Catalog ─────────────────────────────────────────────
 
@@ -205,7 +206,7 @@ const WHICH_TIMEOUT_MS = 2_000;
 async function defaultWhichChecker(command: string): Promise<boolean> {
   return new Promise<boolean>((resolvePromise) => {
     let settled = false;
-    const proc = spawn("which", [command], { stdio: "pipe" });
+    const proc = spawn(whichBinary(), [command], { stdio: "pipe" });
 
     const timer = setTimeout(() => {
       if (settled) return;

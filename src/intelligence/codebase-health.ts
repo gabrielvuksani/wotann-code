@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, extname } from "node:path";
 import { execFileSync } from "node:child_process";
+import { nodeToolBinary } from "../utils/platform.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -366,7 +367,7 @@ function computeHealthScore(inputs: ScoreInputs): number {
  */
 function countTypeErrors(projectDir: string): number {
   try {
-    execFileSync("npx", ["tsc", "--noEmit"], {
+    execFileSync(nodeToolBinary("npx"), ["tsc", "--noEmit"], {
       cwd: projectDir,
       timeout: 30000,
       stdio: "pipe",
@@ -389,11 +390,15 @@ function countTypeErrors(projectDir: string): number {
 function countLintWarnings(projectDir: string): number {
   // Try biome first (faster)
   try {
-    const result = execFileSync("npx", ["biome", "check", "--max-diagnostics=100", "."], {
-      cwd: projectDir,
-      timeout: 30000,
-      stdio: "pipe",
-    });
+    const result = execFileSync(
+      nodeToolBinary("npx"),
+      ["biome", "check", "--max-diagnostics=100", "."],
+      {
+        cwd: projectDir,
+        timeout: 30000,
+        stdio: "pipe",
+      },
+    );
     const output = result.toString();
     const matches = output.match(/warning/gi);
     return matches?.length ?? 0;
@@ -403,7 +408,7 @@ function countLintWarnings(projectDir: string): number {
 
   // Fall back to eslint
   try {
-    execFileSync("npx", ["eslint", ".", "--format=compact", "--max-warnings=100"], {
+    execFileSync(nodeToolBinary("npx"), ["eslint", ".", "--format=compact", "--max-warnings=100"], {
       cwd: projectDir,
       timeout: 30000,
       stdio: "pipe",
