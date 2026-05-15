@@ -227,14 +227,32 @@ describe("runEvolveCommand", () => {
       expect(result.error ?? "").toMatch(/skill not found/i);
     });
 
-    it("fails honestly when mutate/evaluate callers are not injected", async () => {
+    it("fails honestly when mutate/evaluate callers are not injected AND requireInjected:true", async () => {
+      // After the dedup-evolve-command fix, the default is to auto-inject
+      // stub callers (preserving the legacy `wotann evolve <skillPath>` UX).
+      // Tests that want the old "requires injection" assertion must opt in
+      // via requireInjected:true.
       const result = await runEvolveCommand({
         action: "run",
         wotannDir,
         skillPath,
+        requireInjected: true,
       });
       expect(result.success).toBe(false);
       expect(result.error ?? "").toMatch(/mutate \+ evaluate/i);
+    });
+
+    it("auto-injects stub callers by default and succeeds without programmatic wiring", async () => {
+      // The legacy `wotann evolve <skillPath>` CLI relied on auto-stub
+      // injection. After dedup, the new run subcommand preserves that UX
+      // — no injection required.
+      const result = await runEvolveCommand({
+        action: "run",
+        wotannDir,
+        skillPath,
+        generations: 1,
+      });
+      expect(result.success).toBe(true);
     });
   });
 

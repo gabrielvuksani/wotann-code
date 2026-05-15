@@ -60,10 +60,19 @@ describe("ProviderSetupOverlay", () => {
       <ProviderSetupOverlay providers={providers} onSave={onSave} onCancel={() => {}} />,
     );
 
+    // Pre-warm: give Ink time to mount + register stdin handler. Under
+    // heavy CI load (parallel test workers, slow vitest cold-start)
+    // a single tick() doesn't always reach the keyboard-input effect.
+    await tick(40);
     stdin.write("nvapi-test");
-    await tick();
+    await tick(40);
     stdin.write("\r");
-    await tick();
+    // Poll up to ~400ms for the onSave to fire — defends against
+    // CI sched-jitter without slowing the happy path.
+    for (let i = 0; i < 10; i++) {
+      if (onSave.mock.calls.length > 0) break;
+      await tick(40);
+    }
 
     expect(onSave).toHaveBeenCalledWith("nvidia", "nvapi-test");
   });
