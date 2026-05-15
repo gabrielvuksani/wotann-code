@@ -36,6 +36,69 @@ export interface DecodedSSEEvent {
 }
 
 /**
+ * Minimal interface for a Time-Traveling Streamed Rules observer that
+ * the SSE stream decoder can consult on each text-bearing event.
+ *
+ * The orchestrator (provider adapter) supplies an implementation that
+ * forwards tokens to a `TTSRRunner` or `TTSREngine`. The decoder is
+ * deliberately decoupled from `TTSREngine` itself so:
+ *   - the middleware module stays the source of truth for rule
+ *     evaluation
+ *   - tests can supply a stub observer without instantiating a runner
+ *   - non-Anthropic decoders can adopt the same interface verbatim
+ *
+ * Returning a non-null value tells the decoder to abort the stream
+ * and emit a synthetic `ttsr_trigger` event whose `data` payload
+ * carries (at least) `ruleId` and `body`. The orchestrator consumes
+ * that event, restarts the model turn with `body` wrapped in
+ * `<system-reminder>` appended to the system prompt, and calls
+ * `acknowledgeFired(ruleId)` on the underlying runner.
+ *
+ * IMPORTANT — abort contract: when a trigger fires, the decoder
+ *   1. yields the synthetic `ttsr_trigger` event,
+ *   2. stops yielding any further events from the current stream
+ *      (the orchestrator owns the upstream connection; closing it
+ *      is the adapter's responsibility, not the decoder's).
+ *
+ * The decoder NEVER throws on a trigger — that would make the abort
+ * indistinguishable from an upstream error. It also NEVER retries —
+ * retry policy is per-orchestrator (some prefer single-retry with
+ * fallback to a smaller model, some prefer immediate re-prompt).
+ */
+export interface TTSRStreamObserver {
+  /**
+   * Observe one streamed text token. Returns a trigger object when a
+   * rule fires, otherwise `null`. The shape mirrors `TTSRTrigger`
+   * from `src/runtime-hooks/ttsr-runner.ts` but is duck-typed here
+   * to keep this module dependency-free.
+   */
+  observeToken(token: string, ctx: TTSRStreamCtx): TTSRTriggerLike | null;
+}
+
+/**
+ * Context shape the decoder hands to the observer for each token.
+ * Matches the runtime-hooks `StreamContext` so a real TTSR engine
+ * can be passed directly.
+ */
+export interface TTSRStreamCtx {
+  readonly kind: "text" | "thinking" | "tool";
+  readonly toolName?: string;
+  readonly toolInput?: Record<string, unknown>;
+  readonly filePaths?: readonly string[];
+}
+
+/**
+ * Duck-typed trigger shape. Real `TTSRTrigger` objects from the
+ * runner satisfy this interface; tests can hand-roll an object with
+ * just `rule.id` + `rule.body` populated.
+ */
+export interface TTSRTriggerLike {
+  readonly rule: { readonly id: string; readonly body: string };
+  readonly matchedText?: string;
+  readonly bufferKey?: string;
+}
+
+/**
  * Result of attempting to repair malformed JSON. `repaired` is the
  * sequence of repairs applied so callers can log which heuristic
  * fired — important for diagnosing upstream regressions.
@@ -204,6 +267,62 @@ export function tryRepairJson(raw: string): {
 }
 
 /**
+ * Inspect a decoded SSE event and return its text payload + stream
+ * context kind when the event carries a `text_delta` or
+ * `thinking_delta`. Returns `null` for non-text events (start, stop,
+ * tool input, etc.) so callers can skip them.
+ *
+ * Anthropic's wire shape, captured in
+ * `src/providers/anthropic-adapter.ts:430`:
+ *
+ *   content_block_delta {
+ *     delta: { type: "text_delta", text: "..." }
+ *           | { type: "thinking_delta", thinking: "..." }
+ *           | { type: "input_json_delta", partial_json: "..." }
+ *   }
+ *
+ * Pure — same input produces the same output.
+ */
+function textPayloadOf(event: DecodedSSEEvent): { text: string; ctx: TTSRStreamCtx } | null {
+  if (event.type !== "content_block_delta") return null;
+  const delta = event.data["delta"];
+  if (!delta || typeof delta !== "object") return null;
+  const d = delta as Record<string, unknown>;
+  const dtype = typeof d["type"] === "string" ? (d["type"] as string) : "";
+  if (dtype === "text_delta" && typeof d["text"] === "string" && d["text"].length > 0) {
+    return { text: d["text"] as string, ctx: { kind: "text" } };
+  }
+  if (dtype === "thinking_delta" && typeof d["thinking"] === "string" && d["thinking"].length > 0) {
+    return { text: d["thinking"] as string, ctx: { kind: "thinking" } };
+  }
+  return null;
+}
+
+/**
+ * Build the synthetic `ttsr_trigger` event the decoder emits when an
+ * observer fires. The payload carries the rule id + injection body
+ * (mandatory) and the matched text + buffer key (optional, for
+ * telemetry). The orchestrator unwraps this in its event loop.
+ *
+ * Surface name choice: `ttsr_trigger` (not `error`) so callers can
+ * `switch (event.type)` without conflating an interrupt with an
+ * upstream failure.
+ */
+function makeTTSRTriggerEvent(trigger: TTSRTriggerLike): DecodedSSEEvent {
+  const data: Record<string, unknown> = {
+    ruleId: trigger.rule.id,
+    body: trigger.rule.body,
+  };
+  if (trigger.matchedText !== undefined) data["matchedText"] = trigger.matchedText;
+  if (trigger.bufferKey !== undefined) data["bufferKey"] = trigger.bufferKey;
+  return {
+    type: "ttsr_trigger",
+    data,
+    repaired: false,
+  };
+}
+
+/**
  * Synchronous decode of one raw SSE chunk. Yields zero or more
  * decoded events. The chunk may contain:
  *   - multiple events separated by `\n\n`
@@ -276,19 +395,38 @@ export function* decodeAnthropicSSE(rawChunk: string): Generator<DecodedSSEEvent
  * partial tail is discarded. We do NOT throw an AbortError because
  * the caller usually wants graceful close, not unwinding.
  *
+ * TTSR observer integration: when `options.ttsr` is supplied, every
+ * decoded `content_block_delta` carrying text/thinking is forwarded
+ * to the observer. A non-null return from `observeToken` triggers an
+ * abort: the synthetic `ttsr_trigger` event is yielded and the
+ * generator returns. Further events from the upstream stream are
+ * discarded by exiting the loop. The orchestrator that owns the
+ * upstream connection is responsible for closing it on its side —
+ * the decoder doesn't have a handle to do so itself.
+ *
+ * Backwards compatibility: callers that don't pass `ttsr` see
+ * identical behaviour to the pre-wire decoder. The observer hook is
+ * fully opt-in.
+ *
  * Per QB#7: the buffer is local to this call; running two streams
- * concurrently is safe.
+ * concurrently is safe (each call has its own observer reference).
  */
 export async function* decodeAnthropicSSEStream(
   stream: AsyncIterable<Buffer | Uint8Array | string>,
-  options?: { readonly signal?: AbortSignal },
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly ttsr?: TTSRStreamObserver;
+  },
 ): AsyncGenerator<DecodedSSEEvent, void, void> {
   const signal = options?.signal;
+  const ttsr = options?.ttsr;
   let buffer = "";
+  let abortRequested = false;
   const decoder = new TextDecoder("utf-8");
 
   for await (const chunk of stream) {
     if (signal?.aborted) break;
+    if (abortRequested) break;
 
     const text =
       typeof chunk === "string"
@@ -308,10 +446,26 @@ export async function* decodeAnthropicSSEStream(
     for (const event of decodeAnthropicSSE(ready)) {
       if (signal?.aborted) return;
       yield event;
+
+      // TTSR observer wire: forward text/thinking deltas to the
+      // observer. A non-null return aborts the stream cleanly with
+      // a synthetic `ttsr_trigger` event surfaced to the caller.
+      if (ttsr) {
+        const payload = textPayloadOf(event);
+        if (payload !== null) {
+          const trigger = ttsr.observeToken(payload.text, payload.ctx);
+          if (trigger !== null) {
+            yield makeTTSRTriggerEvent(trigger);
+            abortRequested = true;
+            return;
+          }
+        }
+      }
     }
   }
 
   if (signal?.aborted) return;
+  if (abortRequested) return;
 
   // Flush any final complete event left in the buffer (decoder
   // returns nothing for incomplete tails).
@@ -319,6 +473,16 @@ export async function* decodeAnthropicSSEStream(
   if (tail.length > 0) {
     for (const event of decodeAnthropicSSE(buffer + "\n\n")) {
       yield event;
+      if (ttsr) {
+        const payload = textPayloadOf(event);
+        if (payload !== null) {
+          const trigger = ttsr.observeToken(payload.text, payload.ctx);
+          if (trigger !== null) {
+            yield makeTTSRTriggerEvent(trigger);
+            return;
+          }
+        }
+      }
     }
   }
 }

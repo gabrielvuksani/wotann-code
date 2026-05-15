@@ -25,6 +25,7 @@ import {
   isExtendedContextEnabled,
   type ContextActivationMode,
 } from "./limits.js";
+import { shouldAutoCompactWithFloor } from "./compaction.js";
 
 export interface ContextBudget {
   readonly totalTokens: number;
@@ -224,24 +225,65 @@ export class ContextWindowIntelligence {
 
   /**
    * Check if compaction is needed and return the recommended stage.
+   *
+   * V9 ZW-3 wire: the decision is gated by the per-provider compaction
+   * floor from `compaction-floor.ts`. Below the floor, AUTO compaction
+   * is refused even at yellow/orange pressure because rewriting the
+   * stable prefix destroys V4-class prefix-cache hits. Once tokens used
+   * crosses the floor (500K for Opus/Sonnet 1M-context, 200K for Haiku,
+   * 100K default), the pressure-based plan passes through unchanged.
+   *
+   * Manual `/compact` bypasses this gate by calling
+   * `compactConversationHistory` / `manualCompact` directly — it does
+   * NOT consult `shouldCompact()`, so the explicit user-agency rule
+   * from `MINIMUM_AUTO_COMPACTION_TOKENS` is preserved.
+   *
+   * The pressure-based stage selection is unchanged; only the `needed`
+   * flag is gated. When the floor blocks a decision, callers see
+   * `{ needed: false, stage: null, urgency: "green" }` — the same shape
+   * as a green-pressure result, so the rest of the compaction pipeline
+   * (PreCompact hook, message rewrite, PostCompact hook) is skipped
+   * cleanly.
    */
   shouldCompact(): { needed: boolean; stage: CompactionStage | null; urgency: PressureLevel } {
     const budget = this.getBudget();
 
+    // Compute pressure-based plan first.
+    let plan: { needed: boolean; stage: CompactionStage | null; urgency: PressureLevel };
     if (budget.pressureLevel === "critical") {
-      return { needed: true, stage: "aggressive-summarize", urgency: "critical" };
-    }
-    if (budget.pressureLevel === "red") {
-      return { needed: true, stage: "memory-offload", urgency: "red" };
-    }
-    if (budget.pressureLevel === "orange") {
-      return { needed: true, stage: "tool-outputs", urgency: "orange" };
-    }
-    if (budget.pressureLevel === "yellow") {
-      return { needed: true, stage: "old-messages", urgency: "yellow" };
+      plan = { needed: true, stage: "aggressive-summarize", urgency: "critical" };
+    } else if (budget.pressureLevel === "red") {
+      plan = { needed: true, stage: "memory-offload", urgency: "red" };
+    } else if (budget.pressureLevel === "orange") {
+      plan = { needed: true, stage: "tool-outputs", urgency: "orange" };
+    } else if (budget.pressureLevel === "yellow") {
+      plan = { needed: true, stage: "old-messages", urgency: "yellow" };
+    } else {
+      plan = { needed: false, stage: null, urgency: "green" };
     }
 
-    return { needed: false, stage: null, urgency: "green" };
+    if (!plan.needed) return plan;
+
+    // Gate the decision with the per-provider compaction floor. The
+    // threshold passed here is the lowest pressure boundary that
+    // returns needed=true (yellow == 0.5 of total budget). This is
+    // what the legacy gate effectively used; the floor adds the
+    // absolute lower bound on top.
+    //
+    // Sum zones directly rather than deriving from availableTokens
+    // because availableTokens is clamped to >= 0 (an over-budget
+    // session would mis-report tokensUsed if we derived from it).
+    const tokensUsed = this.zones.reduce((sum, z) => sum + z.currentTokens, 0);
+    const threshold = Math.floor(this.totalBudget * 0.5);
+    // Prefer the concrete model id for floor lookup — table keys are
+    // model-specific (claude-opus-4-7, claude-sonnet-4-6, claude-haiku-4-5).
+    // Fall back to the provider name when no model was set.
+    const providerKey = this.model ?? this.provider;
+    const passesFloor = shouldAutoCompactWithFloor(plan.needed, tokensUsed, threshold, providerKey);
+    if (!passesFloor) {
+      return { needed: false, stage: null, urgency: "green" };
+    }
+    return plan;
   }
 
   /**

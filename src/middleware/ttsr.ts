@@ -250,6 +250,53 @@ export class TTSREngine {
   }
 
   /**
+   * Per-token scope-aware observation. Proxies to the underlying
+   * scope-aware runner so stream decoders (anthropic-stream-decoder,
+   * provider adapters) can feed individual tokens and receive
+   * structured `TTSRTrigger` results without needing to know about
+   * the legacy severity-tiered scan path.
+   *
+   * Returns `null` when:
+   *   - no runner is attached (engine was constructed without one)
+   *   - no rule matched the supplied (token, ctx) pair
+   *
+   * When a trigger fires, the decoder should:
+   *   1. Stop yielding further text deltas from the current stream
+   *   2. Surface a typed `ttsr_trigger` event so the orchestrator can
+   *      retry with the trigger's `rule.body` wrapped as a system
+   *      reminder
+   *   3. Call `acknowledgeFired(trigger.rule.id)` after a successful
+   *      retry so one-shot rules don't re-fire on subsequent turns
+   *
+   * The method itself is fire-and-forget from the engine's
+   * perspective — abort orchestration lives in the caller.
+   */
+  observeToken(token: string, ctx: StreamContext): TTSRTrigger | null {
+    if (!this.runner) return null;
+    return this.runner.observeToken(token, ctx);
+  }
+
+  /**
+   * Same as `observeToken` but returns ALL matching triggers for
+   * callers that want to surface every rule violation in a single
+   * abort + retry cycle.
+   */
+  observeAll(token: string, ctx: StreamContext): readonly TTSRTrigger[] {
+    if (!this.runner) return [];
+    return this.runner.observeAll(token, ctx);
+  }
+
+  /**
+   * Build the injection body the orchestrator should hand back to
+   * the model on retry. Proxies to the runner so callers stay
+   * decoupled from `TTSRRunner` directly.
+   */
+  getInjectionBody(trigger: TTSRTrigger): string {
+    if (!this.runner) return trigger.rule.body;
+    return this.runner.getInjectionBody(trigger);
+  }
+
+  /**
    * Acknowledge that the orchestrator processed the trigger for
    * `ruleId`. Forwards to the runner so one-shot rules stop
    * firing.
