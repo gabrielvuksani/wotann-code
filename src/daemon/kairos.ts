@@ -148,9 +148,42 @@ export interface DaemonState {
 
 export interface DailyLogEntry {
   readonly timestamp: string;
-  readonly type: "tick" | "cron" | "heartbeat" | "error" | "start" | "stop";
+  readonly type: "tick" | "cron" | "heartbeat" | "error" | "start" | "stop" | "monitor";
   readonly message: string;
   readonly data?: Record<string, unknown>;
+}
+
+/**
+ * Resolve `{{config.<key>}}` placeholders inside a MonitorAgent's
+ * source descriptor. Returns null when ANY placeholder is unresolved.
+ *
+ * Pure helper — exported for unit testing.
+ */
+export function resolveMonitorPlaceholders<
+  T extends { readonly name: string; readonly source: Readonly<Record<string, unknown>> },
+>(template: T, values: Readonly<Record<string, string | undefined>>): T | null {
+  const PLACEHOLDER = /\{\{\s*config\.(\w+)\s*\}\}/;
+  let unresolved = false;
+  const sub = (str: string): string =>
+    str.replace(/\{\{\s*config\.(\w+)\s*\}\}/g, (_match, key: string) => {
+      const v = values[key];
+      if (v === undefined || v.length === 0) {
+        unresolved = true;
+        return "";
+      }
+      return v;
+    });
+  const resolvedSource: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(template.source)) {
+    if (typeof v === "string") {
+      resolvedSource[k] = sub(v);
+      if (PLACEHOLDER.test(resolvedSource[k] as string)) unresolved = true;
+    } else {
+      resolvedSource[k] = v;
+    }
+  }
+  if (unresolved) return null;
+  return { ...template, source: resolvedSource } as T;
 }
 
 export interface ChannelGatewayStartOptions {
@@ -367,6 +400,23 @@ export class KairosDaemon {
   // Null until start() opens `.wotann/schedule.db`.
   private scheduleStore: ScheduleStore | null = null;
   private cronScheduler: CronScheduler | null = null;
+
+  // Huginn-style monitor agents (RSS / WebFetch / GitHubRepo / GitHubPR).
+  // Owns the dedupe layer (Map<agentName, Set<eventId>>) so the same
+  // upstream event fires at most one task. Wired to cronScheduler at
+  // start() when WOTANN_MONITOR_GH_OWNER / WOTANN_MONITOR_GH_REPO are
+  // set so the {{config.gh_*}} placeholders resolve to a real repo.
+  // Emitted MonitorTasks are appended to the daemon audit log as
+  // `monitor` events so the CLI/Desktop can surface them; future
+  // wires can dispatch the `action: "skills.triage-issue"` strings
+  // through the existing skill loader.
+  private monitorRunner: import("../automation/monitor-agents.js").MonitorAgentRunner | null = null;
+  private _monitorTaskIds: readonly string[] = [];
+
+  /** Schedule task IDs of the prebuilt monitors registered at boot. */
+  get monitorTaskIds(): readonly string[] {
+    return this._monitorTaskIds;
+  }
 
   // Wave 4F: heartbeat telemetry tick counter. At the 15s daemon
   // interval, every 2nd tick (~30s) writes PID + uptime + tickCount +
@@ -974,6 +1024,23 @@ export class KairosDaemon {
           this.appendLog({
             type: "start",
             message: `Schedule registry loaded: ${this.scheduleStore.count()} schedules (${this.scheduleStore.countEnabled()} enabled)`,
+          });
+        }
+
+        // Huginn monitors — wire to the live scheduler when their
+        // placeholders resolve. Best-effort; failures don't block boot.
+        try {
+          const attached = this.wireMonitorAgents(this.cronScheduler);
+          if (attached > 0) {
+            this.appendLog({
+              type: "start",
+              message: `Monitor agents registered: ${attached}`,
+            });
+          }
+        } catch (err) {
+          this.appendLog({
+            type: "error",
+            message: `Monitor agent wiring failed: ${err instanceof Error ? err.message : String(err)}`,
           });
         }
       } catch (err) {
@@ -2358,6 +2425,80 @@ export class KairosDaemon {
    */
   getLivingSpec(): LivingSpec | null {
     return this.livingSpec;
+  }
+
+  /**
+   * Wire Huginn-style MonitorAgents into the live cronScheduler.
+   *
+   * Reads `WOTANN_MONITOR_GH_OWNER` / `WOTANN_MONITOR_GH_REPO` from
+   * the environment (the prebuilt monitors are templated with
+   * `{{config.gh_owner}}` / `{{config.gh_repo}}` and only make sense
+   * once a real owner/repo is provided). Monitors whose source still
+   * contains an unresolved `{{...}}` placeholder are skipped.
+   *
+   * Each registered monitor's MonitorTasks (one per fresh dedupe
+   * event) are appended to the daily JSONL audit log as `monitor`
+   * events so the CLI / Desktop / iOS can surface them. The "action"
+   * string the monitor produces (e.g. `skills.triage-issue`) is
+   * preserved verbatim — a future wire can route those into the
+   * skill loader without re-registering the underlying monitors.
+   *
+   * Returns the number of monitors successfully attached.
+   */
+  private wireMonitorAgents(scheduler: CronScheduler): number {
+    const owner = process.env["WOTANN_MONITOR_GH_OWNER"];
+    const repo = process.env["WOTANN_MONITOR_GH_REPO"];
+    // Lazy-require so the import cost is paid only when scheduler init
+    // succeeds (the file is small but the codepath only matters in the
+    // long-running daemon, not in CLI one-shots).
+    const {
+      MonitorAgentRunner,
+      attachToScheduler,
+      PREBUILT_MONITORS,
+    }: typeof import("../automation/monitor-agents.js") = require("../automation/monitor-agents.js");
+    if (this.monitorRunner === null) {
+      this.monitorRunner = new MonitorAgentRunner({
+        githubToken: process.env["GITHUB_TOKEN"] ?? process.env["GH_TOKEN"] ?? undefined,
+        userAgent: "wotann-monitor",
+      });
+    }
+    let attached = 0;
+    const ids: string[] = [];
+    for (const tmpl of PREBUILT_MONITORS) {
+      // Resolve placeholders. Monitors with unresolved {{...}} are skipped.
+      const resolved = resolveMonitorPlaceholders(tmpl, { gh_owner: owner, gh_repo: repo });
+      if (resolved === null) {
+        this.appendLog({
+          type: "start",
+          message: `Monitor "${tmpl.name}" skipped (config missing: set WOTANN_MONITOR_GH_OWNER + WOTANN_MONITOR_GH_REPO)`,
+        });
+        continue;
+      }
+      try {
+        const result = attachToScheduler(scheduler, resolved, this.monitorRunner, (task) => {
+          this.appendLog({
+            type: "monitor",
+            message: `Monitor "${task.agent}" → ${task.action} (${task.event.title})`,
+            data: {
+              agent: task.agent,
+              action: task.action,
+              eventId: task.event.id,
+              ...(task.event.url !== undefined ? { url: task.event.url } : {}),
+              inputs: task.inputs,
+            },
+          });
+        });
+        ids.push(result.taskId);
+        attached += 1;
+      } catch (err) {
+        this.appendLog({
+          type: "error",
+          message: `Monitor "${tmpl.name}" registration failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+    this._monitorTaskIds = ids;
+    return attached;
   }
 
   private async initDreamPipeline(wotannDir: string): Promise<void> {
