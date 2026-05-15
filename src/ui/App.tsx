@@ -65,6 +65,7 @@ import { SkillRegistry } from "../skills/loader.js";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { whichBinary, nodeToolBinary } from "../utils/platform.js";
 import { KeybindingManager } from "./keybindings.js";
 import {
   detectKeyboardProtocolSupport,
@@ -2605,7 +2606,7 @@ export function WotannApp({
                 async () => {
                   const tsc = await new Promise<boolean>((resolve) => {
                     try {
-                      execFileSync("npx", ["tsc", "--noEmit"], {
+                      execFileSync(nodeToolBinary("npx"), ["tsc", "--noEmit"], {
                         cwd: runtime.getWorkingDir(),
                         timeout: 60000,
                       });
@@ -2619,7 +2620,7 @@ export function WotannApp({
                   });
                   const tests = await new Promise<boolean>((resolve) => {
                     try {
-                      execFileSync("npx", ["vitest", "run", "--reporter=dot"], {
+                      execFileSync(nodeToolBinary("npx"), ["vitest", "run", "--reporter=dot"], {
                         cwd: runtime.getWorkingDir(),
                         timeout: 120000,
                       });
@@ -3065,7 +3066,7 @@ export function WotannApp({
                   !server.command.includes("/")
                 ) {
                   try {
-                    execFileSync("which", [server.command], { stdio: "ignore" });
+                    execFileSync(whichBinary(), [server.command], { stdio: "ignore" });
                     commandHealth = "binary found";
                   } catch {
                     commandHealth = "binary missing";
