@@ -4784,8 +4784,14 @@ skillSourceCmd
   .description("Register a new skill source (e.g. add my-skills github.com owner/repo)")
   .option("--path <subpath>", "Path within the repo (e.g. `skills`)")
   .option("--ref <ref>", "Branch, tag, or commit reference")
+  .option("--no-prefetch", "Skip the eager clone — only register in config")
   .action(
-    async (id: string, host: string, repo: string, options: { path?: string; ref?: string }) => {
+    async (
+      id: string,
+      host: string,
+      repo: string,
+      options: { path?: string; ref?: string; prefetch?: boolean },
+    ) => {
       const { config, path: configPath } = await loadSkillSourceConfig();
       if (config.sources.some((s) => s.id === id)) {
         console.error(chalk.red(`source "${id}" already exists`));
@@ -4807,6 +4813,40 @@ skillSourceCmd
       await writeSkillSourceConfig(next, configPath);
       console.log(chalk.green(`✓ added skill source "${id}" → ${host}/${repo}`));
       console.log(chalk.dim(`  config: ${configPath}`));
+
+      // Eager prefetch: actively clone via addGitSource so the new source
+      // is usable immediately, not only on the next `skill source fetch`.
+      // Pre-Wave-2 the CLI's add command and the marketplace's
+      // addGitSource were two separate "add a source" paradigms that
+      // never met — `add` wrote JSON, `addGitSource` did the clone, and
+      // nothing bridged them. This wire closes that gap. Skippable via
+      // `--no-prefetch` for users on metered networks or when the
+      // GitHub host can't be reached at config-time.
+      if (options.prefetch !== false && host === "github.com") {
+        const { addGitSource, SkillMarketplace } = await import("./marketplace/registry.js");
+        try {
+          const marketplace = new SkillMarketplace();
+          const spec =
+            options.ref !== undefined && options.ref.length > 0 ? `${repo}@${options.ref}` : repo;
+          const result = await addGitSource(marketplace, spec, {
+            sparsePaths:
+              options.path !== undefined && options.path.length > 0 ? [options.path] : undefined,
+          });
+          if (result.ok) {
+            console.log(chalk.dim(`  prefetched → ~/.wotann/marketplace-cache/`));
+          } else {
+            console.log(
+              chalk.yellow(
+                `  prefetch skipped — ${result.error}. Source is registered; run \`wotann skill source fetch ${id} <skill>\` to retry.`,
+              ),
+            );
+          }
+        } catch (e) {
+          // Prefetch is best-effort — never blocks the registration.
+          const msg = e instanceof Error ? e.message : String(e);
+          console.log(chalk.yellow(`  prefetch threw — ${msg}. Source is registered.`));
+        }
+      }
     },
   );
 
