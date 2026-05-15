@@ -147,7 +147,12 @@ export function emitScaffoldedCli(analysis: ProjectAnalysis, cliName?: string): 
     lines.push(`  .command(${JSON.stringify(safeName)})`);
     lines.push(`  .description(${JSON.stringify(`Run npm script: ${script.command}`)})`);
     lines.push(`  .action(() => {`);
-    lines.push(`    execFileSync("npm", ["run", ${JSON.stringify(script.name)}], {`);
+    // CRIT audit fix: emit Windows-aware npm resolution so the generated
+    // CLI runs on win32 (npm ships as npm.cmd). Uses an inline ternary so
+    // the emitted file doesn't need an extra import.
+    lines.push(
+      `    execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["run", ${JSON.stringify(script.name)}], {`,
+    );
     lines.push(`      stdio: "inherit",`);
     lines.push(`      cwd: process.cwd(),`);
     lines.push(`    });`);

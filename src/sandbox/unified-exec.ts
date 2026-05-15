@@ -30,6 +30,7 @@
 import { spawn } from "node:child_process";
 import { resolve, isAbsolute } from "node:path";
 import { existsSync, statSync } from "node:fs";
+import { getPlatformShell } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -140,7 +141,11 @@ export class UnifiedExecSession {
   constructor(options: UnifiedExecOptions = {}) {
     this.currentCwd = resolve(options.cwd ?? process.cwd());
     this.currentEnv = { ...(options.env ?? (process.env as Record<string, string>)) };
-    this.shell = options.shell ?? "/bin/sh";
+    // CRIT audit fix: previously defaulted to "/bin/sh" which ENOENTs on
+    // Windows. getPlatformShell() returns { cmd: "cmd.exe" } on win32 and
+    // { cmd: "/bin/sh" } on POSIX. Callers that need a specific shell
+    // still pass options.shell explicitly.
+    this.shell = options.shell ?? getPlatformShell().cmd;
     this.timeoutMs = options.timeoutMs ?? 60_000;
     this.maxBuffer = options.maxBuffer ?? 10 * 1024 * 1024;
     this.maxHistory = options.maxHistory ?? 200;
