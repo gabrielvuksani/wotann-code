@@ -33,6 +33,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
 import { execFileNoThrow } from "../../utils/execFileNoThrow.js";
+import { whichBinary } from "../../utils/platform.js";
 import type {
   MultimodalExtractor,
   MultimodalRecord,
@@ -100,10 +101,15 @@ export interface MineruDeps {
 // ── Production default impls ───────────────────────────────────
 
 const defaultWhich: WhichImpl = async (cmd) => {
-  const probe = await execFileNoThrow("which", [cmd]);
+  // whichBinary() returns "which" on POSIX, "where" on Windows.
+  // PATH-lookup semantics for both are equivalent enough that the
+  // single-line probe contract holds across platforms.
+  const probe = await execFileNoThrow(whichBinary(), [cmd]);
   if (probe.exitCode !== 0) return null;
   const path = probe.stdout.trim();
-  return path.length > 0 ? path : null;
+  // `where` may emit multiple matches separated by CRLF; take the first.
+  const firstLine = path.split(/\r?\n/)[0]?.trim() ?? "";
+  return firstLine.length > 0 ? firstLine : null;
 };
 
 const defaultExecFile: ExecFileImpl = (file, args) => execFileNoThrow(file, args);
