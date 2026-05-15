@@ -169,6 +169,7 @@ import { streamMethodForChunkType, type StreamMethodName } from "../desktop/comp
 import { registerSandboxHandlers } from "./rpc-handlers/sandbox-rpc.js";
 import { registerOrchestrationHandlers } from "./rpc-handlers/orchestration-rpc.js";
 import { registerIntelligenceHandlers } from "./rpc-handlers/intelligence-rpc.js";
+import { registerPortsHandlers } from "./rpc-handlers/ports-rpc.js";
 import { probeMcpServers, type McpProbeTarget } from "../mcp/health-probe.js";
 import { parsePromptCorpusText } from "../snippets/prompt-corpus.js";
 import { getMarkitdownCapabilities } from "../tools/markitdown-bridge.js";
@@ -1681,6 +1682,11 @@ export class KairosRPCHandler {
     this.runtimeReady = ready ?? null;
     // Register self-improvement handlers now that runtime and daemon are available
     this.registerSelfImprovementHandlers();
+    // Audit finding #8 closure — wire the 4 previously-zombie port modules
+    // (chatdev, deer-flow, mem0-graph, scrapling) onto the daemon RPC
+    // surface. Delegates to registerPortsHandlers in ports-rpc.ts; threaded
+    // here so a freshly-set runtime is reachable from those handlers.
+    this.registerPortsHandlers();
     this.registerSurfaceHandlers();
 
     // F14 — hook the handoff manager into the dispatch plane so every
@@ -6812,6 +6818,25 @@ export class KairosRPCHandler {
           message: `Skill merge failed: ${err instanceof Error ? err.message : String(err)}`,
         };
       }
+    });
+  }
+
+  // ── Ports RPC (audit finding #8 closure) ─────────────────
+  //
+  // Wire the 4 previously-zombie port modules onto the daemon RPC surface:
+  //   ports.chatdev.run       — multi-phase agent collaboration
+  //   ports.research.run      — multi-source structured research
+  //   ports.memgraph.ingest   — knowledge graph from text
+  //   ports.scrapling.locate  — DOM element re-finding after layout changes
+  //
+  // Each delegates to `src/orchestration/ports-bridge.ts` which constructs
+  // the dependency-injected primitive (ConverseFn, SearchProvider, GraphStore,
+  // DomAdapter) that JSON-RPC cannot transport directly. Lazy `getRuntime`
+  // means a not-yet-wired runtime gives a graceful honest-stub envelope
+  // instead of throwing.
+  private registerPortsHandlers(): void {
+    registerPortsHandlers(this.handlers, {
+      getRuntime: () => this.runtime,
     });
   }
 
