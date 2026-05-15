@@ -15,6 +15,7 @@
 import { AccountPool, type AccountCredential } from "./account-pool.js";
 import type { ProviderName } from "../core/types.js";
 import { createHash } from "node:crypto";
+import { StickyRotationWire, type StickyWireConfig } from "./sticky-rotation-wire.js";
 
 // ── Typed Exhaustion Error (Quality Bar #6: honest failure) ────────
 /**
@@ -156,10 +157,28 @@ export class CredentialPool {
     inDeathSpiral: false,
   };
   private callIdCounter = 0;
+  /**
+   * Sticky-rotation wire (Option B integration). Sits IN FRONT of the
+   * rotation strategy switch so hot conversations reuse the same
+   * credential for `stickyLimit` consecutive calls — Anthropic's prompt
+   * cache stays warm and we save the prefix re-fingerprint cost.
+   *
+   * Inactive (`isActive() === false`) by default: the env gate
+   * `WOTANN_STICKY_ROTATION=1` OR `stickyConfig.forceEnabled === true`
+   * must be set to engage. When inactive, `consult()` returns `advance`
+   * and the existing strategy switch runs unchanged — guarantees
+   * backward compat with every pre-wire test.
+   */
+  private readonly stickyWire: StickyRotationWire;
 
-  constructor(pool?: AccountPool, config?: Partial<CredentialPoolConfig>) {
+  constructor(
+    pool?: AccountPool,
+    config?: Partial<CredentialPoolConfig>,
+    stickyConfig?: StickyWireConfig,
+  ) {
     this.pool = pool ?? new AccountPool();
     this.config = { ...DEFAULT_CONFIG, ...config };
+    this.stickyWire = new StickyRotationWire(stickyConfig);
   }
 
   /** Get the underlying AccountPool for backward compatibility */
@@ -169,8 +188,42 @@ export class CredentialPool {
 
   /**
    * Get the best credential using the configured rotation strategy.
+   *
+   * Sticky-rotation layer (Option B): when active, sticky-rotation
+   * "votes to stay" on the same credential for `stickyLimit` consecutive
+   * calls so Anthropic's prompt cache reuses the same prefix context.
+   * When sticky-rotation is inactive, when its budget is exhausted, OR
+   * when the id it would reuse is no longer healthy, we fall through to
+   * the existing strategy switch — every pre-wire behaviour is preserved.
+   *
+   * The sticky layer NEVER over-rides the strategy's filtering: we
+   * compute the list of currently-healthy candidate ids first, then ask
+   * sticky-rotation to pick from THOSE. So a sticky id that's been
+   * blacklisted / rate-limited / billing-failed will be skipped exactly
+   * like the strategy switch would skip it.
    */
   getCredential(provider: ProviderName): AccountCredential | null {
+    // 1. Compute the list of currently-healthy candidates the strategy
+    //    would consider. We share this filter with the sticky layer so
+    //    the wire never returns a credential the pool would have rejected.
+    const healthyIds = this.healthyCandidateIds(provider);
+
+    // 2. Consult the sticky-rotation wire. When the wire is active and
+    //    has budget, it returns `stay` with an id; we dereference it via
+    //    the pool. Otherwise the call returns `advance` (or `no-id`) and
+    //    we fall through to the strategy switch unchanged.
+    const consultation = this.stickyWire.consult(provider, healthyIds);
+    if (consultation.kind === "stay") {
+      const cred = this.pool.getAccounts(provider).find((a) => a.id === consultation.credentialId);
+      // Defensive: if dereference fails (race condition between consult
+      // and dereference, e.g. credential removed mid-flight), fall through
+      // to strategy switch — `null` is never returned here when fall-through
+      // can find one.
+      if (cred) return cred;
+    }
+
+    // 3. Strategy switch — unchanged from pre-wire. Sticky's `advance`
+    //    and `no-id` votes both fall through here.
     switch (this.config.rotationStrategy) {
       case "fill_first":
         return this.getFillFirstCredential(provider);
@@ -185,6 +238,41 @@ export class CredentialPool {
       default:
         return this.pool.getBestAccount(provider);
     }
+  }
+
+  /**
+   * List the credential ids for `provider` that are NOT blacklisted, NOT
+   * rate-limited, and NOT billing-failed. Shared by the strategy switch
+   * and the sticky-rotation wire so they agree on what's currently
+   * usable — sticky never picks a credential the strategy would skip.
+   *
+   * Preserves the pool's preferred order (priority-first); the sticky
+   * wire treats this as the rotation ring it cycles through.
+   */
+  private healthyCandidateIds(provider: ProviderName): readonly string[] {
+    const now = Date.now();
+    return this.pool
+      .getAccounts(provider)
+      .filter((a) => {
+        const state = this.keyUsage.get(a.id);
+        if (state?.blacklisted) return false;
+        const h = this.pool.getHealth(a.id);
+        if (h && (h.rateLimitedUntil > now || h.billingFailureUntil > now)) {
+          return false;
+        }
+        return true;
+      })
+      .map((a) => a.id);
+  }
+
+  /**
+   * Expose the sticky-rotation wire for tests / observability. The wire
+   * is intentionally exposed read-only-ish: callers should NOT mutate
+   * its internal state, but they can inspect `isActive()`, `stats(p)`,
+   * and call `forceRotate(p)` if they're acting on a known auth failure.
+   */
+  getStickyWire(): StickyRotationWire {
+    return this.stickyWire;
   }
 
   /**
@@ -235,6 +323,13 @@ export class CredentialPool {
       statusCode,
       at: Date.now(),
     });
+
+    // Sticky-rotation wire: advance immediately on a known-bad credential
+    // (429 / 402 / auth / unknown error) so the next `getCredential()` call
+    // doesn't try to keep reusing the same exhausted credential. Calling
+    // `forceRotate()` is idempotent and a no-op when no rotator has been
+    // built yet for this provider — safe to call unconditionally.
+    this.stickyWire.forceRotate(provider);
 
     // Select next credential from pool (may be null when exhausted).
     return this.getCredential(provider);
@@ -376,6 +471,12 @@ export class CredentialPool {
         turnsOnFallback: 0,
       };
     }
+
+    // Sticky-rotation wire: advance immediately on auth failure so we
+    // don't waste the remaining sticky budget on a credential we already
+    // know is unusable. No-op when the wire is inactive or no rotator
+    // exists yet.
+    this.stickyWire.forceRotate(provider);
 
     // Get next non-blacklisted key
     return this.getCredential(provider);
