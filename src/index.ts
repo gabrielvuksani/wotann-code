@@ -10282,6 +10282,46 @@ teamsCmd
 // registration that broke startup. The new subcommand path preserves
 // all previous flags + adds status/history/constraints inspection.
 
+// ── wotann session — relational-storage fork primitive
+//
+// Parallel-approach exploration: fork an existing session at its last
+// checkpoint into a NEW session row + deep-copy the message thread up
+// to the fork point. Backed by .wotann/sessions.db (better-sqlite3,
+// see src/session/fork.ts). Distinct from `wotann fork-session`
+// (line ~11000 below) which forks the codex-style rollout JSON file
+// — this one is the relational variant for the new sessions schema.
+{
+  const sessionCmd = program
+    .command("session")
+    .description("Session management — relational fork for parallel-approach work");
+
+  sessionCmd
+    .command("fork <sourceSessionId>")
+    .description("Fork an existing session at its last checkpoint into a new session row")
+    .option("--label <label>", 'Optional label for the new fork (e.g. "approach-A")')
+    .action(async (sourceSessionId: string, opts: { label?: string }) => {
+      const { forkSession } = await import("./session/fork.js");
+      const result = await forkSession({
+        sourceSessionId,
+        wotannDir: join(process.cwd(), ".wotann"),
+        ...(opts.label !== undefined ? { label: opts.label } : {}),
+      });
+      if (!result.ok) {
+        process.stderr.write(chalk.red(`✗ fork failed: ${result.error ?? "unknown"}\n`));
+        process.exit(1);
+      }
+      process.stdout.write(
+        `${chalk.green("✓")} Forked session ${chalk.cyan(sourceSessionId)} → ${chalk.cyan(result.newSessionId ?? "")}\n`,
+      );
+      if (typeof result.messageCount === "number") {
+        process.stdout.write(`  Messages copied: ${result.messageCount}\n`);
+      }
+      if (result.sourceCheckpoint) {
+        process.stdout.write(`  Forked from checkpoint: ${result.sourceCheckpoint}\n`);
+      }
+    });
+}
+
 const recipeCmd = program.command("recipe").description("Goose-style recipe management (V9 T12.4)");
 
 // Helper: enumerate recipe filenames in .wotann/recipes/. CLI-local helper

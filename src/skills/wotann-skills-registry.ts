@@ -532,6 +532,58 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     ],
     category: "operations",
   },
+  // ── External skill imports (mattpocock + addyosmani + openai/.curated)
+  // High-leverage SKILL.md files that cover documented WOTANN gaps:
+  // - triage: issue-tracker triage state machine + AGENT-BRIEF format
+  // - incremental-implementation: vertical-slice / contract-first /
+  //   rationalization-vs-reality decoder
+  // - security-threat-model: architecture-grade trust-boundary / asset /
+  //   abuse-path enumeration with strict deliverable contract
+  {
+    id: "triage",
+    file: "skills/wotann-imports/triage.md",
+    description:
+      "Issue-tracker triage state machine (needs-triage → needs-info → ready-for-agent → ready-for-human → wontfix) with AGENT-BRIEF.md handoff format and OUT-OF-SCOPE corpus",
+    triggers: [
+      "triage this issue",
+      "triage backlog",
+      "needs triage",
+      "agent brief",
+      "out of scope",
+      "is this ready for an agent",
+    ],
+    category: "operations",
+  },
+  {
+    id: "incremental-implementation",
+    file: "skills/wotann-imports/incremental-implementation.md",
+    description:
+      "Vertical-slice contract-first incremental implementation discipline with rationalization-vs-reality decoder. Counters the agentic failure mode 'writes 500 lines then breaks build'",
+    triggers: [
+      "incremental implementation",
+      "vertical slice",
+      "contract first",
+      "implement step by step",
+      "smallest change that works",
+      "rationalization vs reality",
+    ],
+    category: "quality",
+  },
+  {
+    id: "security-threat-model",
+    file: "skills/wotann-imports/security-threat-model.md",
+    description:
+      "Architecture-grade threat model: enumerate trust boundaries, assets, attacker capabilities, abuse paths, mitigations — anchored to repo evidence with explicit assumptions",
+    triggers: [
+      "threat model",
+      "trust boundaries",
+      "attacker capabilities",
+      "abuse paths",
+      "security architecture review",
+      "stride threat",
+    ],
+    category: "security",
+  },
 ];
 
 /**
