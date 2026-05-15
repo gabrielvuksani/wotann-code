@@ -1366,8 +1366,12 @@ export class AutonomousExecutor {
   ): Promise<void> {
     try {
       const snapshot = trajectory.end();
-      const target =
-        path ?? `${process.env["HOME"] ?? "."}/.wotann/trajectories/${snapshot.id}.jsonl`;
+      // os.homedir() reads USERPROFILE on Windows + HOME on POSIX, so
+      // the default trajectory destination resolves correctly on every
+      // platform. Direct process.env["HOME"] returns "" on Windows
+      // which left the JSONL writing to relative "./.wotann/...".
+      const { homedir }: typeof import("node:os") = await import("node:os");
+      const target = path ?? `${homedir()}/.wotann/trajectories/${snapshot.id}.jsonl`;
       await saveTrajectory(target, snapshot);
 
       // Sibling manifest — helpers run AFTER the trajectory is on disk

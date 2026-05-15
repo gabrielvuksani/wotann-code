@@ -96,7 +96,10 @@ function truncate(s: string, max: number): string {
 }
 
 function shortPath(path: string): string {
-  const home = process.env["HOME"] ?? "";
+  // os.homedir() reads HOME on POSIX and USERPROFILE on Windows, so
+  // the ~ shortening works on every supported platform. Direct
+  // process.env["HOME"] returns "" on Windows by default.
+  const home = (require("node:os") as typeof import("node:os")).homedir();
   if (home && path.startsWith(home)) return `~${path.slice(home.length)}`;
   const parts = path.split("/").filter(Boolean);
   if (parts.length <= 3) return path;
