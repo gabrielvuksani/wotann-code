@@ -240,10 +240,17 @@ describe("CommandPalette", () => {
     const { stdin } = render(
       <CommandPalette registry={registry} onClose={onClose} onError={onError} />,
     );
+    // Pre-warm: Ink mount + stdin handler. Under CI parallel-worker
+    // load the first keystroke can land before the input effect fires,
+    // causing the palette to pre-default-select the only command and
+    // call onClose on Enter.
+    await tick(40);
     stdin.write("zzzz");
-    await tick();
+    await tick(40);
     stdin.write("\r");
-    await tick(20);
+    // Wait a tick window for any (incorrect) onClose to fire so the
+    // assertion below catches the false positive deterministically.
+    await tick(80);
     // Per the component contract, Enter on empty results is a no-op —
     // it does NOT call onClose and does NOT call onError.
     expect(onClose).not.toHaveBeenCalled();
