@@ -84,6 +84,38 @@ import type { TodoProvider } from "./todo-provider.js";
 // AutonomousExecutor accepts it via config so error history accumulates
 // across executions and graduated-recovery strategies fire on failure.
 import { SelfHealingPipeline, type RecoveryResult } from "./self-healing-pipeline.js";
+// GenericAgent zombie-wires (commit 41a7016 ports). All five primitives
+// ship with passing unit tests but had ZERO production callers until this
+// wire. Each is gated behind an opt-in config flag so existing callers
+// see EXACTLY the previous behavior unless they explicitly opt in.
+//
+// - TurnCounter (src/loop/tool-description-reset.ts): periodic tool-schema
+//   re-injection every N model calls. Counters tool-fatigue drift on long
+//   sessions. Default OFF (toolDescriptionResetTurns undefined → no reset).
+// - SOPCompletionGate (src/skills/sop-completion-gate.ts): enforces the
+//   `update_working_checkpoint → complete_task → set_todo` closeout sequence
+//   before a success can pass. Default OFF (enforceSOPCloseout: false).
+// - renderSOPTemplate (src/skills/sop-template.ts): formats the trajectory
+//   into the canonical 4-section SOP shape (Start/Choose/Execute/Finalize)
+//   before crystallizeSop writes the SKILL.md. Default ON when
+//   sopCrystallization.enabled is true (useSOPTemplate: true).
+// - HistoryDeduper (src/skills/history-deduper.ts): blocks running the same
+//   taskKey 3 times back-to-back. Default OFF (dedupeTaskHistory: false).
+// - runTextgradRefinement (src/orchestration/textgrad-refinement.ts):
+//   optional gradient-based refinement pass routed through the textgrad
+//   helper instead of bare LLM modifications. Default OFF
+//   (useTextgradRefinement: false).
+import { TurnCounter } from "../loop/tool-description-reset.js";
+import { SOPCompletionGate } from "../skills/sop-completion-gate.js";
+import { renderSOPTemplate } from "../skills/sop-template.js";
+import { HistoryDeduper } from "../skills/history-deduper.js";
+import {
+  runTextgradRefinement,
+  type TextGradRefinementOpts,
+  type TextGradRefinementSummary,
+} from "./textgrad-refinement.js";
+import type { TextGradOptimizeResult } from "../optimize/textgrad-optimizer.js";
+import type { TaskInstance } from "../optimize/textgrad-types.js";
 
 export interface AutonomousConfig {
   readonly maxCycles: number;
@@ -188,6 +220,90 @@ export interface AutonomousConfig {
    * old behavior is preserved verbatim.
    */
   readonly voterStrategy?: "auto" | "elo-tournament" | "single-score";
+  /**
+   * GenericAgent zombie-wire #1 (src/loop/tool-description-reset.ts).
+   *
+   * When set to a positive integer N, instantiates a per-run TurnCounter
+   * with interval N. After every model call the counter increments;
+   * when `shouldResetTools()` returns `true`, the executor invokes
+   * `callbacks.onToolDescriptionReset` (if provided) so the caller can
+   * clear its tool-description cache key, then `acknowledgeReset()` so
+   * the same boundary doesn't fire twice.
+   *
+   * Default `undefined` — the counter is never instantiated and existing
+   * callers see no behavior change. Set to 10 to match the GenericAgent
+   * upstream constant.
+   */
+  readonly toolDescriptionResetTurns?: number;
+  /**
+   * GenericAgent zombie-wire #2 (src/skills/sop-completion-gate.ts).
+   *
+   * When `true`, instantiates a per-run SOPCompletionGate. Before the
+   * autonomous loop marks a success as final, the executor checks
+   * `gate.isComplete()`. If false, it emits a "verification: SOP
+   * closeout missing" follow-up via `callbacks.onSOPCloseoutMissing`
+   * (when supplied) asking the model to call
+   * `update_working_checkpoint → complete_task → set_todo`. The closeout
+   * loop then advances to the next cycle WITHOUT exiting the run,
+   * so the model has a chance to satisfy the gate. Once the gate is
+   * complete the success exit proceeds normally.
+   *
+   * Default `false` — opt-in to avoid breaking existing tests that
+   * don't drive the gate. Callers MUST supply `callbacks.recordSOPStep`
+   * for the gate to make progress; otherwise the run will loop on
+   * "closeout missing" until maxCycles exhausts.
+   */
+  readonly enforceSOPCloseout?: boolean;
+  /**
+   * GenericAgent zombie-wire #3 (src/skills/sop-template.ts).
+   *
+   * When `true` AND `sopCrystallization.enabled` is also `true`, the
+   * default trajectory passed to `crystallizeSop()` is first formatted
+   * through `renderSOPTemplate()` so the crystallized .md has the
+   * canonical 4-section structure (`Start`/`Choose`/`Execute`/`Finalize`).
+   * The formatted markdown is folded into the `taskSummary` field so
+   * downstream consumers (recipe loader, skill dispatch) see the SOP
+   * shape immediately.
+   *
+   * Default `true` (effective only when `sopCrystallization.enabled`).
+   * Set to `false` to preserve the pre-wire trajectory format.
+   */
+  readonly useSOPTemplate?: boolean;
+  /**
+   * GenericAgent zombie-wire #4 (src/skills/history-deduper.ts).
+   *
+   * When `true`, instantiates a per-run HistoryDeduper. Before kicking
+   * off the run, the executor calls `deduper.hasRecentDuplicate(taskKey, 3)`.
+   * If `true`, the executor emits a warning via
+   * `callbacks.onTaskHistoryDuplicate` (when supplied). The caller can
+   * abort by setting `callbacks.onTaskHistoryDuplicate` to return
+   * `"abort"` (sync); otherwise the run proceeds. On success the
+   * executor calls `deduper.record(taskKey)` to prevent the next call
+   * from also tripping the gate.
+   *
+   * `taskKey` defaults to the original `task` argument. Override via
+   * `callbacks.getDedupeTaskKey` for richer keying (e.g. hash of the
+   * normalized task description).
+   *
+   * Default `false` — opt-in to avoid changing existing-test semantics.
+   */
+  readonly dedupeTaskHistory?: boolean;
+  /**
+   * GenericAgent zombie-wire #5 (src/orchestration/textgrad-refinement.ts).
+   *
+   * When `true`, the executor routes the autonomous-loop's "refine"
+   * pass through `runTextgradRefinement()` instead of the bare
+   * LLM-modification path. The caller MUST supply
+   * `callbacks.getTextgradRefinementOpts` to provide the critic LLM,
+   * evaluator, modifier, and training set; without that hook the wire
+   * is a no-op.
+   *
+   * Default `false` — opt-in. The refinement runs ONCE per successful
+   * run, after the success gates pass but before the success exit, so
+   * the final solution can be polished without breaking the existing
+   * cycle/verifier contract.
+   */
+  readonly useTextgradRefinement?: boolean;
 }
 
 export interface AutonomousCycleResult {
@@ -284,6 +400,19 @@ const DEFAULT_CONFIG: AutonomousConfig = {
   //   only fires inside that gated path, so unopted-in callers see no
   //   behavior change.
   voterStrategy: "auto",
+  // GenericAgent zombie-wires: each opt-in. The defaults match
+  // pre-wire behavior — no flag flipped means no behavior change.
+  // - toolDescriptionResetTurns: undefined => TurnCounter never built.
+  // - enforceSOPCloseout: false => gate built lazily, not enforced.
+  // - useSOPTemplate: true => when sopCrystallization is also enabled,
+  //   format the default trajectory through renderSOPTemplate. When
+  //   sopCrystallization is undefined this flag is moot.
+  // - dedupeTaskHistory: false => deduper not consulted, history not recorded.
+  // - useTextgradRefinement: false => refinement helper never invoked.
+  useSOPTemplate: true,
+  enforceSOPCloseout: false,
+  dedupeTaskHistory: false,
+  useTextgradRefinement: false,
 };
 
 /**
@@ -699,6 +828,113 @@ export class AutonomousExecutor {
         readonly taskId: string;
         readonly onDrift?: (assessment: DriftAssessment, cycle: number) => void;
       };
+      /**
+       * GenericAgent zombie-wire #1 callback — TurnCounter reset hook.
+       *
+       * Called every time the TurnCounter signals a reset boundary
+       * (configured via `config.toolDescriptionResetTurns`). The caller
+       * should clear its tool-description cache key so the next model
+       * call re-injects the schema. The executor automatically calls
+       * `counter.acknowledgeReset()` after this hook returns (even on
+       * thrown error) so the boundary doesn't re-fire next cycle.
+       *
+       * `turnCount` is the absolute turn number (>=1) on the boundary.
+       * When omitted the wire is silent: counter still increments and
+       * acknowledges, but no caller-visible effect.
+       */
+      onToolDescriptionReset?: (turnCount: number) => void | Promise<void>;
+      /**
+       * GenericAgent zombie-wire #2 callback — SOP closeout step recorder.
+       *
+       * When `config.enforceSOPCloseout` is true, the executor must know
+       * which closeout steps the model has invoked. This callback is the
+       * read-side: called every cycle after the model output is produced,
+       * it returns the SOP step (if any) that the model called this turn.
+       * Returning `null` means "no closeout step this turn".
+       *
+       * The executor passes the returned step to `gate.recordStep()` so
+       * the gate's nextExpected() tracks model progress correctly.
+       */
+      recordSOPStep?: (
+        cycle: number,
+        output: string,
+      ) => Promise<"update_working_checkpoint" | "complete_task" | "set_todo" | null>;
+      /**
+       * GenericAgent zombie-wire #2 callback — closeout-missing reporter.
+       *
+       * When the gate is incomplete on the success branch, the executor
+       * invokes this callback with the next expected step so the caller
+       * can prompt the model accordingly. The follow-up cycle's prompt
+       * is built via `buildSOPCloseoutPrompt()` regardless of whether
+       * this callback fires; the callback is for visibility/telemetry.
+       */
+      onSOPCloseoutMissing?: (
+        nextExpected: "update_working_checkpoint" | "complete_task" | "set_todo",
+        cycle: number,
+      ) => void;
+      /**
+       * GenericAgent zombie-wire #4 callback — duplicate-task notifier.
+       *
+       * When `config.dedupeTaskHistory` is true and the deduper signals
+       * that the same taskKey was recently run 3 times back-to-back, the
+       * executor invokes this callback BEFORE entering the cycle loop.
+       * Returning `"abort"` cancels the run with exitReason `"cancelled"`;
+       * any other value (including `undefined`) lets the run proceed.
+       *
+       * `entries` is the recent history tail so callers can log the
+       * dedupe context without re-reading the file themselves.
+       */
+      onTaskHistoryDuplicate?: (
+        taskKey: string,
+      ) => "abort" | "proceed" | void | Promise<"abort" | "proceed" | void>;
+      /**
+       * GenericAgent zombie-wire #4 callback — taskKey derivation.
+       *
+       * Overrides the default taskKey (the full task string). Use this
+       * to normalize the key (e.g. lowercase, trim, hash) so trivially
+       * different prompts dedupe consistently.
+       */
+      getDedupeTaskKey?: (task: string) => string;
+      /**
+       * GenericAgent zombie-wire #5 callback — textgrad refinement opts.
+       *
+       * When `config.useTextgradRefinement` is true and this callback
+       * is supplied, the executor invokes `runTextgradRefinement()` once
+       * per successful run, after success gates pass but before the
+       * success exit. The callback returns the critic LLM, evaluator,
+       * modifier, training set, and refinement options. Returning `null`
+       * skips the refinement for this run.
+       *
+       * The refinement summary is forwarded via `onTextgradRefinement`.
+       * Errors are caught and reported; they never regress a passing run.
+       */
+      getTextgradRefinementOpts?: (
+        finalOutput: string,
+        task: string,
+      ) => Promise<{
+        readonly originalSolution: string;
+        readonly evaluator: (output: string, task: TaskInstance) => Promise<number>;
+        readonly modifier: (prompt: string, task: TaskInstance) => Promise<string>;
+        readonly opts: TextGradRefinementOpts;
+      } | null>;
+      /**
+       * GenericAgent zombie-wire #5 callback — refinement result observer.
+       *
+       * Called with `{ ok: true, result, summary }` on success or
+       * `{ ok: false, reason }` on error. Always called when the
+       * refinement attempt fires (even if the underlying call threw)
+       * so callers can observe "fired but failed" distinctly from
+       * "never fired".
+       */
+      onTextgradRefinement?: (
+        result:
+          | {
+              readonly ok: true;
+              readonly result: TextGradOptimizeResult;
+              readonly summary: TextGradRefinementSummary;
+            }
+          | { readonly ok: false; readonly reason: string },
+      ) => void;
     },
   ): Promise<AutonomousResult> {
     this.enterMode(task);
@@ -716,6 +952,55 @@ export class AutonomousExecutor {
       ? selectIntelligentFirstStrategy(task)
       : "direct";
     const filesChanged: string[] = [];
+
+    // ── GenericAgent zombie-wires (per-run instances) ──
+    // Each wire is constructed only when its opt-in flag is set, so the
+    // default-config path pays no allocation cost. Per-run scoping means
+    // two parallel `execute()` calls cannot share state — matches
+    // WOTANN quality bar #7 (no module globals).
+    const turnCounter: TurnCounter | null =
+      typeof this.config.toolDescriptionResetTurns === "number" &&
+      this.config.toolDescriptionResetTurns > 0
+        ? new TurnCounter(this.config.toolDescriptionResetTurns)
+        : null;
+    const sopGate: SOPCompletionGate | null = this.config.enforceSOPCloseout
+      ? new SOPCompletionGate()
+      : null;
+    const historyDeduper: HistoryDeduper | null = this.config.dedupeTaskHistory
+      ? new HistoryDeduper()
+      : null;
+
+    // ── Wire #4 (history-deduper) pre-flight check ──
+    // Consult the deduper BEFORE entering the cycle loop so the caller
+    // can abort fast on a thrashing run. Wrapped in try/catch — a
+    // corrupt history file must not crash the run; deduper falls back
+    // to "no duplicate" (permissive). Honest stub: a real IO failure on
+    // `hasRecentDuplicate` surfaces via console.warn rather than being
+    // silently swallowed as "no dupe found".
+    if (historyDeduper) {
+      try {
+        const taskKey = callbacks?.getDedupeTaskKey ? callbacks.getDedupeTaskKey(task) : task;
+        if (historyDeduper.hasRecentDuplicate(taskKey, 3)) {
+          if (callbacks?.onTaskHistoryDuplicate) {
+            const decision = await callbacks.onTaskHistoryDuplicate(taskKey);
+            if (decision === "abort") {
+              this.exitMode();
+              return this.buildResult(
+                false,
+                cycles,
+                totalCost,
+                totalTokens,
+                "cancelled",
+                currentStrategy,
+                filesChanged,
+              );
+            }
+          }
+        }
+      } catch (err) {
+        console.warn(`[autonomous] history-deduper preflight failed: ${(err as Error).message}`);
+      }
+    }
     // P1-B7 goal-drift state:
     // - actionHistory: rolling log of last 5 strategy prompts as
     //   AgentAction descriptors. Cheap stand-in for a real tool-call
@@ -1055,6 +1340,48 @@ export class AutonomousExecutor {
       totalTokens += tokensUsed;
       this.heartbeat();
 
+      // ── GenericAgent zombie-wire #1: TurnCounter increment + reset ──
+      // After every model call, advance the counter. On reset boundaries
+      // (every `toolDescriptionResetTurns` turns), invoke the caller's
+      // tool-description cache clear hook then acknowledge so the same
+      // boundary doesn't re-fire. Wrapped in try/catch — a misbehaving
+      // hook must not fail the parent run.
+      if (turnCounter) {
+        try {
+          const turnCount = turnCounter.increment();
+          if (turnCounter.shouldResetTools()) {
+            try {
+              await callbacks?.onToolDescriptionReset?.(turnCount);
+            } catch (hookErr) {
+              console.warn(
+                `[autonomous] onToolDescriptionReset hook failed: ${(hookErr as Error).message}`,
+              );
+            } finally {
+              turnCounter.acknowledgeReset();
+            }
+          }
+        } catch (err) {
+          console.warn(`[autonomous] turn-counter failed: ${(err as Error).message}`);
+        }
+      }
+
+      // ── GenericAgent zombie-wire #2 (read-side): record SOP step ──
+      // When the gate is active, ask the caller which closeout step the
+      // model invoked this turn (if any). Record it on the gate so
+      // `gate.isComplete()` and `gate.nextExpected()` track progress.
+      // Wrapped in try/catch — a recordSOPStep failure must not kill
+      // the parent run; gate just stays at its current progress.
+      if (sopGate && callbacks?.recordSOPStep) {
+        try {
+          const step = await callbacks.recordSOPStep(cycle, output);
+          if (step !== null) {
+            sopGate.recordStep(step);
+          }
+        } catch (err) {
+          console.warn(`[autonomous] recordSOPStep failed: ${(err as Error).message}`);
+        }
+      }
+
       trajectory.record("response" as FrameKind, output.slice(0, 400), { cycle, tokensUsed });
 
       // ── Phase-13: hidden-test-aware patch scoring ──
@@ -1359,6 +1686,36 @@ export class AutonomousExecutor {
       }
 
       if (testsOk && typecheckOk && lintOk) {
+        // ── GenericAgent zombie-wire #2: SOP closeout gate enforcement ──
+        // BEFORE marking the run successful, verify the SOP closeout
+        // sequence is complete (update_working_checkpoint → complete_task
+        // → set_todo). If not, emit a "verification: SOP closeout missing"
+        // recovery prompt asking the model to call the remaining step,
+        // and continue the loop (don't exit as success yet). Wrapped in
+        // try/catch — a gate failure must not crash the parent run.
+        if (sopGate) {
+          try {
+            if (!sopGate.isComplete()) {
+              const next = sopGate.nextExpected();
+              if (next) {
+                try {
+                  callbacks?.onSOPCloseoutMissing?.(next, cycle);
+                } catch (hookErr) {
+                  console.warn(
+                    `[autonomous] onSOPCloseoutMissing hook failed: ${(hookErr as Error).message}`,
+                  );
+                }
+                consecutiveFailures++;
+                this.recordCircuitFailure();
+                currentPrompt = buildSOPCloseoutPrompt(task, next, cycle, this.config.maxCycles);
+                continue;
+              }
+            }
+          } catch (err) {
+            console.warn(`[autonomous] sop-completion-gate failed: ${(err as Error).message}`);
+          }
+        }
+
         this.recordCircuitSuccess();
 
         // Shadow git commit on passing cycle
@@ -1464,9 +1821,43 @@ export class AutonomousExecutor {
                 sopPkg.skillsDir ??
                 this.config.sopCrystallization.skillsDir ??
                 (await this.defaultSopSkillsDir());
+
+              // ── GenericAgent zombie-wire #3: renderSOPTemplate ──
+              // Default ON when sopCrystallization is enabled (per
+              // `useSOPTemplate` default). Folds the canonical 4-section
+              // SOP shape (Start/Choose/Execute/Finalize) into the
+              // `taskSummary` field so the crystallized SKILL.md has
+              // the upstream-compatible structure. Wrapped in try/catch
+              // — a template render failure falls back to the raw
+              // taskSummary rather than aborting the crystallization.
+              let renderedTaskSummary = sopPkg.taskSummary;
+              if (this.config.useSOPTemplate !== false) {
+                try {
+                  const steps: string[] = sopPkg.trajectory.map((step, i) => {
+                    const outcome = step.outcome === "success" ? "ok" : "failed";
+                    const result = step.resultSummary ? ` — ${step.resultSummary}` : "";
+                    return `${i + 1}. ${step.tool} [${outcome}]${result}`;
+                  });
+                  const successCount = sopPkg.trajectory.filter(
+                    (s) => s.outcome === "success",
+                  ).length;
+                  const outcomeLine = `${successCount}/${sopPkg.trajectory.length} steps succeeded`;
+                  renderedTaskSummary = renderSOPTemplate({
+                    task: sopPkg.taskSummary,
+                    steps,
+                    outcome: outcomeLine,
+                  });
+                } catch (renderErr) {
+                  console.warn(
+                    `[autonomous] renderSOPTemplate failed (using raw summary): ${(renderErr as Error).message}`,
+                  );
+                  renderedTaskSummary = sopPkg.taskSummary;
+                }
+              }
+
               const sopResult = await crystallizeSop({
                 trajectory: sopPkg.trajectory,
-                taskSummary: sopPkg.taskSummary,
+                taskSummary: renderedTaskSummary,
                 skillsDir,
               });
               callbacks?.onSopCrystallize?.(sopResult);
@@ -1485,6 +1876,103 @@ export class AutonomousExecutor {
               reason: `sop-crystallizer threw: ${reason}`,
             });
             console.warn(`[autonomous] sop-crystallizer threw: ${reason}`);
+          }
+        }
+
+        // ── GenericAgent zombie-wire #5: TextGrad refinement pass ──
+        // Run a single textgrad refinement on the final solution if
+        // both `useTextgradRefinement` is enabled AND the caller
+        // supplies the required opts (critic + evaluator + modifier +
+        // training set). Errors are caught and forwarded to
+        // `onTextgradRefinement` — refinement failures NEVER regress
+        // a passing run, matching the WOTANN "honest stubs over silent
+        // success" bar.
+        if (this.config.useTextgradRefinement && callbacks?.getTextgradRefinementOpts) {
+          try {
+            const pkg = await callbacks.getTextgradRefinementOpts(output, task);
+            if (pkg) {
+              try {
+                let capturedSummary: TextGradRefinementSummary | null = null;
+                // Inject our own onTelemetry alongside the caller's (if
+                // supplied) so we always capture the summary, never
+                // silently dropping it.
+                const userTelemetry = pkg.opts.onTelemetry;
+                const wrappedOpts: TextGradRefinementOpts = {
+                  ...pkg.opts,
+                  onTelemetry: (summary) => {
+                    capturedSummary = summary;
+                    try {
+                      userTelemetry?.(summary);
+                    } catch {
+                      /* caller telemetry handler must not break refinement */
+                    }
+                  },
+                };
+                const tgResult = await runTextgradRefinement(
+                  pkg.originalSolution,
+                  pkg.evaluator,
+                  pkg.modifier,
+                  wrappedOpts,
+                );
+                if (capturedSummary) {
+                  callbacks.onTextgradRefinement?.({
+                    ok: true,
+                    result: tgResult,
+                    summary: capturedSummary,
+                  });
+                } else {
+                  // Optimizer didn't fire telemetry — synthesize the
+                  // summary so the observer always hears the result.
+                  const delta = tgResult.bestScore - tgResult.initialScore;
+                  callbacks.onTextgradRefinement?.({
+                    ok: true,
+                    result: tgResult,
+                    summary: {
+                      initialScore: tgResult.initialScore,
+                      bestScore: tgResult.bestScore,
+                      delta,
+                      stopped: tgResult.stopped,
+                      iterationsRun: tgResult.iterationsRun,
+                      improved: delta > 0,
+                    },
+                  });
+                }
+              } catch (tgErr) {
+                callbacks.onTextgradRefinement?.({
+                  ok: false,
+                  reason: `runTextgradRefinement threw: ${
+                    tgErr instanceof Error ? tgErr.message : String(tgErr)
+                  }`,
+                });
+                console.warn(
+                  `[autonomous] textgrad refinement failed: ${(tgErr as Error).message}`,
+                );
+              }
+            }
+          } catch (err) {
+            // getTextgradRefinementOpts itself threw — still surface so
+            // callers can observe "fired but failed".
+            callbacks.onTextgradRefinement?.({
+              ok: false,
+              reason: `getTextgradRefinementOpts threw: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            });
+            console.warn(`[autonomous] textgrad opts provider failed: ${(err as Error).message}`);
+          }
+        }
+
+        // ── GenericAgent zombie-wire #4: record taskKey to history ──
+        // On successful exit, record the taskKey so the NEXT run's
+        // preflight dedupe check has updated history. Wrapped in
+        // try/catch — a record failure must not regress a passing
+        // run; the worst case is the next run's dedupe check is stale.
+        if (historyDeduper) {
+          try {
+            const taskKey = callbacks?.getDedupeTaskKey ? callbacks.getDedupeTaskKey(task) : task;
+            historyDeduper.record(taskKey);
+          } catch (err) {
+            console.warn(`[autonomous] history-deduper record failed: ${(err as Error).message}`);
           }
         }
 
@@ -1737,6 +2225,32 @@ function buildContextGuardPrompt(base: string, usage: number): string {
     "- If a broad refactor is needed, split it into a fresh-context subtask first.",
     "",
     base,
+  ].join("\n");
+}
+
+/**
+ * Build a follow-up prompt for the SOP closeout gate (GenericAgent
+ * zombie-wire #2). When the verifier passes but the gate is incomplete,
+ * the executor needs the model to invoke the next expected closeout
+ * step rather than exit. This prompt tells the model exactly which
+ * call is still missing, in the order defined by SOP_CLOSEOUT_SEQUENCE.
+ */
+function buildSOPCloseoutPrompt(
+  originalTask: string,
+  nextExpected: "update_working_checkpoint" | "complete_task" | "set_todo",
+  cycle: number,
+  maxCycles: number,
+): string {
+  return [
+    `Cycle ${cycle + 1}/${maxCycles} — verification: SOP closeout missing.`,
+    "",
+    `The task verifier passed, but the SOP closeout sequence is incomplete.`,
+    `Required order: update_working_checkpoint -> complete_task -> set_todo.`,
+    `Next expected call: \`${nextExpected}\`.`,
+    "",
+    `Original task: ${originalTask}`,
+    "",
+    `Invoke \`${nextExpected}\` now. Do not start new work; close out the existing task.`,
   ].join("\n");
 }
 
