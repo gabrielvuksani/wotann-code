@@ -38,7 +38,14 @@ export type WotannSkillCategory =
   | "database"
   | "operations"
   | "research"
-  | "document-creation";
+  | "document-creation"
+  // Categories added with the scientific-agent-skills port (K-Dense).
+  // `analysis` covers evidence evaluation, claim grading, and structured
+  // critique. `writing` covers manuscript / docs authoring patterns.
+  // `data` is reserved for future data-validation / data-cleaning ports.
+  | "analysis"
+  | "writing"
+  | "data";
 
 /**
  * One skill entry. The `file` field is relative to the project root so
@@ -885,6 +892,186 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
       "driver analysis",
     ],
     category: "operations",
+  },
+  // ── K-Dense scientific-agent-skills imports (Port: scientific) ─────
+  // Ten stack-agnostic skills cherry-picked from K-Dense-AI/scientific-
+  // agent-skills (135+ source skills). Selection prioritises broadly-
+  // useful research / writing / evaluation patterns over narrow domain
+  // science (no protein-folding, no quantum simulators, no Python-only
+  // analytical packages). Each lives under skills/scientific/<dir>/
+  // SKILL.md so the loader can follow relative references/, scripts/,
+  // and assets/ paths inside the SKILL.md body. Frontmatter `name:` is
+  // rewritten to `sci-<slug>` so the `name === registry.id` test passes.
+  {
+    id: "sci-database-lookup",
+    file: "skills/scientific/database-lookup/SKILL.md",
+    description:
+      "Single SKILL.md fronting 78 public REST-API databases — NASA, NIST, USGS, NOAA, EPA, PubChem, ChEMBL, DrugBank, FDA, KEGG, ZINC, BindingDB, Materials Project, UniProt, STRING, Ensembl, GEO, GTEx, PDB, AlphaFold, ClinicalTrials.gov, OMIM, ClinVar, USPTO, SEC EDGAR, FRED, World Bank, US Census, WHO. Picks the right database for the user's intent, hits the endpoint, returns raw JSON plus list of databases queried.",
+    triggers: [
+      "database lookup",
+      "public api lookup",
+      "search a public database",
+      "pubchem lookup",
+      "ncbi gene",
+      "clinicaltrials lookup",
+      "fred indicator",
+      "patent search",
+      "look up a compound",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-paper-lookup",
+    file: "skills/scientific/paper-lookup/SKILL.md",
+    description:
+      "Single SKILL.md fronting 10 academic paper databases via REST — PubMed, PMC (full text), bioRxiv, medRxiv, arXiv, OpenAlex, Crossref, Semantic Scholar, CORE, Unpaywall. Picks the right database for the user's intent, supports DOI/PMID/arXiv-id lookups, citation graphs, open-access discovery, author search, and preprint scanning. Returns raw JSON plus list of databases queried.",
+    triggers: [
+      "find papers on",
+      "look up this doi",
+      "look up this pmid",
+      "search pubmed",
+      "search arxiv",
+      "open access copy",
+      "citation graph",
+      "preprint search",
+      "paper lookup",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-hypothesis-generation",
+    file: "skills/scientific/hypothesis-generation/SKILL.md",
+    description:
+      "Structured hypothesis formulation from observations or data — propose testable hypotheses with predictions, alternative mechanisms, and experiment designs that would falsify them. Follows scientific-method framework with explicit prediction-vs-observation contracts. Generalizes from lab science to any 'what should we try next?' workflow that benefits from competing falsifiable hypotheses.",
+    triggers: [
+      "generate hypotheses",
+      "what should we try next",
+      "formulate a hypothesis",
+      "competing explanations",
+      "mechanism hypothesis",
+      "testable prediction",
+      "design an experiment",
+      "scientific method workflow",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-citation-management",
+    file: "skills/scientific/citation-management/SKILL.md",
+    description:
+      "Comprehensive citation management — search Google Scholar and PubMed, extract metadata from CrossRef / PubMed / arXiv, validate citation accuracy, convert DOIs/PMIDs/arXiv-ids to BibTeX, dedupe references, and enforce consistent formatting. Useful for any agent that produces sourced output where citation hallucination is the failure mode.",
+    triggers: [
+      "manage citations",
+      "convert doi to bibtex",
+      "validate citation",
+      "extract paper metadata",
+      "bibtex entry",
+      "build a bibliography",
+      "citation formatting",
+      "deduplicate citations",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-literature-review",
+    file: "skills/scientific/literature-review/SKILL.md",
+    description:
+      "Conduct systematic literature reviews across PubMed, arXiv, bioRxiv, Semantic Scholar and other academic sources — thematic synthesis with verified citations, identifies research gaps, generates markdown / PDF deliverables. Supports APA, Nature, Vancouver, IEEE citation styles. Generalizes to any 'survey the state of X' research workflow.",
+    triggers: [
+      "literature review",
+      "systematic review",
+      "meta analysis",
+      "research synthesis",
+      "state of the art",
+      "survey the field",
+      "identify research gaps",
+      "scoping review",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-brainstorming",
+    file: "skills/scientific/scientific-brainstorming/SKILL.md",
+    description:
+      "Conversational research-ideation skill — acts as an equal thought partner to generate novel research directions, propose interdisciplinary analogies, challenge assumptions, and identify gaps. Best for early-stage exploration before specific observations exist. Generalizes to any 'open-ended what-if' brainstorming session.",
+    triggers: [
+      "brainstorm research ideas",
+      "explore the design space",
+      "interdisciplinary connections",
+      "challenge my assumptions",
+      "research gaps",
+      "what if we tried",
+      "scientific ideation",
+      "early stage exploration",
+    ],
+    category: "research",
+  },
+  {
+    id: "sci-critical-thinking",
+    file: "skills/scientific/scientific-critical-thinking/SKILL.md",
+    description:
+      "Evaluate scientific claims and evidence quality — assess experimental design validity, identify biases and confounders, apply evidence-grading frameworks (GRADE, Cochrane Risk of Bias). Best for evaluating papers, news claims, or internal proposals against rigorous evidence standards. Generalizes to any 'how strong is this claim?' analysis.",
+    triggers: [
+      "evaluate this claim",
+      "evidence quality",
+      "grade the evidence",
+      "cochrane risk of bias",
+      "is this study valid",
+      "identify confounders",
+      "critical analysis",
+      "assess methodology",
+    ],
+    category: "analysis",
+  },
+  {
+    id: "sci-peer-review",
+    file: "skills/scientific/peer-review/SKILL.md",
+    description:
+      "Structured manuscript / grant peer-review skill — checklist-based methodology assessment, statistical-validity check, reproducibility and data-availability review, reporting-standard compliance (CONSORT, STROBE, PRISMA), and constructive feedback writeup. Generalizes to any high-rigor review where the deliverable is a formal review document.",
+    triggers: [
+      "peer review",
+      "review this manuscript",
+      "review this grant",
+      "manuscript critique",
+      "consort compliance",
+      "strobe compliance",
+      "prisma compliance",
+      "reviewer report",
+    ],
+    category: "writing",
+  },
+  {
+    id: "sci-markdown-mermaid",
+    file: "skills/scientific/markdown-mermaid-writing/SKILL.md",
+    description:
+      "Comprehensive markdown + Mermaid diagram writing standard — treats text-based diagrams as the canonical documentation format (git-diffable, renders on GitHub/GitLab/VS Code, fewer tokens than prose, convertible to images later). Ships full style guides, 24 diagram-type references, and 9 document templates. Generalizes to any scientific, engineering, or product documentation.",
+    triggers: [
+      "markdown documentation",
+      "mermaid diagram",
+      "text based diagram",
+      "diagram in markdown",
+      "documentation standard",
+      "render mermaid",
+      "flowchart in markdown",
+      "sequence diagram",
+    ],
+    category: "writing",
+  },
+  {
+    id: "sci-scholar-evaluation",
+    file: "skills/scientific/scholar-evaluation/SKILL.md",
+    description:
+      "Apply the ScholarEval framework to systematically evaluate scholarly work — structured scoring across problem formulation, methodology, analysis, and writing dimensions, with quantitative scores and actionable feedback. Useful as a complement to qualitative peer review or for benchmarking publication readiness against a target venue.",
+    triggers: [
+      "scholar evaluation",
+      "scholareval framework",
+      "score this paper",
+      "publication readiness",
+      "benchmark research quality",
+      "structured evaluation",
+      "quantitative paper review",
+    ],
+    category: "analysis",
   },
 ];
 
