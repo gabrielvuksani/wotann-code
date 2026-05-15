@@ -17,6 +17,7 @@
  * session. Shutdown closes the SQLite connection cleanly.
  */
 
+import { homedir } from "node:os";
 import {
   MeetingPipeline,
   type MeetingState,
@@ -62,7 +63,8 @@ export class MeetingRuntime {
   private currentMeeting: MeetingState | null = null;
 
   constructor(options: MeetingRuntimeOptions = {}) {
-    const home = process.env["HOME"] ?? process.cwd();
+    // os.homedir() resolves to HOME (POSIX) or USERPROFILE (Windows).
+    const home = homedir() || process.cwd();
     const dbPath = options.dbPath ?? `${home}/.wotann/meetings.db`;
     this.pipeline = new MeetingPipeline();
     this.store = new MeetingStore(dbPath);

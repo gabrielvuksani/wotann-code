@@ -24,6 +24,7 @@
 
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 
 // ── Types ──────────────────────────────────────────────
@@ -78,7 +79,10 @@ export class IncrementalIndexer {
   private readonly caseInsensitive: boolean;
 
   constructor(options: IndexerOptions = {}) {
-    const home = process.env["HOME"] ?? process.cwd();
+    // os.homedir() reads HOME on POSIX, USERPROFILE on Windows — preserves
+    // user-scoped cache placement on both platforms. Falls back to cwd if
+    // neither is set (edge case in chrooted/locked-down envs).
+    const home = homedir() || process.cwd();
     this.cachePath = resolve(options.cachePath ?? `${home}/.wotann/index-cache.json`);
     this.caseInsensitive = options.caseInsensitive ?? false;
   }
