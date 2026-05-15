@@ -2263,8 +2263,13 @@ export class KairosRPCHandler {
     try {
       const { execFile } = await import("node:child_process");
       const { promisify } = await import("node:util");
+      const { tmpdir }: typeof import("node:os") = await import("node:os");
+      const { join }: typeof import("node:path") = await import("node:path");
       const execFileAsync = promisify(execFile);
-      const tmpFile = `/tmp/wotann-codex-${Date.now()}.txt`;
+      // Use os.tmpdir() so this works on Windows (TEMP/TMP) — literal
+      // /tmp returned ENOENT on Windows because the directory doesn't
+      // exist.
+      const tmpFile = join(tmpdir(), `wotann-codex-${Date.now()}.txt`);
       const codexModel = targetModel || getProviderDefaults("codex").defaultModel;
       await execFileAsync("codex", ["exec", "-c", `model="${codexModel}"`, "-o", tmpFile, prompt], {
         timeout: 60000,
