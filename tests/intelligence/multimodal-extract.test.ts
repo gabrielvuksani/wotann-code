@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 
 import {
+  createDefaultRegistry,
   createMultimodalRegistry,
   extractMultimodal,
   type MultimodalExtractor,
@@ -121,5 +122,49 @@ describe("multimodal-extract honest failures", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.hint).toContain("kaboom");
+  });
+});
+
+describe("createDefaultRegistry — opt-in MinerU wiring", () => {
+  it("returns a registry with no extractors when MinerU is not detected", async () => {
+    const reg = await createDefaultRegistry({
+      detect: async () => ({
+        available: false,
+        mode: null,
+        reason: "test: MinerU forced unavailable",
+      }),
+    });
+    expect(reg.list().length).toBe(0);
+  });
+
+  it("registers the MinerU extractor when detection reports server mode", async () => {
+    const reg = await createDefaultRegistry({
+      outputDir: join(tempDir, "mineru-out"),
+      detect: async () => ({
+        available: true,
+        mode: "server",
+        serverUrl: "http://localhost:9999",
+      }),
+    });
+    const extractors = reg.list();
+    expect(extractors.length).toBe(1);
+    expect(extractors[0]?.name).toBe("mineru");
+    // The MinerU extractor must match .pdf and ignore others — sanity-check
+    // the registry has the real adapter rather than a stub.
+    expect(extractors[0]?.match("/tmp/sample.pdf")).toBe(true);
+    expect(extractors[0]?.match("/tmp/sample.txt")).toBe(false);
+  });
+
+  it("registers MinerU when detection reports CLI mode", async () => {
+    const reg = await createDefaultRegistry({
+      outputDir: join(tempDir, "mineru-out"),
+      detect: async () => ({
+        available: true,
+        mode: "cli",
+        binPath: "/usr/local/bin/magic-pdf",
+      }),
+    });
+    expect(reg.list().length).toBe(1);
+    expect(reg.list()[0]?.name).toBe("mineru");
   });
 });
