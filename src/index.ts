@@ -8303,6 +8303,91 @@ intentByoaCmd
   registerExploitCommands(program);
 }
 
+// ── wotann persona — identity persona inspection + switching ──
+//
+// PersonaManager (src/identity/persona.ts) loads YAML profiles from
+// `.wotann/personas/` but had no CLI surface — users couldn't see
+// what persona was active or switch between them. This wire exposes
+// list/show/active/switch/init through the standard intent-style
+// handler pattern: pure handler in cli/commands/persona.ts, this
+// shell only translates commander args.
+{
+  const personaCmd = program
+    .command("persona")
+    .description("List, show, switch, or scaffold WOTANN identity personas");
+
+  // Matches prompt/engine.ts:loadPersona which expects personas under
+  // `<workspaceRoot>/.wotann/personas/`. PersonaManager appends the
+  // "personas" subdir; the active-persona pointer file lives next to
+  // it as `<workspaceRoot>/.wotann/active-persona`.
+  const dotWotann = (): string => join(process.cwd(), ".wotann");
+
+  personaCmd
+    .command("list")
+    .description("List configured personas in .wotann/personas/")
+    .action(async () => {
+      const { runPersonaCommand } = await import("./cli/commands/persona.js");
+      const result = await runPersonaCommand({ action: "list", wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  personaCmd
+    .command("show <name>")
+    .description("Print the YAML-derived persona profile")
+    .action(async (name: string) => {
+      const { runPersonaCommand } = await import("./cli/commands/persona.js");
+      const result = await runPersonaCommand({ action: "show", name, wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  personaCmd
+    .command("active")
+    .description("Show the currently-active persona")
+    .action(async () => {
+      const { runPersonaCommand } = await import("./cli/commands/persona.js");
+      const result = await runPersonaCommand({ action: "active", wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  personaCmd
+    .command("switch <name>")
+    .description("Set the active persona (writes .wotann/active-persona)")
+    .action(async (name: string) => {
+      const { runPersonaCommand } = await import("./cli/commands/persona.js");
+      const result = await runPersonaCommand({ action: "switch", name, wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+
+  personaCmd
+    .command("init")
+    .description("Scaffold a default persona under .wotann/personas/")
+    .action(async () => {
+      const { runPersonaCommand } = await import("./cli/commands/persona.js");
+      const result = await runPersonaCommand({ action: "init", wotannDir: dotWotann() });
+      for (const line of result.lines) process.stdout.write(`${line}\n`);
+      if (!result.success) {
+        process.stderr.write(chalk.red(`✗ ${result.error ?? "failed"}\n`));
+        process.exit(1);
+      }
+    });
+}
+
 // ── wotann grep — B9 ParallelGrep semantic-search wire (P1-B9 wire) ─
 //
 // ParallelGrep (src/tools/parallel-grep.ts + grep-subagent.ts, 716 LOC,

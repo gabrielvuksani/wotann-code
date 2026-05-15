@@ -230,6 +230,7 @@ import { AutonomousExecutor } from "../orchestration/autonomous.js";
 import { NotificationManager } from "../desktop/notification-manager.js";
 import { ContextSourceInspector } from "../context/inspector.js";
 import { PersonaManager } from "../identity/persona.js";
+import { getActivePersonaName } from "../cli/commands/persona.js";
 import { SelfHealingPipeline } from "../orchestration/self-healing-pipeline.js";
 import { LSPManager, SymbolOperations } from "../lsp/symbol-operations.js";
 import { LanguageServerRegistry } from "../lsp/server-registry.js";
@@ -1632,8 +1633,11 @@ export class WotannRuntime {
     // Context source inspector: shows exactly what's in the context window (Ctrl+X)
     this.contextInspector = new ContextSourceInspector();
 
-    // Persona manager: 8-file bootstrap, dynamic persona stacking
-    this.personaManager = new PersonaManager(join(config.workingDir, ".wotann", "identity"));
+    // Persona manager: 8-file bootstrap, dynamic persona stacking.
+    // Path matches prompt/engine.ts loadPersona() so `wotann persona`
+    // CLI, runtime introspection, and the prompt assembler all read
+    // the same `.wotann/personas/` directory.
+    this.personaManager = new PersonaManager(join(config.workingDir, ".wotann"));
 
     // Self-healing pipeline singleton: assigned above (pre-AutonomousExecutor
     // construction) so the executor can share the instance. This anchor
@@ -2249,9 +2253,7 @@ export class WotannRuntime {
       // Re-scan the persona dir in case defaults landed after ctor.
       // The manager's public API is immutable — we rebuild a sibling
       // instance and swap in, preserving the ctor contract.
-      const refreshedPersonas = new PersonaManager(
-        join(this.config.workingDir, ".wotann", "identity"),
-      );
+      const refreshedPersonas = new PersonaManager(join(this.config.workingDir, ".wotann"));
       if (refreshedPersonas.getCount() > this.personaManager.getCount()) {
         this.personaManager = refreshedPersonas;
       }
@@ -2522,9 +2524,11 @@ export class WotannRuntime {
     // modules read runtime state (provider/model/cost/surfaces/channels)
     // and emit only the sections that apply — absent capabilities cost
     // zero tokens.
+    const activePersona = getActivePersonaName(join(this.config.workingDir, ".wotann"));
     const basePrompt = assembleSystemPromptParts({
       workspaceRoot: this.config.workingDir,
       mode: "careful",
+      ...(activePersona ? { persona: activePersona } : {}),
       moduleContext: {
         isMinimal: false,
         provider: this.session.provider ?? "unknown",
@@ -5365,9 +5369,11 @@ export class WotannRuntime {
   }
 
   private updateSystemPromptForMode(): void {
+    const activePersona = getActivePersonaName(join(this.config.workingDir, ".wotann"));
     const basePrompt = assembleSystemPromptParts({
       workspaceRoot: this.config.workingDir,
       mode: "careful",
+      ...(activePersona ? { persona: activePersona } : {}),
     });
     const modeInstructions = this.modeCycler.getMergedInstructions();
     // Re-render stable prefix so mode changes still see the latest
