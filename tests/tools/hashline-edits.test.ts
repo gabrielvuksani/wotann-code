@@ -20,7 +20,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, rmSync, readFileSync, writeFileSync, existsSync, chmodSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
@@ -51,7 +51,7 @@ afterEach(() => {
 
 function mkFile(relPath: string, content: string): string {
   const full = join(scratch, relPath);
-  const parent = full.substring(0, full.lastIndexOf("/"));
+  const parent = dirname(full);
   if (parent && parent !== scratch) mkdirSync(parent, { recursive: true });
   writeFileSync(full, content, "utf-8");
   return full;

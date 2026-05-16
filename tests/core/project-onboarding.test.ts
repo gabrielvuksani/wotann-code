@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { ProjectOnboarder } from "../../src/core/project-onboarding.js";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 describe("ProjectOnboarder", () => {
@@ -20,7 +20,7 @@ describe("ProjectOnboarder", () => {
   function setupProject(files: Record<string, string>): void {
     for (const [path, content] of Object.entries(files)) {
       const fullPath = join(tempDir, path);
-      const dir = fullPath.substring(0, fullPath.lastIndexOf("/"));
+      const dir = dirname(fullPath);
       mkdirSync(dir, { recursive: true });
       writeFileSync(fullPath, content, "utf-8");
     }
