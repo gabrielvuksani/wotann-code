@@ -30,6 +30,7 @@ import { createPollinationsAdapter } from "./pollinations.js";
 import { createLlm7Adapter } from "./llm7.js";
 import { createOvhCloudAdapter } from "./ovhcloud.js";
 import { createHordeAdapter } from "./horde.js";
+import { createOpenCodeZenAdapter } from "./opencode-zen.js";
 import {
   createHuggingFaceFreeAdapter,
   isHuggingFaceAnonymouslyAvailable,
@@ -50,14 +51,21 @@ interface BuildOptions {
  * Build the default chain by priority:
  *   10 Pollinations  — fast small model (GPT-OSS 20B), 1 req / 15 sec
  *   20 LLM7.io       — 30 RPM anon, vision (GLM-4.6V), code (Codestral)
+ *   25 OpenCode Zen  — 4 free models (deepseek-v4-flash-free, etc.),
+ *                       Bearer-public anonymous, ~1 req/sec/IP
  *   30 OVHcloud      — Llama 3.3 70B, GPT-OSS 120B, Qwen2.5-VL 72B; 2 RPM/IP
  *   50 AI Horde      — uncensored fallback (worst latency, best variety)
  *   ?? HuggingFace stub — only if anonymously available (currently not)
  *
  * Round 63 turn-23: added LLM7 + OVHcloud per the no-login-cloud
- * research brief. OVH is the first WOTANN free-tier with vision
- * support, closing the gap with curated competitors that gate behind
- * signup + credit card.
+ * research brief.
+ * 2026-05-16: added OpenCode Zen after the 2026-05-16 audit settled
+ * the anonymous-access question — server-side `Bearer public` is
+ * normalised to no-key + IP limiter for `*-free` model ids
+ * (verified via curl probes + reading sst/opencode source). The
+ * older `opencode-zen-research.ts` file (verified 2026-05-01) read
+ * the paid docs and concluded no anonymous tier existed; this
+ * priority slot is the correction.
  *
  * Filters out adapters that flag themselves unavailable (the HF stub
  * advertises `isAnonymouslyAvailable === false` so it's effectively
@@ -68,6 +76,7 @@ export function buildDefaultPublicTierChain(): readonly PublicTierAdapter[] {
   const chain: PublicTierAdapter[] = [
     createPollinationsAdapter(),
     createLlm7Adapter(),
+    createOpenCodeZenAdapter(),
     createOvhCloudAdapter(),
     createHordeAdapter(),
   ];
