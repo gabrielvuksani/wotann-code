@@ -16,6 +16,7 @@
  */
 
 import { canonicalizePathForCheck } from "../utils/path-realpath.js";
+import { getHomeDir } from "../utils/platform.js";
 
 export interface SecretPattern {
   readonly name: string;
@@ -320,7 +321,9 @@ export class SecretScanner {
       // to raw. The raw match below still fires; honest-fallback (QB#6)
       // logs the gap but does not silently approve.
     }
-    const home = process.env["HOME"] ?? process.env["USERPROFILE"] ?? "";
+    // Use platform-aware homedir() (USERPROFILE on Windows, HOME on POSIX).
+    // Direct env access is wrong on Windows where HOME is typically unset.
+    const home = getHomeDir();
 
     for (const dir of PROTECTED_DIRECTORIES) {
       const fullPath = `${home}/${dir}`;

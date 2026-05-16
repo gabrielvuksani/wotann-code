@@ -32,6 +32,7 @@ import {
   type LivingSpecDoc,
 } from "../../intent/living-spec.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "../../providers/header-injection.js";
+import { getHomeDir } from "../../utils/platform.js";
 import {
   detectByoa,
   validateByoaKey,
@@ -183,9 +184,10 @@ function handleDecisionAdd(opts: IntentCommandOptions): IntentCommandResult {
 function requireEnv(opts: IntentCommandOptions): ByoaEnv {
   if (opts.envOverride) return opts.envOverride;
   // Fallback to process env — kept narrow so we don't leak globals.
+  // homedir() resolves USERPROFILE on Windows and HOME on POSIX.
   return {
     envVars: process.env as Readonly<Record<string, string | undefined>>,
-    homeDir: process.env["HOME"] ?? process.env["USERPROFILE"] ?? "",
+    homeDir: getHomeDir(),
   };
 }
 

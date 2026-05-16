@@ -18,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { buildShellCommand } from "../utils/platform.js";
+import { buildShellCommand, nullDevice } from "../utils/platform.js";
 import type { CompletionCriterion, VerificationEvidence } from "./types.js";
 import {
   captureScreenshot as nativeCaptureScreenshot,
@@ -124,8 +124,9 @@ export async function evaluateCompletion(
         break;
       }
       case "lint-pass": {
+        const nul = nullDevice();
         const result = runSilentCommand(
-          "npx biome check . 2>/dev/null || npx eslint . 2>/dev/null || echo 'No linter configured'",
+          `npx biome check . 2>${nul} || npx eslint . 2>${nul} || echo "No linter configured"`,
           config.workingDir,
         );
         passed = result.success || result.output.includes("No linter configured");
@@ -213,9 +214,13 @@ export async function evaluateCompletion(
       }
       case "browser-test": {
         const url = (criterion.config?.["url"] as string) ?? "http://localhost:3000";
-        // Check if the URL is reachable
+        // Check if the URL is reachable. curl exists on Win11+ but stderr
+        // redirect target differs (NUL vs /dev/null). The "-o" target for
+        // curl is also platform-specific — keep at /dev/null for POSIX,
+        // NUL on Windows.
+        const nul = nullDevice();
         const result = runSilentCommand(
-          `curl -s -o /dev/null -w "%{http_code}" ${url} 2>/dev/null || echo "000"`,
+          `curl -s -o ${nul} -w "%{http_code}" ${url} 2>${nul} || echo "000"`,
           config.workingDir,
         );
         const statusCode = parseInt(result.output.trim(), 10);
@@ -360,7 +365,7 @@ export function getDefaultCriteria(
           weight: 3,
           required: true,
           description: "Coverage threshold met",
-          config: { command: "npx vitest run --coverage 2>/dev/null || true" },
+          config: { command: `npx vitest run --coverage 2>${nullDevice()} || true` },
         },
       ];
   }
