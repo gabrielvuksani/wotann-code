@@ -16,7 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { runGrep, type GrepCommandOptions } from "../../src/cli/commands/grep.js";
@@ -31,8 +31,12 @@ function mkScratch(): string {
 }
 
 function mkFile(root: string, relPath: string, content: string): string {
+  // Use node:path.join + dirname so both "/" relPath segments and Windows
+  // backslash paths resolve correctly. Earlier impl used a literal "/"
+  // lastIndexOf which returned -1 on Windows, leaving parent="" and
+  // skipping the mkdirSync.
   const full = join(root, relPath);
-  const parent = full.substring(0, full.lastIndexOf("/"));
+  const parent = dirname(full);
   if (parent && parent !== root) mkdirSync(parent, { recursive: true });
   writeFileSync(full, content, "utf8");
   return full;

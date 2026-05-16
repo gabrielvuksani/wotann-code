@@ -21,11 +21,15 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 
-const startScriptPath =
-  "/Users/gabrielvuksani/Desktop/agent-harness/wotann/src/daemon/start.ts";
+// __dirname-equivalent for ESM; resolves the start script relative to this
+// test file so the assertion works on CI (paths like /Users/runner/work/...)
+// and on Windows runners (D:\a\wotann\wotann\...).
+const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const startScriptPath = resolve(__dirname, "..", "..", "src", "daemon", "start.ts");
 
 describe("daemon/start.ts - script presence + structure", () => {
   it("the start script exists on disk", () => {
