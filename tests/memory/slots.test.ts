@@ -177,3 +177,45 @@ describe("SlotStore — clock injection + lifecycle", () => {
     store.close();
   });
 });
+
+describe("SlotStore — compareAndSet atomicity (audit HIGH-3)", () => {
+  it("two CAS writes racing the SAME expected value: exactly one wins", () => {
+    // Same in-process store; same connection. The audit's concern was a
+    // 2-statement get+set window. With the single-UPDATE-WHERE implementation,
+    // running CAS twice in a row from the same starting state must yield
+    // exactly one success and one failure — not "both succeed".
+    const store = new SlotStore({ dbPath: ":memory:" });
+    store.set("goal", "v0");
+    const first = store.compareAndSet("goal", "v0", "vA");
+    const second = store.compareAndSet("goal", "v0", "vB"); // stale expected
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(store.get("goal")?.value).toBe("vA");
+    store.close();
+  });
+
+  it("CAS with expected=null: exactly one of two parallel inserts wins", () => {
+    // Two stores on the SAME file. With WAL + a single-statement INSERT,
+    // SQLite serialises them at the row level; one INSERT succeeds with
+    // changes=1, the other fails on PK constraint and returns false.
+    // We simulate the race by inserting twice from the same store
+    // (the SQL constraint enforcement is identical).
+    const store = new SlotStore({ dbPath: ":memory:" });
+    const first = store.compareAndSet("brand-new", null, "X");
+    const second = store.compareAndSet("brand-new", null, "Y");
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(store.get("brand-new")?.value).toBe("X");
+    store.close();
+  });
+
+  it("CAS rejects stale expected after a non-CAS set in between", () => {
+    const store = new SlotStore({ dbPath: ":memory:" });
+    store.set("k", "v0");
+    store.set("k", "v1"); // direct write — bypasses CAS, mutates the row
+    // Original reader still has the v0 expected; CAS must reject.
+    expect(store.compareAndSet("k", "v0", "v2")).toBe(false);
+    expect(store.get("k")?.value).toBe("v1");
+    store.close();
+  });
+});

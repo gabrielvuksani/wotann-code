@@ -164,4 +164,42 @@ describe("urlOpener", () => {
     expect(Object.isFrozen(r)).toBe(true);
     expect(Object.isFrozen(r.argv)).toBe(true);
   });
+
+  it("rejects URLs with shell metacharacters", () => {
+    expect(() => urlOpener("https://example.com&calc.exe", "win32")).toThrow(
+      /meta/i,
+    );
+    expect(() => urlOpener("https://example.com|notepad", "win32")).toThrow(
+      /meta/i,
+    );
+    expect(() => urlOpener("https://example.com<inject", "win32")).toThrow(
+      /meta/i,
+    );
+  });
+
+  it("rejects URLs with control chars (CR/LF/NUL)", () => {
+    expect(() => urlOpener("https://example.com\r\nattack", "linux")).toThrow(
+      /control/i,
+    );
+    expect(() => urlOpener("https://example.com\x00", "linux")).toThrow(/control/i);
+  });
+
+  it("rejects non-http(s) schemes", () => {
+    expect(() => urlOpener("javascript:alert(1)", "linux")).toThrow(/http/i);
+    expect(() => urlOpener("data:text/html,<script>", "linux")).toThrow(/http/i);
+    expect(() => urlOpener("ftp://example.com", "linux")).toThrow(/http/i);
+  });
+
+  it("accepts file:// URLs (for local docs)", () => {
+    expect(() => urlOpener("file:///home/user/index.html", "linux")).not.toThrow();
+  });
+
+  it("rejects pathologically long URLs (DoS guard)", () => {
+    const huge = "https://example.com/" + "a".repeat(4100);
+    expect(() => urlOpener(huge, "linux")).toThrow(/exceeds/i);
+  });
+
+  it("rejects empty / non-string input", () => {
+    expect(() => urlOpener("", "linux")).toThrow(/non-empty/i);
+  });
 });
