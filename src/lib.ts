@@ -2508,3 +2508,95 @@ export {
   type VotingOptions,
   type VotingStrategy,
 } from "./intelligence/multi-patch-voter.js";
+
+// ── Multi-Agent Coordination Primitives — ported from rohitg00/agentmemory ──
+//
+// SlotStore: pinned editable key/value rows (persona, preferences, goals)
+// SignalBus: pub/sub message bus for parallel agents
+// LeaseRegistry: TTL-based exclusive resource leases
+// Surfaced via lib.ts so embedders building multi-agent workflows can use
+// them directly. Internal callers should import from the deep paths.
+export {
+  SlotStore,
+  createSlotStore,
+  type MemorySlot,
+  type SlotStoreOptions,
+  SLOTS_SCHEMA_VERSION,
+} from "./memory/slots.js";
+
+export {
+  SignalBus,
+  createSignalBus,
+  type AgentId,
+  type Signal,
+  type SignalKind,
+  type SignalHandler,
+  type Dispose,
+  type EmitOptions,
+  type SignalBusOptions,
+  type SignalBusStats,
+  type SignalTransport,
+} from "./orchestration/signals.js";
+
+export {
+  LeaseRegistry,
+  createLeaseRegistry,
+  type LeaseHandle,
+  type LeaseToken,
+  type LeaseRegistryOptions,
+} from "./orchestration/leases.js";
+
+// ── TokenJuice Compression — ported from tinyhumansai/openhuman ────────────
+//
+// Compresses tool_result content (HTML→markdown, URL shortening, common-token
+// folding) to reduce token bleed by up to 80% before window-intelligence
+// makes routing decisions.
+export {
+  compressToolResult,
+  createUrlMap,
+  expandUrlReferences,
+  type CompressOptions,
+  type CompressionMeta,
+  type UrlMap,
+} from "./context/token-juice.js";
+
+// ── Adaptive Search Router — ported from LearningCircuit/local-deep-research ─
+//
+// Picks the best 2-3 search backends per sub-question based on classification
+// (factual / academic / news / code / multimedia). Backends are injected for
+// testability.
+export {
+  route as routeQuestion,
+  classify as classifyQuestion,
+  pickBackends,
+  honestStubBackend,
+  type QuestionCategory,
+  type BackendName,
+  type BackendHit,
+  type BackendFn,
+  type RouterProviders,
+  type RouteOptions,
+  type ClassificationResult as QuestionClassificationResult,
+  type BackendResult,
+  type RouteResult,
+} from "./search/adaptive-router.js";
+
+// ── Adaptive Search Recipes — 4 named research recipes ─────────────────────
+//
+// Composes adaptive routing + TokenJuice compression into named recipes
+// for varying depths: Quick Summary (1 backend, 3 hits) through Document
+// (3 backends, 50 hits). Each returns a structured RecipeResult with
+// honest warnings — never silently fabricates content.
+export {
+  quickSummary,
+  detailed,
+  report,
+  document,
+  runByName as runRecipe,
+  type RecipeName,
+  type FetchBody,
+  type RecipeDeps,
+  type RecipeOptions,
+  type RecipeResult,
+  type RecipeMeta,
+} from "./search/recipes.js";
