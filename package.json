@@ -21,7 +21,7 @@
     "access": "public"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   },
   "repository": {
     "type": "git",
@@ -76,9 +76,9 @@
     "magic-bytes.js": "^1.13.0",
     "react": "^19.2.4",
     "shell-quote": "^1.8.3",
-    "undici": "^8.1.0",
+    "undici": "^8.3.0",
     "ws": "^8.18.0",
-    "yaml": "^2.8.3",
+    "yaml": "^2.9.0",
     "zod": "^4.3.6"
   },
   "peerDependencies": {

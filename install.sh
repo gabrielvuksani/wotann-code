@@ -69,7 +69,7 @@ echo -e "${DIM}The All-Father of AI Agent Harnesses${NC}"
 echo ""
 
 # ---------------------------------------------------------------- Node check
-require_node_version=20
+require_node_version=22
 
 if ! command -v node >/dev/null 2>&1; then
   echo -e "${YELLOW}Node.js not found. Installing Node 22 via nvm...${NC}"
