@@ -20,11 +20,12 @@ describe("Middleware Pipeline", () => {
       // Round 30 added ToolFlowGate at 24.7 (tool-rules consumer).
       // Round 52 added SanitizeToolInputs + ModelCallLimit (open-swe ports).
       // Audit-wire wave added MultisetLoopDetection at 24.55 (deer-flow ports).
-      // Total: 38 layers.
+      // 2026-05-15 zombie-wire wave added VerifierMiddleware (post-effects).
+      // Total: 39 layers.
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(38);
+      expect(names).toHaveLength(39);
       expect(names[0]).toBe("ToolPairValidator");
       expect(names[1]).toBe("IntentGate");
       expect(names).toContain("TrifectaGuard");
@@ -48,8 +49,14 @@ describe("Middleware Pipeline", () => {
       expect(names).toContain("DoomLoop");
       expect(names).toContain("LoopDetection");
       expect(names).toContain("MultisetLoopDetection");
-      // SelfReflection must remain the final (post-response) layer.
-      expect(names[names.length - 1]).toBe("SelfReflection");
+      // 2026-05-15 zombie-wire wave added VerifierMiddleware as the
+      // final layer. SelfReflection (regex pre-pass, cheap) runs first,
+      // then the verifier engine (potentially expensive). Both are
+      // post-response; the verifier's default engine is a bypassed
+      // no-op so this is observability-only until a real engine is
+      // swapped in via createPipelineWithInstances.
+      expect(names[names.length - 2]).toBe("SelfReflection");
+      expect(names[names.length - 1]).toBe("verifier");
     });
 
     it("runs before hooks in forward order", async () => {
