@@ -91,6 +91,13 @@ import {
 } from "./deferred-tool-filter.js";
 import { createTrifectaGuardMiddleware } from "./layers.js";
 import type { TrifectaContext } from "./trifecta-guard.js";
+import { createVerifierMiddleware } from "./verifier.js";
+import type {
+  AggregateVerdict,
+  VerificationArtifact,
+  VerifierAction,
+  VerifierEngine,
+} from "../verification/types.js";
 
 // ── Shared instances for new middleware ────────────────────────
 
@@ -195,6 +202,53 @@ const defaultTrifectaContextProvider = (
   };
 };
 const defaultDenyApprovalHandler = async (): Promise<"approve" | "deny"> => "deny";
+
+// ── Verifier engine (zombie-wire for src/middleware/verifier.ts) ──
+//
+// Round 63 designed `createVerifierMiddleware` as a thin wrapper around a
+// `VerifierEngine` singleton constructed elsewhere. Until this wire the
+// middleware had ZERO production registrations — every call to
+// `pipeline.processAfter` skipped the post-response verifier path entirely.
+//
+// Default engine = ALWAYS-BYPASSED. The middleware's after() hook checks
+// `verdict.bypassed` first; when true it returns the result unchanged
+// (no annotation, no metadata, no success mutation). This matches QB#3:
+// no silent success — the engine is honest that it did nothing, and a
+// real engine can be slotted in via `createPipelineWithInstances({
+// verifierEngine: realEngine })` without re-registering the layer.
+//
+// The bypassed default also means:
+//   - Tests that don't care about verification see the pre-wire behavior
+//     verbatim (no annotation creeping in).
+//   - Pipeline observability sees the layer exist (`getLayer("verifier")`
+//     returns it) so monitoring can confirm the wire is live even when
+//     no engine has been installed yet.
+//   - When the runtime constructs a real VerifierEngine (via
+//     `createVerifierEngine` in src/verification/verifier-engine.ts), the
+//     caller swaps in a real instance using the `createPipelineWithInstances`
+//     overload below.
+const NOOP_VERIFIER_VERDICT: AggregateVerdict = Object.freeze({
+  verdict: "pass" as const,
+  score: 1,
+  perStrategy: [],
+  bypassed: true,
+  totalDurationMs: 0,
+});
+const NOOP_VERIFIER_ACTION: VerifierAction = Object.freeze({ kind: "noop" as const });
+
+class BypassedVerifierEngine implements VerifierEngine {
+  shouldVerify(_artifact: VerificationArtifact): boolean {
+    return false;
+  }
+  async judge(_artifact: VerificationArtifact): Promise<AggregateVerdict> {
+    return NOOP_VERIFIER_VERDICT;
+  }
+  decide(_verdict: AggregateVerdict): VerifierAction {
+    return NOOP_VERIFIER_ACTION;
+  }
+}
+
+const defaultVerifierEngine: VerifierEngine = new BypassedVerifierEngine();
 
 // ── Multiset Loop Detection Adapter ──────────────────────────
 //
@@ -352,6 +406,12 @@ const PIPELINE: readonly Middleware[] = [
   createSanitizeToolInputsMiddleware(defaultSanitizeToolInputsInstance), // 5.8 Sanitize tool inputs
   createModelCallLimitMiddleware(defaultModelCallLimitInstance), // 24.8 Model call limit
   selfReflectionMiddleware, // 25. Self-reflection (post-response validation)
+  // 26.5 Verifier engine wire (zombie-wire — src/middleware/verifier.ts).
+  // Sits AFTER SelfReflection (25) so the cheap regex pre-pass runs first.
+  // The `after()` hook is no-op when the engine returns `bypassed:true`,
+  // which the default BypassedVerifierEngine always does. Callers swap in
+  // a real VerifierEngine via createPipelineWithInstances.
+  createVerifierMiddleware({ engine: defaultVerifierEngine }),
 ];
 
 // ── Pipeline Executor ───────────────────────────────────────
@@ -420,10 +480,15 @@ export function createDefaultPipeline(): MiddlewarePipeline {
 /**
  * Create a pipeline with custom checklist and notification tracker instances.
  * Useful for testing or when the runtime needs direct access to the instances.
+ *
+ * `opts.verifierEngine` (optional) — inject a real VerifierEngine to make
+ * the verifier layer fire. When omitted, the layer registers with the
+ * bypassed default and is a no-op (matches the module-default pipeline).
  */
 export function createPipelineWithInstances(
   checklist: PreCompletionChecklistMiddleware,
   notificationTracker: SystemNotificationTracker,
+  opts?: { readonly verifierEngine?: VerifierEngine },
 ): {
   readonly pipeline: MiddlewarePipeline;
   readonly checklist: PreCompletionChecklistMiddleware;
@@ -445,6 +510,7 @@ export function createPipelineWithInstances(
   readonly title: TitleMiddleware;
   readonly deferredToolFilter: DeferredToolFilterMiddleware;
   readonly skillRulesProvider: SkillRulesProvider;
+  readonly verifierEngine: VerifierEngine;
 } {
   const nonInteractive = new NonInteractiveMiddleware();
   const planEnforcement = new PlanEnforcementMiddleware();
@@ -465,6 +531,11 @@ export function createPipelineWithInstances(
     initialEntries: buildDefaultDeferredToolEntries(),
   });
   const skillRulesProvider = new SkillRulesProvider();
+  // Use the caller-supplied engine when present; otherwise fall back to
+  // the always-bypassed default. This lets tests inject a real engine
+  // (or a mock that returns concrete verdicts) without re-registering
+  // the layer.
+  const verifierEngine: VerifierEngine = opts?.verifierEngine ?? new BypassedVerifierEngine();
 
   const layers: readonly Middleware[] = [
     createToolPairValidatorMiddleware(toolPairValidator),
@@ -506,6 +577,8 @@ export function createPipelineWithInstances(
       rulesProvider: skillRulesProvider.asProvider(),
     }),
     selfReflectionMiddleware,
+    // Verifier wire (mirror of the module-default pipeline order).
+    createVerifierMiddleware({ engine: verifierEngine }),
   ];
   return {
     pipeline: new MiddlewarePipeline(layers),
@@ -528,6 +601,7 @@ export function createPipelineWithInstances(
     title,
     deferredToolFilter,
     skillRulesProvider,
+    verifierEngine,
   };
 }
 
@@ -657,4 +731,15 @@ export function getDefaultDeferredToolFilter(): DeferredToolFilterMiddleware {
  */
 export function getDefaultSkillRulesProvider(): SkillRulesProvider {
   return defaultSkillRulesProviderInstance;
+}
+
+/**
+ * Get the default shared (bypassed) VerifierEngine instance — the zombie-
+ * wire backing for the verifier middleware (order 26.5). The default
+ * engine returns `bypassed:true` on every artifact so the layer is a
+ * no-op until a real engine is installed via
+ * `createPipelineWithInstances({ verifierEngine })`.
+ */
+export function getDefaultVerifierEngine(): VerifierEngine {
+  return defaultVerifierEngine;
 }
