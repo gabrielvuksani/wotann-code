@@ -353,3 +353,188 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
     ),
   ]);
 }
+
+// ── Formal Debate Wire (owl/debate.ts) ─────────────────
+
+import {
+  runDebate,
+  type Debater,
+  type DebateOutcome,
+  type DebateTranscriptEntry,
+} from "./owl/debate.js";
+
+/**
+ * runFormalDebate — wraps dual-persona-reviewer's critic/defender into the
+ * owl multi-turn debate primitive when the caller needs MORE than a single
+ * paired exchange (e.g. 2-3 rebuttal rounds before the verdict).
+ *
+ * Why both shapes coexist:
+ *   - runDualPersonaReview = ONE round, parallel calls, structured verdict.
+ *     Cheap, deterministic, used at every phase gate.
+ *   - runFormalDebate      = N rounds, sequential, opponents see each
+ *     other's arguments and rebut. More expensive — used when the dual-
+ *     persona pass returns "escalate" and a longer debate is warranted.
+ *
+ * The judge consumes the multi-turn transcript and returns a structured
+ * {@link DualPersonaVerdict} — same shape as runDualPersonaReview so the
+ * caller can swap one for the other behind a single decision point.
+ *
+ * Honest stub (QB#6): if no `executor` is supplied, the underlying owl
+ * fixture LLM is used; the verdict will be deterministic but obviously
+ * synthetic (prefixed `[fixture-debater]`). Callers must not treat the
+ * fixture verdict as production review.
+ */
+export interface FormalDebateConfig {
+  /** Rebuttal turns AFTER the opening (default 2). */
+  readonly rebuttalTurns?: number;
+  /** Confidence threshold used to translate debate -> verdict (default 0.7). */
+  readonly strongConfidenceThreshold?: number;
+}
+
+/**
+ * Run a 2-debater formal debate (critic stance vs defender stance) and
+ * collapse the transcript into the same {@link DualPersonaVerdict} shape
+ * returned by runDualPersonaReview, so callers can choose between the
+ * cheap one-shot and the deeper multi-turn shape at the same decision
+ * point.
+ *
+ * When `executor` is omitted, the owl/debate fixture LLM is used (honest
+ * stub per QB#6).
+ */
+export async function runFormalDebate(
+  artifact: string,
+  context: { readonly phaseName: string; readonly phaseGoal: string },
+  executor?: PersonaExecutor,
+  config: FormalDebateConfig = {},
+): Promise<DualPersonaVerdict> {
+  const startedAt = Date.now();
+  const threshold = config.strongConfidenceThreshold ?? 0.7;
+
+  // Adapt a PersonaExecutor (artifact + context -> structured response)
+  // into the debate's per-turn LLM (prompt -> text). Each Debater carries
+  // its own LLM so the executor is called with the correct persona kind.
+  // Tokens used are accumulated across turns into the final aggregate.
+  let criticTokens = 0;
+  let defenderTokens = 0;
+  let lastCritic: PersonaResponse | null = null;
+  let lastDefender: PersonaResponse | null = null;
+
+  const makeLlm =
+    (kind: PersonaKind) =>
+    async (_prompt: string): Promise<string> => {
+      // QB#6: if no executor, defer to the owl fixture by throwing a
+      // sentinel that the outer try/catch swallows. Cleaner: bypass the
+      // executor branch entirely when executor is undefined (see below).
+      if (executor === undefined) {
+        throw new Error("internal: executor undefined branch reached");
+      }
+      const resp = await executor(kind, artifact, context);
+      if (kind === "critic") {
+        criticTokens += resp.tokensUsed;
+        lastCritic = resp;
+      } else {
+        defenderTokens += resp.tokensUsed;
+        lastDefender = resp;
+      }
+      // Surface a compact text representation back into the transcript so
+      // the next round's opponent can rebut against actual content.
+      const items =
+        kind === "critic"
+          ? (resp.issues ?? []).map((i) => `- ${i}`).join("\n")
+          : (resp.strengths ?? []).map((s) => `- ${s}`).join("\n");
+      return [
+        `VERDICT: ${resp.verdict}`,
+        `CONFIDENCE: ${resp.confidence.toFixed(2)}`,
+        kind === "critic" ? "ISSUES:" : "STRENGTHS:",
+        items,
+        `REASONING: ${resp.reasoning}`,
+      ].join("\n");
+    };
+
+  const debaters: readonly Debater[] =
+    executor === undefined
+      ? [
+          { id: "critic", stance: "Find every flaw in the artifact." },
+          { id: "defender", stance: "Defend the artifact as correct and sufficient." },
+        ]
+      : [
+          { id: "critic", stance: "Find every flaw in the artifact.", llm: makeLlm("critic") },
+          {
+            id: "defender",
+            stance: "Defend the artifact as correct and sufficient.",
+            llm: makeLlm("defender"),
+          },
+        ];
+
+  const debateConfig: { rebuttalTurns?: number } = {};
+  if (config.rebuttalTurns !== undefined) {
+    debateConfig.rebuttalTurns = config.rebuttalTurns;
+  }
+  const outcome: DebateOutcome = await runDebate(
+    debaters,
+    `Phase "${context.phaseName}" goal: ${context.phaseGoal}`,
+    debateConfig,
+  );
+
+  // If we used the owl fixture, synthesize an honest "escalate" verdict —
+  // the fixture is deterministic but not a real review (QB#6).
+  if (executor === undefined) {
+    const synthCritic: PersonaResponse = {
+      verdict: "abstain",
+      confidence: 0.0,
+      reasoning: "[fixture-debate] no real executor supplied",
+      tokensUsed: 0,
+      issues: [],
+    };
+    const synthDefender: PersonaResponse = {
+      verdict: "abstain",
+      confidence: 0.0,
+      reasoning: "[fixture-debate] no real executor supplied",
+      tokensUsed: 0,
+      strengths: [],
+    };
+    return {
+      outcome: "escalate",
+      critic: synthCritic,
+      defender: synthDefender,
+      reason: `formal debate ran ${outcome.transcript.length} turns with fixture LLM — escalate to real executor`,
+      totalTokens: 0,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  // Real executor path: use the LAST critic and defender turns as the
+  // canonical persona responses for aggregation.
+  //
+  // TS note: lastCritic / lastDefender are mutated INSIDE a closure
+  // (makeLlm). Control-flow narrowing assumes the initializer value
+  // (null) is still current and collapses post-null-check to `never`.
+  // We assert through `as PersonaResponse | null` to defeat the bogus
+  // narrowing safely — the runtime null-check below still guards us.
+  const cr = lastCritic as PersonaResponse | null;
+  const df = lastDefender as PersonaResponse | null;
+  if (cr === null || df === null) {
+    throw new Error(
+      `runFormalDebate: executor produced no critic or defender response (turns=${outcome.transcript.length})`,
+    );
+  }
+  const aggregated = aggregateVerdicts(cr, df, {
+    strongConfidenceThreshold: threshold,
+    timeoutMs: DEFAULT_DUAL_PERSONA_CONFIG.timeoutMs,
+  });
+  return {
+    outcome: aggregated.outcome,
+    critic: { ...cr, tokensUsed: criticTokens },
+    defender: { ...df, tokensUsed: defenderTokens },
+    reason: `formal debate (${outcome.transcript.length} turns): ${aggregated.reason}`,
+    totalTokens: criticTokens + defenderTokens,
+    durationMs: Date.now() - startedAt,
+  };
+}
+
+/**
+ * Surface the underlying owl transcript so callers can render the
+ * multi-turn argument to the user instead of just showing the verdict.
+ * This is read-only — runFormalDebate is the canonical entry.
+ */
+export type { DebateTranscriptEntry, DebateOutcome };
