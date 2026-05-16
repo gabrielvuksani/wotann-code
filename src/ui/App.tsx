@@ -1581,18 +1581,36 @@ export function WotannApp({
               return `## ${role}\n\n${m.content}\n`;
             }),
           ].join("\n");
-          try {
-            execFileSync("pbcopy", [], { input: md, timeout: 2000 });
-            sysMsg(
-              `Copied ${messages.length} message${messages.length === 1 ? "" : "s"} (${md.length} chars) to clipboard.`,
-            );
-          } catch {
-            // pbcopy unavailable — paste a preview into the chat so the
-            // user can copy from the terminal's scrollback.
-            sysMsg(
-              `pbcopy unavailable. Markdown preview:\n${md.slice(0, 2000)}${md.length > 2000 ? "\n[truncated — /save to write to disk]" : ""}`,
-            );
-          }
+          // Cross-platform clipboard via platform.ts. macOS uses pbcopy,
+          // Windows uses `clip`, Linux falls back through xclip → wl-copy
+          // → xsel until one succeeds. On total failure we surface a
+          // markdown preview into the chat so the user can copy from
+          // scrollback (QB#6 honest fallback).
+          (async () => {
+            const { clipboardCopyFallback } = await import("../utils/platform.js");
+            const candidates = clipboardCopyFallback();
+            let copied = false;
+            let lastErr: string | undefined;
+            for (const c of candidates) {
+              try {
+                execFileSync(c.file, [...c.argv], { input: md, timeout: 2000 });
+                copied = true;
+                break;
+              } catch (err) {
+                lastErr = err instanceof Error ? err.message : String(err);
+              }
+            }
+            if (copied) {
+              sysMsg(
+                `Copied ${messages.length} message${messages.length === 1 ? "" : "s"} (${md.length} chars) to clipboard.`,
+              );
+            } else {
+              const errSuffix = lastErr ? ` (last error: ${lastErr})` : "";
+              sysMsg(
+                `Clipboard tool unavailable${errSuffix}. Markdown preview:\n${md.slice(0, 2000)}${md.length > 2000 ? "\n[truncated — /save to write to disk]" : ""}`,
+              );
+            }
+          })();
           return true;
         }
 
