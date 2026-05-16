@@ -42,9 +42,22 @@ import type { VerifierEngine } from "../verification/types.js";
 export function createVerifierMiddleware(args: {
   readonly engine: VerifierEngine;
   readonly userTaskExtractor?: (ctx: MiddlewareContext) => string;
+  /**
+   * Resolver for the active model id of the turn being verified. When
+   * provided, the engine reads modelId off the artifact and applies the
+   * small-model amplifier sampling bump (a 4B local Gemma gets verified
+   * every turn at the same config rate that gives claude-opus-4-7 30%
+   * sampling). Optional — when omitted, behaviour matches pre-bump
+   * verifier exactly.
+   */
+  readonly activeModelResolver?: (
+    ctx: MiddlewareContext,
+    result: AgentResult,
+  ) => string | undefined;
 }): Middleware {
   const { engine } = args;
   const extractTask = args.userTaskExtractor ?? ((ctx) => ctx.userMessage ?? "");
+  const resolveModel = args.activeModelResolver;
 
   return {
     name: "verifier",
@@ -59,12 +72,14 @@ export function createVerifierMiddleware(args: {
         return result;
       }
 
+      const modelId = resolveModel?.(ctx, result);
       const artifact = {
         userTask: extractTask(ctx),
         primaryResponse: result.content,
         sessionId: ctx.sessionId,
         turnId: result.toolName ? `${ctx.sessionId}-tool-${result.toolName}` : ctx.sessionId,
         ...(result.filePath ? { diff: `[file: ${result.filePath}]` } : {}),
+        ...(modelId !== undefined && modelId.length > 0 ? { modelId } : {}),
       };
 
       let verdict;
