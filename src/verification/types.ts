@@ -53,6 +53,15 @@ export interface VerificationArtifact {
   readonly turnId: string;
   /** Optional assembled diff (for code turns). */
   readonly diff?: string;
+  /**
+   * Active model id when the artifact was produced. When set, the engine
+   * applies the model-size amplifier profile to the sampling rate —
+   * tiny/small models get more verification coverage automatically
+   * (a 4B local Gemma at the same `samplingRate` config gets verified
+   * more often than a claude-opus-4-7 turn). Optional so existing
+   * callers don't need to thread a model id through.
+   */
+  readonly modelId?: string;
 }
 
 /**

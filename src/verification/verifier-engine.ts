@@ -26,6 +26,7 @@ import type {
   VerifierStrategy,
   VerifierVerdict,
 } from "./types.js";
+import { getAmplifierProfile } from "../providers/model-size-classifier.js";
 
 /**
  * Build a VerifierEngine from a config + judge adapter + strategies.
@@ -64,9 +65,24 @@ export function createVerifierEngine(args: {
     }
 
     // Sampler — Bernoulli at samplingRate. Cheap; deterministic in tests.
-    if (args.config.samplingRate >= 1) return true;
-    if (args.config.samplingRate <= 0) return false;
-    return random() < args.config.samplingRate;
+    //
+    // Small-model amplifier: when the artifact carries an active modelId
+    // we resolve the size tier and use the LARGER of (config rate,
+    // profile rate). A 4B local model with config.samplingRate=0.3 gets
+    // bumped to 1.0 (tiny tier verifierSamplingRate); a claude-opus
+    // turn keeps the config rate because large-tier profile is 0.3 and
+    // the max stays at the user's higher choice. Never DOWNGRADES the
+    // user's explicit choice — only ratchets up for known-weak models.
+    const effectiveRate =
+      typeof artifact.modelId === "string" && artifact.modelId.length > 0
+        ? Math.max(
+            args.config.samplingRate,
+            getAmplifierProfile(artifact.modelId).verifierSamplingRate,
+          )
+        : args.config.samplingRate;
+    if (effectiveRate >= 1) return true;
+    if (effectiveRate <= 0) return false;
+    return random() < effectiveRate;
   }
 
   /**
