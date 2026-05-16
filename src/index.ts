@@ -5991,6 +5991,80 @@ program
     },
   );
 
+// ── wotann architect-implement ─────────────────────────────
+//
+// Sibling of `wotann architect`: Aider-style ARCHITECT → IMPLEMENTER
+// two-pass orchestration. The architect produces a structured spec; the
+// implementer translates the spec to code. Wires
+// src/orchestration/architect-implement.ts (previously a zombie module
+// per the post-work audit #24) into the public CLI.
+
+program
+  .command("architect-implement <prompt>")
+  .description("Aider-style two-pass: architect produces spec, implementer writes code")
+  .option("--architect-provider <provider>", "Provider for architect phase")
+  .option("--implementer-provider <provider>", "Provider for implementer phase")
+  .action(
+    async (
+      prompt: string,
+      options: { architectProvider?: string; implementerProvider?: string },
+    ) => {
+      const { runArchitectImplement } = await import("./orchestration/architect-implement.js");
+      const { createRuntime } = await import("./core/runtime.js");
+      const { runRuntimeQuery } = await import("./cli/runtime-query.js");
+      const runtime = await createRuntime(process.cwd(), "plan");
+
+      if (runtime.getStatus().providers.length === 0) {
+        runtime.close();
+        console.error(chalk.red("No providers configured."));
+        process.exit(1);
+      }
+
+      console.log(chalk.bold("\nWOTANN Architect/Implementer Pipeline\n"));
+      console.log(chalk.dim("  Phase 1: Architect produces spec..."));
+
+      try {
+        // QB#7 per-call state: each LlmCallable closes over `runtime` only
+        // for the duration of this action — no module-level singletons.
+        const makeLlm =
+          (providerName: string | undefined) =>
+          async (p: string): Promise<string> => {
+            const query = await runRuntimeQuery(runtime, {
+              prompt: p,
+              provider: providerName as ProviderName | undefined,
+            });
+            return query.output || query.errors.join("\n");
+          };
+
+        const result = await runArchitectImplement(prompt, {
+          architectLlm: makeLlm(options.architectProvider),
+          implementerLlm: makeLlm(options.implementerProvider),
+        });
+
+        console.log(chalk.bold("\n  Architect Spec:"));
+        console.log(chalk.dim("  " + "─".repeat(60)));
+        console.log(`  ${result.spec.slice(0, 1000)}`);
+
+        console.log(chalk.bold("\n  Implementer Output:"));
+        console.log(chalk.dim("  " + "─".repeat(60)));
+        console.log(`  ${result.implementation.slice(0, 2000)}`);
+
+        // QB#6 honest stubs: surface to the user when either phase was
+        // stubbed so they don't mistake fixture output for a real run.
+        if (result.architectStub || result.implementerStub) {
+          console.log(
+            chalk.yellow(
+              `\n  WARNING: architectStub=${result.architectStub} implementerStub=${result.implementerStub} — this run used fixture text, not a real LLM.`,
+            ),
+          );
+        }
+        console.log("");
+      } finally {
+        runtime.close();
+      }
+    },
+  );
+
 // ── wotann council ─────────────────────────────────────────
 
 program
