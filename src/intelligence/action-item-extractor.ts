@@ -199,3 +199,31 @@ export async function extractActionItems(
   const max = options.maxItems ?? filtered.length;
   return Object.freeze(filtered.slice(0, max));
 }
+
+// ── Round 64 wire (zombie #22) ────────────────────────────────────────
+//
+// `src/intelligence/meeting-capture/transcript-actionable.ts` is a
+// sibling implementation that extracts action items + decisions +
+// attendees from a transcript using a caller-supplied LLM. Its zombie
+// status was: no production importer outside its own test file.
+//
+// RESOLUTION: re-export the sibling's public surface from this module
+// (the canonical / already-wired action-item-extractor) so any code
+// that depends on action-item-extractor automatically reaches the
+// Granola-style transcript extractor too. The two APIs are
+// COMPLEMENTARY, not duplicates — action-item-extractor returns just
+// action items (heuristic + optional LLM); transcript-actionable
+// returns the richer { attendees, actionItems, decisions } shape from
+// a single LLM call. Callers pick whichever shape they need.
+//
+// Types are aliased to avoid the `ActionItem` name collision between
+// the two modules.
+export {
+  extractActionable,
+  TRANSCRIPT_SYSTEM_PROMPT,
+  type TranscriptLlm,
+  type TranscriptLlmCallArgs,
+  type TranscriptExtraction,
+  type DecisionRecord,
+  type ActionItem as TranscriptActionItem,
+} from "./meeting-capture/transcript-actionable.js";
