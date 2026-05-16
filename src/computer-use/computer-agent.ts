@@ -36,6 +36,24 @@ import {
   isAvailable as isCamoufoxAvailable,
 } from "../browser/camoufox-backend.js";
 import type { PageResult, TextResult } from "../browser/camoufox-backend.js";
+import {
+  candidateToClickPoint,
+  resolveElement,
+  type ElementCandidate,
+  type LLMResolver,
+  type ResolveResult,
+} from "../intelligence/perception/element-resolver.js";
+import {
+  emptyIndex,
+  lookupPoint,
+  lookupRegion,
+  recordObservation,
+  type AnchoredIndex,
+  type AnchoredObservation,
+  type LookupPointQuery,
+  type LookupRegionQuery,
+  type Rect,
+} from "../intelligence/perception/screenshot-anchored-memory.js";
 
 // ── API Route Table (40+ fast-path routes) ──────────────────
 
@@ -150,6 +168,26 @@ export class ComputerUseAgent {
   private lastCursor: Coordinate;
   private actionCount: number = 0;
   private lastMinuteReset: number = Date.now();
+  /**
+   * Optional LLM grounding resolver wired into `locateElement` for the
+   * natural-language → screen-coordinate fallback path. When null
+   * (default), `locateElement` operates honestly in DOM-only mode and
+   * returns `{ok:false, reason:"no-llm"}` if a11y elements don't match
+   * the description either. Per QB#6 we NEVER fabricate coordinates.
+   */
+  private readonly llmResolver: LLMResolver | null;
+  /** Feature flag for the element-resolver wire (default ON). */
+  private readonly enableLocateElement: boolean;
+  /** Feature flag for the anchored-memory wire (default ON). */
+  private readonly enableAnchoredMemory: boolean;
+  /**
+   * Per-instance AnchoredIndex (QB#7 — never module-global). Each
+   * mutation rebinds to a new immutable index via `recordObservation`,
+   * so the field itself is reassignable but the values it holds are
+   * frozen. Indexed by screenshotId — callers thread their own id
+   * scheme through `recordScreenshotObservation`.
+   */
+  private anchoredIndex: AnchoredIndex;
 
   constructor(options?: {
     perception?: PerceptionEngine;
@@ -167,6 +205,23 @@ export class ComputerUseAgent {
     disableHumanize?: boolean;
     /** Tune the humanization PRNG seeds / starting cursor. */
     humanizeOptions?: HumanizeOptions;
+    /**
+     * Optional LLM resolver for `locateElement`. The agent does NOT
+     * pin a vendor; callers (CLI / daemon) supply an adapter that
+     * speaks to whichever vision-grounding endpoint they prefer (e.g.
+     * Anthropic computer-use, Skyvern, local multimodal). Honest stub
+     * by default — `null` falls through to DOM/a11y label-matching.
+     */
+    llmResolver?: LLMResolver | null;
+    /** Toggle the element-resolver wire (default `true`). */
+    enableLocateElement?: boolean;
+    /** Toggle the anchored-memory wire (default `true`). */
+    enableAnchoredMemory?: boolean;
+    /**
+     * Pre-seeded AnchoredIndex. Allows callers to thread an existing
+     * index across sessions (e.g. for replay). Defaults to `emptyIndex()`.
+     */
+    anchoredIndex?: AnchoredIndex;
   }) {
     this.perception = options?.perception ?? new PerceptionEngine();
     this.perceptionAdapter = options?.perceptionAdapter ?? new PerceptionAdapter();
@@ -175,6 +230,10 @@ export class ComputerUseAgent {
     this.disableHumanize = options?.disableHumanize === true;
     this.humanizeOptions = options?.humanizeOptions ?? {};
     this.lastCursor = this.humanizeOptions.startCursor ?? DEFAULT_HUMANIZE_START;
+    this.llmResolver = options?.llmResolver ?? null;
+    this.enableLocateElement = options?.enableLocateElement !== false;
+    this.enableAnchoredMemory = options?.enableAnchoredMemory !== false;
+    this.anchoredIndex = options?.anchoredIndex ?? emptyIndex();
   }
 
   /** Public read of humanization state — useful for tests + UI. */
@@ -923,6 +982,174 @@ export class ComputerUseAgent {
     const session = request.session ?? startRecording(`cu-${Date.now()}`);
     const executor = this.wrapExecutorWithHumanization(request.executor);
     return safeExecute({ ...request, executor, session });
+  }
+
+  // ── Perception-cluster wires ──────────────────────────────────────
+  //
+  // Retires three previously-zombie modules from
+  // src/intelligence/perception/ by giving each one a runtime caller
+  // inside the computer-use surface:
+  //
+  //   - element-resolver.ts          → `locateElement()`
+  //   - screenshot-anchored-memory.ts → `recordScreenshotObservation()`
+  //                                      + `lookupScreenshotRegion()`
+  //                                      + `lookupScreenshotPoint()`
+  //                                      + `getAnchoredIndex()`
+  //
+  // (page-comprehension.ts is wired in perception-adapter.ts via
+  // `summarizePage` + `adapt(..., {htmlSnapshot})`.)
+  //
+  // Per QB#11 sibling-site: these methods compose the existing
+  // primitives verbatim, never reimplementing tokenize/match/rank or
+  // index storage. Per QB#7 the anchored index is per-instance, not
+  // module-global. Per QB#6 honest stub: when LLM is null and snapshot
+  // has no matches, `locateElement` surfaces `{ok:false, reason:"no-llm"}`
+  // — it NEVER fabricates a coordinate.
+
+  /**
+   * Map an a11y `ScreenElement` list onto the snapshot shape consumed
+   * by `element-resolver.resolveBySnapshot`. Pure — same elements in,
+   * same snapshot out. Per QB#1 the returned array + entries are frozen.
+   */
+  private static elementsToSnapshot(
+    elements: readonly import("./types.js").ScreenElement[],
+  ): readonly { readonly label: string; readonly bbox: Rect }[] {
+    return Object.freeze(
+      elements.map((el) =>
+        Object.freeze({
+          label: el.label,
+          bbox: Object.freeze({ x: el.x, y: el.y, w: el.width, h: el.height }),
+        }),
+      ),
+    );
+  }
+
+  /** Read-only access to the locate-element toggle (for tests + UI). */
+  isLocateElementEnabled(): boolean {
+    return this.enableLocateElement;
+  }
+
+  /** Read-only access to the LLM resolver (returns null if unset). */
+  getLLMResolver(): LLMResolver | null {
+    return this.llmResolver;
+  }
+
+  /**
+   * Resolve a natural-language element description (e.g. "the blue
+   * Submit button") to candidate screen coordinates by delegating to
+   * `resolveElement(input, llmResolver)`.
+   *
+   * Two-tier honest path:
+   *   1. If `llmResolver` was injected, resolveElement asks the LLM
+   *      first and falls back to snapshot label-matching on error.
+   *   2. Else, snapshot label-matching ONLY — never fabricates.
+   *
+   * Returns the full `ResolveResult` union so callers can branch on
+   * `ok` and surface either the candidate list + click point, or the
+   * honest failure reason (`empty-input`, `no-llm`, `llm-error`).
+   *
+   * Pure-ish: pulls perception itself inline when omitted, which is the
+   * single side-effecting branch (delegates to `perception.perceive()`).
+   */
+  async locateElement(
+    description: string,
+    options?: {
+      readonly perception?: Perception;
+      readonly screenshot?: Uint8Array | null;
+      readonly maxCandidates?: number;
+    },
+  ): Promise<ResolveResult> {
+    if (!this.enableLocateElement) {
+      return { ok: false, reason: "no-llm", detail: "locate-element wire disabled" };
+    }
+    const perception: Perception = options?.perception ?? (await this.perception.perceive());
+    const snapshot = ComputerUseAgent.elementsToSnapshot(perception.elements);
+    const screenshot: Uint8Array | null =
+      options?.screenshot !== undefined
+        ? options.screenshot
+        : perception.screenshot !== null
+          ? new Uint8Array(perception.screenshot)
+          : null;
+    return resolveElement(
+      {
+        screenshot,
+        snapshot,
+        description,
+        ...(options?.maxCandidates !== undefined ? { maxCandidates: options.maxCandidates } : {}),
+      },
+      this.llmResolver,
+    );
+  }
+
+  /**
+   * Convenience: locate an element and immediately reduce the top
+   * candidate to a `{x, y}` click point. Returns null on failure
+   * (per QB#6: honest stub, not silent zero-zero).
+   */
+  async locateElementClickPoint(
+    description: string,
+    options?: { readonly perception?: Perception; readonly screenshot?: Uint8Array | null },
+  ): Promise<{
+    readonly x: number;
+    readonly y: number;
+    readonly candidate: ElementCandidate;
+  } | null> {
+    const result = await this.locateElement(description, options);
+    if (!result.ok) return null;
+    const top = result.candidates[0];
+    if (!top) return null;
+    const point = candidateToClickPoint(top);
+    return { x: point.x, y: point.y, candidate: top };
+  }
+
+  /** Read-only access to the anchored-memory toggle. */
+  isAnchoredMemoryEnabled(): boolean {
+    return this.enableAnchoredMemory;
+  }
+
+  /**
+   * Return the current AnchoredIndex (immutable). Useful for tests +
+   * persistence layers that need to snapshot the index for storage.
+   */
+  getAnchoredIndex(): AnchoredIndex {
+    return this.anchoredIndex;
+  }
+
+  /**
+   * Record an observation in the per-instance AnchoredIndex. Replaces
+   * `this.anchoredIndex` with a NEW frozen index (QB#1 immutability) —
+   * the previous index reference remains valid for callers that captured
+   * it. Returns the new index for convenience.
+   *
+   * Honest stub: when the anchored-memory wire is disabled, this is a
+   * no-op that returns the current (empty) index unchanged.
+   */
+  recordScreenshotObservation(obs: AnchoredObservation): AnchoredIndex {
+    if (!this.enableAnchoredMemory) return this.anchoredIndex;
+    const next = recordObservation(this.anchoredIndex, obs);
+    this.anchoredIndex = next;
+    return next;
+  }
+
+  /**
+   * Find observations on a given screenshot whose region overlaps the
+   * query rectangle. Returns `[]` when the wire is disabled OR no
+   * matches found. Per QB#6 never throws — honest empty.
+   */
+  lookupScreenshotRegion(query: LookupRegionQuery): readonly AnchoredObservation[] {
+    if (!this.enableAnchoredMemory) return [];
+    return lookupRegion(this.anchoredIndex, query);
+  }
+
+  /**
+   * Point-in-region lookup: find observations whose rectangle contains
+   * the given `(x, y)` on the named screenshot. Returns `[]` when the
+   * wire is disabled. Useful for the "what did the agent see when it
+   * clicked HERE?" replay-debugger flow described in the module docstring.
+   */
+  lookupScreenshotPoint(query: LookupPointQuery): readonly AnchoredObservation[] {
+    if (!this.enableAnchoredMemory) return [];
+    return lookupPoint(this.anchoredIndex, query);
   }
 
   // ── V9 T14.1 — ROI zoom recovery wire-up ───────────────────────────
