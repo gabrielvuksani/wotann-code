@@ -13,7 +13,7 @@
  */
 
 import { existsSync, readFileSync, watch, type FSWatcher } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { matchesCronSchedule } from "./cron-utils.js";
@@ -246,7 +246,12 @@ export class EventTriggerSystem {
     for (const trigger of fsTriggers) {
       if (!trigger.watch) continue;
 
-      const watchPath = trigger.watch.startsWith("/")
+      // POSIX absolute starts with "/"; Windows absolute is "C:\…",
+      // "C:/…", or "\\\\server\\share". `isAbsolute` covers both — the
+      // old startsWith("/") check rejected every Windows absolute path
+      // and re-joined it under workspaceDir, producing a double path
+      // that no longer existed on disk.
+      const watchPath = isAbsolute(trigger.watch)
         ? trigger.watch
         : join(workspaceDir, trigger.watch);
 
