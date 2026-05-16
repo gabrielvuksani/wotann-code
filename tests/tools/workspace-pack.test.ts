@@ -16,7 +16,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
@@ -30,7 +30,7 @@ function mkScratch(): string {
 
 function mkFile(root: string, relPath: string, content: string | Buffer): string {
   const full = join(root, relPath);
-  const parent = full.substring(0, full.lastIndexOf("/"));
+  const parent = dirname(full);
   if (parent && parent !== root) mkdirSync(parent, { recursive: true });
   writeFileSync(full, content);
   return full;

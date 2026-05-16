@@ -38,7 +38,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { saveTrajectory, type Trajectory } from "../../src/autopilot/trajectory-recorder.js";
 import { AutoArchiveHook, type SessionSnapshot } from "../../src/hooks/auto-archive.js";
 import { atomicWriteJson } from "../../src/utils/atomic-write.js";
@@ -59,8 +59,10 @@ function expectAtomicJsonPostConditions(targetPath: string): void {
   expect(existsSync(targetPath)).toBe(true);
 
   // 2. No stray temp siblings remain — atomicWriteJson cleans up on success.
-  const parent = targetPath.slice(0, targetPath.lastIndexOf("/"));
-  const base = targetPath.slice(targetPath.lastIndexOf("/") + 1);
+  // Use node:path helpers so backslash-separator Windows paths resolve
+  // correctly. Previously a literal lastIndexOf("/") returned -1 on Windows.
+  const parent = dirname(targetPath);
+  const base = basename(targetPath);
   const stray = readdirSync(parent).filter((f) => f.startsWith(`${base}.tmp.`));
   expect(stray).toEqual([]);
 
