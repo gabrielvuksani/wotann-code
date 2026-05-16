@@ -32,14 +32,32 @@ import { shouldCompact as shouldCompactByFloor, floorFor } from "./compaction-fl
  *                     threshold here (raw token count, not a percentage).
  * @param provider     Model identifier (e.g. "claude-opus-4-7"). Optional
  *                     — unknown models fall back to the `default` floor.
+ * @param totalBudget  Optional total token budget for the session. When
+ *                     provided, the effective floor is capped at
+ *                     `0.5 * totalBudget` so tiny windows (tests, mocked
+ *                     sessions) don't get stuck at the absolute 500K floor.
+ *                     Production sessions with 1M-token windows are
+ *                     unaffected (cap of 500K = the actual floor).
  */
 export function shouldAutoCompactWithFloor(
   needed: boolean,
   tokensUsed: number,
   threshold: number,
   provider?: string,
+  totalBudget?: number,
 ): boolean {
   if (!needed) return false;
+  // Cap the floor relative to the total budget so tiny windows still
+  // get compaction. The 0.5 ratio keeps the floor below the typical
+  // 0.5 threshold so the floor doesn't accidentally short-circuit
+  // compaction at the same level it should fire.
+  if (totalBudget !== undefined && totalBudget > 0) {
+    const cappedFloor = Math.floor(totalBudget * 0.5);
+    const providerFloor = floorFor(provider);
+    const effectiveFloor = Math.min(providerFloor, cappedFloor);
+    if (tokensUsed < effectiveFloor) return false;
+    return tokensUsed >= threshold;
+  }
   return shouldCompactByFloor(tokensUsed, { threshold, provider });
 }
 
