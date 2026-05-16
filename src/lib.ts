@@ -2923,3 +2923,68 @@ export {
   type Lint,
   type LintReport,
 } from "./design/designmd-linter.js";
+
+// ── Computer-use Phase 2 modules — PUBLIC-API (2026-05-16 zombie close) ──
+// Per docs/audit-2026-05-16/zombie-module-triage.md sections 20-22, these
+// three modules were WIRE-DEFER zombies — designed for integration into
+// computer-agent / background-workers / platform-bindings, but the cross-
+// file architectural wire is deeper than one commit. Barrel-exporting
+// them via lib.ts closes the zombie status (they now have a runtime
+// caller path) and lets external SDK consumers compose them directly
+// while the in-tree wiring lands incrementally.
+
+// VM-isolation — Docker-backed per-session sandbox for computer-use
+// (Cua / OpenAI Operator pattern). Caller injects a `VmRunner`.
+export {
+  createVmIsolation,
+  buildDefaultVmRunner,
+  type VmSessionDescriptor,
+  type VmCreateOptions,
+  type VmCreateOk,
+  type VmFailure,
+  type VmCreateResult,
+  type VmExecuteOk,
+  type VmExecuteResult,
+  type VmDestroyOk,
+  type VmDestroyResult,
+  type VmIsolation,
+  type VmRunner,
+} from "./computer-use/vm-isolation.js";
+
+// Persistent task queue — 7-day TTL queue (OpenAI Operator pattern).
+// Pure data layer with file-backed persistence; the daemon's background-
+// workers will consume this in a focused future commit.
+export {
+  emptyQueue,
+  enqueue,
+  dequeue,
+  setStatus,
+  cancelExpired,
+  summarize,
+  saveQueue,
+  loadQueue,
+  SEVEN_DAYS_MS,
+  type TaskStatus as PersistentTaskStatus,
+  type PersistentTask,
+  type TaskQueue as PersistentTaskQueue,
+  type EnqueueOptions as PersistentTaskEnqueueOptions,
+  type LoadResult as PersistentTaskLoadResult,
+} from "./computer-use/persistent-task-queue.js";
+
+// Non-stealing-input — macOS AppleScript click/type/key that targets a
+// specific app WITHOUT bringing it to the foreground. Gated on
+// WOTANN_NON_STEALING=1; production callers pass an `app` to direct
+// input at a backgrounded window while the user keeps their frontmost
+// app focused.
+export {
+  nonStealingClick,
+  nonStealingType,
+  nonStealingKey,
+  type NonStealingOk,
+  type NonStealingErr,
+  type NonStealingResult,
+  type NonStealingClickOptions,
+  type NonStealingTypeOptions,
+  type NonStealingKeyOptions,
+  type NonStealingRunner,
+} from "./computer-use/non-stealing-input.js";
