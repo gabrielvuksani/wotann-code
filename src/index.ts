@@ -11123,6 +11123,71 @@ program
 //   wotann review --branch <ref> [--base <ref>]
 //   wotann review --pr <number>  # uses `gh pr diff <n>`
 //
+// ── wotann see <path> — vision pipeline standalone (2026-05-16) ──
+//
+// Closes the gap in docs/audit-2026-05-16/cross-surface-matrix.md: the
+// vision pipeline had no standalone CLI verb. `wotann see foo.png`
+// reads the file, runs MIME sniff + size check + hash, and prints what
+// the harness knows about it.
+program
+  .command("see <path>")
+  .description("Inspect what the vision pipeline sees about a file (MIME, size, hash, kind)")
+  .option("--json", "Emit raw JSON instead of a human-readable line", false)
+  .action(async (filePath: string, opts: { json?: boolean }) => {
+    const { runSeeCommand, formatSeeResult } = await import("./cli/commands/see.js");
+    const result = await runSeeCommand({
+      path: filePath,
+      ...(opts.json !== undefined ? { json: opts.json } : {}),
+    });
+    if (opts.json === true) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(formatSeeResult(result));
+    }
+    process.exit(result.ok ? 0 : 1);
+  });
+
+// ── wotann computer-use <subcommand> [args...] — Desktop Control CLI ──
+//
+// Closes the CLI gap for the computer-use stack (Desktop + iOS have UI
+// surfaces; CLI users had to go through `wotann build`). Default is
+// dry-run; `--execute` opts into firing via the daemon RPC bridge.
+program
+  .command("computer-use <subcommand> [args...]")
+  .description(
+    "Computer-use action (subcommands: click x y, type text, key combo, screenshot, wait ms, scroll x y delta)",
+  )
+  .option("--execute", "Actually fire the action (requires `wotann engine start`)", false)
+  .option("--json", "Emit raw JSON instead of a human-readable line", false)
+  .action(
+    async (
+      subcommand: string,
+      args: readonly string[],
+      opts: { execute?: boolean; json?: boolean },
+    ) => {
+      const { runComputerUseCommand, formatComputerUseResult } =
+        await import("./cli/commands/computer-use.js");
+      const valid = ["click", "type", "key", "screenshot", "wait", "scroll"] as const;
+      type ValidSub = (typeof valid)[number];
+      if (!(valid as readonly string[]).includes(subcommand)) {
+        console.error(`error: unknown subcommand "${subcommand}". Valid: ${valid.join(", ")}`);
+        process.exit(2);
+      }
+      const result = await runComputerUseCommand({
+        subcommand: subcommand as ValidSub,
+        args,
+        ...(opts.execute !== undefined ? { execute: opts.execute } : {}),
+        ...(opts.json !== undefined ? { json: opts.json } : {}),
+      });
+      if (opts.json === true) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(formatComputerUseResult(result));
+      }
+      process.exit(result.ok ? 0 : 1);
+    },
+  );
+
 // QB #6: failures (no diff, gh missing, no findings) print honestly.
 program
   .command("review")
