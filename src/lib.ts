@@ -1492,6 +1492,15 @@ export {
   type StartTaskOptions,
   type RecordTurnInput,
 } from "./telemetry/task-cost-tracker.js";
+export {
+  classifyModelSize,
+  extractParamCountBillions,
+  getAmplifierProfile,
+  isSmallModel,
+  type ModelSizeTier,
+  type ModelSizeClassification,
+  type SmallModelAmplifierProfile,
+} from "./providers/model-size-classifier.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
