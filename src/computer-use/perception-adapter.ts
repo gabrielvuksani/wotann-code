@@ -10,6 +10,7 @@
  */
 
 import type { ScreenElement, Perception, ElementRef } from "./types.js";
+import { comprehendPage, type PageSummary } from "../intelligence/perception/page-comprehension.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -33,6 +34,40 @@ export interface PerceptionOutput {
   readonly maxElements: number;
   /** How the model should reference elements */
   readonly referenceMode: "coordinate" | "index" | "label";
+  /**
+   * Structured browser/DOM summary derived from an HTML snapshot passed
+   * via `adapt(perception, tier, ctx, { htmlSnapshot })`. Present only
+   * when a snapshot was provided AND the page-comprehension wire is
+   * enabled (see `PerceptionAdapterOptions.enablePageComprehension`).
+   *
+   * Honest stub: undefined when no snapshot was provided, never `null`
+   * for "wired but empty" — empty pages still return a PageSummary with
+   * zeroed counts so callers can distinguish "no input" from "no content".
+   */
+  readonly pageSummary?: PageSummary;
+}
+
+/** Tuning options for the PerceptionAdapter wire-ups. */
+export interface PerceptionAdapterOptions {
+  /**
+   * Toggle the page-comprehension wire (default `true`). When `false`,
+   * any `htmlSnapshot` passed to `adapt()` is ignored and `pageSummary`
+   * is never populated. Use to disable for regression tests or callers
+   * that pre-summarize externally.
+   */
+  readonly enablePageComprehension?: boolean;
+}
+
+/** Per-call inputs that augment the base perception payload. */
+export interface AdaptExtras {
+  /**
+   * Raw HTML/DOM snapshot of the current page. When provided AND the
+   * page-comprehension wire is enabled, the adapter calls
+   * `comprehendPage(snapshot)` and attaches the typed `PageSummary` to
+   * the output so the model gets a structured digest (title, nav, CTAs,
+   * forms) alongside the a11y element list. Pure — never throws.
+   */
+  readonly htmlSnapshot?: string;
 }
 
 // ── Element Budget Thresholds ───────────────────────────
@@ -59,7 +94,11 @@ const FRONTIER_VISION_MODELS: readonly string[] = [
 // ── Interactive Element Types (higher priority in pruning) ──
 
 const INTERACTIVE_TYPES: ReadonlySet<string> = new Set([
-  "button", "input", "link", "select", "checkbox",
+  "button",
+  "input",
+  "link",
+  "select",
+  "checkbox",
 ]);
 
 // ── Scoring Constants ───────────────────────────────────
@@ -79,6 +118,33 @@ const REGION_RIGHT_X = 800;
 // ── Adapter ─────────────────────────────────────────────
 
 export class PerceptionAdapter {
+  /** Per-instance flag (QB#7) — module-level toggle would alias across
+   *  adapters. Default ON since wire is additive + falsy snapshot is a
+   *  no-op. */
+  private readonly pageComprehensionEnabled: boolean;
+
+  constructor(options: PerceptionAdapterOptions = {}) {
+    this.pageComprehensionEnabled = options.enablePageComprehension !== false;
+  }
+
+  /** Read-only access to the page-comprehension toggle. Useful for
+   *  tests + UI that want to render adapter capability. */
+  isPageComprehensionEnabled(): boolean {
+    return this.pageComprehensionEnabled;
+  }
+
+  /**
+   * Summarize a raw HTML/DOM snapshot via the page-comprehension wire.
+   * Returns `null` when the wire is disabled OR the snapshot is empty.
+   * Honest stub: never throws — `comprehendPage` is pure and tolerates
+   * malformed HTML, returning zeroed counts for empty input.
+   */
+  summarizePage(snapshot: string | undefined): PageSummary | null {
+    if (!this.pageComprehensionEnabled) return null;
+    if (!snapshot || snapshot.length === 0) return null;
+    return comprehendPage(snapshot);
+  }
+
   /**
    * Classify a model into a capability tier based on its known capabilities.
    */
@@ -99,7 +165,7 @@ export class PerceptionAdapter {
    * Larger context windows can handle more elements without crowding the prompt.
    */
   getElementBudget(contextWindow: number): number {
-    const tier = ELEMENT_BUDGET_TIERS.find(t => contextWindow >= t.minContext);
+    const tier = ELEMENT_BUDGET_TIERS.find((t) => contextWindow >= t.minContext);
     return tier?.budget ?? 15;
   }
 
@@ -107,25 +173,54 @@ export class PerceptionAdapter {
    * Adapt perception output for the target model.
    * This is the main entry point: given raw perception and a model tier,
    * produce the right format for that model class.
+   *
+   * When `extras.htmlSnapshot` is provided AND the page-comprehension
+   * wire is enabled (default), the returned PerceptionOutput carries a
+   * structured `pageSummary` so downstream prompts can prepend a
+   * "Current page" digest before the element list. Per QB#11 we route
+   * the summarization through the existing `summarizePage` helper
+   * rather than re-inlining `comprehendPage` here.
    */
   adapt(
     perception: Perception,
     tier: ModelCapabilityTier,
     contextWindow: number = 200_000,
+    extras: AdaptExtras = {},
   ): PerceptionOutput {
     const maxElements = this.getElementBudget(contextWindow);
     const elements = pruneElements(perception.elements, maxElements);
+    const pageSummary = this.summarizePage(extras.htmlSnapshot);
 
+    let base: PerceptionOutput;
     switch (tier) {
       case "frontier-vision":
-        return adaptForFrontierVision(perception, elements, maxElements);
+        base = adaptForFrontierVision(perception, elements, maxElements);
+        break;
 
       case "small-vision":
-        return adaptForSmallVision(perception, elements, maxElements);
+        base = adaptForSmallVision(perception, elements, maxElements);
+        break;
 
       case "text-only":
-        return adaptForTextOnly(perception, elements, maxElements);
+        base = adaptForTextOnly(perception, elements, maxElements);
+        break;
     }
+
+    if (pageSummary === null) return base;
+
+    // For text-only models, prepend a compact page summary to the text
+    // description so the model gets a high-signal digest before the
+    // verbose element list. Per QB#1 we build a new object — never
+    // mutate `base`.
+    if (tier === "text-only" && base.textDescription) {
+      return Object.freeze({
+        ...base,
+        pageSummary,
+        textDescription: formatPageSummaryHeader(pageSummary) + "\n\n" + base.textDescription,
+      });
+    }
+
+    return Object.freeze({ ...base, pageSummary });
   }
 
   /**
@@ -145,11 +240,11 @@ export class PerceptionAdapter {
 
       case "label":
         return centerOf(
-          elements.find(e => e.label.toLowerCase().includes(ref.text.toLowerCase())),
+          elements.find((e) => e.label.toLowerCase().includes(ref.text.toLowerCase())),
         );
 
       case "role": {
-        const matches = elements.filter(e => e.type === ref.role);
+        const matches = elements.filter((e) => e.type === ref.role);
         return centerOf(matches[ref.nth ?? 0]);
       }
     }
@@ -213,13 +308,13 @@ function pruneElements(
 ): readonly ScreenElement[] {
   if (elements.length <= maxElements) return elements;
 
-  const scored = elements.map(el => ({
+  const scored = elements.map((el) => ({
     element: el,
     score: scoreElement(el),
   }));
 
   const sorted = [...scored].sort((a, b) => b.score - a.score);
-  return sorted.slice(0, maxElements).map(s => s.element);
+  return sorted.slice(0, maxElements).map((s) => s.element);
 }
 
 function scoreElement(el: ScreenElement): number {
@@ -247,6 +342,46 @@ function generateSetOfMark(screenshot: Buffer | null): Buffer | undefined {
   return screenshot ?? undefined;
 }
 
+// ── Page Summary Header (page-comprehension wire) ───────
+
+/**
+ * Compose a compact one-paragraph header for a PageSummary so a
+ * text-only model gets the high-signal digest before the verbose
+ * element list. Truncates main content to 240 chars + tops nav and
+ * CTAs at 5 each. Honest stub: returns "" for a zeroed summary.
+ */
+function formatPageSummaryHeader(s: PageSummary): string {
+  const lines: string[] = [];
+  if (s.title) lines.push(`Page: "${s.title}"`);
+  if (s.wordCount > 0) {
+    const trimmed = s.mainContent.length > 240 ? s.mainContent.slice(0, 240) + "…" : s.mainContent;
+    lines.push(`Summary (${s.wordCount} words): ${trimmed}`);
+  }
+  if (s.navItems.length > 0) {
+    const top = s.navItems
+      .slice(0, 5)
+      .map((n) => n.text)
+      .join(" | ");
+    lines.push(`Nav: ${top}`);
+  }
+  if (s.callToActions.length > 0) {
+    const top = s.callToActions
+      .slice(0, 5)
+      .map((c) => `${c.kind}:${c.text}`)
+      .join(" | ");
+    lines.push(`CTAs: ${top}`);
+  }
+  if (s.forms.length > 0) {
+    lines.push(
+      `Forms: ${s.forms.length} (${s.forms
+        .flatMap((f) => f.fields.map((x) => x.name))
+        .slice(0, 8)
+        .join(", ")})`,
+    );
+  }
+  return lines.join("\n");
+}
+
 // ── Text Generation ─────────────────────────────────────
 
 /**
@@ -254,9 +389,7 @@ function generateSetOfMark(screenshot: Buffer | null): Buffer | undefined {
  * Each line maps an index number to an element's type, label, and state.
  */
 function generateElementIndex(elements: readonly ScreenElement[]): string {
-  return elements
-    .map((el, i) => formatIndexedElement(el, i))
-    .join("\n");
+  return elements.map((el, i) => formatIndexedElement(el, i)).join("\n");
 }
 
 function formatIndexedElement(el: ScreenElement, index: number): string {
@@ -305,7 +438,7 @@ function formatSpatialElement(el: ScreenElement, index: number): string {
 
 function isFrontierVisionModel(modelId: string): boolean {
   const lower = modelId.toLowerCase();
-  return FRONTIER_VISION_MODELS.some(f => lower.includes(f));
+  return FRONTIER_VISION_MODELS.some((f) => lower.includes(f));
 }
 
 function centerOf(
