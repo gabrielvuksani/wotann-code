@@ -1501,6 +1501,12 @@ export {
   type ModelSizeClassification,
   type SmallModelAmplifierProfile,
 } from "./providers/model-size-classifier.js";
+export {
+  iterativeRevise,
+  type IterativeRevisionInput,
+  type IterativeRevisionResult,
+  type RevisionAttempt,
+} from "./intelligence/iterative-revision.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
