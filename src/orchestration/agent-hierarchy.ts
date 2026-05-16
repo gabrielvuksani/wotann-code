@@ -8,8 +8,26 @@
  * ceiling on nesting depth and tracks the full agent tree.
  *
  * Default max depth: 2 (root at depth 0, children at depth 1).
+ *
+ * SocietyBackedHierarchy (below) wires this gate together with the
+ * `multi-agent-society/society.ts` simulator and the
+ * `generative-agents-deep/observation-stream.ts` memory-augmented feed so
+ * spawned agents share a deterministic World + memory pool.
  */
 
+import { Society, type SocietyConfig, type TickResult } from "./multi-agent-society/society.js";
+import {
+  SocietyAgent,
+  type AgentConfig as SocietyAgentConfig,
+} from "./multi-agent-society/agent.js";
+import {
+  ingest,
+  retrieve,
+  type Observation,
+  type MemoryRecord,
+  type RetrievalQuery,
+  type RetrievalResult,
+} from "./generative-agents-deep/observation-stream.js";
 
 // -- Types -------------------------------------------------------------------
 
@@ -84,7 +102,7 @@ export class AgentHierarchyManager {
       if (depth >= this.maxDepth) {
         throw new Error(
           `Cannot spawn child at depth ${depth}: max depth is ${this.maxDepth}. ` +
-          `Agent "${parentId}" at depth ${parent.depth} cannot have children.`,
+            `Agent "${parentId}" at depth ${parent.depth} cannot have children.`,
         );
       }
 
@@ -126,9 +144,7 @@ export class AgentHierarchyManager {
    * Get all agents at a specific depth.
    */
   getAtDepth(depth: number): readonly AgentNode[] {
-    return [...this.nodes.values()]
-      .filter((n) => n.depth === depth)
-      .map(toReadonly);
+    return [...this.nodes.values()].filter((n) => n.depth === depth).map(toReadonly);
   }
 
   /**
@@ -214,5 +230,179 @@ export class AgentHierarchyManager {
       maxDepthReached: deepest,
       maxDepthAllowed: this.maxDepth,
     };
+  }
+}
+
+// -- SocietyBackedHierarchy --------------------------------------------------
+
+/**
+ * SocietyBackedHierarchy — joins the depth-limiter gate with the
+ * multi-agent-society/society.ts simulator and the
+ * generative-agents-deep/observation-stream.ts memory-augmented feed.
+ *
+ * Use this when you want hierarchy-bounded spawning AND a deterministic
+ * tick loop where every spawned agent observes a shared World and writes
+ * observations into a per-instance memory pool (QB#7 — no module-level
+ * state).
+ *
+ * Honest stub note (QB#6): observation-stream requires a caller-supplied
+ * embedding vector. When the caller doesn't supply one, we use a
+ * deterministic 8-d hash of the action text rather than a fake "default"
+ * vector. This is documented at {@link defaultEmbedding}.
+ */
+export interface SocietyHierarchyConfig {
+  /** Depth ceiling — forwarded to AgentHierarchyManager. */
+  readonly maxDepth?: number;
+  /** World/simulator seed; forwarded to Society. */
+  readonly seed: number;
+  /** Optional world description seen by all agents. */
+  readonly worldDescription?: string;
+  /** Decay rate per tick for memory retrieval (default 0.05). */
+  readonly memoryDecayRate?: number;
+  /** TopK memories returned per retrieve() (default 5). */
+  readonly memoryTopK?: number;
+  /**
+   * Caller-provided embedder. If omitted, a deterministic 8-d hash is
+   * used so retrieval still works for tests without burning model tokens.
+   */
+  readonly embedder?: (text: string) => readonly number[];
+}
+
+const DEFAULT_DECAY_RATE = 0.05;
+const DEFAULT_TOPK = 5;
+
+/**
+ * Deterministic 8-d embedding hash. NOT a semantic embedder — it just
+ * gives observation-stream a non-zero vector so cosine works. Identical
+ * strings produce identical vectors, different strings differ.
+ */
+function defaultEmbedding(text: string): readonly number[] {
+  const dims = 8;
+  const out = new Array<number>(dims).fill(0);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    const slot = i % dims;
+    const prev = out[slot] ?? 0;
+    out[slot] = prev + ((c * 2654435761) >>> 0) / 4_294_967_296;
+  }
+  return Object.freeze(out);
+}
+
+export class SocietyBackedHierarchy {
+  private readonly hierarchy: AgentHierarchyManager;
+  private readonly memories: MemoryRecord[] = [];
+  private readonly embedder: (text: string) => readonly number[];
+  private readonly decayRate: number;
+  private readonly topK: number;
+  private readonly seed: number;
+  private readonly worldDescription: string | undefined;
+  private _society: Society | null = null;
+
+  constructor(config: SocietyHierarchyConfig) {
+    this.hierarchy = new AgentHierarchyManager(config.maxDepth ?? 2);
+    this.embedder = config.embedder ?? defaultEmbedding;
+    this.decayRate = config.memoryDecayRate ?? DEFAULT_DECAY_RATE;
+    this.topK = config.memoryTopK ?? DEFAULT_TOPK;
+    this.seed = config.seed;
+    this.worldDescription = config.worldDescription;
+    // Honest stub (QB#6): no fake "default" Society. The first
+    // spawnSocietyAgent call materializes it; tick() before any spawn
+    // throws a clear error instead of pretending to run.
+  }
+
+  private buildSocietyConfig(roster: readonly SocietyAgent[]): SocietyConfig {
+    return this.worldDescription !== undefined
+      ? { seed: this.seed, worldDescription: this.worldDescription, agents: roster }
+      : { seed: this.seed, agents: roster };
+  }
+
+  /**
+   * Spawn a society agent under an optional parent. Enforces depth via
+   * the hierarchy manager BEFORE constructing the SocietyAgent; if the
+   * gate rejects, no society state is mutated.
+   */
+  spawnSocietyAgent(
+    id: string,
+    parentId: string | null,
+    task: string,
+    agentConfig: Omit<SocietyAgentConfig, "id">,
+  ): AgentNode {
+    // Gate first — throws if depth exceeded.
+    const node = this.hierarchy.registerAgent(id, parentId, task);
+    const sa = new SocietyAgent({ ...agentConfig, id });
+    // Society's roster is immutable by design (QB#7), so we rebuild rather
+    // than mutate. This is intentional — see society.ts header.
+    const roster: readonly SocietyAgent[] =
+      this._society === null ? [sa] : [...this._society.agents, sa];
+    this._society = new Society(this.buildSocietyConfig(roster));
+    return node;
+  }
+
+  /**
+   * Advance the simulation one tick. Each agent's action is also ingested
+   * as a memory record so future tick-driven planning can retrieve it.
+   */
+  async tick(): Promise<TickResult> {
+    if (this._society === null) {
+      throw new Error("SocietyBackedHierarchy.tick: no agents spawned yet");
+    }
+    const result = await this._society.tick();
+    // Augment memory with observations of what each agent did this tick.
+    for (const o of result.outputs) {
+      const obs: Observation = {
+        tick: result.tick,
+        content: `${o.agentId}: ${o.action}`,
+        embedding: this.embedder(o.action),
+      };
+      this.memories.push(ingest(obs));
+    }
+    return result;
+  }
+
+  /**
+   * Retrieve memory-augmented observations by cosine + recency + importance.
+   * Empty pool returns an empty array (QB#6 — no fake "default" memory).
+   */
+  recall(queryText: string, currentTick: number): readonly RetrievalResult[] {
+    const query: RetrievalQuery = {
+      embedding: this.embedder(queryText),
+      currentTick,
+      decayRate: this.decayRate,
+      topK: this.topK,
+    };
+    return retrieve(this.memories, query);
+  }
+
+  /** Forward to hierarchy gate. */
+  canSpawnChild(parentId: string): boolean {
+    return this.hierarchy.canSpawnChild(parentId);
+  }
+
+  /** Forward to hierarchy gate. */
+  updateStatus(id: string, status: AgentStatus): void {
+    this.hierarchy.updateStatus(id, status);
+  }
+
+  /** Forward to hierarchy gate. */
+  getAgent(id: string): AgentNode | null {
+    return this.hierarchy.getAgent(id);
+  }
+
+  /** Forward to hierarchy gate. */
+  getTree(): readonly AgentNode[] {
+    return this.hierarchy.getTree();
+  }
+
+  /** Returns the underlying society for advanced read-only inspection. */
+  get societyInstance(): Society {
+    if (this._society === null) {
+      throw new Error("SocietyBackedHierarchy.societyInstance: no agents spawned yet");
+    }
+    return this._society;
+  }
+
+  /** Number of memory records currently stored. */
+  get memoryCount(): number {
+    return this.memories.length;
   }
 }
