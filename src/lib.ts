@@ -3002,3 +3002,139 @@ export {
   computeCostFromTokens,
   type BuildFirstRunRunnerArgs,
 } from "./cli/first-run-runner-factory.js";
+
+// ── Library Surface v3 — UI / TUI helpers (2026-05-16 zombie close) ──
+// 16 modules from docs/audit-2026-05-16/zombie-module-triage.md rows
+// 25-37 + 50 + 54-56. Each was test-only before this barrel; the
+// in-tree integration into the new chrome contract (AppV3.tsx,
+// f11c57a) lands incrementally as the TUI sprint progresses. Barrel-
+// exporting closes the zombie status NOW so SDK consumers can compose
+// custom TUIs and slash-command sets without reaching into ui/.
+
+// String-width cache — 50× speedup for stringWidth in render loops.
+// Drop-in replacement for npm:string-width in any Int32Array-friendly
+// render path.
+export {
+  StringWidthCache,
+  getDefaultCache as getDefaultStringWidthCache,
+  resetDefaultCache as resetDefaultStringWidthCache,
+  BMP_CACHE_SIZE,
+  MAX_CODEPOINT,
+  WIDTH_SENTINEL,
+  DEFAULT_ASTRAL_MAX_ENTRIES,
+  type StringWidthCacheOptions,
+  type StringWidthCacheStats,
+  type CharWidthResult,
+} from "./ui/string-width-cache.js";
+
+// Markdown streaming — boundary detector + nested fence normalizer for
+// progressive markdown rendering in chat transcripts.
+export {
+  MarkdownStreamState,
+  findStreamSafeBoundary,
+  normalizeNestedFences,
+} from "./ui/markdown-stream.js";
+
+// Cost readout — Crush v0.65-style compact cost banner formatter.
+export {
+  formatCostReadout,
+  COST_READOUT_SEPARATOR,
+  type CostReadoutInput,
+} from "./ui/cost-readout.js";
+
+// Statusline renderer — pure functional statusline segments.
+export {
+  type StatuslineMode,
+  type StatuslineInput,
+  type StatuslineSegment,
+} from "./ui/statusline.js";
+
+// Turn finalize — clears lingering hook indicators on turn boundary.
+export {
+  type HookCellStatus,
+  type ActiveHookCell,
+  type TurnFinalizeState,
+} from "./ui/turn-finalize.js";
+
+// Follow-ups — next-step chip generator after tool calls.
+export { MAX_CHIPS, MAX_CHIP_LENGTH, type ToolResultValue } from "./ui/follow-ups.js";
+
+// Help registry — slash-command catalog for /help overlay.
+export { ALL_HELP_ENTRIES, getHelpByCategory } from "./ui/help-registry.js";
+
+// Keybindings — configurable shortcut manager.
+export { KeybindingManager, type Keybinding } from "./ui/keybindings.js";
+
+// At-completions — @-mention composer popup logic.
+export {
+  findAtToken,
+  atMatches,
+  applyAtCompletion,
+  type AtMatch,
+  type AtTokenInfo,
+} from "./ui/at-completions.js";
+
+// Computer-action parser — parses `click x=100 y=200` style commands.
+export {
+  parseComputerActionCommand,
+  type ParsedComputerAction,
+} from "./ui/computer-action-parser.js";
+
+// Voice controller — TUI push-to-talk + voice mode state machine.
+export {
+  TUIVoiceController,
+  type VoiceControllerDependencies,
+  type VoiceCaptureResult,
+  type VoiceStatusSnapshot,
+} from "./ui/voice-controller.js";
+
+// Terminal title — OSC 0/2 window-title spinner for long-running ops.
+export {
+  setTerminalTitle,
+  clearTerminalTitle,
+  DEFAULT_SPINNER_FRAMES,
+  DEFAULT_SPINNER_FPS,
+  type TerminalTitleOptions,
+} from "./ui/terminal-title.js";
+
+// UI helpers — panel cycling, thinking-effort cycling, attachment
+// resolution, diff-panel entries.
+export {
+  cyclePanel,
+  cycleThinkingEffort,
+  type UIPanel,
+  type AttachmentResolution,
+  type DiffPanelEntry,
+} from "./ui/helpers.js";
+
+// Composer history — cross-session composer line history (~/.wotann/
+// composer-history.txt). Up to 1000 entries.
+export {
+  ComposerHistory,
+  loadEntries as loadComposerHistory,
+  defaultComposerHistoryPath,
+  MAX_HISTORY_ENTRIES as MAX_COMPOSER_HISTORY_ENTRIES,
+} from "./tui/composer-history.js";
+
+// R-09 command palette commands — Cmd+P palette command set.
+export {
+  buildR09Commands,
+  buildMagicSubCommands,
+  humanizeMagicId,
+  registerR09Commands,
+  type R09CommandDeps,
+} from "./ui/components/CommandPaletteCommands.js";
+
+// Codex-parity slash commands — /copy, /diff, /keymap, etc.
+export {
+  CODEX_PARITY_COMMANDS,
+  registerCodexParityCommands,
+  buildOsc52,
+  FAST_MODE_ENV,
+} from "./ui/slash-commands/handlers/codex-parity.js";
+
+// Terminal slash commands — /tui, /terminal-setup.
+export {
+  TERMINAL_COMMANDS,
+  registerTerminalCommands,
+} from "./ui/slash-commands/handlers/terminal.js";
