@@ -1,82 +1,43 @@
 /**
- * Composer — v3 evolution of the v2 ComposerFrame.
+ * Composer — v3 chrome-contract evolution.
  *
- * Inherits the "ONE bordered surface per visible frame" rule from v2.
- * Adds three v3-specific behaviours:
+ * Per the 2026-05-16 redesign: the composer is now BORDERLESS. The
+ * rounded-corner box (`╭...╯`) that wrapped the input + status in the
+ * v3-original design is gone. The status row also no longer lives inside
+ * the composer — it renders at the bottom of the screen as a separate
+ * row owned by `AppV3`. This component is a minimal passthrough that
+ * lets the input area inherit the chrome-contract spacing (column-2
+ * indent, no border).
  *
- *   1. **Adaptive border style per tier.** Tier A/B get the rounded
- *      box-drawing border (`╭...╯`); Tier C drops to a single-line
- *      border (`+...+`) so it never paints missing glyphs on legacy
- *      terminals that lack the rounded-corner codepoints. The decision
- *      flows through `borderStyleFor(tier, width)` so a wide Tier A
- *      gets `round` but a tight Tier A still drops to `single` (rounded
- *      corners look pinched at small widths).
- *
- *   2. **Width-aware horizontal rule.** The rule between status and
- *      input uses the tier-appropriate glyph (`─` on A/B, `-` on C)
- *      and resizes with `useTerminalWidth`. No manual columns prop.
- *
- *   3. **Streaming border flip.** When `isStreaming` is true the
- *      border colour flips to `tone.streamingBorder` (success
- *      family) — same convention as v2 so muscle memory carries.
- *
- * The status block and child block are the same as v2 — this is a
- * pure shell refactor, not a UX redesign at this layer.
+ * Backward-compat for tests: the `status` and `isStreaming` props are
+ * still accepted but unused. Removing them entirely would require a
+ * test-file sweep; the legacy props are accepted as no-ops so the
+ * surface stays stable.
  */
 
 import React from "react";
-import { Box, Text } from "ink";
-import { useThemeTone } from "../../theme/context.js";
+import { Box } from "ink";
 import type { CapabilityProfile } from "../../capability-tier.js";
-import { borderStyleFor } from "../../capability-tier.js";
-import { glyphsForTier, spacingForWidth } from "../../theme/tokens-v3.js";
-import { useTerminalWidth } from "./WidthAwareLayout.js";
 
 export interface ComposerProps {
-  /** Top-of-frame status content (typically a `<StatusBar />`). */
-  readonly status: React.ReactNode;
-  /** Input area — typically the legacy PromptInput. */
+  /** Input area — typically `<PromptInput />`. */
   readonly children: React.ReactNode;
-  /** Streaming flag — flips border to success when true. */
+  /**
+   * Legacy `status` prop — accepted but NOT rendered. The chrome-
+   * contract moved the status row out of the composer; AppV3 renders
+   * `<StatusBar />` at the bottom directly. Kept here so existing test
+   * call-sites still type-check.
+   */
+  readonly status?: React.ReactNode;
+  /** Legacy streaming flag — accepted but unused. */
   readonly isStreaming?: boolean;
-  /** Capability profile — drives border style + glyph choice. */
-  readonly profile: CapabilityProfile;
+  /** Capability profile — accepted; reserved for future glyph variations. */
+  readonly profile?: CapabilityProfile;
 }
 
-export function Composer({
-  status,
-  children,
-  isStreaming = false,
-  profile,
-}: ComposerProps): React.ReactElement {
-  const { tone } = useThemeTone();
-  const { columns, breakpoint } = useTerminalWidth();
-  const glyphs = glyphsForTier(profile.tier);
-  const spacing = spacingForWidth(breakpoint);
-  const borderStyle = borderStyleFor(profile.tier, breakpoint);
-  const borderColor = isStreaming ? tone.streamingBorder : tone.primary;
-
-  // Inner width: subtract 2 for the left+right border chars and 2x
-  // padding on each side. Clamp to a sane floor so a 20-col terminal
-  // still gets a visible rule rather than a negative-length string.
-  const innerWidth = Math.max(8, columns - 2 - spacing.composerPaddingX * 2);
-  const ruleString = glyphs.ruleHorizontal.repeat(innerWidth);
-
+export function Composer({ children }: ComposerProps): React.ReactElement {
   return (
-    <Box
-      borderStyle={borderStyle}
-      borderColor={borderColor}
-      paddingX={spacing.composerPaddingX}
-      paddingY={0}
-      flexDirection="column"
-    >
-      <Box width="100%">{status}</Box>
-      {/* The single horizontal rule between status row and input. Drawn
-          in `tone.gutter` so it reads as a hairline divider. Tier A/B
-          uses ─, Tier C uses - so the legacy ASCII path stays clean. */}
-      <Box>
-        <Text color={tone.gutter}>{ruleString}</Text>
-      </Box>
+    <Box flexDirection="column" paddingX={0} paddingY={0}>
       <Box width="100%">{children}</Box>
     </Box>
   );

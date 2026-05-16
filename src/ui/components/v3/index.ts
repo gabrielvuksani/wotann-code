@@ -50,3 +50,13 @@ export type {
   OverlayKind,
   OverlayManagerHandle,
 } from "./OverlayManager.js";
+
+// ── v3 chrome contract (2026-05-16 redesign — Aurora + Night-Drive) ──
+export { GradientBanner } from "./GradientBanner.js";
+export type { GradientBannerProps, BannerState } from "./GradientBanner.js";
+
+export { ModeCycle, MODE_ORDER } from "./ModeCycle.js";
+export type { ModeCycleProps, AgentMode } from "./ModeCycle.js";
+
+export { ProviderStrip } from "./ProviderStrip.js";
+export type { ProviderStripProps } from "./ProviderStrip.js";
