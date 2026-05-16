@@ -1,11 +1,21 @@
 /**
- * TokenJuice — lossless tool_result compression.
+ * TokenJuice — size-reducing tool_result compression.
  *
- * Three lossless rewrites: HTML→markdown, URL shortening (long URLs →
- * `[url:N]` keyed to a session map), and repeated-fragment folding
- * (boilerplate → `[fold:N]`). Sibling of `tool-arg-truncator.ts`,
- * `importance-compactor.ts`, and `compaction-floor.ts`: those clip
- * destructively at pressure. TokenJuice runs FIRST and stays lossless.
+ * Three rewrites:
+ *   1. HTML → markdown — DESTRUCTIVE: strips <script>, <style>, <noscript>,
+ *      HTML comments, and collapses whitespace. No inverse exists.
+ *   2. URL shortening — REVERSIBLE: long URLs become `[url:N]` keyed to a
+ *      session UrlMap. `expandUrlReferences(text, urlMap)` restores them
+ *      when the caller still has the map.
+ *   3. Repeated-fragment folding — DESTRUCTIVE inside the returned string:
+ *      boilerplate becomes `[fold:N]`. The fold dictionary is local to
+ *      `foldRepeatedFragments` and discarded; tokens are reclaimed but
+ *      the original content is NOT recoverable from the returned string.
+ *
+ * Sibling of `tool-arg-truncator.ts`, `importance-compactor.ts`, and
+ * `compaction-floor.ts`: all are clip-on-pressure helpers. TokenJuice
+ * runs FIRST and is best-effort size-reducing — NOT lossless. Use the
+ * UrlMap to round-trip URLs; treat the other rewrites as one-way.
  *
  * QB#6 honest fallback — below `minInputBytes` returns unchanged with
  * `savedPct=0`. QB#7 per-session state — callers own the UrlMap; module

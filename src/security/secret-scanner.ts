@@ -323,7 +323,12 @@ export class SecretScanner {
     }
     // Use platform-aware homedir() (USERPROFILE on Windows, HOME on POSIX).
     // Direct env access is wrong on Windows where HOME is typically unset.
-    const home = getHomeDir();
+    // Also normalize `home` to forward-slashes so startsWith() works against
+    // the already-forward-slashed `normalized` / `canonicalNormalized`. On
+    // Windows, homedir() returns `C:\Users\foo` which would NOT prefix
+    // `C:/Users/foo/.ssh/id_rsa` without normalization — that bug
+    // effectively disabled `.config/gh`-style multi-segment protection.
+    const home = getHomeDir().replace(/\\/g, "/");
 
     for (const dir of PROTECTED_DIRECTORIES) {
       const fullPath = `${home}/${dir}`;

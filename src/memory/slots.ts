@@ -210,19 +210,49 @@ export class SlotStore {
    * Useful for multi-agent coordination: agent A reads "current-goal",
    * computes a refinement, and CAS-writes only if no other agent has
    * since rewritten it.
+   *
+   * Atomicity: implemented as a single SQL statement so a concurrent
+   * writer on the same SQLite file (this process or another) cannot
+   * sneak between the conditional check and the write. WAL mode +
+   * SQLite serialisable isolation makes this safe for multi-process
+   * coordination on the local filesystem. (Network filesystems with
+   * advisory-only locks are NOT in scope — that case is documented as
+   * an honest stub in the module header.)
    */
   compareAndSet(slotName: string, expected: string | null, next: string): boolean {
     this.assertOpen();
     assertValidSlotName(slotName);
     assertValidValue(next);
-    const current = this.get(slotName);
+    const now = this.now();
     if (expected === null) {
-      if (current !== null) return false;
-    } else {
-      if (current === null || current.value !== expected) return false;
+      // INSERT only when no row exists. SQLite serialises concurrent
+      // inserts on the same primary key — exactly one wins, the rest
+      // fail with SQLITE_CONSTRAINT_PRIMARYKEY which we map to false.
+      try {
+        const result = this.db
+          .prepare(
+            `INSERT INTO memory_slots (slot_name, value, updated_at, schema_version)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .run(slotName, next, now, SLOTS_SCHEMA_VERSION);
+        return result.changes === 1;
+      } catch (err) {
+        // PRIMARY KEY conflict = another writer beat us; honest false.
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("UNIQUE") || msg.includes("PRIMARY KEY")) return false;
+        throw err;
+      }
     }
-    this.set(slotName, next);
-    return true;
+    // Conditional UPDATE: writes only when the existing value equals
+    // `expected`. Single statement → atomic per SQLite's row-level lock.
+    const result = this.db
+      .prepare(
+        `UPDATE memory_slots
+         SET value = ?, updated_at = ?, schema_version = ?
+         WHERE slot_name = ? AND value = ?`,
+      )
+      .run(next, now, SLOTS_SCHEMA_VERSION, slotName, expected);
+    return result.changes === 1;
   }
 
   /** Number of slots currently stored. */

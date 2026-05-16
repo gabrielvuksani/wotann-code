@@ -178,7 +178,11 @@ export function OnboardingWizard({
         return;
       }
       if (input && !key.ctrl && !key.meta) {
-        setToken((p) => p + input);
+        // Bound input length to defend against pathological paste of a
+        // huge clipboard buffer. Real API tokens are <512 chars; 4096
+        // is generous headroom while preventing the masked-render path
+        // from blowing up under a megabyte-paste.
+        setToken((p) => (p.length >= 4096 ? p : p + input));
         return;
       }
       return;
