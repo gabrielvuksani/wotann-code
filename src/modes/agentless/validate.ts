@@ -9,6 +9,7 @@
  */
 
 import { execFileNoThrow } from "../../utils/execFileNoThrow.js";
+import { nodeToolBinary } from "../../utils/platform.js";
 import type { TestRunnerFn, ValidateResult } from "./types.js";
 
 export interface ShadowGitLike {
@@ -136,7 +137,8 @@ async function defaultTestRunner(): Promise<{
   readonly stdout: string;
   readonly stderr: string;
 }> {
-  return execFileNoThrow("npm", ["test", "--silent"]);
+  // HIGH-4 audit fix: bare "npm" ENOENTs on Windows (npm.cmd shim).
+  return execFileNoThrow(nodeToolBinary("npm"), ["test", "--silent"]);
 }
 
 /**

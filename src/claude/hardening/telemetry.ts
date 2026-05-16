@@ -30,6 +30,7 @@
  */
 
 import { execFileNoThrow } from "../../utils/execFileNoThrow.js";
+import { claudeBinary } from "../../utils/platform.js";
 
 import type { CostSnapshot, QuotaProbe } from "../types.js";
 
@@ -102,7 +103,8 @@ export function createCostLedger(): CostLedger {
  */
 export async function getQuotaProbe(): Promise<QuotaProbe> {
   try {
-    const result = await execFileNoThrow("claude", ["/usage", "--json"]);
+    // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
+    const result = await execFileNoThrow(claudeBinary(), ["/usage", "--json"]);
     if (result.exitCode !== 0 || result.stdout.trim().length === 0) {
       return { periodTokens: 0, periodCap: null, remainingPct: null, resetAt: null };
     }

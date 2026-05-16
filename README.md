@@ -71,6 +71,23 @@ wotann engine start
 wotann
 ```
 
+### Windows install
+
+WOTANN runs on Windows 10/11 with Node.js 22.13+. The bash installer above is POSIX-only — Windows users have three supported paths:
+
+```powershell
+# PowerShell one-liner (downloads and runs install.ps1)
+irm https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.ps1 | iex
+
+# Or from npm (when published) — works on every Node-supported OS
+npm install -g wotann
+
+# Or run without installing (npx pulls the latest published version)
+npx wotann@latest
+```
+
+Node.js prerequisite on Windows: `winget install OpenJS.NodeJS.LTS` (Node 22.13+ required). The PowerShell installer enforces this; the npm path surfaces a friendly preflight error on older Node.
+
 That's the whole setup. WOTANN runs **entirely locally by default** (Ollama + free tiers). Drop an API key to upgrade selectively — no lock-in, no telemetry unless you opt in.
 
 ```bash

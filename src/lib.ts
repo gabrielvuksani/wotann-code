@@ -2600,3 +2600,56 @@ export {
   type RecipeResult,
   type RecipeMeta,
 } from "./search/recipes.js";
+
+// ── 2026-05-16 — Top-priority repo integrations (research-extraction.md) ──
+//
+// Six follow-on ports landed via Implementer C-followup. Each closes a
+// gap identified in docs/audit-2026-05-15/research-extraction.md:
+//   - karpathy-principles (item 16): four engineering-discipline rules
+//   - rtk-tool-result-compression (item 15, 9router): head+tail compressor
+//   - citation-handlers (item 19, local-deep-research): citation extraction
+//   - evidence-accumulator (item 19, LDR): per-claim evidence buffer
+//   - adb-android (item 13, UI-TARS-desktop): Android control via ADB
+//   - ui-tars-action-parser (item 13, UI-TARS-desktop): model-action DSL
+export {
+  injectKarpathyPreamble,
+  KARPATHY_FILE_COUNT_THRESHOLD,
+  KARPATHY_LINE_COUNT_THRESHOLD,
+  type KarpathyContext,
+  type KarpathyPrinciplesPreamble,
+  type KarpathyTaskKind,
+} from "./intelligence/karpathy-principles.js";
+export {
+  rtkCompress,
+  RTK_CHARS_PER_TOKEN,
+  type RtkOptions,
+  type RtkResult,
+} from "./intelligence/rtk-tool-result-compression.js";
+export {
+  extractCitations,
+  type Citation as ExtractedCitation,
+} from "./learning/citation-handlers.js";
+export {
+  EvidenceAccumulator,
+  DEFAULT_EVIDENCE_WEIGHT,
+  DEFAULT_EVIDENCE_LOOKUP_LIMIT,
+  MAX_EVIDENCE_WEIGHT,
+  MIN_EVIDENCE_WEIGHT,
+  type EvidenceEntry,
+} from "./learning/evidence-accumulator.js";
+export {
+  AdbAndroid,
+  AdbNotInstalledError,
+  AdbInputValidationError,
+  parseAdbDevicesOutput,
+  registerAdbAndroidBackend,
+  type AndroidDevice,
+  type AdbDeviceState,
+  type AdbShellResult,
+} from "./computer-use/adb-android.js";
+export {
+  parseUiTarsAction,
+  UiTarsParseError,
+  type UiTarsAction,
+  type ScrollDirection,
+} from "./computer-use/ui-tars-action-parser.js";

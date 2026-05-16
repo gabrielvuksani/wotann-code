@@ -71,6 +71,18 @@ export interface Tone {
   readonly danger: string;
   /** Norse signature accent — used for runic glyphs and ornaments. */
   readonly rune: string;
+  /**
+   * Left-gutter accent — used by the v2 `▎` pattern (ToolCallRow,
+   * CodeBlock). Defaults to the palette's `muted` so the gutter reads
+   * as a hairline ornament rather than competing with primary actions.
+   */
+  readonly gutter: string;
+  /**
+   * Border color used by the v2 ComposerFrame while streaming. Lifted
+   * out of the inline runtime conditional in `UnifiedStatusBar` so
+   * surfaces can opt-in by reading a single token (`tone.streamingBorder`).
+   */
+  readonly streamingBorder: string;
 }
 
 /** Build a `Tone` bundle from any `Palette`. */
@@ -87,9 +99,17 @@ export function buildTone(palette: Palette): Tone {
     warning: palette.warning,
     error: palette.error,
     danger: palette.error,
-    // Rune defaults to the accent (cyan). Sepia/light themes still get
-    // a tonally-coherent rune color this way.
-    rune: palette.accent,
+    // Rune prefers the palette's explicit `rune` override (added in the
+    // v2 TUI revamp so dark/sepia/monochrome get distinct hues). Falls
+    // back to the accent so the existing 60+ aliased themes keep working.
+    rune: palette.rune ?? palette.accent,
+    // Gutter accent — used by the v2 `▎` left-gutter pattern. Defaults
+    // to the palette's `muted` slot so the gutter reads as a hairline.
+    gutter: palette.muted,
+    // Streaming border — explicit tone slot consumed by ComposerFrame.
+    // Pulls from `success` so the green-on-stream convention from
+    // UnifiedStatusBar carries over for muscle memory.
+    streamingBorder: palette.success,
   };
 }
 
@@ -137,6 +157,27 @@ export const glyph = Object.freeze({
   cursorBlock: "█", // █
   /** Streaming dot — animated cursor. */
   streamingTail: "▌", // ▌
+  /**
+   * Left-gutter accent — codex-style `▎` bar that prefixes tool call
+   * rows and code blocks in the v2 TUI shell so cards aren't required
+   * to mark code regions.
+   */
+  gutterAccent: "▎", // ▎
+  /**
+   * Horizontal rule character used by the v2 ComposerFrame to draw a
+   * single divider line between the status row and the input row.
+   */
+  ruleHorizontal: "─", // ─
+  /**
+   * Up-tick arrow rendered as a timestamp prefix on user-authored rows
+   * in the v2 TranscriptRow.
+   */
+  arrowUserBack: "↶", // ↶
+  /**
+   * Forward arrow rendered as a timestamp prefix on assistant rows so
+   * the role glance reads as a reply rather than a peer message.
+   */
+  arrowAssistantForward: "↳", // ↳
 });
 
 export type GlyphName = keyof typeof glyph;

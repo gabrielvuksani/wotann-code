@@ -208,10 +208,18 @@ function registerExitHandlers(): void {
     onExit();
     process.kill(process.pid, "SIGTERM");
   });
-  process.once("SIGHUP", () => {
-    onExit();
-    process.kill(process.pid, "SIGHUP");
-  });
+  // HIGH-6 audit fix: SIGHUP is a POSIX signal that Node does NOT emulate
+  // on Windows. Registering the handler is a no-op at best, and
+  // process.kill(pid, "SIGHUP") inside it would throw "Unknown signal" on
+  // some Node versions. Skip the handler entirely on win32 — terminal-
+  // detach semantics there go through job objects + Console events, not
+  // SIGHUP. POSIX hosts still get the alt-buffer cleanup on hangup.
+  if (process.platform !== "win32") {
+    process.once("SIGHUP", () => {
+      onExit();
+      process.kill(process.pid, "SIGHUP");
+    });
+  }
 
   // Crash paths. We DON'T re-throw because Ink already prints the
   // error to stderr; our job here is just to make sure the terminal

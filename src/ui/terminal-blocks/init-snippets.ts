@@ -186,3 +186,38 @@ export function isSupportedShell(value: string): value is SupportedShell {
 function assertNever(value: never): never {
   throw new Error(`buildShellInit: unsupported shell ${String(value)}`);
 }
+
+/**
+ * MED-4 audit fix: zsh/bash/fish init paths are POSIX-only. Windows users
+ * running PowerShell or Windows Terminal see "add this line to ~/.zshrc"
+ * and have no rc file to edit. This helper returns the platform-correct
+ * guidance: PowerShell users get the $PROFILE path + a tip on creating it
+ * if missing. Returns null on non-Windows hosts (callers fall back to the
+ * normal shell-specific rcPath).
+ *
+ * OSC 133 emission from PowerShell uses a different Prompt function
+ * override pattern; full PowerShell init is a separate task — this helper
+ * documents the manual setup path until that lands.
+ */
+export interface WindowsShellGuidance {
+  /** PowerShell profile path users should edit (cmd: $PROFILE). */
+  readonly profilePath: string;
+  /** Shell prompt + Get-Content snippet for users new to $PROFILE. */
+  readonly createProfileHint: string;
+  /** Reminder that conhost.exe doesn't support OSC 133; recommend Win Terminal. */
+  readonly terminalHint: string;
+}
+
+export function getWindowsShellGuidance(
+  platformOverride?: NodeJS.Platform,
+): WindowsShellGuidance | null {
+  const p = platformOverride ?? process.platform;
+  if (p !== "win32") return null;
+  return {
+    profilePath: "$PROFILE  (run `echo $PROFILE` in PowerShell to see the resolved path)",
+    createProfileHint:
+      "If $PROFILE doesn't exist yet: `New-Item -ItemType File -Path $PROFILE -Force`",
+    terminalHint:
+      "OSC 133 rendering requires Windows Terminal (`winget install Microsoft.WindowsTerminal`). The legacy conhost.exe console does NOT support OSC 133 sequences.",
+  };
+}

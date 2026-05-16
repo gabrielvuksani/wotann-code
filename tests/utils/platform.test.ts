@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   buildShellCommand,
   chmodBestEffort,
+  claudeBinary,
   clipboardCopy,
   clipboardCopyFallback,
   getPathDelimiter,
@@ -10,6 +11,7 @@ import {
   getTempDir,
   isMacOS,
   isWindows,
+  nodeToolBinary,
   nullDevice,
   PATH_DELIMITER,
   urlOpener,
@@ -229,6 +231,42 @@ describe("clipboardCopy", () => {
     const r = clipboardCopy("linux");
     expect(Object.isFrozen(r)).toBe(true);
     expect(Object.isFrozen(r.argv)).toBe(true);
+  });
+});
+
+describe("claudeBinary", () => {
+  // HIGH-1 audit fix: bare "claude" ENOENTs on Windows because the npm
+  // shim installs as `claude.cmd`. claudeBinary() centralises the
+  // platform branch so every call site stays consistent.
+  it("returns 'claude.cmd' on Windows", () => {
+    expect(claudeBinary("win32")).toBe("claude.cmd");
+  });
+  it("returns 'claude' on macOS", () => {
+    expect(claudeBinary("darwin")).toBe("claude");
+  });
+  it("returns 'claude' on Linux", () => {
+    expect(claudeBinary("linux")).toBe("claude");
+  });
+  it("respects the current platform when no override is given", () => {
+    const expected = process.platform === "win32" ? "claude.cmd" : "claude";
+    expect(claudeBinary()).toBe(expected);
+  });
+});
+
+describe("nodeToolBinary", () => {
+  // HIGH-3/HIGH-4 audit fix surface: npm/npx install as .cmd shims on
+  // Windows; bare names ENOENT under child_process.spawn without
+  // shell: true. Verify every supported tool name gets the right shim.
+  it("appends .cmd on Windows for npm/npx/yarn/pnpm/tsc", () => {
+    expect(nodeToolBinary("npm", "win32")).toBe("npm.cmd");
+    expect(nodeToolBinary("npx", "win32")).toBe("npx.cmd");
+    expect(nodeToolBinary("yarn", "win32")).toBe("yarn.cmd");
+    expect(nodeToolBinary("pnpm", "win32")).toBe("pnpm.cmd");
+    expect(nodeToolBinary("tsc", "win32")).toBe("tsc.cmd");
+  });
+  it("returns the bare name on POSIX", () => {
+    expect(nodeToolBinary("npm", "darwin")).toBe("npm");
+    expect(nodeToolBinary("npx", "linux")).toBe("npx");
   });
 });
 

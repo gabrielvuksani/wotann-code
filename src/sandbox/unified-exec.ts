@@ -30,7 +30,7 @@
 import { spawn } from "node:child_process";
 import { resolve, isAbsolute } from "node:path";
 import { existsSync, statSync } from "node:fs";
-import { getPlatformShell } from "../utils/platform.js";
+import { buildShellCommand, getPlatformShell } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -311,7 +311,23 @@ export class UnifiedExecSession {
     // in logs when `runShell` is invoked outside the sandbox wrapper.
     warnIfOutsideSandbox();
     return new Promise((resolvePromise) => {
-      const child = spawn(this.shell, ["-c", cmdToRun], {
+      // CRIT-1 audit fix: the prior call hardcoded `["-c", cmdToRun]`,
+      // which silently routed `cmd.exe -c <command>` on Windows — cmd.exe
+      // uses `/c`, so every shell command failed with no useful stderr.
+      // buildShellCommand returns the correct {file, argv} per platform:
+      //   POSIX → ["/bin/sh", ["-c", cmdToRun]]
+      //   Win32 → ["cmd.exe", ["/c", cmdToRun]]
+      // When the caller has overridden `this.shell` explicitly (custom
+      // shell binary), we honor that and use the matching switch flag
+      // ("-c" on POSIX, "/c" on Win32) so the contract still holds.
+      const shellOverridden = this.shell !== getPlatformShell().cmd;
+      const { file, argv } = shellOverridden
+        ? {
+            file: this.shell,
+            argv: [process.platform === "win32" ? "/c" : "-c", cmdToRun] as const,
+          }
+        : buildShellCommand(cmdToRun);
+      const child = spawn(file, [...argv], {
         cwd: this.currentCwd,
         env: this.currentEnv,
       });

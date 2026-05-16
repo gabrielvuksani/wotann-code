@@ -33,6 +33,7 @@ import { homedir, totalmem } from "node:os";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { discoverCodexModelsSync } from "./codex-models.js";
 import { discoverModelsForProviderSync } from "./model-discovery.js";
+import { claudeBinary } from "../utils/platform.js";
 import { resolveOllamaHost } from "./ollama-host.js";
 import type { ProviderAuth, ProviderName, ProviderStatus } from "../core/types.js";
 
@@ -305,7 +306,8 @@ export function isClaudeCliAvailable(): boolean {
   if (process.env["WOTANN_SKIP_CLI_CHECK"] === "1") return false;
 
   try {
-    execFileSync("claude", ["--version"], { stdio: "pipe", timeout: 3000 });
+    // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
+    execFileSync(claudeBinary(), ["--version"], { stdio: "pipe", timeout: 3000 });
     return true;
   } catch {
     return false;

@@ -202,12 +202,21 @@ export async function runDoctor(targetDir: string): Promise<void> {
   });
 
   // 3. Node.js version
+  // LOW-1 / MED-3: package.json declares engines.node >=22.13.0. The
+  // prior check accepted >=20 which let users land on a stale Node and
+  // hit obscure runtime errors. Parse major.minor and compare against
+  // the canonical floor so this check is semver-aware (a 22.12 host
+  // would have passed the bare-major comparison but fails the engines
+  // field on install).
   const nodeVersion = process.version;
-  const majorVersion = parseInt(nodeVersion.slice(1), 10);
+  const nodeParts = nodeVersion.slice(1).split(".");
+  const nodeMajor = parseInt(nodeParts[0] ?? "0", 10);
+  const nodeMinor = parseInt(nodeParts[1] ?? "0", 10);
+  const nodeOk = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 13);
   checks.push({
     name: "Node.js",
-    ok: majorVersion >= 20,
-    detail: `${nodeVersion} (requires ≥20)`,
+    ok: nodeOk,
+    detail: `${nodeVersion} (requires ≥22.13.0)`,
   });
 
   // S4-9: Expanded doctor checks — daemon health, socket, DB integrity,

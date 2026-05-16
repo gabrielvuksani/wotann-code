@@ -21,6 +21,7 @@ import { join, dirname, resolve as resolvePath } from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { clipboardCopy } from "../utils/platform.js";
 import { resolveOllamaHost, ollamaUrl } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "../providers/header-injection.js";
@@ -10410,20 +10411,23 @@ export class KairosRPCHandler {
           await (bindings as { setClipboard: (t: string) => Promise<void> }).setClipboard(text);
           return { ok: true, length: text.length };
         }
-        // Fallback via pbcopy on macOS
+        // HIGH-2 audit fix: route via clipboardCopy() so Windows (clip)
+        // and Linux (xclip) and macOS (pbcopy) all work without
+        // platform-specific branching here. The legacy macOS/linux-only
+        // branches missed Windows.
         const { execFile } = await import("node:child_process");
         const { promisify } = await import("node:util");
         const run = promisify(execFile);
-        if (process.platform === "darwin") {
-          const child = execFile("pbcopy");
+        const cb = clipboardCopy();
+        if (cb.argv.length === 0) {
+          // pbcopy / clip — stdin-only, no args.
+          const child = execFile(cb.file);
           child.stdin?.end(text);
           return { ok: true, length: text.length };
         }
-        if (process.platform === "linux") {
-          await run("xclip", ["-selection", "clipboard"], { input: text } as unknown as object);
-          return { ok: true, length: text.length };
-        }
-        return { error: `Unsupported platform: ${process.platform}` };
+        // xclip and similar take args + stdin input.
+        await run(cb.file, [...cb.argv], { input: text } as unknown as object);
+        return { ok: true, length: text.length };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }

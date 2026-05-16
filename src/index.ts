@@ -5,6 +5,28 @@
  * Routes to TUI (interactive), commands (init, providers, doctor, daemon, memory, etc.), or non-interactive mode.
  */
 
+// ── Node version preflight ─────────────────────────────────
+// MED-3: package.json declares engines.node >=22.13.0 and install.ps1
+// enforces >=22. On older Node, ESM imports below that use Node-22+
+// syntax/APIs would surface as cryptic SyntaxErrors. Run this check
+// BEFORE any heavy imports so the user sees an actionable message.
+//
+// This block intentionally uses ES2015-safe syntax only (no optional
+// chaining, no top-level await, no class fields) so a Node 18 host can
+// parse and execute it before crashing on the rest of the bundle.
+(function preflightNodeVersion(): void {
+  const parts = process.versions.node.split(".");
+  const major = parseInt(parts[0] ?? "0", 10);
+  const minor = parseInt(parts[1] ?? "0", 10);
+  if (major < 22 || (major === 22 && minor < 13)) {
+    process.stderr.write(
+      `WOTANN requires Node.js 22.13.0 or newer (got ${process.version}).\n` +
+        `  Upgrade: https://nodejs.org/en/download (or run 'winget install OpenJS.NodeJS.LTS' on Windows).\n`,
+    );
+    process.exit(1);
+  }
+})();
+
 import { Command } from "commander";
 // Heavy modules deferred to command handlers for sub-250ms first paint.
 // Each is loaded via dynamic import() at the point of use.
@@ -31,7 +53,7 @@ import { execFileNoThrow } from "./utils/execFileNoThrow.js";
 import { setupProxyFromEnv } from "./utils/proxy-setup.js";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "./utils/wotann-home.js";
 import { installProcessHandlers } from "./utils/process-handlers.js";
-import { resolveDaemonSocketPath } from "./daemon/transport/socket-path.js";
+import { resolveDaemonSocketPath, isNamedPipe } from "./daemon/transport/socket-path.js";
 import { buildShellCommand } from "./utils/platform.js";
 
 // V9 Wave 6-RR (SB-9): install uncaughtException + unhandledRejection
@@ -2319,23 +2341,22 @@ engineCmd
         // up to 5s for the daemon to flush WAL checkpoints and close
         // sockets, then escalate to SIGKILL if still alive. `--force`
         // skips the grace window for abandoned daemons.
-        const initialSignal: NodeJS.Signals = opts.force ? "SIGKILL" : "SIGTERM";
-        process.kill(pid, initialSignal);
-        if (!opts.force) {
+        //
+        // HIGH-6 audit fix: SIGKILL is unsupported on Windows. Use
+        // forceKillProcess() which dispatches taskkill /F on win32.
+        if (opts.force) {
+          forceKillProcess(pid);
+          await waitForProcessExit(pid, 2_000);
+        } else {
+          process.kill(pid, "SIGTERM");
           await waitForProcessExit(pid, 5_000);
           if (isProcessAlive(pid)) {
             console.log(
               chalk.yellow(`Engine (PID ${pid}) didn't exit within 5s — escalating to SIGKILL.`),
             );
-            try {
-              process.kill(pid, "SIGKILL");
-            } catch {
-              /* already dead */
-            }
+            forceKillProcess(pid);
             await waitForProcessExit(pid, 2_000);
           }
-        } else {
-          await waitForProcessExit(pid, 2_000);
         }
         try {
           unlinkSync(pidPath);
@@ -2477,25 +2498,23 @@ engineCmd
     if (existsSync(pidPath)) {
       const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
       if (isProcessAlive(pid)) {
-        const signal: NodeJS.Signals = opts.force ? "SIGKILL" : "SIGTERM";
-        try {
-          process.kill(pid, signal);
-        } catch {
-          /* ignore */
-        }
-        if (!opts.force) {
+        // HIGH-6 audit fix: SIGKILL is unsupported on Windows. Branch via
+        // forceKillProcess() so win32 dispatches taskkill /F /PID instead.
+        if (opts.force) {
+          forceKillProcess(pid);
+          await waitForProcessExit(pid, 2_000);
+        } else {
+          try {
+            process.kill(pid, "SIGTERM");
+          } catch {
+            /* ignore */
+          }
           await waitForProcessExit(pid, 5_000);
           if (isProcessAlive(pid)) {
             console.log(chalk.yellow(`SIGTERM timed out; escalating to SIGKILL (PID ${pid}).`));
-            try {
-              process.kill(pid, "SIGKILL");
-            } catch {
-              /* ignore */
-            }
+            forceKillProcess(pid);
             await waitForProcessExit(pid, 2_000);
           }
-        } else {
-          await waitForProcessExit(pid, 2_000);
         }
       }
       try {
@@ -6469,7 +6488,14 @@ function getDaemonPaths(): { pidPath: string; statusPath: string; socketPath: st
 
 async function isDaemonIpcReachable(timeoutMs: number = 750): Promise<boolean> {
   const { socketPath } = getDaemonPaths();
-  if (!existsSync(socketPath)) return false;
+  // CRIT-2 audit fix: Windows named pipes live in the kernel namespace
+  // (\\.\pipe\...), not the filesystem. existsSync always returns false
+  // for those paths, so the prior short-circuit reported the daemon
+  // unreachable even when it was healthy and accepting connections.
+  // Skip the cheap fs check on Windows and go straight to the connect
+  // probe; on POSIX, existsSync still saves us a connect attempt when
+  // the socket file is absent.
+  if (!isNamedPipe(socketPath) && !existsSync(socketPath)) return false;
 
   const { createConnection } = await import("node:net");
   return new Promise((resolve) => {
@@ -6523,6 +6549,34 @@ async function ensureDaemonIpcForCommand(options: {
   return (await waitForDaemonReady(pidPath, 15_000)) !== null;
 }
 
+/**
+ * Cross-platform force-kill for a foreign PID.
+ *
+ * HIGH-6 audit fix: POSIX `process.kill(pid, "SIGKILL")` is unsupported
+ * on Windows — Node either throws "Unknown signal" or no-ops on different
+ * Node versions. The portable equivalent is `taskkill /F /PID <pid>`, a
+ * built-in Windows command since XP. We branch on platform and pick the
+ * right primitive. Returns true when the call dispatched successfully
+ * (does NOT guarantee the process is actually dead — callers should poll
+ * via isProcessAlive afterwards).
+ */
+function forceKillProcess(pid: number): boolean {
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/F", "/PID", String(pid)], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function stopDaemonProcess(pid: number, label: string): Promise<boolean> {
   if (!isProcessAlive(pid)) return true;
 
@@ -6538,9 +6592,9 @@ async function stopDaemonProcess(pid: number, label: string): Promise<boolean> {
   console.error(
     chalk.yellow(`${label} PID ${pid} did not exit after SIGTERM; escalating to SIGKILL.`),
   );
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {
+  // HIGH-6 audit fix: use forceKillProcess() so Windows uses taskkill
+  // instead of an unsupported SIGKILL signal name.
+  if (!forceKillProcess(pid)) {
     return false;
   }
   await waitForProcessExit(pid, 2_000);
@@ -6574,8 +6628,14 @@ async function formatDaemonHealthDiagnostic(indent: string = ""): Promise<string
     );
   }
 
+  // CRIT-3 audit fix: existsSync returns false for Windows named pipes
+  // (kernel namespace, not filesystem). The diagnostic falsely reported
+  // "socket missing" on Windows even when the daemon was running, which
+  // masked the real failure reason. Named pipes are always reported as
+  // "exists" — only the connection failure is meaningful on win32.
+  const socketIsPipe = isNamedPipe(socketPath);
   lines.push(
-    existsSync(socketPath)
+    socketIsPipe || existsSync(socketPath)
       ? `${indent}IPC socket exists at ${socketPath}, but connection failed.`
       : `${indent}IPC socket is missing at ${socketPath}.`,
   );

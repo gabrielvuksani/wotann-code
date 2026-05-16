@@ -236,6 +236,27 @@ describe("KairosIPCClient", () => {
       KairosIPCClient.isDaemonRunning();
       expect(existsSync).toHaveBeenCalled();
     });
+
+    // CRIT-5 audit fix: existsSync returns false for Windows named pipes
+    // (kernel namespace, not filesystem). The new isDaemonRunning treats
+    // any path that looks like a named pipe as "running" — the caller's
+    // next connect() attempt is the authoritative liveness check.
+    it("returns true for a Windows named pipe path even when existsSync is false", async () => {
+      const { existsSync } = await import("node:fs");
+      vi.mocked(existsSync).mockReturnValue(false);
+
+      expect(KairosIPCClient.isDaemonRunning("\\\\.\\pipe\\wotann-test")).toBe(true);
+      // existsSync should NOT have been the deciding call for named pipes.
+      // We accept that it MAY be invoked elsewhere but the pipe branch
+      // short-circuits before consulting it.
+    });
+
+    it("returns true for a forward-slash named pipe path too", async () => {
+      const { existsSync } = await import("node:fs");
+      vi.mocked(existsSync).mockReturnValue(false);
+
+      expect(KairosIPCClient.isDaemonRunning("//./pipe/wotann-test")).toBe(true);
+    });
   });
 
   describe("onStream", () => {
@@ -257,6 +278,43 @@ describe("KairosIPCClient", () => {
       const client = new KairosIPCClient("/tmp/missing.sock");
       const connected = await client.connect();
       expect(connected).toBe(false);
+    });
+
+    // CRIT-5 audit fix: connect() must skip the existsSync short-circuit
+    // for named-pipe paths so the actual connect attempt runs on Windows.
+    // We verify by ensuring existsSync was NOT called for the pipe path
+    // (or if it was, its false return did NOT cause the connect to
+    // abort early — the mocked createConnection still gets invoked).
+    it("does not short-circuit on existsSync for a Windows named pipe path", async () => {
+      const { existsSync } = await import("node:fs");
+      vi.mocked(existsSync).mockReturnValue(false);
+      const { createConnection } = await import("node:net");
+      const mockCreateConnection = vi.mocked(createConnection);
+      // Reset the call history so we can assert createConnection fires.
+      mockCreateConnection.mockClear();
+
+      // Return a never-resolving socket so the connect() promise stays
+      // pending — we only care that createConnection was invoked at all,
+      // proving the existsSync short-circuit was bypassed.
+      mockCreateConnection.mockReturnValueOnce({
+        on: vi.fn(),
+        end: vi.fn(),
+        destroy: vi.fn(),
+        destroyed: false,
+        setTimeout: vi.fn(),
+      } as unknown as ReturnType<typeof createConnection>);
+
+      const client = new KairosIPCClient("\\\\.\\pipe\\wotann-test");
+      // We don't await — connect() will hang because our mock socket
+      // never fires "connect" or "error". The assertion is that
+      // createConnection got called at all.
+      void client.connect();
+      // Give the microtask queue one tick to flush the connect call.
+      await new Promise((r) => setImmediate(r));
+      expect(mockCreateConnection).toHaveBeenCalledWith(
+        "\\\\.\\pipe\\wotann-test",
+        expect.any(Function),
+      );
     });
   });
 });

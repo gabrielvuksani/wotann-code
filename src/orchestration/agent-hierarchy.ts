@@ -29,6 +29,12 @@ import {
   type RetrievalResult,
 } from "./generative-agents-deep/observation-stream.js";
 
+// Squad routing (multica-pattern). Re-exported here so agent-hierarchy
+// callers can treat `routeToSquad` as part of the hierarchy surface
+// without learning a new import path.
+export { routeToSquad, createSquad, SquadStore } from "./squads.js";
+export type { Squad, AgentId as SquadAgentId, LeaderFn } from "./squads.js";
+
 // -- Types -------------------------------------------------------------------
 
 export type AgentStatus = "pending" | "running" | "completed" | "failed";

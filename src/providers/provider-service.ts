@@ -28,6 +28,7 @@ import { CircuitBreaker, withBreaker } from "./circuit-breaker.js";
 import { secureStoreSet, secureStoreGet, secureStoreDelete } from "../auth/secure-store.js";
 import { resolveOllamaHost } from "./ollama-host.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
+import { claudeBinary } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -548,7 +549,8 @@ const anthropicSpec: ProviderSpec = {
     // through to Claude CLI presence.
     // 4. Claude CLI detection (last resort — no token, just presence)
     try {
-      execFileSync("claude", ["--version"], { stdio: "pipe", timeout: 2000 });
+      // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
+      execFileSync(claudeBinary(), ["--version"], { stdio: "pipe", timeout: 2000 });
       return { method: "cli", label: "Claude CLI", source: "cli" };
     } catch {
       /* claude CLI not installed */

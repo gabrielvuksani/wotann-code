@@ -12,6 +12,13 @@
 #   .\install.ps1 -Version 0.6.0                        # pin a version
 #   .\install.ps1 -DryRun                               # show plan only
 #
+# ALTERNATIVE LAUNCH (no install required)
+#   npx wotann@latest                                   # one-shot, pulls latest
+#   npx wotann@0.6.0                                    # one-shot, pin version
+#   These work on any Windows host with Node.js 22.13+ on PATH. The npm
+#   shim generates a `wotann.cmd` wrapper automatically — bare `wotann`
+#   then resolves correctly from cmd.exe AND PowerShell.
+#
 # SECURITY
 #   The script issues a single `npm install -g wotann` against the
 #   npm registry. No arbitrary commands are downloaded or executed.

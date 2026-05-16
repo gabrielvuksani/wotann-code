@@ -17,6 +17,16 @@
  * a smoke test for 2 minutes — if it drops > 20%, alert."
  */
 
+// Post-deploy screenshot diff (gstack-pattern). Re-exported so callers
+// of canary-monitor can pull the visual regression check from the same
+// surface as the metric-based canary.
+export {
+  canaryScreenshotDiff,
+  ScreenshotMissingError,
+  ScreenshotInvalidError,
+} from "./canary-screenshot-diff.js";
+export type { ScreenshotDiffResult, ScreenshotDiffOptions } from "./canary-screenshot-diff.js";
+
 export interface MetricSnapshot {
   readonly errorRate: number; // 0..1
   readonly p50LatencyMs: number;

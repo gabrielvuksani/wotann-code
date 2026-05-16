@@ -31,6 +31,7 @@ import { readFileSync, existsSync, renameSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, platform } from "node:os";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { claudeBinary } from "../utils/platform.js";
 import type {
   ProviderAdapter,
   UnifiedQueryOptions,
@@ -364,7 +365,11 @@ export function invokeClaudeCli(opts: ClaudeInvokeOptions): ClaudeCliChild {
   if (opts.channels) args.push("--channels", opts.channels);
 
   const env = scrubClaudeEnv(process.env);
-  const child = spawn("claude", args, {
+  // HIGH-1 audit fix: bare "claude" ENOENTs on Windows because the npm
+  // shim installs as `claude.cmd`. spawn() without `shell: true` resolves
+  // bare names literally against the Win32 process loader. claudeBinary()
+  // returns the platform-correct name (claude on POSIX, claude.cmd on Win32).
+  const child = spawn(claudeBinary(), args, {
     env,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -426,7 +431,8 @@ async function* parseStreamJson(stdout: NodeJS.ReadableStream): AsyncIterable<un
  */
 export function isClaudeCliAvailable(): boolean {
   try {
-    const result = execFileSync("claude", ["--version"], {
+    // HIGH-1 audit fix: claudeBinary() picks "claude.cmd" on Windows.
+    const result = execFileSync(claudeBinary(), ["--version"], {
       stdio: "pipe",
       timeout: 5000,
       encoding: "utf-8",
@@ -496,7 +502,8 @@ export interface AnthropicCliLoginResult {
  */
 export async function startAnthropicLogin(): Promise<AnthropicCliLoginResult> {
   const timeoutMs = 4 * 60 * 1000;
-  const result = await execFileNoThrow("claude", ["login"]);
+  // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
+  const result = await execFileNoThrow(claudeBinary(), ["login"]);
   if (result.exitCode !== 0) {
     return {
       success: false,

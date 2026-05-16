@@ -28,6 +28,7 @@ import {
   bannerLabelForMode,
 } from "./auth-mode.js";
 import { PROVIDER_SPECS, type ProviderSpec } from "../providers/provider-service.js";
+import { claudeBinary } from "../utils/platform.js";
 import { nodeToolBinary } from "../utils/platform.js";
 
 export type LoginProvider = string;
@@ -137,9 +138,11 @@ async function loginAnthropic(): Promise<LoginResult> {
   try {
     const { execFileSync } = await import("node:child_process");
     try {
-      execFileSync("claude", ["--version"], { stdio: "pipe", timeout: 5000 });
+      // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
+      const claudeBin = claudeBinary();
+      execFileSync(claudeBin, ["--version"], { stdio: "pipe", timeout: 5000 });
       console.log(chalk.dim("  Found Claude Code CLI. Delegating login..."));
-      execFileSync("claude", ["login"], { stdio: "inherit", timeout: 120_000 });
+      execFileSync(claudeBin, ["login"], { stdio: "inherit", timeout: 120_000 });
       return {
         provider: "anthropic",
         success: true,
