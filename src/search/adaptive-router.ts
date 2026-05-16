@@ -79,6 +79,13 @@ export interface RouteResult {
   readonly picked: readonly BackendName[];
   readonly results: readonly BackendResult[];
   readonly allHits: readonly BackendHit[];
+  /**
+   * Honest-failure marker (QB#6). Populated when no usable backend ran.
+   * Callers (e.g. recipes.ts) should surface this so a "no results"
+   * outcome is distinguishable from a "ran successfully but found
+   * nothing" outcome. Undefined means at least one backend executed.
+   */
+  readonly skipped?: string;
 }
 
 // ── Classification rules ─────────────────────────────────────
@@ -283,12 +290,27 @@ export async function route(
   const allHits: BackendHit[] = [];
   for (const r of results) for (const h of r.hits) allHits.push(h);
 
+  // Honest skip-reason when nothing ran. Distinguishes "no providers
+  // registered" (zero entries in `providers`) from "providers registered
+  // but the classifier picked an empty set" — both are non-obvious silent
+  // outcomes that previously returned an empty result with no signal.
+  const providerCount = Object.keys(providers).length;
+  let skipped: string | undefined;
+  if (providerCount === 0) {
+    skipped = "no providers registered";
+  } else if (picked.length === 0) {
+    skipped = "classifier picked no compatible backends";
+  } else if (results.every((r) => r.status === "skipped")) {
+    skipped = "all picked backends reported honest stubs (no live results)";
+  }
+
   return Object.freeze({
     question,
     classification,
     picked,
     results: Object.freeze(results),
     allHits: Object.freeze(allHits),
+    ...(skipped !== undefined ? { skipped } : {}),
   });
 }
 

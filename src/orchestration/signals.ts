@@ -4,7 +4,9 @@
  * What it is: a typed in-process pub/sub bus that parallel agents use
  * to coordinate without polling shared state. Agents `emit(signal,
  * payload)` and `subscribe(signal, handler)`; the bus invokes every
- * matching subscriber synchronously on the next microtask.
+ * matching subscriber SYNCHRONOUSLY inside the emit call. (Node's
+ * EventEmitter — which we wrap — has no microtask phase; subscribers
+ * see the signal before `emit()` returns.)
  *
  * Signal kinds (deliberately small — extend by adding to `SignalKind`):
  *   - "task-claim"   — "I'm taking this work; do not duplicate"

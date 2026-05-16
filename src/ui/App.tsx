@@ -1332,7 +1332,12 @@ export function WotannApp({
             return undefined;
           },
           getLastEditedFile: () => undefined, // HONEST STUB: no edit-tracker yet
-          env: process.env,
+          // Frozen snapshot of process.env so handlers can't accidentally
+          // observe mid-dispatch mutations from a sibling handler (QB#13).
+          // Writes still go to the live process.env via setEnv so /fast
+          // and similar do flip the real environment for the rest of the
+          // session.
+          env: Object.freeze({ ...process.env }),
           setEnv: (key: string, value: string | undefined) => {
             if (value === undefined) delete process.env[key];
             else process.env[key] = value;
@@ -5695,19 +5700,45 @@ export function WotannApp({
               // Persist the user's choice marker so we don't re-prompt this
               // session. The wizard already writes the bridge opt-in via
               // persistSubscriptionOptIn; the actual provider token must be
-              // surfaced to the user (env or config file) since we can't
-              // hot-reload providers mid-process.
+              // BOTH set in process.env (so providers see it this session)
+              // AND persisted via secureStoreSet (so it survives restart).
               setWizardDismissed(true);
               if (result.envKey && result.token) {
-                appendSystemMessage(
-                  `Provider ${result.providerId} selected. Set ${result.envKey}=<your-token> and relaunch wotann to activate. ` +
-                    (result.bridgeOptIn
-                      ? "Claude SDK bridge is enabled for this account."
-                      : "Claude SDK bridge will remain off (recommended default)."),
-                );
+                // 1. Set in-process env so providers initialized after
+                //    this point read the new value. Existing providers
+                //    typically re-read process.env on each request, but
+                //    those that cached the absent value at boot will
+                //    pick it up on next /provider switch.
+                process.env[result.envKey] = result.token;
+                // 2. Persist to keychain (keytar) with file-fallback so
+                //    next launch finds the credential without prompting
+                //    again. Account name = provider id (matches the
+                //    convention in src/providers/provider-service.ts).
+                void (async () => {
+                  try {
+                    const { secureStoreSet } = await import("../auth/secure-store.js");
+                    const persistResult = await secureStoreSet(result.providerId, result.token!);
+                    appendSystemMessage(
+                      `Provider ${result.providerId} configured. ` +
+                        `Token saved to ${persistResult.stored} (account: ${result.providerId}). ` +
+                        `Env var ${result.envKey} is now set for this session. ` +
+                        (result.bridgeOptIn
+                          ? "Claude SDK bridge enabled."
+                          : "Claude SDK bridge remains off (default)."),
+                    );
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    appendSystemMessage(
+                      `Provider ${result.providerId} env var set in this session, ` +
+                        `but persistent save failed: ${msg}. ` +
+                        `Re-set ${result.envKey} in your shell to keep it across restarts.`,
+                    );
+                  }
+                })();
               } else {
                 appendSystemMessage(
-                  `Provider ${result.providerId} selected (local-only — no token needed). Relaunch wotann to pick up the new config.`,
+                  `Provider ${result.providerId} selected (local-only — no token needed). ` +
+                    `Restart wotann if the provider is not yet auto-discovered.`,
                 );
               }
             }}
