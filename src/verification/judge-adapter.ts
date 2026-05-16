@@ -54,7 +54,6 @@ export function createJudgeAdapter(
     const sanitized = sanitizeJudgeInput(prompt);
     const safePrompt = sanitized.sanitized;
     if (sanitized.removedPatterns.length > 0) {
-      // eslint-disable-next-line no-console
       console.warn(
         `[judge-adapter] sanitized judge input — stripped patterns: ${sanitized.removedPatterns.join(", ")}` +
           (sanitized.truncated ? " (also truncated to MAX_JUDGE_INPUT_BYTES)" : ""),

@@ -180,7 +180,6 @@ export function FirstLaunchTour({
       // Intentional: tour completion is more important than the
       // persistence side-effect. Worst case the tour fires again
       // next launch — but at least the user gets a log line.
-      // eslint-disable-next-line no-console
       console.error(
         "[wotann] FirstLaunchTour: failed to persist first-launch marker:",
         err instanceof Error ? err.message : String(err),

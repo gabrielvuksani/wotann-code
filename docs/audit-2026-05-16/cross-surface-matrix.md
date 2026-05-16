@@ -54,7 +54,7 @@ absent (not "I didn't look").
 | **Source** | ✅ wired | `src/verifier/` (8 files): `auto-verify-policy.ts`, `judge-adapter.ts`, `judge-input-sanitizer.ts`, `pre-commit.ts`, `verifier-engine.ts`, `strategies/`, `types.ts`. Plus `src/verification/` for the judge-input sanitizer |
 | **Daemon RPC** | ✅ wired | Reflector + judge wires verified by `tests/core/runtime-wire-invocation.test.ts` (14/14 passing) |
 | **CLI** | ✅ wired | `wotann review` verb in `src/cli/commands/review.ts` (31 tests pass) |
-| **TUI** | ✅ wired | VerifierBadge component in `src/ui/components/v3/` |
+| **TUI** | ✅ wired | Verifier state surfaces in `src/ui/components/v3/StatusBar.tsx` (mode-cycle `verify` position) + `src/ui/components/v3/ModeCycle.tsx` (dot advances when `verifier-engine` runs). No separate badge file — the chrome contract uses the existing mode-cycle row to signal verifier activity. |
 | **Desktop** | ✅ wired | `desktop-app/src/components/verifier/VerifierPanel.tsx` |
 | **iOS** | ✅ wired | `ios/WOTANN/Views/Verifier/VerifierBadgeView.swift` + `VerifierBadgeViewModel.swift` |
 
