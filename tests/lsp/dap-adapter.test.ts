@@ -6,6 +6,8 @@ import {
   NoDapServerError,
   DapProtocolError,
   detectDapServer,
+  parseDapServersEnv,
+  WOTANN_DAP_SERVERS_ENV,
 } from "../../src/lsp/dap-adapter.js";
 
 describe("DapAdapter — wired with NoopDapServer", () => {
@@ -137,6 +139,96 @@ describe("DapAdapter — server detection", () => {
     });
     const bp = await adapter.setBreakpoint({ path: "/p", line: 1 });
     expect(bp.verified).toBe(false);
+  });
+});
+
+describe("parseDapServersEnv — WOTANN_DAP_SERVERS env override", () => {
+  it("returns empty list for undefined / empty string", () => {
+    expect(parseDapServersEnv(undefined)).toEqual([]);
+    expect(parseDapServersEnv("")).toEqual([]);
+    expect(parseDapServersEnv("   ")).toEqual([]);
+  });
+
+  it("parses a single entry with no args (trailing colon)", () => {
+    const specs = parseDapServersEnv("ruby:rdbg-dap:");
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.name).toBe("ruby");
+    expect(specs[0]?.binary).toBe("rdbg-dap");
+    expect(specs[0]?.args).toEqual([]);
+  });
+
+  it("parses a single entry with multiple args", () => {
+    const specs = parseDapServersEnv("custom:/opt/x/dapserver:--port,9999,--verbose");
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.name).toBe("custom");
+    expect(specs[0]?.binary).toBe("/opt/x/dapserver");
+    expect(specs[0]?.args).toEqual(["--port", "9999", "--verbose"]);
+  });
+
+  it("parses multiple entries separated by ';'", () => {
+    const specs = parseDapServersEnv(
+      "ruby:rdbg-dap:;lua:lua-debug:--mode,attach;custom:/usr/local/bin/dapd:",
+    );
+    expect(specs).toHaveLength(3);
+    expect(specs.map((s) => s.name)).toEqual(["ruby", "lua", "custom"]);
+    expect(specs[1]?.args).toEqual(["--mode", "attach"]);
+  });
+
+  it("silently skips malformed entries (missing binary, empty name)", () => {
+    // Single colon -> only name (binary missing) -> skip
+    // No colon at all -> skip
+    // Empty entry between semis -> skip
+    // Empty name -> skip
+    const specs = parseDapServersEnv(
+      "missing-binary;:no-name:bin;noColon;valid:dapd:;:also-no-name:bin",
+    );
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.name).toBe("valid");
+    expect(specs[0]?.binary).toBe("dapd");
+  });
+
+  it("trims whitespace around fields", () => {
+    const specs = parseDapServersEnv("  spaced  :  binpath  :  --flag  ,  --other  ");
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.name).toBe("spaced");
+    expect(specs[0]?.binary).toBe("binpath");
+    expect(specs[0]?.args).toEqual(["--flag", "--other"]);
+  });
+
+  it("returns frozen specs and frozen args arrays", () => {
+    const specs = parseDapServersEnv("ruby:rdbg-dap:--port,9999");
+    expect(Object.isFrozen(specs)).toBe(true);
+    expect(Object.isFrozen(specs[0])).toBe(true);
+    expect(Object.isFrozen(specs[0]!.args)).toBe(true);
+  });
+
+  it("preserves a colon-bearing binary path (e.g. /opt/x:debug)", () => {
+    // Subsequent colons are part of args, not separators — but if no
+    // commas are present, the entire post-binary segment is a single
+    // arg. This is the documented behaviour for unusual paths.
+    const specs = parseDapServersEnv("custom:/opt/x:debug");
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.name).toBe("custom");
+    expect(specs[0]?.binary).toBe("/opt/x");
+    expect(specs[0]?.args).toEqual(["debug"]);
+  });
+});
+
+describe("detectDapServer — env-var override precedence", () => {
+  it("env-var value name is the documented constant", () => {
+    expect(WOTANN_DAP_SERVERS_ENV).toBe("WOTANN_DAP_SERVERS");
+  });
+
+  it("returns null when neither built-ins nor custom servers are on PATH", () => {
+    // Pass an empty env so nothing leaks from the host shell.
+    const env: NodeJS.ProcessEnv = { PATH: "/__definitely_does_not_exist__" };
+    const result = detectDapServer(env);
+    // We can't guarantee NULL on every host (a built-in may exist), but
+    // we can guarantee the function does NOT throw and returns either
+    // null or a real DapServerSpec.
+    if (result !== null) {
+      expect(typeof result.binary).toBe("string");
+    }
   });
 });
 

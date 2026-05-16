@@ -236,7 +236,67 @@ const KNOWN_SERVERS: readonly DapServerSpec[] = Object.freeze([
   { name: "debugpy", binary: "debugpy-adapter", args: [] },
 ]);
 
-export function detectDapServer(): DapServerSpec | null {
+/**
+ * Name of the env-var that adds custom DAP server specs to the head of
+ * the detection list. Format: semicolon-separated entries, each entry
+ * `name:binary:args` where args are comma-separated. Whitespace around
+ * any field is trimmed.
+ *
+ * Example: "ruby:rdbg-dap:;custom:/opt/x/dapserver:--port,9999"
+ *
+ * Custom servers take precedence over the built-in {@link KNOWN_SERVERS}
+ * — use this to test a fork/local DAP build, or to add support for a
+ * language WOTANN doesn't bundle (Ruby, Lua, Rust w/ codelldb-dap, etc.)
+ * without recompiling the binary.
+ */
+export const WOTANN_DAP_SERVERS_ENV = "WOTANN_DAP_SERVERS";
+
+/**
+ * Parse the {@link WOTANN_DAP_SERVERS_ENV} value into a server spec
+ * list. Malformed entries (missing binary, empty name, etc.) are
+ * silently skipped — we never throw on env parsing because the user
+ * can't fix it from inside an interactive TUI session.
+ *
+ * Public for tests; production callers go through {@link detectDapServer}.
+ */
+export function parseDapServersEnv(raw: string | undefined): readonly DapServerSpec[] {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return Object.freeze([]);
+  }
+  const entries = raw.split(";");
+  const out: DapServerSpec[] = [];
+  for (const entryRaw of entries) {
+    const entry = entryRaw.trim();
+    if (entry.length === 0) continue;
+    const parts = entry.split(":");
+    if (parts.length < 2) continue; // need at least name:binary
+    const name = (parts[0] ?? "").trim();
+    const binary = (parts[1] ?? "").trim();
+    if (name.length === 0 || binary.length === 0) continue;
+    // Args are everything after the second colon, comma-separated. We
+    // re-join with `:` so a binary path like `/opt/x:debug` works (the
+    // colon was the SEPARATOR; subsequent colons are part of args).
+    // For the typical "ruby:rdbg-dap:" case the args slice is empty.
+    const argSegment = parts.slice(2).join(":");
+    const args =
+      argSegment.length === 0
+        ? []
+        : argSegment
+            .split(",")
+            .map((a) => a.trim())
+            .filter((a) => a.length > 0);
+    out.push(Object.freeze({ name, binary, args: Object.freeze(args) }));
+  }
+  return Object.freeze(out);
+}
+
+export function detectDapServer(env: NodeJS.ProcessEnv = process.env): DapServerSpec | null {
+  // Custom env-supplied servers take precedence so users can override
+  // the built-in detection (e.g. a forked debugpy with a custom name).
+  const custom = parseDapServersEnv(env[WOTANN_DAP_SERVERS_ENV]);
+  for (const spec of custom) {
+    if (commandExists(spec.binary)) return spec;
+  }
   for (const spec of KNOWN_SERVERS) {
     if (commandExists(spec.binary)) return spec;
   }

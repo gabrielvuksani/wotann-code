@@ -168,14 +168,23 @@ export function FirstLaunchTour({
   // markLaunched is fire-once: both completion and skip mean the
   // user has now SEEN the tour, so we shouldn't replay it next run.
   // A try/catch keeps a persist failure (read-only FS, etc.) from
-  // surfacing a crash to the user mid-onboarding.
+  // surfacing a crash to the user mid-onboarding — but we DO log
+  // the failure to stderr so a user who sees the tour repeatedly can
+  // diagnose why their `~/.wotann/first-launch.json` never lands
+  // (e.g. EROFS on a corp-managed Mac, ENOSPC on a CI runner).
+  // Logging is non-fatal and doesn't crash the Ink render loop.
   const persistSeen = useCallback(() => {
     try {
       markLaunched(persistHomeOverride ?? undefined);
-    } catch {
+    } catch (err) {
       // Intentional: tour completion is more important than the
       // persistence side-effect. Worst case the tour fires again
-      // next launch.
+      // next launch — but at least the user gets a log line.
+      // eslint-disable-next-line no-console
+      console.error(
+        "[wotann] FirstLaunchTour: failed to persist first-launch marker:",
+        err instanceof Error ? err.message : String(err),
+      );
     }
   }, [persistHomeOverride]);
 

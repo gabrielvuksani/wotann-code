@@ -34,7 +34,7 @@ import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { writeFileAtomic } from "../utils/atomic-io.js";
-import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { resolveWotannHome } from "../utils/wotann-home.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -232,7 +232,11 @@ interface SquadsFile {
 }
 
 export function defaultSquadsPath(): string {
-  return join(resolveWotannHomeSubdir("."), SQUADS_FILE);
+  // Symmetric with sibling modules (creations.ts, etc.): join the
+  // canonical home root with the file constant rather than abusing
+  // `resolveWotannHomeSubdir(".")` which depends on `path.join`'s "."
+  // collapse rule and reads as a typo at the call site.
+  return join(resolveWotannHome(), SQUADS_FILE);
 }
 
 export class SquadStore {

@@ -47,6 +47,57 @@ function makePng(width: number, height: number, fill: [number, number, number, n
   ]);
 }
 
+/**
+ * Build a 16-bit RGBA PNG — a variant the in-process decoder rejects
+ * (`bitDepth !== 8` returns null). Used to verify that a silent
+ * degradation to byte-hash surfaces a `degradeReason` on the result.
+ */
+function makePng16Bit(width: number, height: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 16; // bit depth (rejected by minimal decoder)
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  // Each sample is 2 bytes; channels=4 → stride=width*8.
+  const stride = width * 8;
+  const raw = Buffer.alloc(height * (1 + stride));
+  for (let y = 0; y < height; y++) {
+    raw[y * (1 + stride)] = 0;
+  }
+  const idat = deflateSync(raw);
+  return buildPng([
+    { type: "IHDR", data: ihdr },
+    { type: "IDAT", data: idat },
+    { type: "IEND", data: Buffer.alloc(0) },
+  ]);
+}
+
+/**
+ * Build an interlaced (Adam7) 8-bit RGBA PNG — also rejected by the
+ * minimal decoder (`interlace !== 0` returns null).
+ */
+function makePngInterlaced(width: number, height: number): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 1; // Adam7 interlace
+  // We don't need a valid Adam7 stream — the decoder bails on the IHDR
+  // interlace check before parsing IDAT.
+  const idat = deflateSync(Buffer.from([0]));
+  return buildPng([
+    { type: "IHDR", data: ihdr },
+    { type: "IDAT", data: idat },
+    { type: "IEND", data: Buffer.alloc(0) },
+  ]);
+}
+
 function makePngHalfRed(width: number, height: number): Buffer {
   // Top half white, bottom half red, RGBA.
   const ihdr = Buffer.alloc(13);
@@ -182,6 +233,43 @@ describe("canaryScreenshotDiff", () => {
     writeFileSync(a, Buffer.from("not an image"));
     writeFileSync(b, makePng(2, 2, [0, 0, 0, 255]));
     expect(() => canaryScreenshotDiff(a, b)).toThrow(ScreenshotInvalidError);
+  });
+
+  it("emits degradeReason when the baseline PNG is 16-bit (decoder skip)", () => {
+    const a = join(dir, "16bit.png");
+    const b = join(dir, "8bit.png");
+    writeFileSync(a, makePng16Bit(4, 4));
+    writeFileSync(b, makePng(4, 4, [255, 255, 255, 255]));
+
+    const result = canaryScreenshotDiff(a, b);
+    expect(result.decoded).toBe(false);
+    expect(result.baselineFormat).toBe("png");
+    expect(result.currentFormat).toBe("png");
+    // Dashboards key on this so a silent degrade is visible:
+    expect(result.degradeReason).toBeDefined();
+    expect(result.degradeReason).toMatch(/png-decode-failed/);
+  });
+
+  it("emits degradeReason when an interlaced PNG slips through", () => {
+    const a = join(dir, "interlaced.png");
+    const b = join(dir, "baseline.png");
+    writeFileSync(a, makePngInterlaced(4, 4));
+    writeFileSync(b, makePng(4, 4, [0, 0, 0, 255]));
+
+    const result = canaryScreenshotDiff(a, b);
+    expect(result.decoded).toBe(false);
+    expect(result.degradeReason).toMatch(/png-decode-failed/);
+  });
+
+  it("does NOT set degradeReason when the pixel decode succeeded", () => {
+    const a = join(dir, "ok-a.png");
+    const b = join(dir, "ok-b.png");
+    writeFileSync(a, makePng(8, 8, [128, 128, 128, 255]));
+    writeFileSync(b, makePng(8, 8, [128, 128, 128, 255]));
+
+    const result = canaryScreenshotDiff(a, b);
+    expect(result.decoded).toBe(true);
+    expect(result.degradeReason).toBeUndefined();
   });
 });
 

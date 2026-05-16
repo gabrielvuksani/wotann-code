@@ -10,6 +10,7 @@ import {
   SquadStore,
   SquadValidationError,
   EmptySquadError,
+  defaultSquadsPath,
 } from "../../src/orchestration/squads.js";
 
 describe("squads — createSquad", () => {
@@ -213,6 +214,47 @@ describe("squads — SquadStore persistence", () => {
     expect(parsed.version).toBe(1);
     expect(parsed.squads).toHaveLength(1);
     expect(parsed.routerState[0].lastIdx).toBe(0);
+  });
+});
+
+describe("squads — defaultSquadsPath", () => {
+  // The default path lives at $WOTANN_HOME/squads.json. We verify two
+  // things: (1) the path ends with squads.json (no spurious `/.` from
+  // the prior `resolveWotannHomeSubdir(".")` idiom), and (2) it tracks
+  // the WOTANN_HOME env override.
+  let originalHome: string | undefined;
+
+  beforeEach(() => {
+    originalHome = process.env.WOTANN_HOME;
+  });
+
+  afterEach(() => {
+    if (originalHome === undefined) {
+      delete process.env.WOTANN_HOME;
+    } else {
+      process.env.WOTANN_HOME = originalHome;
+    }
+  });
+
+  it("ends with /squads.json (no trailing /.)", () => {
+    const p = defaultSquadsPath();
+    expect(p.endsWith("/squads.json") || p.endsWith("\\squads.json")).toBe(true);
+    // Specifically guard against the old bug where the path collapsed to
+    // `~/.wotann/./squads.json` — `path.normalize` would clean that up,
+    // but the literal string from join would NOT.
+    expect(p).not.toContain("/./");
+    expect(p).not.toContain("\\.\\");
+  });
+
+  it("honours the WOTANN_HOME env override", () => {
+    process.env.WOTANN_HOME = "/tmp/wotann-override";
+    expect(defaultSquadsPath()).toBe(join("/tmp/wotann-override", "squads.json"));
+  });
+
+  it("falls back to ~/.wotann/squads.json when WOTANN_HOME is unset", () => {
+    delete process.env.WOTANN_HOME;
+    const p = defaultSquadsPath();
+    expect(p.endsWith(join(".wotann", "squads.json"))).toBe(true);
   });
 });
 

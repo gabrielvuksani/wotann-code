@@ -30,6 +30,14 @@ const require = createRequire(import.meta.url);
 
 // ── Types ─────────────────────────────────────────────────
 
+/**
+ * Result of comparing two screenshots. When `decoded` is true, both
+ * images were decoded pixel-by-pixel and `diff` is a real per-pixel
+ * ratio. When `decoded` is false, the diff is a coarse byte-hash
+ * comparison and `degradeReason` explains why the pixel decode was
+ * skipped — dashboards SHOULD surface this so a silent degradation
+ * (e.g. 16-bit PNGs landing in CI) doesn't go unnoticed.
+ */
 export interface ScreenshotDiffResult {
   readonly baseline: string;
   readonly current: string;
@@ -45,6 +53,14 @@ export interface ScreenshotDiffResult {
   readonly currentFormat: string;
   readonly threshold: number;
   readonly reason: string;
+  /**
+   * Present ONLY when `decoded` is false. Describes why the pixel decode
+   * was skipped or failed — e.g. "format-not-png" (different formats),
+   * "png-decode-failed-baseline" (PNG variant our minimal decoder rejects:
+   * 16-bit, interlaced, indexed-color, etc.). Dashboards should display
+   * this so silent degradation surfaces as a metric, not a black box.
+   */
+  readonly degradeReason?: string;
 }
 
 export interface ScreenshotDiffOptions {
@@ -316,7 +332,8 @@ export function canaryScreenshotDiff(
     throw new ScreenshotInvalidError(currentPath, `unrecognized image format "${currentFormat}"`);
   }
 
-  // Try PNG-decoded pixel diff first.
+  // Try PNG-decoded pixel diff first. Track WHY we degrade if we have to.
+  let degradeReason: string | undefined;
   if (baselineFormat === "png" && currentFormat === "png") {
     const a = decodePng(baselineBytes);
     const b = decodePng(currentBytes);
@@ -348,6 +365,22 @@ export function canaryScreenshotDiff(
         reason: `${(diff * 100).toFixed(2)}% of pixels differ (threshold ${(threshold * 100).toFixed(2)}%)`,
       });
     }
+    // At least one PNG didn't decode — surface which one(s) so a 16-bit
+    // / interlaced / indexed PNG showing up in CI is visible to the
+    // dashboard, not a silent degrade.
+    if (!a && !b) {
+      degradeReason = "png-decode-failed-both";
+    } else if (!a) {
+      degradeReason = "png-decode-failed-baseline";
+    } else {
+      degradeReason = "png-decode-failed-current";
+    }
+  } else if (baselineFormat !== currentFormat) {
+    // Format mismatch — we can byte-hash either way, but flag it.
+    degradeReason = `format-mismatch:${baselineFormat}-vs-${currentFormat}`;
+  } else {
+    // Both same non-PNG format. We don't ship a decoder for it.
+    degradeReason = `unsupported-format:${baselineFormat}`;
   }
 
   // Fallback: byte-hash comparison. Honest about being a coarse check.
@@ -366,5 +399,6 @@ export function canaryScreenshotDiff(
     reason: identical
       ? "byte-identical (no pixel-level decode available for this format pair)"
       : "byte-hashes differ (no pixel-level decode available — degraded to coarse byte check)",
+    degradeReason,
   });
 }

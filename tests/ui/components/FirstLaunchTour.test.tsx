@@ -167,4 +167,45 @@ describe("FirstLaunchTour", () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
     expect(existsSync(join(tmpHome, ".wotann", "first-launch.json"))).toBe(true);
   });
+
+  it("logs to console.error when markLaunched fails (does NOT crash)", async () => {
+    // Pointing persistHomeOverride at a path that's a regular FILE
+    // (not a directory) makes markLaunched's mkdirSync throw EEXIST/
+    // ENOTDIR — a deterministic way to force the persist error path
+    // without monkey-patching the persistence module.
+    const onSkip = vi.fn();
+    // Spy on console.error so we can assert the log lands.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    // Create a regular file at the slot where mkdirSync expects a dir.
+    const fs = require("node:fs") as typeof import("node:fs");
+    const wotannDir = join(tmpHome, "broken");
+    fs.mkdirSync(wotannDir);
+    fs.writeFileSync(join(wotannDir, ".wotann"), "blocker");
+
+    const { stdin } = render(
+      withTheme(
+        <FirstLaunchTour
+          onComplete={vi.fn()}
+          onSkip={onSkip}
+          persistHomeOverride={wotannDir}
+        />,
+      ),
+    );
+    stdin.write(ESC); // skip
+    await tick();
+
+    // The tour callback STILL fires (skip is more important than
+    // persistence) — the user isn't blocked.
+    expect(onSkip).toHaveBeenCalledTimes(1);
+    // And the failure is now visible in logs (LOW-2 fix).
+    expect(errSpy).toHaveBeenCalled();
+    const message = errSpy.mock.calls
+      .map((call) => call.map((arg) => String(arg)).join(" "))
+      .join("\n");
+    expect(message).toMatch(/FirstLaunchTour/);
+    expect(message).toMatch(/persist/i);
+
+    errSpy.mockRestore();
+  });
 });

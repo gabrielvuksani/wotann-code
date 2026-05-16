@@ -146,6 +146,62 @@ Reference [1] for more.
   });
 });
 
+describe("extractCitations — position-based sort (>200-char doc)", () => {
+  it("orders citations by source-text position, NOT by contextBefore.length", () => {
+    // Construct a >200-char document with three URLs at known offsets.
+    // The MARKDOWN link appears LAST in the text but is scanned in pass 1
+    // (markdown pass). Without a position-based sort, it would come first.
+    //
+    // Layout (offsets approximate; exact values verified at runtime):
+    //   pos ~10    https://first.example.com    (raw URL)
+    //   pos ~130   https://second.example.com   (raw URL)
+    //   pos ~250   [link](https://third.example.com)  (markdown)
+    const prefix = "Intro prose ".padEnd(10);
+    const filler1 = " ".repeat(100) + "Filler one. ";
+    const filler2 = " ".repeat(100) + "Filler two. ";
+    const text =
+      prefix +
+      "https://first.example.com" +
+      filler1 +
+      "https://second.example.com" +
+      filler2 +
+      "Look [link](https://third.example.com).";
+
+    expect(text.length).toBeGreaterThan(200);
+
+    const cs = extractCitations(text);
+    const urls = cs.map((c) => c.url);
+
+    // Position order must be first, second, third — regardless of which
+    // pass discovered them.
+    expect(urls).toEqual([
+      "https://first.example.com",
+      "https://second.example.com",
+      "https://third.example.com",
+    ]);
+  });
+
+  it("sort is stable across the 80-char contextBefore boundary", () => {
+    // Two citations that BOTH have contextBefore filled to its 80-char
+    // cap — the previous buggy sort would treat them as ties and rely
+    // on insertion order. Position sort orders them by appearance.
+    const fillerA = "A".repeat(100);
+    const fillerB = "B".repeat(100);
+    const text = `${fillerA} https://earlier.example.com ${fillerB} https://later.example.com end.`;
+
+    const cs = extractCitations(text);
+    expect(cs.map((c) => c.url)).toEqual([
+      "https://earlier.example.com",
+      "https://later.example.com",
+    ]);
+    // Both citations have contextBefore filled to the 80-char cap, so
+    // sorting by contextBefore.length WOULD have been a tie. Position
+    // sort is what makes the test pass.
+    expect(cs[0]?.contextBefore.length).toBe(80);
+    expect(cs[1]?.contextBefore.length).toBe(80);
+  });
+});
+
 describe("extractCitations — invariants", () => {
   it("output array is frozen", () => {
     const cs = extractCitations("[a](https://a.com)");
@@ -165,5 +221,15 @@ describe("extractCitations — invariants", () => {
     const cs = extractCitations(text);
     expect(cs).toHaveLength(1);
     expect((cs[0]?.anchorText ?? "").length).toBeLessThanOrEqual(240);
+  });
+
+  it("public Citation does NOT leak the internal _matchStart field", () => {
+    // Internal sort uses a private wrapper; the public shape stays the
+    // documented {url, anchorText, contextBefore, contextAfter, title?}.
+    const cs = extractCitations("[a](https://a.com) and https://b.com");
+    expect(cs.length).toBeGreaterThan(0);
+    for (const c of cs) {
+      expect("_matchStart" in c).toBe(false);
+    }
   });
 });
