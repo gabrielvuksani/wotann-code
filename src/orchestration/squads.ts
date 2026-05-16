@@ -20,8 +20,12 @@
  * Quality bars:
  *   - QB#7: per-instance state — RouterState lives on each Squad invocation,
  *     not as module-level globals.
- *   - QB#6: honest stubs — `defaultLeader` is a strict round-robin, NOT a
- *     pretend "LLM picks the best member" facade.
+ *   - QB#6: honest stubs — when no leader id is set OR the leader can't be
+ *     reached, `routeToSquad` falls back to deterministic round-robin
+ *     (inline at routeToSquad()), NOT a pretend "LLM picks the best
+ *     member" facade. There is no separate `defaultLeader` symbol — the
+ *     fallback is a property of routeToSquad, kept inline so callers can
+ *     see the entire routing decision in one place.
  *   - Immutability: Squad is `Object.freeze`-d at construction; updates
  *     return new copies via update().
  */

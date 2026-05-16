@@ -264,9 +264,16 @@ program
         import("react"),
         import("./ui/App.js"),
       ]);
-      const { bootstrapInteractiveSession } = await import("./ui/bootstrap.js");
+      const { bootstrapInteractiveSession, resolveTuiV2Variant } =
+        await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
+      // v2 opt-in: WOTANN_TUI_V2=composer env or --tui-v2 CLI flag mounts
+      // the composer-frame redesign (see docs/audit-2026-05-15/tui-revamp-
+      // design.md §3 Proposal C). Null falls through to the legacy
+      // WotannApp mount. Lazy import keeps the v2 bundle out of the cold-
+      // start path when the user hasn't opted in.
+      const tuiV2 = resolveTuiV2Variant();
 
       // Auto-launch onboarding wizard on first-run when no providers are
       // detected. The TUI also shows an inline banner (App.tsx
