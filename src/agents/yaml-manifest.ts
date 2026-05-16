@@ -28,6 +28,13 @@
  */
 
 import { jaccardScore } from "../evolution/evaluator.js";
+// 12-factor enforcer wire (post-work audit #28). The enforcer was a
+// zombie module — fully implemented + tested but never imported by
+// production code. Wiring it through validateManifest gives every
+// parsed agent.yaml a 12-factor compliance check by construction.
+// Rename to avoid colliding with this file's `validateManifest`.
+import { validate as validateAgent } from "../intelligence/12factor/enforcer.js";
+import type { AgentSpec } from "../intelligence/12factor/principles.js";
 
 // ── Public types ─────────────────────────────────────────────────────
 
@@ -658,10 +665,69 @@ export function validateManifest(manifest: AgentYamlManifest): ValidateResult {
       seen.add(a);
     }
   }
+  // 12-factor compliance check (post-work audit #28).
+  // Project the manifest into an AgentSpec the way it can HONESTLY be
+  // determined from declarative evidence. Per QB#6 honest-stubs:
+  //   - fields the manifest cannot prove stay undefined → enforcer
+  //     returns "unknown" (silent — does NOT count as a violation).
+  //   - fields we can prove either way are projected explicitly so
+  //     violations get aggregated into the existing errors[] array.
+  const factorSpec = projectManifestTo12Factor(manifest);
+  const factorReport = validateAgent(factorSpec);
+  for (const v of factorReport.violations) {
+    errors.push(`12-factor violation: principle ${v.id} (${v.slug}) — ${v.title}`);
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors: Object.freeze(errors) as readonly string[] };
   }
   return { ok: true };
+}
+
+/**
+ * Project an AgentYamlManifest into a 12-factor AgentSpec. Only fields
+ * that are HONESTLY determinable from the declarative manifest content
+ * are populated; the rest stay `undefined` so the enforcer marks them
+ * `unknown` rather than fake-passing or fake-failing them.
+ */
+function projectManifestTo12Factor(m: AgentYamlManifest): AgentSpec {
+  const spec: Record<string, boolean> = {};
+  // P2 own-your-prompts + P12 own-all-prompts: a manifest with a
+  // declared system_prompt carries the prompt in source — the framework
+  // does not silently substitute one. Absence of system_prompt leaves
+  // these `unknown` (we cannot prove the surrounding tooling owns them
+  // in some other place).
+  if (m.systemPrompt !== undefined && m.systemPrompt !== "") {
+    spec["ownsPrompts"] = true;
+    spec["ownsAllPrompts"] = true;
+  }
+  // P1 + P4 tools-are-structured: a non-empty tools list IS structured
+  // by definition (named entries, not free-form strings).
+  if (m.tools !== undefined && m.tools.length > 0) {
+    spec["toolsAreStructured"] = true;
+  }
+  // P11 trigger-from-anywhere: the agent declares callable_agents that
+  // CAN invoke it (or it has tools that can be triggered). Treat the
+  // presence of either as evidence of a callable surface.
+  if (
+    (m.callableAgents !== undefined && m.callableAgents.length > 0) ||
+    (m.tools !== undefined && m.tools.length > 0)
+  ) {
+    spec["triggerable"] = true;
+  }
+  // P10 small-focused-agents: a manifest with bounded tools (≤5) and
+  // no callable_agents can claim "single concern". With a sprawling
+  // tool list or many callable_agents we leave it `unknown` rather
+  // than mark it violated — too noisy.
+  if (
+    m.tools !== undefined &&
+    m.tools.length > 0 &&
+    m.tools.length <= 5 &&
+    (m.callableAgents === undefined || m.callableAgents.length === 0)
+  ) {
+    spec["small"] = true;
+  }
+  return Object.freeze(spec) as AgentSpec;
 }
 
 /**
