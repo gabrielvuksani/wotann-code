@@ -129,3 +129,55 @@ export function resolveTuiV2Variant(
   }
   return null;
 }
+
+// ── v3 TUI shell flag ──────────────────────────────────────────────────────
+//
+// The "capability-tier" redesign (v3 — see docs/audit-2026-05-15/
+// tui-revamp-design.md) ships as a SECOND opt-in shell alongside v2.
+// v3 is a superset of v2 (composer frame + tier-aware glyphs/borders)
+// but the two shells coexist during the soak period so users can A/B
+// without losing the v2 surface. Resolution is intentionally symmetric
+// with `resolveTuiV2Variant` — same env + CLI shape, different name —
+// so a future v4 flag follows the established pattern.
+//
+// Opt-in signals:
+//   1. `WOTANN_TUI_V3=composer-frame` — env-var first so launch scripts
+//      can pin the shell for a whole shell session.
+//   2. `--tui-v3` — CLI flag fallback so users can A/B from the prompt
+//      without exporting an env var.
+//
+// Anything else (unset, "0", "off") returns `null`. When BOTH v2 and
+// v3 are opted in simultaneously, v3 wins at the call site in
+// `src/index.ts` — v3 is the newer surface and the user explicitly
+// opted into it.
+
+/** Resolution kind for the v3 opt-in flag — `composer-frame` is the only v3 shell today. */
+export type TuiV3Variant = "composer-frame";
+
+/**
+ * Decide whether the v3 ("capability-tier") shell should mount. Returns
+ * `"composer-frame"` when opted in, otherwise `null`. The caller (CLI
+ * entry point in `src/index.ts`) chooses `AppV3` when this is non-null;
+ * if `null`, control falls through to `resolveTuiV2Variant` and then
+ * the legacy `<WotannApp />`.
+ *
+ * @param argv      — optional argv override (defaults to `process.argv`)
+ * @param envValue  — optional env override (defaults to `process.env.WOTANN_TUI_V3`)
+ */
+export function resolveTuiV3Variant(
+  argv: readonly string[] = process.argv,
+  envValue: string | undefined = process.env["WOTANN_TUI_V3"],
+): TuiV3Variant | null {
+  // Env-var first — `WOTANN_TUI_V3=composer-frame` (case-insensitive).
+  // Match the v2 shape so the same value-space conventions apply.
+  const env = envValue?.trim().toLowerCase();
+  if (env === "composer-frame") return "composer-frame";
+
+  // CLI fallback — `--tui-v3` (bare) or `--tui-v3=composer-frame`.
+  // Both forms accepted so users typing the flag without the variant
+  // name still opt into the default v3 shell.
+  for (const arg of argv) {
+    if (arg === "--tui-v3" || arg === "--tui-v3=composer-frame") return "composer-frame";
+  }
+  return null;
+}

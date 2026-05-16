@@ -2729,6 +2729,86 @@ export class KairosRPCHandler {
     this.handlers.set("remote.access.configure", configureRemoteAccess);
     this.handlers.set("remote.access.clear", clearRemoteAccess);
 
+    // RESTORED-FROM-360272d: deletion-audit (a46b7f89e1b32a720) caught
+    // four companion handlers I wrongly deleted. The desktop UI flow is
+    // React UI → Tauri command (camelCase) → Rust ipc_client → JSON-RPC
+    // (dotted). My triage missed the camelCase→dotted indirection layer.
+    // Concrete callers:
+    //   companion.devices       — desktop SettingsView.tsx + PairingView.tsx
+    //   companion.sessions      — desktop RemoteControlView.tsx
+    //   companion.session.end   — desktop RemoteControlView.tsx
+    //   companion.unpair        — desktop PairingView.tsx
+    // All proxied by desktop-app/src-tauri/src/commands.rs functions
+    // get_companion_devices / get_companion_sessions / end_companion_session
+    // / unpair_companion_device. Restored verbatim from commit 360272d^.
+    this.handlers.set("companion.devices", async () => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        return [];
+      }
+
+      const activeDeviceIds = new Set(
+        companionServer
+          .getPairingManager()
+          .getActiveSessions()
+          .map((session) => session.device.id),
+      );
+
+      return companionServer
+        .getPairingManager()
+        .getPairedDevices()
+        .map((device) => ({
+          id: device.id,
+          name: device.name,
+          platform: device.platform,
+          lastSeen: device.lastSeen,
+          connected: activeDeviceIds.has(device.id),
+        }));
+    });
+
+    this.handlers.set("companion.sessions", async () => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        return [];
+      }
+
+      return companionServer
+        .getPairingManager()
+        .getActiveSessions()
+        .map((session) => ({
+          id: session.id,
+          deviceId: session.device.id,
+          deviceName: session.device.name,
+          connectedAt: new Date(session.establishedAt).getTime(),
+          messagesExchanged: session.messagesExchanged,
+          status: session.status,
+        }));
+    });
+
+    this.handlers.set("companion.session.end", async (params) => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        throw new Error("Companion server not running");
+      }
+      const sessionId = (params as Record<string, unknown>)["sessionId"] as string | undefined;
+      if (!sessionId) {
+        throw new Error("sessionId required");
+      }
+      return { ended: companionServer.getPairingManager().endSession(sessionId), sessionId };
+    });
+
+    this.handlers.set("companion.unpair", async (params) => {
+      const companionServer = this.daemon?.getCompanionServer();
+      if (!companionServer || !companionServer.isRunning()) {
+        throw new Error("Companion server not running");
+      }
+      const deviceId = (params as Record<string, unknown>)["deviceId"] as string | undefined;
+      if (!deviceId) {
+        throw new Error("deviceId required");
+      }
+      return { removed: companionServer.getPairingManager().unpairDevice(deviceId), deviceId };
+    });
+
     // Session management — returns the active session
     // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; surface for future session list view).
     this.handlers.set("session.list", async () => {
@@ -3542,6 +3622,63 @@ export class KairosRPCHandler {
       } catch {
         // Best-effort path — caller gets a safe fallback, no user-facing error.
         return { connectors: [] };
+      }
+    });
+
+    // RESTORED-FROM-360272d: deletion-audit (a46b7f89e1b32a720) caught
+    // both connector handlers I wrongly deleted. The desktop UI flow:
+    // ConnectorConfigForm.tsx invokes Tauri `connector_save_config` /
+    // `connector_test_connection`, which proxy to these JSON-RPC methods
+    // (see desktop-app/src-tauri/src/commands.rs:2939 + 2959).
+    // Restored verbatim from commit 360272d^.
+    this.handlers.set("connectors.save_config", async (params) => {
+      const p = params as Record<string, unknown>;
+      const connectorType = p["connectorType"] as string | undefined;
+      const config = (p["config"] as Record<string, unknown>) ?? {};
+      if (!connectorType) return { ok: false, error: "connectorType required" };
+      const configPath = resolveWotannHomeSubdir("wotann.yaml");
+      try {
+        if (!existsSync(dirname(configPath))) mkdirSync(dirname(configPath), { recursive: true });
+        const root = existsSync(configPath)
+          ? ((yamlParse(readFileSync(configPath, "utf-8")) ?? {}) as Record<string, unknown>)
+          : {};
+        const channels = (root["channels"] ?? {}) as Record<string, Record<string, unknown>>;
+        const next: Record<string, Record<string, unknown>> = {
+          ...channels,
+          [connectorType]: { ...config, savedAt: new Date().toISOString() },
+        };
+        // Wave 6.5-UU (H-22) — channel connector config. Atomic write so
+        // a crash mid-save doesn't corrupt wotann.yaml.
+        writeFileAtomic(configPath, yamlStringify({ ...root, channels: next }), {
+          encoding: "utf-8",
+        });
+        return { ok: true, connectorType };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    this.handlers.set("connectors.test", async (params) => {
+      const connectorType = (params as Record<string, unknown>)["connectorType"] as
+        | string
+        | undefined;
+      if (!connectorType) return { ok: false, error: "connectorType required" };
+      if (!this.runtime) return { ok: false, error: "Runtime not initialized" };
+      try {
+        const dispatch = this.runtime.getDispatchPlane();
+        const health = dispatch.getChannelHealth().find((h) => h.channelType === connectorType);
+        const connectedList = dispatch.getConnectedChannels() as readonly string[];
+        const connected = connectedList.includes(connectorType);
+        return {
+          ok: true,
+          connectorType,
+          connected,
+          latencyMs: health?.latencyMs ?? null,
+          lastMessageAt: health?.lastMessageAt ?? null,
+          errors: health?.errors ?? 0,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     });
 
@@ -9335,6 +9472,49 @@ export class KairosRPCHandler {
           });
         }
         return { ok: true, entry: foundEntry };
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+
+    // RESTORED-FROM-360272d: deletion-audit (a46b7f89e1b32a720) caught
+    // that the desktop Tauri command `clipboard_read` (at
+    // desktop-app/src-tauri/src/commands.rs:4374) actively calls this
+    // JSON-RPC method via `client.call("clipboard.read", ...)`. The
+    // prior triage report mistakenly claimed the Tauri command WAS the
+    // implementation — it's actually the wrapper that proxies into here.
+    // The frontend (useTauriCommand.ts) invokes the Tauri command,
+    // which then calls this RPC. Deleting this handler broke the
+    // desktop clipboard surface. Restored verbatim from HEAD~ at
+    // commit 360272d^.
+    this.handlers.set("clipboard.read", async () => {
+      try {
+        const bindings = ext()?.getComputerBindings?.();
+        // bindings doesn't yet declare getClipboard in its public type
+        // (it does declare setClipboard). Cast through `unknown` to
+        // probe the runtime member without locking the platform-bindings
+        // contract — when the binding adds getClipboard, the cast
+        // becomes a no-op.
+        const probe = bindings as unknown as { getClipboard?: () => Promise<string> };
+        if (typeof probe?.getClipboard === "function") {
+          const text = await probe.getClipboard();
+          return { ok: true, text, length: text.length };
+        }
+        // Fallback platform shells.
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        const run = promisify(execFile);
+        if (process.platform === "darwin") {
+          const r = await run("pbpaste", []);
+          const text = (r.stdout as string) ?? "";
+          return { ok: true, text, length: text.length };
+        }
+        if (process.platform === "linux") {
+          const r = await run("xclip", ["-selection", "clipboard", "-o"]);
+          const text = (r.stdout as string) ?? "";
+          return { ok: true, text, length: text.length };
+        }
+        return { error: `Unsupported platform: ${process.platform}` };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }

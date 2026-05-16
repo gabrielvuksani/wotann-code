@@ -264,15 +264,21 @@ program
         import("react"),
         import("./ui/App.js"),
       ]);
-      const { bootstrapInteractiveSession, resolveTuiV2Variant } =
+      const { bootstrapInteractiveSession, resolveTuiV2Variant, resolveTuiV3Variant } =
         await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
+      // v3 opt-in (newer): WOTANN_TUI_V3=composer-frame env or --tui-v3
+      // CLI flag mounts the capability-tier redesign (see
+      // docs/audit-2026-05-15/tui-revamp-design.md). When BOTH v2 and v3
+      // are opted in, v3 wins — it's the newer surface and the user
+      // explicitly asked for it.
+      //
       // v2 opt-in: WOTANN_TUI_V2=composer env or --tui-v2 CLI flag mounts
-      // the composer-frame redesign (see docs/audit-2026-05-15/tui-revamp-
-      // design.md §3 Proposal C). Null falls through to the legacy
-      // WotannApp mount. Lazy import keeps the v2 bundle out of the cold-
-      // start path when the user hasn't opted in.
+      // the composer-frame redesign. Null on BOTH falls through to the
+      // legacy WotannApp mount. Lazy imports keep the v2/v3 bundles out
+      // of the cold-start path when the user hasn't opted in.
+      const tuiV3 = resolveTuiV3Variant();
       const tuiV2 = resolveTuiV2Variant();
 
       // Auto-launch onboarding wizard on first-run when no providers are
@@ -337,15 +343,42 @@ program
         enterAltBuffer();
       }
 
-      render(
-        React.createElement(WotannApp, {
-          version: VERSION,
-          providers: interactive.providers,
-          initialModel: interactive.initialModel,
-          initialProvider: interactive.initialProvider,
-          runtime: interactive.runtime,
-        }),
-      );
+      // Mount precedence: v3 → v2 → legacy. The v3/v2 branches lazy-
+      // import their bundles only when selected so the legacy cold-
+      // start path stays unchanged when neither flag is set.
+      if (tuiV3 === "composer-frame") {
+        const { AppV3 } = await import("./ui/components/v3/index.js");
+        render(
+          React.createElement(AppV3, {
+            version: VERSION,
+            providers: interactive.providers,
+            initialModel: interactive.initialModel,
+            initialProvider: interactive.initialProvider,
+            runtime: interactive.runtime,
+          }),
+        );
+      } else if (tuiV2 === "composer") {
+        const { AppV2 } = await import("./ui/components/v2/index.js");
+        render(
+          React.createElement(AppV2, {
+            version: VERSION,
+            providers: interactive.providers,
+            initialModel: interactive.initialModel,
+            initialProvider: interactive.initialProvider,
+            runtime: interactive.runtime,
+          }),
+        );
+      } else {
+        render(
+          React.createElement(WotannApp, {
+            version: VERSION,
+            providers: interactive.providers,
+            initialModel: interactive.initialModel,
+            initialProvider: interactive.initialProvider,
+            runtime: interactive.runtime,
+          }),
+        );
+      }
     },
   );
 
