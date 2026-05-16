@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { mkdirSync, existsSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { writeFileAtomicSyncBestEffort } from "../utils/atomic-io.js";
+import { redactSecretText } from "../security/secret-redactor.js";
 import { deriveIngestTimestamps } from "./dual-timestamp.js";
 import type { MemoryRelationship, MemoryRelationshipKind } from "./relationship-types.js";
 import {
@@ -849,13 +850,20 @@ export class MemoryStore implements MemoryProvider {
   // ── Layer 1: Auto-Capture ──────────────────────────────────
 
   captureEvent(eventType: string, content: string, toolName?: string, sessionId?: string): void {
+    // Pre-persist secret redaction — auto-capture can land here from
+    // paths that bypass the middleware pipeline (tool-result hooks,
+    // RPC handlers, channel-bridge intake). Scrubbing here makes the
+    // database the durable trust boundary: a raw sk-/Bearer/ghp_ token
+    // cannot land in auto_capture even when an upstream caller forgot
+    // to scrub.
+    const scrubbed = redactSecretText(content);
     this.db
       .prepare(
         `
       INSERT INTO auto_capture (event_type, tool_name, content, session_id) VALUES (?, ?, ?, ?)
     `,
       )
-      .run(eventType, toolName ?? null, content.slice(0, 2000), sessionId ?? null);
+      .run(eventType, toolName ?? null, scrubbed.slice(0, 2000), sessionId ?? null);
   }
 
   getRecentCaptures(sessionId: string, limit: number = 20): readonly Record<string, unknown>[] {
