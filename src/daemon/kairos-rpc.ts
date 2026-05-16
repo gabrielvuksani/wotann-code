@@ -3484,6 +3484,27 @@ export class KairosRPCHandler {
       return { estimates };
     });
 
+    // RESTORED-FROM-360272d: deletion-audit caught that
+    // desktop-app/src-tauri/src/commands.rs:3050 Tauri command
+    // `search_skills` calls this via `client.call("skills.search", ...)`.
+    // Callers: SkillsTab.tsx, CommandPalette.tsx, store/engine.ts.
+    // Restored verbatim from commit 360272d^.
+    this.handlers.set("skills.search", async (params) => {
+      const query = ((params as Record<string, unknown>)["query"] as string) ?? "";
+      if (!this.runtime) return { skills: [], count: 0 };
+      const registry = this.runtime.getSkillRegistry();
+      const summaries = registry.getSummaries();
+      if (!query) return { skills: summaries, count: summaries.length };
+      const lowerQuery = query.toLowerCase();
+      const matched = summaries.filter(
+        (s) =>
+          s.name.toLowerCase().includes(lowerQuery) ||
+          s.description.toLowerCase().includes(lowerQuery) ||
+          s.category.toLowerCase().includes(lowerQuery),
+      );
+      return { skills: matched, count: matched.length };
+    });
+
     // Skills list
     this.handlers.set("skills.list", async () => {
       if (!this.runtime) return { skills: [], count: 0 };
@@ -4116,6 +4137,21 @@ export class KairosRPCHandler {
     //
     // The Rust `execute_command` in desktop-app/src-tauri/src/commands.rs
     // performs its own blocklist check too — this is defence in depth.
+
+    // RESTORED-FROM-360272d: shell.precheck is the documented defence-in-
+    // depth surface — the Rust commands.rs comment block explicitly says
+    // "the authoritative sanitizer lives in src/security/command-sanitizer.ts
+    // and is invoked via the daemon's 'execute' and 'shell.precheck' RPC
+    // methods." Deleting it broke the security contract even though no
+    // direct TS caller exists today; future tooling paths and direct
+    // daemon clients rely on it. Restored verbatim from commit 360272d^.
+    this.handlers.set("shell.precheck", async (params) => {
+      const cmd =
+        (params.cmd as string | undefined) ?? (params.command as string | undefined) ?? "";
+      const allowPrivileged = params.allowPrivileged === true;
+      return sanitizeCommand(cmd, { allowPrivileged });
+    });
+
     this.handlers.set("execute", async (params) => {
       const cmd =
         (params.cmd as string | undefined) ?? (params.command as string | undefined) ?? "";
@@ -5944,6 +5980,60 @@ export class KairosRPCHandler {
       } catch {
         // Best-effort path — caller gets a safe fallback, no user-facing error.
         return { workers: [] };
+      }
+    });
+
+    // RESTORED-FROM-360272d: desktop-app/src-tauri/src/commands.rs
+    // proofs_reverify Tauri command calls this via
+    // `client.call("proofs.reverify", { id })`. Reruns the verification
+    // cascade against an existing proof bundle. Restored verbatim from
+    // commit 360272d^.
+    this.handlers.set("proofs.reverify", async (params) => {
+      const id = (params as Record<string, unknown>)["id"] as string | undefined;
+      if (!id) return { ok: false, error: "id required" };
+      // Path-traversal guard on id — must be safe filename chars only.
+      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+        return { ok: false, error: "id must match [a-zA-Z0-9_-]+" };
+      }
+      if (!this.runtime) return { ok: false, error: "Runtime not initialized" };
+      const proofDir = join(this.runtime.getWorkingDir(), ".wotann", "proofs");
+      const bundlePath = join(proofDir, `${id}.json`);
+      if (!existsSync(bundlePath)) {
+        return { ok: false, error: `proof bundle not found: ${id}` };
+      }
+      try {
+        const original = JSON.parse(readFileSync(bundlePath, "utf-8")) as Record<string, unknown>;
+        const cascade = this.runtime.getVerificationCascade();
+        const fresh = await cascade.run();
+        const reverifiedPath = join(proofDir, `${id}.reverified-${Date.now()}.json`);
+        const reverifiedBundle = {
+          originalId: id,
+          reverifiedAt: new Date().toISOString(),
+          original,
+          fresh,
+          drift: {
+            originalPassed:
+              typeof (original as { allPassed?: boolean }).allPassed === "boolean"
+                ? (original as { allPassed: boolean }).allPassed
+                : null,
+            currentPassed: fresh.allPassed,
+            stillPasses: fresh.allPassed === true,
+          },
+        };
+        // Wave 6.5-UU (H-22) — reverified proof bundle. Atomic write.
+        writeFileAtomic(reverifiedPath, JSON.stringify(reverifiedBundle, null, 2), {
+          encoding: "utf-8",
+        });
+        return {
+          ok: true,
+          id,
+          reverifiedPath: reverifiedPath.split("/").pop(),
+          stillPasses: fresh.allPassed,
+          drift: reverifiedBundle.drift,
+          fresh,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err), id };
       }
     });
 
