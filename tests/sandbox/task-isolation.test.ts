@@ -80,7 +80,11 @@ describe("TaskIsolationManager", () => {
 
     it("sets worktree path under isolation directory", async () => {
       const task = await manager.createIsolation("task-1", "test");
-      expect(task.worktreePath).toContain("/fake/isolation/task-1");
+      // Normalize separators so the assertion holds on Windows (backslash
+      // join) without changing the production-path semantics.
+      expect(task.worktreePath.replace(/\\/g, "/")).toContain(
+        "/fake/isolation/task-1",
+      );
     });
   });
 

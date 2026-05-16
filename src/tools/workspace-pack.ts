@@ -274,7 +274,11 @@ export async function packWorkspace(
       truncated = true;
       break;
     }
-    const rel = relative(rootPath, r.absPath) || r.absPath;
+    // Emit POSIX separators in the rendered markdown so the deterministic
+    // output is identical across macOS/Linux/Windows. Filesystem APIs accept
+    // forward slashes on Windows anyway — same convention as Vite/esbuild.
+    const relRaw = relative(rootPath, r.absPath) || r.absPath;
+    const rel = relRaw.replace(/\\/g, "/");
     sections.push(`## ${rel}\n\n${r.body}\n\n`);
     bytesRead += r.bytesRead;
     fileCount += 1;

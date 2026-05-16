@@ -136,10 +136,14 @@ describe("EventTriggerSystem - checkCronTriggers", () => {
 
 describe("EventTriggerSystem - registerFilesystemTriggers", () => {
   it("registers watchers for filesystem triggers", async () => {
+    // Forward-slash the workspace path so YAML doesn't treat Windows
+    // backslashes as escape sequences ("\w" etc) and so the watcher's
+    // string comparison against the supplied root matches identically.
+    const watchPath = workspaceDir.replace(/\\/g, "/");
     const configPath = writeConfig(`
 - name: src-watch
   source: filesystem
-  watch: "${workspaceDir}"
+  watch: "${watchPath}"
   action: run_command
   command: "echo changed"
 `);
@@ -147,7 +151,7 @@ describe("EventTriggerSystem - registerFilesystemTriggers", () => {
     const sys = new EventTriggerSystem();
     await sys.loadConfig(configPath);
 
-    const n = sys.registerFilesystemTriggers(workspaceDir);
+    const n = sys.registerFilesystemTriggers(watchPath);
     expect(n).toBe(1);
 
     sys.shutdown();

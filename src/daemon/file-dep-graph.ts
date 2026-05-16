@@ -40,6 +40,15 @@ const DYNAMIC_IMPORT_RE = /import\s*\(\s*["']([^"']+)["']\s*\)/g;
 
 // ── Helpers ──────────────────────────────────────────────────
 
+/**
+ * Normalize a filesystem path to POSIX separators. Windows accepts forward
+ * slashes for filesystem access, so emitting POSIX-style consistently keeps
+ * results comparable across OSes — matches Vite/esbuild conventions.
+ */
+function toPosix(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
 function isRelative(specifier: string): boolean {
   return specifier.startsWith("./") || specifier.startsWith("../");
 }
@@ -54,7 +63,7 @@ function resolveSpecifier(
     return null; // skip bare/package specifiers
   }
 
-  const base = resolve(dirname(fromFile), specifier);
+  const base = toPosix(resolve(dirname(fromFile), specifier));
 
   // Try exact match first, then with known extensions
   if (knownFiles.has(base)) {
@@ -70,7 +79,7 @@ function resolveSpecifier(
 
   // Try /index with extensions
   for (const ext of DEFAULT_EXTENSIONS) {
-    const indexPath = join(base, `index${ext}`);
+    const indexPath = toPosix(join(base, `index${ext}`));
     if (knownFiles.has(indexPath)) {
       return indexPath;
     }
@@ -80,10 +89,7 @@ function resolveSpecifier(
 }
 
 /** Recursively collect files from a directory matching given extensions. */
-async function collectFiles(
-  dir: string,
-  extensions: ReadonlySet<string>,
-): Promise<string[]> {
+async function collectFiles(dir: string, extensions: ReadonlySet<string>): Promise<string[]> {
   const results: string[] = [];
 
   async function walk(current: string): Promise<void> {
@@ -91,7 +97,7 @@ async function collectFiles(
     const promises: Promise<void>[] = [];
 
     for (const entry of entries) {
-      const full = join(current, entry.name);
+      const full = toPosix(join(current, entry.name));
 
       if (entry.isDirectory()) {
         if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".git") {
@@ -106,7 +112,7 @@ async function collectFiles(
     await Promise.all(promises);
   }
 
-  await walk(dir);
+  await walk(toPosix(dir));
   return results;
 }
 
@@ -151,10 +157,7 @@ export class FileDependencyGraph {
   private readonly allFiles: Set<string> = new Set();
 
   /** Scan a directory, parse imports, and build the graph. */
-  async buildFromDirectory(
-    dir: string,
-    extensions?: readonly string[],
-  ): Promise<DependencyGraph> {
+  async buildFromDirectory(dir: string, extensions?: readonly string[]): Promise<DependencyGraph> {
     const extSet = new Set(extensions ?? DEFAULT_EXTENSIONS);
     const files = await collectFiles(dir, extSet);
     const fileSet = new Set(files);
@@ -253,11 +256,7 @@ export class FileDependencyGraph {
 
   // ── Private ────────────────────────────────────────────────
 
-  private addEdge(
-    source: string,
-    target: string,
-    type: FileDependency["type"],
-  ): void {
+  private addEdge(source: string, target: string, type: FileDependency["type"]): void {
     // Forward map
     const fwd = this.forward.get(source) ?? new Set();
     fwd.add(target);
