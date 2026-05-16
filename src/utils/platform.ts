@@ -260,3 +260,73 @@ export function isMacOS(platformOverride?: SupportedPlatform): boolean {
   const p = platformOverride ?? process.platform;
   return p === "darwin";
 }
+
+/**
+ * Return the clipboard-write binary + argv for the current platform.
+ * macOS: `pbcopy` (no args; reads from stdin)
+ * Windows: `clip` (no args; reads from stdin — built-in since XP)
+ * Linux: `xclip -selection clipboard` (most distros) — caller falls back
+ *   to `wl-copy` (Wayland) if xclip fails. This helper returns the
+ *   PRIMARY tool; callers should handle ENOENT with a fallback chain
+ *   per `clipboardCopyFallback()`.
+ *
+ * Usage:
+ *   const { file, argv } = clipboardCopy();
+ *   execFileSync(file, [...argv], { input: text, timeout: 2000 });
+ *
+ * Returns `{file, argv}` ready for `execFile`/`spawn` with stdin input.
+ */
+export function clipboardCopy(platformOverride?: SupportedPlatform): {
+  readonly file: string;
+  readonly argv: readonly string[];
+} {
+  const p = platformOverride ?? process.platform;
+  if (p === "win32") {
+    return Object.freeze({
+      file: "clip",
+      argv: Object.freeze([] as readonly string[]),
+    });
+  }
+  if (p === "darwin") {
+    return Object.freeze({
+      file: "pbcopy",
+      argv: Object.freeze([] as readonly string[]),
+    });
+  }
+  // Linux + other POSIX: xclip is the most common; wl-copy is Wayland-only.
+  return Object.freeze({
+    file: "xclip",
+    argv: Object.freeze(["-selection", "clipboard"] as readonly string[]),
+  });
+}
+
+/**
+ * Fallback chain for Linux/POSIX where the primary `clipboardCopy()` may
+ * fail (xclip not installed on Wayland-only systems, etc). Returns
+ * ordered candidates. Caller tries each until one succeeds.
+ *
+ * Windows + macOS have a single canonical tool so the fallback chain
+ * collapses to one entry.
+ */
+export function clipboardCopyFallback(
+  platformOverride?: SupportedPlatform,
+): readonly { readonly file: string; readonly argv: readonly string[] }[] {
+  const p = platformOverride ?? process.platform;
+  if (p === "win32") {
+    return Object.freeze([clipboardCopy("win32")]);
+  }
+  if (p === "darwin") {
+    return Object.freeze([clipboardCopy("darwin")]);
+  }
+  return Object.freeze([
+    Object.freeze({
+      file: "xclip",
+      argv: Object.freeze(["-selection", "clipboard"] as readonly string[]),
+    }),
+    Object.freeze({ file: "wl-copy", argv: Object.freeze([] as readonly string[]) }),
+    Object.freeze({
+      file: "xsel",
+      argv: Object.freeze(["--clipboard", "--input"] as readonly string[]),
+    }),
+  ]);
+}

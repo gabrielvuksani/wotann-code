@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from "vitest";
 import {
   buildShellCommand,
   chmodBestEffort,
+  clipboardCopy,
+  clipboardCopyFallback,
   getPathDelimiter,
   getPlatformShell,
   getHomeDir,
@@ -201,5 +203,60 @@ describe("urlOpener", () => {
 
   it("rejects empty / non-string input", () => {
     expect(() => urlOpener("", "linux")).toThrow(/non-empty/i);
+  });
+});
+
+describe("clipboardCopy", () => {
+  it("Windows uses 'clip' with no args (built-in since XP)", () => {
+    const r = clipboardCopy("win32");
+    expect(r.file).toBe("clip");
+    expect(r.argv).toEqual([]);
+  });
+
+  it("macOS uses 'pbcopy' with no args", () => {
+    const r = clipboardCopy("darwin");
+    expect(r.file).toBe("pbcopy");
+    expect(r.argv).toEqual([]);
+  });
+
+  it("Linux uses 'xclip -selection clipboard'", () => {
+    const r = clipboardCopy("linux");
+    expect(r.file).toBe("xclip");
+    expect(r.argv).toEqual(["-selection", "clipboard"]);
+  });
+
+  it("frozen return — readers cannot mutate", () => {
+    const r = clipboardCopy("linux");
+    expect(Object.isFrozen(r)).toBe(true);
+    expect(Object.isFrozen(r.argv)).toBe(true);
+  });
+});
+
+describe("clipboardCopyFallback", () => {
+  it("Windows fallback chain is a single entry (clip)", () => {
+    const chain = clipboardCopyFallback("win32");
+    expect(chain.length).toBe(1);
+    expect(chain[0]?.file).toBe("clip");
+  });
+
+  it("macOS fallback chain is a single entry (pbcopy)", () => {
+    const chain = clipboardCopyFallback("darwin");
+    expect(chain.length).toBe(1);
+    expect(chain[0]?.file).toBe("pbcopy");
+  });
+
+  it("Linux fallback chain tries xclip → wl-copy → xsel in order", () => {
+    const chain = clipboardCopyFallback("linux");
+    expect(chain.length).toBe(3);
+    expect(chain.map((c) => c.file)).toEqual(["xclip", "wl-copy", "xsel"]);
+  });
+
+  it("Linux fallback chain entries are frozen", () => {
+    const chain = clipboardCopyFallback("linux");
+    expect(Object.isFrozen(chain)).toBe(true);
+    for (const entry of chain) {
+      expect(Object.isFrozen(entry)).toBe(true);
+      expect(Object.isFrozen(entry.argv)).toBe(true);
+    }
   });
 });
