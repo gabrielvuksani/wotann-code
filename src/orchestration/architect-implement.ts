@@ -10,7 +10,15 @@
  * Pure module: `runArchitectImplement` accepts two LLM callables; if
  * either is missing it falls back to honest fixture text so the wiring
  * itself is testable without a real provider. No IO, no env reads.
+ *
+ * Round 64 wire (zombie #16): `planShape: "engineer-plan"` flips the
+ * spec generation to Devika's structured EngineerPlan format (phases +
+ * acceptance criteria) — useful when the downstream consumer wants
+ * machine-readable plan data instead of free-form Markdown. Default
+ * shape ("markdown") preserves the existing behaviour.
  */
+
+import { generateEngineerPlan, type EngineerPlan } from "../intelligence/devika/engineer-plan.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -21,9 +29,19 @@
  */
 export type LlmCallable = (prompt: string) => Promise<string>;
 
+/** Shape of the spec the architect emits. */
+export type PlanShape = "markdown" | "engineer-plan";
+
 export interface ArchitectImplementOptions {
   readonly architectLlm?: LlmCallable;
   readonly implementerLlm?: LlmCallable;
+  /**
+   * Round 64 wire (zombie #16): when set to "engineer-plan", the
+   * architect leg returns a Devika-style structured plan (phases +
+   * acceptance criteria) serialised as JSON in `spec`, with the
+   * parsed object exposed via `engineerPlan`. Default is "markdown".
+   */
+  readonly planShape?: PlanShape;
 }
 
 export interface ArchitectImplementResult {
@@ -31,6 +49,14 @@ export interface ArchitectImplementResult {
   readonly implementation: string;
   readonly architectStub: boolean;
   readonly implementerStub: boolean;
+  /**
+   * Round 64 wire (zombie #16): present only when `planShape` is
+   * "engineer-plan". The same data that appears serialised in
+   * `spec`, but pre-parsed so callers don't re-do the JSON dance.
+   */
+  readonly engineerPlan?: EngineerPlan;
+  /** Which plan shape was used. */
+  readonly planShape: PlanShape;
 }
 
 // ── Honest stubs ─────────────────────────────────────────
@@ -74,25 +100,49 @@ function fixtureImplementation(spec: string): string {
  * Run architect → implementer two-pass. Returns BOTH artifacts plus
  * flags indicating which leg was stubbed. Flags let callers decide
  * whether to surface "this run was not real" warnings to the user.
+ *
+ * Round 64 wire: when `options.planShape === "engineer-plan"`, the
+ * architect leg delegates to `generateEngineerPlan` (Devika port) so
+ * the spec is a serialised structured plan with phases + acceptance
+ * criteria. The parsed plan is also exposed via `engineerPlan` for
+ * downstream consumers (e.g. verifier, test harness) that want
+ * machine-readable data.
  */
 export async function runArchitectImplement(
   task: string,
   options: ArchitectImplementOptions = {},
 ): Promise<ArchitectImplementResult> {
   const { architectLlm, implementerLlm } = options;
+  const planShape: PlanShape = options.planShape ?? "markdown";
 
   const architectStub = architectLlm === undefined;
   const implementerStub = implementerLlm === undefined;
 
-  const architectPrompt = [
-    "You are the ARCHITECT. Produce a structured spec for the task below.",
-    "Output sections: ## Plan, ## Data shapes, ## Open questions.",
-    "Do NOT write code. The implementer will do that next.",
-    "",
-    `TASK: ${task}`,
-  ].join("\n");
+  // Branch on plan shape: engineer-plan uses the Devika builder (with
+  // the architect LLM as an opt-in JSON generator); markdown keeps the
+  // existing Aider-style prose flow.
+  let spec: string;
+  let engineerPlan: EngineerPlan | undefined;
 
-  const spec = architectLlm ? await architectLlm(architectPrompt) : fixtureArchitectSpec(task);
+  if (planShape === "engineer-plan") {
+    // Re-use the architect LLM as the EngineerPlan's `llm` hook —
+    // generateEngineerPlan expects a (prompt) => string|Promise<string>
+    // which matches LlmCallable exactly. When no architect LLM is
+    // supplied, generateEngineerPlan falls back to its fixture plan.
+    const planOptions: { llm?: (p: string) => Promise<string> } = {};
+    if (architectLlm) planOptions.llm = architectLlm;
+    engineerPlan = await generateEngineerPlan(task, planOptions);
+    spec = JSON.stringify(engineerPlan, null, 2);
+  } else {
+    const architectPrompt = [
+      "You are the ARCHITECT. Produce a structured spec for the task below.",
+      "Output sections: ## Plan, ## Data shapes, ## Open questions.",
+      "Do NOT write code. The implementer will do that next.",
+      "",
+      `TASK: ${task}`,
+    ].join("\n");
+    spec = architectLlm ? await architectLlm(architectPrompt) : fixtureArchitectSpec(task);
+  }
 
   const implementerPrompt = [
     "You are the IMPLEMENTER. Follow the spec below LITERALLY.",
@@ -111,6 +161,8 @@ export async function runArchitectImplement(
     implementation,
     architectStub,
     implementerStub,
+    ...(engineerPlan !== undefined ? { engineerPlan } : {}),
+    planShape,
   });
 }
 
