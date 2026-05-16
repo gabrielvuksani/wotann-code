@@ -190,11 +190,47 @@ export function nullDevice(platformOverride?: SupportedPlatform): string {
  *
  * Returns `{file, argv}` ready for `execFile`/`spawn`, with the URL
  * placeholder slot indicated by appending `<url>` to argv at call site.
+ *
+ * Throws on URL inputs that contain cmd.exe metacharacters (`&|<>` etc)
+ * because `start` is a shell-internal command and re-parses its args
+ * even when invoked via execFile. Callers must pass an http(s) URL;
+ * the validator rejects everything else.
  */
+export class UnsafeUrlError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "UnsafeUrlError";
+  }
+}
+
+function validateUrlForOpener(url: string): void {
+  if (typeof url !== "string" || url.length === 0) {
+    throw new UnsafeUrlError("urlOpener: url must be a non-empty string");
+  }
+  if (url.length > 4096) {
+    throw new UnsafeUrlError("urlOpener: url exceeds 4096 chars");
+  }
+  // Scheme allowlist FIRST so unsupported schemes produce the clearest
+  // failure mode. file:// is allowed for local docs (README paths).
+  if (!/^(?:https?:\/\/|file:\/\/)/i.test(url)) {
+    throw new UnsafeUrlError("urlOpener: only http(s) and file:// URLs are accepted");
+  }
+  // After scheme passes, reject any control char (CR/LF/NUL) plus
+  // cmd.exe metacharacters. Even the macOS/Linux openers are safer
+  // rejecting these — a CR in a URL is universally a sign of injection.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f&|<>^"`]/.test(url)) {
+    throw new UnsafeUrlError(
+      'urlOpener: url contains control or shell-meta chars (&|<>^"` or CR/LF)',
+    );
+  }
+}
+
 export function urlOpener(
   url: string,
   platformOverride?: SupportedPlatform,
 ): { readonly file: string; readonly argv: readonly string[] } {
+  validateUrlForOpener(url);
   const p = platformOverride ?? process.platform;
   if (p === "win32") {
     // `start ""` — the empty quoted string is the window-title slot;
