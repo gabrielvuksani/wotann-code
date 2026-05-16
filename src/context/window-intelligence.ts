@@ -279,7 +279,16 @@ export class ContextWindowIntelligence {
     // model-specific (claude-opus-4-7, claude-sonnet-4-6, claude-haiku-4-5).
     // Fall back to the provider name when no model was set.
     const providerKey = this.model ?? this.provider;
-    const passesFloor = shouldAutoCompactWithFloor(plan.needed, tokensUsed, threshold, providerKey);
+    // Pass totalBudget so the floor caps at 0.5 * budget — tiny test
+    // windows still get compaction; 1M-token production windows
+    // continue to honor the absolute 500K Sonnet/Opus floor.
+    const passesFloor = shouldAutoCompactWithFloor(
+      plan.needed,
+      tokensUsed,
+      threshold,
+      providerKey,
+      this.totalBudget,
+    );
     if (!passesFloor) {
       return { needed: false, stage: null, urgency: "green" };
     }

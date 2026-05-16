@@ -74,34 +74,40 @@ describe("ContextWindowIntelligence.shouldCompact — floor wire", () => {
     expect(plan.urgency).toBe("yellow");
   });
 
-  it("refuses below Haiku's 200K floor even when pressure is yellow", () => {
+  it("Haiku floor is capped at 50% of budget so 200K-window Haiku still auto-compacts above the cap", () => {
+    // Originally Haiku had a hard 200K floor; with a 200K budget that
+    // effectively disabled auto-compaction entirely. The floor is now
+    // capped at 0.5 * totalBudget so a 200K-window Haiku gets an
+    // effective floor of 100K and auto-compaction fires above that.
+    // For Opus/Sonnet (1M budget), the cap = 500K = the absolute floor
+    // — behavior is unchanged on V4-class models where the cap matters.
     const cwi = new ContextWindowIntelligence("anthropic", "claude-haiku-4-5");
-    // Haiku floor table key is `claude-haiku-4-5`. Budget for haiku in
-    // this codebase ends up 200K (V3.5-class), so 50% = 100K = below
-    // the 200K floor. Pressure-yellow should be refused by floor.
     const budget = cwi.getTotalBudget();
-    // Push usage to ~50% of the budget but cap at 199_999 so we are
-    // strictly below the 200K floor regardless of which budget Haiku
-    // carries in the current limits table.
-    const target = Math.min(Math.floor(budget * 0.55), 199_900);
+    // Push usage just BELOW the capped floor (0.5 * budget). With
+    // budget=200K, target=99K is below the 100K cap, so refused.
+    const belowCap = Math.floor(budget * 0.49);
     cwi.updateZones({
       systemPromptTokens: 0,
       memoryTokens: 0,
       toolSchemaTokens: 0,
       recentConversationTokens: 0,
-      oldConversationTokens: target,
+      oldConversationTokens: belowCap,
       toolResultTokens: 0,
     });
-    const plan = cwi.shouldCompact();
-    if (target < 200_000) {
-      expect(plan.needed).toBe(false);
-      expect(plan.stage).toBeNull();
-    } else {
-      // If the test environment exposed Haiku at a higher budget so
-      // 55% > floor, the floor passes through; the plan must still
-      // have stage matching one of the four pressure tiers.
-      expect(plan.needed).toBe(true);
-    }
+    expect(cwi.shouldCompact().needed).toBe(false);
+
+    // Just ABOVE the capped floor: compaction fires (the pressure
+    // trigger also fires at 50%+, so the floor doesn't block).
+    const aboveCap = Math.floor(budget * 0.55);
+    cwi.updateZones({
+      systemPromptTokens: 0,
+      memoryTokens: 0,
+      toolSchemaTokens: 0,
+      recentConversationTokens: 0,
+      oldConversationTokens: aboveCap,
+      toolResultTokens: 0,
+    });
+    expect(cwi.shouldCompact().needed).toBe(true);
   });
 
   it("uses default floor (100K) for unknown providers", () => {
