@@ -71,12 +71,32 @@ async function syncAndClose(fh: FileHandle): Promise<void> {
  * same fs.
  */
 async function moveOrCopy(tmpPath: string, finalPath: string): Promise<void> {
-  try {
-    await rename(tmpPath, finalPath);
-    return;
-  } catch (err: unknown) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EXDEV") throw err;
+  // Windows can transiently surface EPERM / EBUSY from MoveFileEx when
+  // another writer or a virus-scanner / search-indexer / antivirus
+  // briefly opens the target during a concurrent atomic-write race.
+  // Retry with bounded exponential backoff. Capped at ~120ms total so
+  // a single-writer hot path stays effectively instant. POSIX never
+  // hits this branch — rename(2) is genuinely atomic on overwrite.
+  const TRANSIENT = new Set(["EPERM", "EBUSY", "EACCES"]);
+  const BACKOFF_MS = [4, 8, 16, 32, 64];
+  for (let attempt = 0; attempt <= BACKOFF_MS.length; attempt++) {
+    try {
+      await rename(tmpPath, finalPath);
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EXDEV") break; // jump to cross-device fallback
+      if (
+        attempt < BACKOFF_MS.length &&
+        code !== undefined &&
+        TRANSIENT.has(code) &&
+        process.platform === "win32"
+      ) {
+        await new Promise((r) => setTimeout(r, BACKOFF_MS[attempt]));
+        continue;
+      }
+      throw err;
+    }
   }
   // Cross-device fallback. Copy first, then unlink the temp.
   await copyFile(tmpPath, finalPath);
