@@ -91,6 +91,12 @@ import {
   isWasmBypassEnabled,
   isOmegaLayersEnabled,
   isTemprEnabled,
+  isPromptCacheWarmupEnabled,
+  isVerifierEnabled,
+  isTrajectoryReplanEnabled,
+  isPreCompletionVerifyEnabled,
+  isProgressiveBudgetEnabled,
+  isGoalDriftEnabled,
   resolveHookProfile,
 } from "./runtime/provider-gates.js";
 import { MessageQueue, type PendingMessage } from "./message-queue.js";
@@ -1417,7 +1423,7 @@ export class WotannRuntime {
     // Round 63: VerifierEngine opt-in. The legacy Guardian + CoVe blocks
     // remain unchanged for backward compat — the new engine path runs
     // alongside when enabled.
-    this.verifierEnabled = config.enableVerifier ?? process.env["WOTANN_VERIFIER"] === "1";
+    this.verifierEnabled = isVerifierEnabled(config);
 
     // Dual-terminal steering: opt-in via WOTANN_STEERING=1 or
     // `config.enableSteering`. Binds to `.wotann/steering/` and starts a
@@ -4524,8 +4530,7 @@ export class WotannRuntime {
       // calls read that history, so we don't need to hold the return.
       const filesInContent = fullContent.match(/(?:src|lib|test)\/[\w\-./]+\.\w+/g) ?? [];
       this.trajectoryScorer.scoreTurn(fullContent.slice(0, 2000), options.prompt, filesInContent);
-      const emitTrajectoryReplan =
-        this.config.enableTrajectoryReplan ?? process.env["WOTANN_TRAJECTORY_REPLAN"] === "1";
+      const emitTrajectoryReplan = isTrajectoryReplanEnabled(this.config);
       if (emitTrajectoryReplan && this.trajectoryScorer.shouldForceReplan()) {
         yield {
           type: "text" as const,
@@ -5419,9 +5424,9 @@ export class WotannRuntime {
     // meant the warmup never fired in production for users who hadn't
     // discovered the flag — silently leaving 40%+ token-cache savings
     // on the floor.
-    if (this.config.enablePromptCacheWarmup === false) return;
-    const envFlag = process.env["WOTANN_PROMPT_CACHE_WARMUP"];
-    if (envFlag === "0" || envFlag === "false") return;
+    // Canonical default-on gate via the shared helper. Same semantic as
+    // the previous inline check (config=false OR env=falsy disables).
+    if (!isPromptCacheWarmupEnabled(this.config)) return;
     if (!this.infra || !this.systemPrompt || this.systemPrompt.length === 0) return;
 
     const bridge = this.infra.bridge;
@@ -5832,11 +5837,7 @@ export class WotannRuntime {
    * provider is currently active.
    */
   getPreCompletionVerifier(): PreCompletionVerifier | null {
-    const enabled =
-      this.config.enablePreCompletionVerify === true ||
-      (this.config.enablePreCompletionVerify === undefined &&
-        process.env["WOTANN_PRE_COMPLETION_VERIFY"] === "1");
-    if (!enabled) return null;
+    if (!isPreCompletionVerifyEnabled(this.config)) return null;
     if (!this.preCompletionVerifier) {
       // Bind LlmQuery to runtime.query — streams text chunks and joins
       // them into a single response string the verifier can parse.
@@ -5867,11 +5868,7 @@ export class WotannRuntime {
    * `nextPass()` / `wrap()` / `reset()`.
    */
   getProgressiveBudget(): ProgressiveBudget | null {
-    const enabled =
-      this.config.enableProgressiveBudget === true ||
-      (this.config.enableProgressiveBudget === undefined &&
-        process.env["WOTANN_PROGRESSIVE_BUDGET"] === "1");
-    if (!enabled) return null;
+    if (!isProgressiveBudgetEnabled(this.config)) return null;
     if (!this.progressiveBudget) {
       this.progressiveBudget = new ProgressiveBudget();
     }
@@ -5932,10 +5929,7 @@ export class WotannRuntime {
    * the feature is off so callers can detect the gate state.
    */
   getGoalDriftDetector(): GoalDriftDetector | null {
-    const enabled =
-      this.config.enableGoalDrift === true ||
-      (this.config.enableGoalDrift === undefined && process.env["WOTANN_GOAL_DRIFT"] === "1");
-    if (!enabled) return null;
+    if (!isGoalDriftEnabled(this.config)) return null;
     if (!this.goalDriftDetector) {
       // Bind an optional LlmQuery to runtime.query for semantic
       // relevance checks when heuristic scoring is ambiguous. The

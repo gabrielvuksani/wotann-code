@@ -31,6 +31,11 @@ import {
   isOmegaLayersEnabled,
   isTemprEnabled,
   isPromptCacheWarmupEnabled,
+  isVerifierEnabled,
+  isTrajectoryReplanEnabled,
+  isPreCompletionVerifyEnabled,
+  isProgressiveBudgetEnabled,
+  isGoalDriftEnabled,
   resolveHookProfile,
   type EnvReader,
   type GateConfig,
@@ -170,12 +175,10 @@ describe("default-OFF gates", () => {
     expect(isCoveEnabled({}, { WOTANN_COVE: "1" })).toBe(true);
   });
 
-  it("PromptCacheWarmup", () => {
-    expect(isPromptCacheWarmupEnabled({}, env)).toBe(false);
-    expect(isPromptCacheWarmupEnabled({ enablePromptCacheWarmup: true }, env)).toBe(true);
-    expect(isPromptCacheWarmupEnabled({}, { WOTANN_PROMPT_CACHE_WARMUP: "1" })).toBe(true);
-  });
 });
+
+// PromptCacheWarmup is now default-ON (flipped 2026-05-16 to match the
+// V9 T1.5 audit fix at runtime.ts:5420). Tested under default-ON block.
 
 // ── Concrete gates: default-on ─────────────────────────────
 
@@ -212,6 +215,53 @@ describe("default-ON gates", () => {
     expect(isTemprEnabled({ useTempr: false }, {})).toBe(false);
     expect(isTemprEnabled({}, { WOTANN_USE_TEMPR: "0" })).toBe(false);
     expect(isTemprEnabled({ useTempr: true }, { WOTANN_USE_TEMPR: "0" })).toBe(true);
+  });
+
+  it("PromptCacheWarmup (V9 T1.5 audit fix, flipped 2026-05-16): default-on", () => {
+    expect(isPromptCacheWarmupEnabled({}, {})).toBe(true);
+    expect(isPromptCacheWarmupEnabled({ enablePromptCacheWarmup: false }, {})).toBe(false);
+    expect(isPromptCacheWarmupEnabled({}, { WOTANN_PROMPT_CACHE_WARMUP: "0" })).toBe(false);
+    expect(
+      isPromptCacheWarmupEnabled(
+        { enablePromptCacheWarmup: true },
+        { WOTANN_PROMPT_CACHE_WARMUP: "0" },
+      ),
+    ).toBe(true);
+  });
+});
+
+// ── Follow-up helpers (2026-05-16 — agent-flagged NEAR-MATCH sites) ──
+
+describe("Follow-up gates: default-OFF", () => {
+  const env = {};
+  it("Verifier", () => {
+    expect(isVerifierEnabled({}, env)).toBe(false);
+    expect(isVerifierEnabled({ enableVerifier: true }, env)).toBe(true);
+    expect(isVerifierEnabled({}, { WOTANN_VERIFIER: "1" })).toBe(true);
+  });
+
+  it("TrajectoryReplan", () => {
+    expect(isTrajectoryReplanEnabled({}, env)).toBe(false);
+    expect(isTrajectoryReplanEnabled({ enableTrajectoryReplan: true }, env)).toBe(true);
+    expect(isTrajectoryReplanEnabled({}, { WOTANN_TRAJECTORY_REPLAN: "1" })).toBe(true);
+  });
+
+  it("PreCompletionVerify", () => {
+    expect(isPreCompletionVerifyEnabled({}, env)).toBe(false);
+    expect(isPreCompletionVerifyEnabled({ enablePreCompletionVerify: true }, env)).toBe(true);
+    expect(isPreCompletionVerifyEnabled({}, { WOTANN_PRE_COMPLETION_VERIFY: "1" })).toBe(true);
+  });
+
+  it("ProgressiveBudget", () => {
+    expect(isProgressiveBudgetEnabled({}, env)).toBe(false);
+    expect(isProgressiveBudgetEnabled({ enableProgressiveBudget: true }, env)).toBe(true);
+    expect(isProgressiveBudgetEnabled({}, { WOTANN_PROGRESSIVE_BUDGET: "1" })).toBe(true);
+  });
+
+  it("GoalDrift", () => {
+    expect(isGoalDriftEnabled({}, env)).toBe(false);
+    expect(isGoalDriftEnabled({ enableGoalDrift: true }, env)).toBe(true);
+    expect(isGoalDriftEnabled({}, { WOTANN_GOAL_DRIFT: "1" })).toBe(true);
   });
 });
 
