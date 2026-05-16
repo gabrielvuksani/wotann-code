@@ -1484,6 +1484,14 @@ export {
   SECRET_NAME_PATTERN,
   SECRET_VALUE_PATTERN,
 } from "./security/secret-redactor.js";
+export {
+  TaskCostTracker,
+  formatTaskCostReadout,
+  type TaskCostSnapshot,
+  type SpendCapCheck,
+  type StartTaskOptions,
+  type RecordTurnInput,
+} from "./telemetry/task-cost-tracker.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
