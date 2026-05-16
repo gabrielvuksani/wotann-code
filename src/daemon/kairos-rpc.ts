@@ -2034,13 +2034,19 @@ export class KairosRPCHandler {
     if (isCloudModel) {
       try {
         const { spawn: spawnProcess } = await import("node:child_process");
+        const { isWindows: isWin } = await import("../utils/platform.js");
+        // On POSIX, fall back to a sensible default PATH so codex can be
+        // found via PATH lookup even in stripped environments. On Windows,
+        // PATH is almost always set; skip the fallback rather than hardcode
+        // a POSIX-only string (which would break ENOENTs on Windows).
+        const fallbackPath = isWin() ? "" : "/usr/local/bin:/opt/homebrew/bin:/usr/bin";
 
         const response = await new Promise<string>((resolve, reject) => {
           const codex = spawnProcess("codex", ["exec", "--json", "-c", `model="${codexModel}"`], {
             stdio: ["pipe", "pipe", "pipe"],
             env: {
               ...process.env,
-              PATH: process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin",
+              PATH: process.env["PATH"] ?? fallbackPath,
             },
             timeout: 60000,
           });
@@ -4591,10 +4597,12 @@ export class KairosRPCHandler {
         };
       }
 
-      // Execute via /bin/sh -c, capturing stdout/stderr.
+      // Execute via the platform shell (cmd.exe on Windows, /bin/sh on POSIX).
       const { spawn: spawnProc } = await import("node:child_process");
+      const { buildShellCommand } = await import("../utils/platform.js");
+      const shellInvocation = buildShellCommand(cmd);
       return new Promise<Record<string, unknown>>((resolve) => {
-        const proc = spawnProc("sh", ["-c", cmd], {
+        const proc = spawnProc(shellInvocation.file, [...shellInvocation.argv], {
           cwd,
           timeout: timeoutMs,
           env: process.env,

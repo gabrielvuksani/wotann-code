@@ -282,15 +282,12 @@ async function loginGemini(): Promise<LoginResult> {
   console.log(chalk.dim("  - Pro: 50 requests/day (free), unlimited with billing\n"));
 
   const { execFileSync } = await import("node:child_process");
-  const { platform: osPlatform } = await import("node:os");
+  const { urlOpener } = await import("../utils/platform.js");
 
   const url = "https://aistudio.google.com/app/apikey";
   try {
-    if (osPlatform() === "darwin") {
-      execFileSync("open", [url], { stdio: "pipe" });
-    } else {
-      execFileSync("xdg-open", [url], { stdio: "pipe" });
-    }
+    const opener = urlOpener(url);
+    execFileSync(opener.file, [...opener.argv], { stdio: "pipe" });
   } catch {
     console.log(chalk.dim(`  Open this URL: ${url}`));
   }
@@ -313,14 +310,11 @@ async function loginGemini(): Promise<LoginResult> {
 
 async function openSetupUrl(url: string): Promise<void> {
   const { execFileSync } = await import("node:child_process");
-  const { platform: osPlatform } = await import("node:os");
+  const { urlOpener } = await import("../utils/platform.js");
 
   try {
-    if (osPlatform() === "darwin") {
-      execFileSync("open", [url], { stdio: "pipe" });
-    } else {
-      execFileSync("xdg-open", [url], { stdio: "pipe" });
-    }
+    const opener = urlOpener(url);
+    execFileSync(opener.file, [...opener.argv], { stdio: "pipe" });
   } catch {
     console.log(chalk.dim(`  Open this URL: ${url}`));
   }

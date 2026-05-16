@@ -8,7 +8,9 @@ import {
   getTempDir,
   isMacOS,
   isWindows,
+  nullDevice,
   PATH_DELIMITER,
+  urlOpener,
   whichBinary,
 } from "../../src/utils/platform.js";
 
@@ -119,5 +121,47 @@ describe("isWindows / isMacOS", () => {
     expect(isMacOS("darwin")).toBe(true);
     expect(isMacOS("linux")).toBe(false);
     expect(isMacOS("win32")).toBe(false);
+  });
+});
+
+describe("nullDevice", () => {
+  it("returns 'NUL' on Windows", () => {
+    expect(nullDevice("win32")).toBe("NUL");
+  });
+  it("returns '/dev/null' on POSIX", () => {
+    expect(nullDevice("darwin")).toBe("/dev/null");
+    expect(nullDevice("linux")).toBe("/dev/null");
+  });
+  it("respects current platform when no override", () => {
+    const expected = process.platform === "win32" ? "NUL" : "/dev/null";
+    expect(nullDevice()).toBe(expected);
+  });
+});
+
+describe("urlOpener", () => {
+  const url = "https://example.com/path?q=1";
+
+  it("Windows uses cmd.exe /c start with empty title — prevents URL-as-title bug", () => {
+    const r = urlOpener(url, "win32");
+    expect(r.file).toBe("cmd.exe");
+    expect(r.argv).toEqual(["/c", "start", "", url]);
+  });
+
+  it("macOS uses 'open' with bare url", () => {
+    const r = urlOpener(url, "darwin");
+    expect(r.file).toBe("open");
+    expect(r.argv).toEqual([url]);
+  });
+
+  it("Linux/other POSIX uses 'xdg-open'", () => {
+    const r = urlOpener(url, "linux");
+    expect(r.file).toBe("xdg-open");
+    expect(r.argv).toEqual([url]);
+  });
+
+  it("frozen return — readers cannot mutate", () => {
+    const r = urlOpener(url, "linux");
+    expect(Object.isFrozen(r)).toBe(true);
+    expect(Object.isFrozen(r.argv)).toBe(true);
   });
 });

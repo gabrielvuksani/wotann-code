@@ -397,11 +397,16 @@ export async function spawnWithMarker(
   // Late import to keep the pure-utility layer above free of node:spawn so
   // it can be tree-shaken for environments that don't need the integration.
   const { spawn } = await import("node:child_process");
+  const { buildShellCommand } = await import("./platform.js");
   const { cmdWithMarker, marker } = markerWrap(command, {
     sessionId: options.sessionId,
   });
-  const shell = options.shell ?? "/bin/sh";
-  const child = spawn(shell, ["-c", cmdWithMarker], {
+  // Use platform-aware shell: cmd.exe /c on Windows, /bin/sh -c on POSIX.
+  // Caller can still override via options.shell for legacy paths.
+  const shellInvocation = options.shell
+    ? { file: options.shell, argv: ["-c", cmdWithMarker] as const }
+    : { ...buildShellCommand(cmdWithMarker) };
+  const child = spawn(shellInvocation.file, [...shellInvocation.argv], {
     cwd: options.cwd,
     env: options.env ? { ...process.env, ...options.env } : undefined,
   });

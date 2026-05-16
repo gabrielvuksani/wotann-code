@@ -170,6 +170,53 @@ export function isWindows(platformOverride?: SupportedPlatform): boolean {
 }
 
 /**
+ * Return the platform's null sink path for shell redirects.
+ * cmd.exe uses `NUL`; /bin/sh uses `/dev/null`.
+ *
+ * Use when embedding a redirect into a shell command string passed to
+ * `buildShellCommand`. Example:
+ *   const redirect = `2>${nullDevice()}`;
+ *   buildShellCommand(`tool ${redirect} || fallback`);
+ */
+export function nullDevice(platformOverride?: SupportedPlatform): string {
+  const p = platformOverride ?? process.platform;
+  return p === "win32" ? "NUL" : "/dev/null";
+}
+
+/**
+ * Return the URL-opener binary for the current platform.
+ * Windows uses `cmd.exe /c start "" <url>`, macOS uses `open`,
+ * everything else uses `xdg-open`.
+ *
+ * Returns `{file, argv}` ready for `execFile`/`spawn`, with the URL
+ * placeholder slot indicated by appending `<url>` to argv at call site.
+ */
+export function urlOpener(
+  url: string,
+  platformOverride?: SupportedPlatform,
+): { readonly file: string; readonly argv: readonly string[] } {
+  const p = platformOverride ?? process.platform;
+  if (p === "win32") {
+    // `start ""` — the empty quoted string is the window-title slot;
+    // without it, `start` would treat the URL as the title.
+    return Object.freeze({
+      file: "cmd.exe",
+      argv: Object.freeze(["/c", "start", "", url]),
+    });
+  }
+  if (p === "darwin") {
+    return Object.freeze({
+      file: "open",
+      argv: Object.freeze([url]),
+    });
+  }
+  return Object.freeze({
+    file: "xdg-open",
+    argv: Object.freeze([url]),
+  });
+}
+
+/**
  * Convenience predicate for macOS. Used by macOS-only paths like
  * the seatbelt sandbox executor.
  */
