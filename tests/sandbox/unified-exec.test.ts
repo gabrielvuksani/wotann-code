@@ -112,7 +112,10 @@ describe("UnifiedExecSession — cd persistence", () => {
 });
 
 describe("UnifiedExecSession — env persistence", () => {
-  it("export + echo round-trip", async () => {
+  // `echo $VAR` is POSIX shell expansion; cmd.exe needs `%VAR%`. The
+  // env-persistence tests below exercise the POSIX path; the Windows
+  // path is covered by tests/utils/platform.test.ts (cmd.exe routing).
+  it.skipIf(process.platform === "win32")("export + echo round-trip", async () => {
     const session = new UnifiedExecSession();
     await session.run("export MY_TEST_VAR=hello_world");
     expect(session.env["MY_TEST_VAR"]).toBe("hello_world");
@@ -127,7 +130,7 @@ describe("UnifiedExecSession — env persistence", () => {
     expect(session.env["FOO"]).toBeUndefined();
   });
 
-  it("inline X=Y cmd sets env AND runs cmd", async () => {
+  it.skipIf(process.platform === "win32")("inline X=Y cmd sets env AND runs cmd", async () => {
     const session = new UnifiedExecSession();
     const r = await session.run("DYNAMIC=42 echo $DYNAMIC");
     expect(r.stdout.trim()).toBe("42");
