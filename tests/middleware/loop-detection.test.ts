@@ -260,10 +260,15 @@ describe("LoopDetection pipeline middleware", () => {
     expect(loopIdx).toBe(doomIdx + 1);
   });
 
-  it("SelfReflection remains the last pipeline layer", () => {
+  it("SelfReflection remains the second-to-last layer (verifier added 2026-05-15)", () => {
+    // 2026-05-15 zombie-wire wave added VerifierMiddleware as a final
+    // post-effects layer. SelfReflection (regex pre-pass) runs first;
+    // the verifier engine (potentially expensive) runs after. The
+    // invariant moved from "last" to "second-to-last".
     const pipeline = createDefaultPipeline();
     const names = pipeline.getLayerNames();
-    expect(names[names.length - 1]).toBe("SelfReflection");
+    expect(names[names.length - 2]).toBe("SelfReflection");
+    expect(names[names.length - 1]).toBe("verifier");
   });
 
   it("getDefaultLoopDetector returns a shared LoopDetector instance", () => {
