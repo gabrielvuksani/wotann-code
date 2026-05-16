@@ -248,14 +248,28 @@ program
       // needsOnboarding) but the explicit wizard hand-holds the user
       // through provider auth + a smoke-test message. Skip when an
       // explicit --provider/--model was supplied (user knows what they
-      // want), or when WOTANN_SKIP_WIZARD=1 (CI / power users).
+      // want), or when WOTANN_SKIP_WIZARD=1 (CI / power users), OR when
+      // stdin/stdout isn't a real TTY — the Ink wizard uses useInput()
+      // which BLOCKS forever waiting for keypresses that never arrive
+      // when no controlling TTY is attached. This was the "npx wotann
+      // hangs" failure: certain npx exec wrappers and shells run the
+      // child with a degraded TTY, the wizard mounts to a void, and
+      // every keystroke is dropped. Matching the `wotann init` guard
+      // at the corresponding code path below ensures parity.
       const detected = interactive.providers.filter((p) => p.available).length;
+      const isInteractiveTTY = Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
       const skipWizard =
         process.env["WOTANN_SKIP_WIZARD"] === "1" ||
         Boolean(options.provider) ||
-        Boolean(options.model);
+        Boolean(options.model) ||
+        !isInteractiveTTY;
       if (detected === 0 && !skipWizard) {
         try {
+          // Give the user immediate feedback so they know the wizard is
+          // about to mount — the Ink render itself can take 1-2s on
+          // cold start while react + ink load. Without this, the user
+          // sees a black screen and assumes it's hung.
+          process.stderr.write("[wotann] No providers detected — launching onboarding wizard…\n");
           const { runOnboardingWizard } = await import("./cli/run-onboarding-wizard.js");
           await runOnboardingWizard();
           // After the wizard completes, re-bootstrap so the TUI sees the
@@ -268,6 +282,16 @@ program
           const msg = err instanceof Error ? err.message : String(err);
           process.stderr.write(`[wotann] onboarding wizard unavailable: ${msg}\n`);
         }
+      } else if (detected === 0 && !isInteractiveTTY) {
+        // Non-TTY caller with no providers: surface a plain-text hint
+        // so the user knows WHY the wizard didn't run. Then fall through
+        // to App.tsx's static banner (also TTY-safe).
+        process.stderr.write(
+          "[wotann] No providers detected and stdin is not a TTY. " +
+            "Run `wotann init` in an interactive terminal, or set " +
+            "ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY etc. " +
+            "in your environment. Continuing to TUI in static mode.\n",
+        );
       }
 
       // Switch to the alternate screen buffer before Ink takes over
