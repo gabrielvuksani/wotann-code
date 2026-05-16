@@ -252,14 +252,22 @@ const MONOCHROME_PALETTE: Palette = {
   rune: "#ffffff",
 };
 
-/** Canonical palettes indexed by name. */
-export const PALETTES: Readonly<Record<CanonicalPaletteName, Palette>> = {
-  dark: DARK_PALETTE,
-  light: LIGHT_PALETTE,
-  "high-contrast": HIGH_CONTRAST_PALETTE,
-  sepia: SEPIA_PALETTE,
-  monochrome: MONOCHROME_PALETTE,
-};
+/**
+ * Canonical palettes indexed by name. Both the outer record and every
+ * inner palette object are runtime-frozen so tests that accidentally
+ * mutate `PALETTES.dark.accent = "#xxxxxx"` throw at the assignment
+ * site rather than poisoning every subsequent assertion in the suite.
+ * Discovered during the 2026-05-16 audit: the v2 rune-token test
+ * intermittently saw a stale 95 count because some sibling test was
+ * mutating a palette literal. Freezing surfaces the polluter immediately.
+ */
+export const PALETTES: Readonly<Record<CanonicalPaletteName, Palette>> = Object.freeze({
+  dark: Object.freeze(DARK_PALETTE),
+  light: Object.freeze(LIGHT_PALETTE),
+  "high-contrast": Object.freeze(HIGH_CONTRAST_PALETTE),
+  sepia: Object.freeze(SEPIA_PALETTE),
+  monochrome: Object.freeze(MONOCHROME_PALETTE),
+});
 
 /**
  * Severity tokens — palette-backed constants for components that aren't
