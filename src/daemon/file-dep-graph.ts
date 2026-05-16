@@ -5,7 +5,8 @@
  */
 
 import { readdir, readFile } from "node:fs/promises";
-import { join, dirname, resolve, extname } from "node:path";
+import { extname } from "node:path";
+import { join, dirname, resolve } from "node:path/posix";
 
 // ── Types ────────────────────────────────────────────────────
 

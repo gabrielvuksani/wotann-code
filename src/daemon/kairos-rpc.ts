@@ -17,7 +17,7 @@ import {
   realpathSync,
   unlinkSync,
 } from "node:fs";
-import { join, dirname, resolve as resolvePath } from "node:path";
+import { join, dirname, resolve as resolvePath, sep as pathSep } from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
@@ -4401,9 +4401,13 @@ export class KairosRPCHandler {
       if (!trajectoryPath) return { ok: false, error: "trajectoryPath required" };
       try {
         // Reuse the existing path-traversal guard pattern from session.resume.
-        const safeRoot = resolvePath(resolveWotannHomeSubdir("trajectories")) + "/";
+        // pathSep keeps the trailing-separator marker OS-native (forward
+        // slash on POSIX, backslash on Windows) — hardcoding "/" caused
+        // every Windows call to reject because resolvePath emits backslash
+        // there.
+        const safeRoot = resolvePath(resolveWotannHomeSubdir("trajectories")) + pathSep;
         const resolved = resolvePath(trajectoryPath);
-        const homeRoot = resolvePath(resolveWotannHomeSubdir("")) + "/";
+        const homeRoot = resolvePath(resolveWotannHomeSubdir("")) + pathSep;
         if (!resolved.startsWith(safeRoot) && !resolved.startsWith(homeRoot)) {
           return { ok: false, error: "trajectoryPath must be inside ~/.wotann" };
         }
