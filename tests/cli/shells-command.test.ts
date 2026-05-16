@@ -14,10 +14,31 @@
 
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const NODE_BIN = process.execPath;
-const WOTANN_ENTRY = resolve(__dirname, "..", "..", "dist", "index.js");
+const DIST_ENTRY = resolve(__dirname, "..", "..", "dist", "index.js");
+const SRC_ENTRY = resolve(__dirname, "..", "..", "src", "index.ts");
+const TSX_BIN = resolve(__dirname, "..", "..", "node_modules", ".bin", "tsx");
+
+/**
+ * Pick the cheapest valid invocation:
+ *   1. If `dist/index.js` exists (post-build local + post-`npm run build`
+ *      CI step), spawn it via node. Cold-cache start ~50ms.
+ *   2. Otherwise fall back to `tsx src/index.ts` so the test runs even
+ *      when CI hasn't built the dist tree. tsx transpiles on the fly,
+ *      ~600ms cold-cache, but it doesn't require the build artefact.
+ *
+ * Either way the test exercises the same `wotann shells` verb wired in
+ * src/index.ts — only the loader differs.
+ */
+function pickInvocation(): { bin: string; args: string[] } {
+  if (existsSync(DIST_ENTRY)) {
+    return { bin: NODE_BIN, args: [DIST_ENTRY, "shells"] };
+  }
+  return { bin: TSX_BIN, args: [SRC_ENTRY, "shells"] };
+}
 
 function runShells(env: Record<string, string | undefined>): {
   stdout: string;
@@ -33,10 +54,11 @@ function runShells(env: Record<string, string | undefined>): {
   for (const [k, v] of Object.entries(env)) {
     if (v !== undefined) cleanEnv[k] = v;
   }
-  const r = spawnSync(NODE_BIN, [WOTANN_ENTRY, "shells"], {
+  const { bin, args } = pickInvocation();
+  const r = spawnSync(bin, args, {
     env: cleanEnv,
     encoding: "utf-8",
-    timeout: 15_000,
+    timeout: 30_000,
   });
   return {
     stdout: r.stdout,

@@ -21,17 +21,21 @@ describe("Middleware Pipeline", () => {
       // Round 52 added SanitizeToolInputs + ModelCallLimit (open-swe ports).
       // Audit-wire wave added MultisetLoopDetection at 24.55 (deer-flow ports).
       // 2026-05-15 zombie-wire wave added VerifierMiddleware (post-effects).
-      // Total: 39 layers.
+      // 2026-05-16 Warp-parity wave added SecretRedactor at 0.5 (closes
+      // competitor audit finding #2 — scrubs result.content always,
+      // userMessage opt-in).
+      // Total: 40 layers.
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(39);
-      expect(names[0]).toBe("ToolPairValidator");
-      expect(names[1]).toBe("IntentGate");
+      expect(names).toHaveLength(40);
+      expect(names[0]).toBe("secret-redactor");
+      expect(names[1]).toBe("ToolPairValidator");
+      expect(names[2]).toBe("IntentGate");
       expect(names).toContain("TrifectaGuard");
-      expect(names[2]).toBe("ThreadData");
-      expect(names[3]).toBe("Uploads");
-      expect(names[4]).toBe("FileTypeGate");
+      expect(names[3]).toBe("ThreadData");
+      expect(names[4]).toBe("Uploads");
+      expect(names[5]).toBe("FileTypeGate");
       // Assert key anchors rather than every index so future layer
       // insertions don't require rewriting every expectation.
       expect(names).toContain("Sandbox");
