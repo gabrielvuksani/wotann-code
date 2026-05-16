@@ -11,6 +11,9 @@ import { describe, it, expect } from "vitest";
 import {
   WOTANN_TOKENS,
   COLOR_TOKEN_KEYS,
+  REQUIRED_COLOR_TOKEN_KEYS,
+  OPTIONAL_COLOR_TOKEN_KEYS,
+  ALL_COLOR_TOKEN_KEYS,
   CANONICAL_PALETTES,
   assertPaletteComplete,
   formatShadowLayer,
@@ -25,14 +28,25 @@ describe("WOTANN_TOKENS canonical token graph", () => {
     );
   });
 
-  it("every palette has all 19 color token keys", () => {
+  it("every palette has all 19 REQUIRED color token keys", () => {
+    // The optional `rune` key is checked separately below; the required
+    // 19 must be present on every palette.
     for (const name of CANONICAL_PALETTES) {
       const palette = WOTANN_TOKENS.palettes[name];
-      for (const key of COLOR_TOKEN_KEYS) {
+      for (const key of REQUIRED_COLOR_TOKEN_KEYS) {
         expect(typeof palette[key], `${name}.${key}`).toBe("string");
         expect(palette[key]!.length, `${name}.${key} non-empty`).toBeGreaterThan(0);
       }
     }
+  });
+
+  it("rune is the only optional key, present on dark/sepia/monochrome", () => {
+    expect(OPTIONAL_COLOR_TOKEN_KEYS).toEqual(["rune"]);
+    const palettesWithRune = CANONICAL_PALETTES.filter(
+      (n) => typeof WOTANN_TOKENS.palettes[n].rune === "string",
+    );
+    // dark / sepia / monochrome carry rune; light / high-contrast do not.
+    expect(palettesWithRune.sort()).toEqual(["dark", "monochrome", "sepia"].sort());
   });
 
   it("19 × 5 + 3 rune overrides = 98 total palette-color tokens", () => {
@@ -53,8 +67,13 @@ describe("WOTANN_TOKENS canonical token graph", () => {
     const HEX_RE = /^#[0-9a-fA-F]{6}$/;
     for (const name of CANONICAL_PALETTES) {
       const palette = WOTANN_TOKENS.palettes[name];
-      for (const key of COLOR_TOKEN_KEYS) {
+      for (const key of REQUIRED_COLOR_TOKEN_KEYS) {
         expect(palette[key], `${name}.${key}`).toMatch(HEX_RE);
+      }
+      // Only check rune when present — the `?` key skips light / hc.
+      const rune = palette.rune;
+      if (typeof rune === "string") {
+        expect(rune, `${name}.rune`).toMatch(HEX_RE);
       }
     }
   });
@@ -65,8 +84,18 @@ describe("WOTANN_TOKENS canonical token graph", () => {
     expect(WOTANN_TOKENS.palettes).toBe(PALETTES);
   });
 
-  it("COLOR_TOKEN_KEYS length is 19", () => {
+  it("COLOR_TOKEN_KEYS length is 19 (required only); ALL is 20 with rune", () => {
     expect(COLOR_TOKEN_KEYS.length).toBe(19);
+    expect(REQUIRED_COLOR_TOKEN_KEYS.length).toBe(19);
+    expect(OPTIONAL_COLOR_TOKEN_KEYS).toEqual(["rune"]);
+    expect(ALL_COLOR_TOKEN_KEYS.length).toBe(20);
+    expect(ALL_COLOR_TOKEN_KEYS).toContain("rune");
+  });
+
+  it("REQUIRED_COLOR_TOKEN_KEYS is identical to COLOR_TOKEN_KEYS (alias)", () => {
+    // The two names exist for readability — REQUIRED_* makes the
+    // semantics explicit at call sites where it matters.
+    expect(REQUIRED_COLOR_TOKEN_KEYS).toBe(COLOR_TOKEN_KEYS);
   });
 });
 
@@ -164,7 +193,7 @@ describe("Motion tokens", () => {
 });
 
 describe("assertPaletteComplete", () => {
-  it("passes for a valid palette", () => {
+  it("passes for a valid palette WITH the optional rune key", () => {
     // Cast: Palette is a fixed shape (no index signature) but
     // assertPaletteComplete accepts the open Record form so it can
     // also validate user-loaded palette JSON. The runtime shape is
@@ -174,18 +203,46 @@ describe("assertPaletteComplete", () => {
     ).not.toThrow();
   });
 
-  it("throws on missing keys", () => {
+  it("passes for a valid palette WITHOUT the optional rune key", () => {
+    // light + high-contrast omit `rune` — that's valid by design.
+    expect(() =>
+      assertPaletteComplete(WOTANN_TOKENS.palettes.light as unknown as Record<string, unknown>),
+    ).not.toThrow();
+    expect(() =>
+      assertPaletteComplete(
+        WOTANN_TOKENS.palettes["high-contrast"] as unknown as Record<string, unknown>,
+      ),
+    ).not.toThrow();
+  });
+
+  it("throws on missing required keys", () => {
     const partial = { ...WOTANN_TOKENS.palettes.dark } as Record<string, unknown>;
     delete partial.accent;
     expect(() => assertPaletteComplete(partial)).toThrow(/accent/);
   });
 
-  it("throws on non-string keys", () => {
+  it("throws on non-string required keys", () => {
     const bad = { ...WOTANN_TOKENS.palettes.dark, accent: 123 } as unknown as Record<
       string,
       unknown
     >;
     expect(() => assertPaletteComplete(bad)).toThrow(/accent/);
+  });
+
+  it("throws when the optional rune key is present but not a string", () => {
+    // A present-but-malformed optional key is still a contract violation —
+    // it means the producer intended to set rune, just typo'd the value.
+    const bad = { ...WOTANN_TOKENS.palettes.dark, rune: 999 } as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(() => assertPaletteComplete(bad)).toThrow(/rune/);
+  });
+
+  it("does NOT throw when the optional rune key is absent", () => {
+    const noRune = { ...WOTANN_TOKENS.palettes.dark } as Record<string, unknown>;
+    delete noRune.rune;
+    expect(() => assertPaletteComplete(noRune)).not.toThrow();
   });
 });
 

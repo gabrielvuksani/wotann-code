@@ -1,4 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildShellCommand,
   chmodBestEffort,
@@ -9,11 +12,14 @@ import {
   getPlatformShell,
   getHomeDir,
   getTempDir,
+  isBinaryOnPath,
   isMacOS,
   isWindows,
   nodeToolBinary,
   nullDevice,
   PATH_DELIMITER,
+  pathExtCandidates,
+  resolveBinaryWithExt,
   urlOpener,
   whichBinary,
 } from "../../src/utils/platform.js";
@@ -267,6 +273,202 @@ describe("nodeToolBinary", () => {
   it("returns the bare name on POSIX", () => {
     expect(nodeToolBinary("npm", "darwin")).toBe("npm");
     expect(nodeToolBinary("npx", "linux")).toBe("npx");
+  });
+});
+
+describe("pathExtCandidates", () => {
+  // Save / restore PATHEXT so tests don't leak state.
+  const originalPathExt = process.env["PATHEXT"];
+  afterEach(() => {
+    if (originalPathExt === undefined) {
+      delete process.env["PATHEXT"];
+    } else {
+      process.env["PATHEXT"] = originalPathExt;
+    }
+  });
+
+  it("POSIX returns a single empty-string candidate", () => {
+    expect(pathExtCandidates("linux")).toEqual([""]);
+    expect(pathExtCandidates("darwin")).toEqual([""]);
+  });
+
+  it("Windows returns ['', '.exe', '.cmd', '.bat', '.com'] from the default PATHEXT", () => {
+    delete process.env["PATHEXT"]; // exercise the default fallback
+    const candidates = pathExtCandidates("win32");
+    expect(candidates[0]).toBe(""); // literal-extension slot first
+    expect(candidates).toContain(".exe");
+    expect(candidates).toContain(".cmd");
+    expect(candidates).toContain(".bat");
+    expect(candidates).toContain(".com");
+  });
+
+  it("Windows respects a custom PATHEXT", () => {
+    process.env["PATHEXT"] = ".PS1;.MSI;.EXE";
+    const candidates = pathExtCandidates("win32");
+    expect(candidates).toEqual(["", ".ps1", ".msi", ".exe"]);
+  });
+
+  it("Windows trims whitespace and skips empty PATHEXT segments", () => {
+    process.env["PATHEXT"] = " .EXE ; ; .CMD ;";
+    const candidates = pathExtCandidates("win32");
+    // Empty entries dropped, whitespace trimmed.
+    expect(candidates).toEqual(["", ".exe", ".cmd"]);
+  });
+
+  it("Windows priority: literal-extension '' comes first", () => {
+    // Ensures a caller passing 'docker.exe' resolves the literal first
+    // (empty extension appended), not 'docker.exe.exe'.
+    const candidates = pathExtCandidates("win32");
+    expect(candidates[0]).toBe("");
+  });
+});
+
+describe("resolveBinaryWithExt + isBinaryOnPath", () => {
+  let dir: string;
+  let cleanupPaths: string[] = [];
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "wotann-platform-test-"));
+    cleanupPaths.push(dir);
+  });
+
+  afterEach(() => {
+    for (const p of cleanupPaths) {
+      try {
+        rmSync(p, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+    cleanupPaths = [];
+  });
+
+  it("returns null when PATH is empty", () => {
+    expect(resolveBinaryWithExt("anything", "linux", { PATH: "" })).toBeNull();
+    expect(isBinaryOnPath("anything", "linux", { PATH: "" })).toBe(false);
+  });
+
+  it("returns null for empty / non-string name", () => {
+    expect(resolveBinaryWithExt("", "linux", { PATH: dir })).toBeNull();
+    expect(
+      resolveBinaryWithExt(undefined as unknown as string, "linux", { PATH: dir }),
+    ).toBeNull();
+  });
+
+  it("finds an existing POSIX binary by bare name", () => {
+    const bin = join(dir, "mybin");
+    writeFileSync(bin, "#!/bin/sh\necho hello\n");
+    chmodSync(bin, 0o755);
+    expect(resolveBinaryWithExt("mybin", "linux", { PATH: dir })).toBe(bin);
+    expect(isBinaryOnPath("mybin", "linux", { PATH: dir })).toBe(true);
+  });
+
+  it("returns null for a missing binary", () => {
+    expect(resolveBinaryWithExt("nope", "linux", { PATH: dir })).toBeNull();
+    expect(isBinaryOnPath("nope", "linux", { PATH: dir })).toBe(false);
+  });
+
+  it("Windows resolution finds .cmd shim from bare name", () => {
+    // We can run this test on any host because the platform branch is
+    // explicit; we only need the file system to honour the case-aware
+    // lookup pattern. PATHEXT starts with .EXE in the default order, so
+    // we set PATHEXT explicitly to make the test deterministic.
+    const original = process.env["PATHEXT"];
+    process.env["PATHEXT"] = ".EXE;.CMD;.BAT";
+    try {
+      const shim = join(dir, "tool.cmd");
+      writeFileSync(shim, "@echo off\n");
+      const resolved = resolveBinaryWithExt("tool", "win32", { PATH: dir });
+      expect(resolved).toBe(shim);
+      expect(isBinaryOnPath("tool", "win32", { PATH: dir })).toBe(true);
+    } finally {
+      if (original === undefined) delete process.env["PATHEXT"];
+      else process.env["PATHEXT"] = original;
+    }
+  });
+
+  it("Windows resolution prefers .exe over .cmd when both exist (PATHEXT order)", () => {
+    const original = process.env["PATHEXT"];
+    process.env["PATHEXT"] = ".EXE;.CMD;.BAT";
+    try {
+      const exe = join(dir, "dual.exe");
+      const cmd = join(dir, "dual.cmd");
+      writeFileSync(exe, "MZ ");
+      writeFileSync(cmd, "@echo off\n");
+      // PATHEXT puts .EXE before .CMD, so the resolver returns .exe.
+      const resolved = resolveBinaryWithExt("dual", "win32", { PATH: dir });
+      expect(resolved).toBe(exe);
+    } finally {
+      if (original === undefined) delete process.env["PATHEXT"];
+      else process.env["PATHEXT"] = original;
+    }
+  });
+
+  it("Windows: literal-extension input wins over PATHEXT-suffixed candidates", () => {
+    // If the caller passed "tool.bat", the literal name resolves first
+    // — we must NOT search "tool.bat.exe" before "tool.bat".
+    const bat = join(dir, "tool.bat");
+    writeFileSync(bat, "@echo off\n");
+    const resolved = resolveBinaryWithExt("tool.bat", "win32", { PATH: dir });
+    expect(resolved).toBe(bat);
+  });
+
+  it("Windows: searches every PATH entry until a match is found", () => {
+    const dirA = mkdtempSync(join(tmpdir(), "wotann-platform-A-"));
+    const dirB = mkdtempSync(join(tmpdir(), "wotann-platform-B-"));
+    cleanupPaths.push(dirA, dirB);
+    const exe = join(dirB, "needle.exe");
+    writeFileSync(exe, "MZ ");
+    const resolved = resolveBinaryWithExt("needle", "win32", {
+      PATH: `${dirA};${dirB}`,
+    });
+    expect(resolved).toBe(exe);
+  });
+
+  it("POSIX: searches every PATH entry until a match is found (':' separator)", () => {
+    const dirA = mkdtempSync(join(tmpdir(), "wotann-platform-A-"));
+    const dirB = mkdtempSync(join(tmpdir(), "wotann-platform-B-"));
+    cleanupPaths.push(dirA, dirB);
+    const bin = join(dirB, "needle");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    const resolved = resolveBinaryWithExt("needle", "linux", {
+      PATH: `${dirA}:${dirB}`,
+    });
+    expect(resolved).toBe(bin);
+  });
+
+  it("skips empty PATH segments (handles leading/trailing/double colons)", () => {
+    const bin = join(dir, "ok");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    // Leading ':', trailing ':', and a '::' should not cause crashes.
+    const resolved = resolveBinaryWithExt("ok", "linux", { PATH: `:${dir}::` });
+    expect(resolved).toBe(bin);
+  });
+});
+
+describe("claudeBinary uses the shared resolver on Windows", () => {
+  // The behaviour-preserving check from before: on POSIX, returns
+  // 'claude' regardless. On Windows we now ASK the OS before falling
+  // back to 'claude.cmd' — these tests prove the fallback still works
+  // when no claude binary is on PATH (so the tests stay portable).
+  it("Windows fallback returns 'claude.cmd' when no shim is on PATH", () => {
+    // Save PATH and PATHEXT so we can guarantee no claude binary
+    // resolves on the test host.
+    const originalPath = process.env["PATH"];
+    const originalPathExt = process.env["PATHEXT"];
+    process.env["PATH"] = "/__wotann_definitely_not_a_real_path__";
+    process.env["PATHEXT"] = ".EXE;.CMD;.BAT";
+    try {
+      // No claude exists on that PATH, so we fall back to the default.
+      expect(claudeBinary("win32")).toBe("claude.cmd");
+    } finally {
+      if (originalPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = originalPath;
+      if (originalPathExt === undefined) delete process.env["PATHEXT"];
+      else process.env["PATHEXT"] = originalPathExt;
+    }
   });
 });
 

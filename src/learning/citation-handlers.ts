@@ -65,6 +65,15 @@ const CONTEXT_WINDOW = 80;
  * Extract every recognizable citation from `text`. Returns an empty array
  * for empty/non-string input. Output is sorted by position of first
  * appearance to make downstream diffing easier.
+ *
+ * Implementation note: each match carries an internal `_matchStart`
+ * (integer offset into `cleaned`). We sort by that integer, then strip
+ * the field before returning so the public {@link Citation} shape stays
+ * clean. Sorting by `contextBefore.length` (the previous bug) was a
+ * proxy that lied — `contextBefore` is bounded by `CONTEXT_WINDOW` (80
+ * chars), so any two citations beyond char 80 sort as ties and end up
+ * order-by-insertion, which is exactly what the comment claimed but the
+ * code did not deliver.
  */
 export function extractCitations(text: string): readonly Citation[] {
   if (typeof text !== "string" || text.length === 0) {
@@ -78,7 +87,7 @@ export function extractCitations(text: string): readonly Citation[] {
   // Track positions used by markdown link matches so the raw-URL pass
   // doesn't double-count the same URL.
   const claimed: Array<{ readonly start: number; readonly end: number }> = [];
-  const found: Citation[] = [];
+  const found: WithMatchStart[] = [];
 
   // 1. Markdown links
   for (const m of cleaned.matchAll(MARKDOWN_LINK_RE)) {
@@ -144,16 +153,41 @@ export function extractCitations(text: string): readonly Citation[] {
     }
   }
 
-  // Sort by first-appearance position, dedupe by exact (url, matchStart).
-  const sorted = found.slice().sort((a, b) => a.contextBefore.length - b.contextBefore.length);
-  // Note: above is order-by-position-stable because the array was built in
-  // file order; the explicit sort is a safety net for the numbered-pass
-  // which can insert markers earlier than the markdown links scanned first.
+  // Sort by first-appearance POSITION (integer offset into `cleaned`),
+  // dedupe by (url, anchorText, contextBefore), then strip the wrapper.
+  // The position-based sort is the contract — without it, raw-URL
+  // matches scanned in pass 2 would always render after the markdown
+  // links from pass 1, regardless of where they actually appear in the
+  // source text.
+  const sorted = found.slice().sort((a, b) => a._matchStart - b._matchStart);
   const deduped = dedupeByUrlAndAnchor(sorted);
-  return Object.freeze(deduped);
+  // Strip the private `_matchStart` field; the public Citation shape
+  // does not expose it.
+  const stripped = deduped.map((c) => stripMatchStart(c));
+  return Object.freeze(stripped);
 }
 
 // ── Internals ─────────────────────────────────────────────
+
+/**
+ * Internal wrapper around {@link Citation} that carries the integer
+ * source-text offset of the match. Used for position-based sorting; the
+ * field is stripped before the array is returned to callers.
+ */
+interface WithMatchStart extends Citation {
+  /** Character offset of the match into the cleaned source text. */
+  readonly _matchStart: number;
+}
+
+function stripMatchStart(c: WithMatchStart): Citation {
+  return Object.freeze({
+    url: c.url,
+    anchorText: c.anchorText,
+    contextBefore: c.contextBefore,
+    contextAfter: c.contextAfter,
+    ...(c.title !== undefined ? { title: c.title } : {}),
+  });
+}
 
 function mkCitation(args: {
   readonly url: string;
@@ -161,7 +195,7 @@ function mkCitation(args: {
   readonly text: string;
   readonly matchStart: number;
   readonly matchEnd: number;
-}): Citation {
+}): WithMatchStart {
   const before = args.text.slice(Math.max(0, args.matchStart - CONTEXT_WINDOW), args.matchStart);
   const after = args.text.slice(args.matchEnd, args.matchEnd + CONTEXT_WINDOW);
   return Object.freeze({
@@ -169,6 +203,7 @@ function mkCitation(args: {
     anchorText: args.anchorText.slice(0, MAX_FIELD_LEN),
     contextBefore: before.slice(-CONTEXT_WINDOW),
     contextAfter: after.slice(0, CONTEXT_WINDOW),
+    _matchStart: args.matchStart,
   });
 }
 
@@ -214,9 +249,9 @@ function isClaimed(
   return false;
 }
 
-function dedupeByUrlAndAnchor(cs: readonly Citation[]): Citation[] {
+function dedupeByUrlAndAnchor<T extends Citation>(cs: readonly T[]): T[] {
   const seen = new Set<string>();
-  const out: Citation[] = [];
+  const out: T[] = [];
   for (const c of cs) {
     const key = `${c.url}::${c.anchorText}::${c.contextBefore}`;
     if (seen.has(key)) continue;

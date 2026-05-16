@@ -24,11 +24,7 @@
  */
 
 import type { ExecutionEnvironment } from "./execution-environments.js";
-import { createRequire } from "node:module";
-import { join as pathJoin } from "node:path";
-import { getPathDelimiter } from "../utils/platform.js";
-
-const require = createRequire(import.meta.url);
+import { isBinaryOnPath } from "../utils/platform.js";
 
 // ── Extended catalog ──────────────────────────────────
 
@@ -177,47 +173,14 @@ function isLinux(): boolean {
 }
 
 function commandExists(cmd: string): boolean {
-  // HIGH-5 audit fix: the prior implementation hardcoded `/` as the path
-  // separator and never appended Windows binary extensions (.exe/.cmd/
-  // .bat), so every PATH lookup on Windows returned false for valid
-  // binaries (e.g. `docker.exe` on PATH but the candidate was
-  // `C:\Program Files\Docker/docker` — wrong separator AND wrong name).
-  // Use path.join for the separator and consult %PATHEXT% for Windows
-  // extension resolution.
-  const paths = (process.env["PATH"] ?? "").split(getPathDelimiter());
-  // On Windows the env var name is canonically uppercased; PATHEXT is
-  // semicolon-separated. The empty-string entry handles the case where
-  // the caller already supplied an explicit extension (e.g. cmd="docker.exe").
-  const pathExts: readonly string[] =
-    process.platform === "win32"
-      ? [
-          "",
-          ...(process.env["PATHEXT"] ?? ".EXE;.CMD;.BAT;.COM")
-            .toLowerCase()
-            .split(";")
-            .filter(Boolean),
-        ]
-      : [""];
-  const fs = requireFsSync();
-  for (const p of paths) {
-    if (!p) continue;
-    for (const ext of pathExts) {
-      try {
-        const candidate = pathJoin(p, cmd + ext);
-        if (fs.existsSync(candidate)) return true;
-      } catch {
-        // skip
-      }
-    }
-  }
-  return false;
-}
-
-function requireFsSync(): { existsSync: (p: string) => boolean } {
-  // Inline import so this module stays testable without side effects
-  // at module-load time.
-  const fs = require("node:fs") as { existsSync: (p: string) => boolean };
-  return fs;
+  // LOW-4 audit refactor (was HIGH-5 fix): the prior implementation
+  // hardcoded `/` as the path separator and never appended Windows
+  // binary extensions. The HIGH-5 fix duplicated the PATHEXT logic
+  // inline here AND implicitly assumed it in `claudeBinary()`. The
+  // shared helper {@link isBinaryOnPath} now centralizes the lookup so
+  // any future change to extension order, PATH parsing, or symlink
+  // handling touches one location.
+  return isBinaryOnPath(cmd);
 }
 
 // ── Fallback ordering ─────────────────────────────────

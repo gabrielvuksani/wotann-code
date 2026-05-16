@@ -34,8 +34,19 @@ export type { Palette, CanonicalPaletteName };
 // ── Token interfaces ───────────────────────────────────────────────────────
 
 /**
- * 19 canonical color token keys. Must stay in sync with
- * {@link Palette} in `src/ui/themes.ts` (regression-lock test).
+ * 19 REQUIRED canonical color token keys. Must stay in sync with the
+ * required half of {@link Palette} in `src/ui/themes.ts`
+ * (regression-lock test).
+ *
+ * NOTE on `rune`: the Palette interface also defines `rune?: string` as
+ * an OPTIONAL key (Norse signature accent — present on
+ * dark/sepia/monochrome, absent on light/high-contrast). It is NOT in
+ * COLOR_TOKEN_KEYS because most callers (CSS emitter, iOS emitter, the
+ * W3C tokens emitter) want a list of keys they can iterate AND assert
+ * `palette[k]` is `string`. Including an optional key would force every
+ * such caller to special-case `rune` or render `undefined`. Use
+ * {@link OPTIONAL_COLOR_TOKEN_KEYS} explicitly when handling rune; or
+ * {@link ALL_COLOR_TOKEN_KEYS} when you want the full union.
  */
 export const COLOR_TOKEN_KEYS = [
   "background",
@@ -60,6 +71,34 @@ export const COLOR_TOKEN_KEYS = [
 ] as const satisfies readonly (keyof Palette)[];
 
 export type ColorTokenKey = (typeof COLOR_TOKEN_KEYS)[number];
+
+/**
+ * Optional color token keys — present on some palettes, absent on
+ * others. Today this is just `rune`. Callers that emit CSS for the
+ * optional keys MUST guard with a `palette[k]` truthy-check before
+ * rendering, or skip the key on palettes that omit it.
+ */
+export const OPTIONAL_COLOR_TOKEN_KEYS = ["rune"] as const satisfies readonly (keyof Palette)[];
+
+/**
+ * Union of every color token key WOTANN knows about (required +
+ * optional). Use when you need a full enumeration — e.g. the
+ * regression-lock test that proves Palette and tokens.ts agree on the
+ * set of keys, or a documentation generator. Do NOT use this in
+ * emitters that assume every key has a string value.
+ */
+export const ALL_COLOR_TOKEN_KEYS: readonly (keyof Palette)[] = [
+  ...COLOR_TOKEN_KEYS,
+  ...OPTIONAL_COLOR_TOKEN_KEYS,
+];
+
+/**
+ * Required color token keys, exposed under the conventional REQUIRED_*
+ * name for symmetry with {@link OPTIONAL_COLOR_TOKEN_KEYS}. Identical
+ * to {@link COLOR_TOKEN_KEYS}; callers should prefer this when the
+ * "required" semantics are load-bearing in the call site.
+ */
+export const REQUIRED_COLOR_TOKEN_KEYS = COLOR_TOKEN_KEYS;
 
 /**
  * Typography scale. Values are intended to be platform-neutral; per-surface
@@ -272,14 +311,23 @@ export const WOTANN_TOKENS: WotannTokens = {
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /**
- * Assert a palette is a complete {@link Palette}; throws if any of the 19
- * color keys is missing. Used by the regression-lock test and by the
- * emitter pipeline (defensive).
+ * Assert a palette is a complete {@link Palette}; throws if any of the
+ * REQUIRED color keys (the 19 non-`rune` keys) is missing. The optional
+ * `rune` key is checked only if present — when present it must be a
+ * string; when absent it's silently allowed. Used by the regression-lock
+ * test and by the emitter pipeline (defensive).
  */
 export function assertPaletteComplete(p: Readonly<Record<string, unknown>>): void {
-  for (const key of COLOR_TOKEN_KEYS) {
+  for (const key of REQUIRED_COLOR_TOKEN_KEYS) {
     if (typeof p[key] !== "string") {
       throw new Error(`palette missing required color key: ${key}`);
+    }
+  }
+  for (const key of OPTIONAL_COLOR_TOKEN_KEYS) {
+    if (key in p && typeof p[key] !== "string") {
+      throw new Error(
+        `palette has invalid optional color key "${key}": expected string, got ${typeof p[key]}`,
+      );
     }
   }
 }
