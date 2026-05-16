@@ -490,7 +490,20 @@ export function createDefaultPipeline(): MiddlewarePipeline {
 export function createPipelineWithInstances(
   checklist: PreCompletionChecklistMiddleware,
   notificationTracker: SystemNotificationTracker,
-  opts?: { readonly verifierEngine?: VerifierEngine },
+  opts?: {
+    readonly verifierEngine?: VerifierEngine;
+    /**
+     * Resolver for the active model id on each turn. Plumbed into the
+     * verifier middleware so the small-model amplifier sampling bump
+     * (verifier-engine 2dc4dae) fires in the live runtime. When omitted,
+     * the verifier still works but treats every turn as "unknown model"
+     * for sampling purposes.
+     */
+    readonly activeModelResolver?: (
+      ctx: MiddlewareContext,
+      result: AgentResult,
+    ) => string | undefined;
+  },
 ): {
   readonly pipeline: MiddlewarePipeline;
   readonly checklist: PreCompletionChecklistMiddleware;
@@ -581,7 +594,14 @@ export function createPipelineWithInstances(
     }),
     selfReflectionMiddleware,
     // Verifier wire (mirror of the module-default pipeline order).
-    createVerifierMiddleware({ engine: verifierEngine }),
+    // Threading activeModelResolver enables the small-model amplifier
+    // sampling bump (verifier-engine 2dc4dae) — a 4B local Gemma gets
+    // verified on every turn at the same config rate that gives
+    // claude-opus 30% sampling.
+    createVerifierMiddleware({
+      engine: verifierEngine,
+      ...(opts?.activeModelResolver ? { activeModelResolver: opts.activeModelResolver } : {}),
+    }),
   ];
   return {
     pipeline: new MiddlewarePipeline(layers),
