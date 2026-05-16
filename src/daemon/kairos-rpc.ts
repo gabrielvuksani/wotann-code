@@ -71,6 +71,7 @@ import type { WotannMode } from "../core/mode-cycling.js";
 import { createECDH, hkdfSync, randomUUID } from "node:crypto";
 import { sanitizeCommand } from "../security/command-sanitizer.js";
 import { VoicePipeline } from "../voice/voice-pipeline.js";
+import { TaskCostTracker } from "../telemetry/task-cost-tracker.js";
 import {
   ComputerSessionStore,
   type Session as ComputerSessionRecord,
@@ -1250,6 +1251,15 @@ export class KairosRPCHandler {
       ? {}
       : { persistPath: resolveWotannHomeSubdir("computer-sessions.sqlite") },
   );
+
+  /**
+   * Per-task cost accumulator + spend-cap circuit breaker. Cross-surface:
+   * the same `task.cost.*` RPC namespace is queried from the TUI status
+   * bar, the macOS Workshop dashboard, and the iOS Live Activity. Lives
+   * on the daemon instance (QB #7 — per-process state) so all clients
+   * read the same snapshots.
+   */
+  private readonly taskCostTracker = new TaskCostTracker();
   private readonly computerSessionSubscriptions = new Map<
     string,
     {
@@ -4123,6 +4133,78 @@ export class KairosRPCHandler {
         errors: ["Cancelled"],
       });
       return { success: true, taskId };
+    });
+
+    // ── task.cost.* — per-task spend accumulator + circuit breaker ─────
+    // Cross-surface (TUI, macOS, iOS) consume the SAME tracker through
+    // these RPC handlers. iOS Live Activity calls task.cost.get every
+    // ~1s; the macOS Workshop dashboard subscribes via task.cost.list;
+    // the TUI cost-readout polls task.cost.check_cap before each turn
+    // to honour spend caps. One source of truth → no client-side drift.
+
+    this.handlers.set("task.cost.start", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      const optsRaw = params as {
+        label?: string;
+        capUsd?: number;
+      };
+      const opts: { label?: string; capUsd?: number } = {};
+      if (typeof optsRaw.label === "string") opts.label = optsRaw.label;
+      if (typeof optsRaw.capUsd === "number") opts.capUsd = optsRaw.capUsd;
+      return this.taskCostTracker.startTask(taskId, opts);
+    });
+
+    this.handlers.set("task.cost.record", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      return this.taskCostTracker.recordTurn(taskId, {
+        costUsd: Number(params["costUsd"]),
+        inputTokens: Number(params["inputTokens"]),
+        outputTokens: Number(params["outputTokens"]),
+      });
+    });
+
+    this.handlers.set("task.cost.get", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      return this.taskCostTracker.getTask(taskId);
+    });
+
+    this.handlers.set("task.cost.list", async () => {
+      return { ok: true, tasks: this.taskCostTracker.listTasks() };
+    });
+
+    this.handlers.set("task.cost.check_cap", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      return this.taskCostTracker.checkCap(taskId);
+    });
+
+    this.handlers.set("task.cost.set_cap", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      const raw = params["capUsd"];
+      const cap: number | null = raw === null ? null : Number(raw);
+      return this.taskCostTracker.setCap(taskId, cap);
+    });
+
+    this.handlers.set("task.cost.end", async (params) => {
+      const taskId = params["taskId"] as string | undefined;
+      if (typeof taskId !== "string" || taskId.length === 0) {
+        return { ok: false, error: "taskId required" };
+      }
+      return this.taskCostTracker.endTask(taskId);
     });
 
     // execute — shell command execution with sanitizer pre-check (B5).
