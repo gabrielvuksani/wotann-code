@@ -18,7 +18,13 @@
 import type { AgentPattern, AgentPatternKind } from "./types.js";
 import { AGENT_PATTERNS } from "./patterns.js";
 
-export type { AgentPattern, AgentPatternKind, AgentPatternRef } from "./types.js";
+export type {
+  AgentPattern,
+  AgentPatternKind,
+  AgentPatternRef,
+  PatternImpact,
+  ModelSizeApplicability,
+} from "./types.js";
 export { AGENT_PATTERNS } from "./patterns.js";
 
 /** Total count — stable across releases unless an entry is intentionally added/removed. */
@@ -35,6 +41,7 @@ export {
   PATTERN_SUGGESTION_MAX_LIMIT,
   suggestPatterns,
   suggestPatternsWithFallback,
+  suggestPatternsForModel,
 } from "./pattern-mapper.js";
 
 /**

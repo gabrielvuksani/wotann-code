@@ -71,7 +71,26 @@ export const PATTERNS_CORE: readonly AgentPattern[] = [
         title: "Reflexion: Language Agents with Verbal Reinforcement Learning",
         url: "https://arxiv.org/abs/2303.11366",
       },
+      // Counter-evidence: intrinsic self-reflection (no execution
+      // feedback) regresses small models. Documented in:
+      {
+        title: "Large Language Models Cannot Self-Correct Reasoning Yet (Huang et al.)",
+        url: "https://arxiv.org/abs/2310.01798",
+      },
+      {
+        title: "CRITIC: LLMs Can Self-Correct with Tool-Interactive Critiquing",
+        url: "https://arxiv.org/abs/2305.11738",
+      },
     ],
+    // Reflexion REGRESSES sub-13B models when used in its intrinsic
+    // (no external feedback) form. The pattern-mapper should prefer
+    // CRITIC-style external-feedback loops for tiny/small models.
+    applicability: {
+      tiny: "regresses",
+      small: "regresses",
+      medium: "neutral",
+      large: "boosts",
+    },
   },
   {
     name: "Tree-of-Thought",

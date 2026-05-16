@@ -16,8 +16,9 @@
  * produces the same output. That is what makes it testable.
  */
 
-import type { AgentPattern, AgentPatternKind } from "./catalog.js";
+import type { AgentPattern, AgentPatternKind, PatternImpact } from "./catalog.js";
 import { AGENT_PATTERNS } from "./catalog.js";
+import { classifyModelSize, type ModelSizeTier } from "../../providers/model-size-classifier.js";
 
 /**
  * One mapper result. `rationale` is a human-facing one-line string the
@@ -198,4 +199,70 @@ export function suggestPatternsWithFallback(
     }
   }
   return [];
+}
+
+/**
+ * Look up a pattern's applicability for a model-size tier. Patterns
+ * without an `applicability` block default to "neutral" — they have
+ * no documented per-size delta, so the mapper treats them as
+ * size-agnostic.
+ */
+function impactForTier(pattern: AgentPattern, tier: ModelSizeTier): PatternImpact {
+  if (!pattern.applicability) return "neutral";
+  if (tier === "unknown") return "neutral";
+  return pattern.applicability[tier];
+}
+
+/**
+ * Suggest patterns filtered by model-size compatibility.
+ *
+ * Drops patterns whose `applicability` marks them as `regresses` at
+ * the current model's size tier (e.g. intrinsic Reflexion on a 4B
+ * model — documented to DEGRADE outcomes per Huang et al. 2310.01798
+ * and CRITIC arXiv:2305.11738).
+ *
+ * Patterns marked `boosts` get a +2 score nudge so they bubble above
+ * neutral patterns at the same raw signal score. `neutral` patterns
+ * are unchanged.
+ *
+ * Pass `opts.includeRegressions: true` to disable the gate — useful
+ * when the caller has external feedback (test results, type-check
+ * output) that flips intrinsic self-correction into CRITIC-style
+ * extrinsic self-correction.
+ *
+ * @param task    free-form task description (same as suggestPatterns)
+ * @param modelId active model id — fed through model-size-classifier
+ * @param opts    limit + includeRegressions escape hatch
+ */
+export function suggestPatternsForModel(
+  task: string,
+  modelId: string,
+  opts: { readonly limit?: number; readonly includeRegressions?: boolean } = {},
+): readonly PatternSuggestion[] {
+  const limit = opts.limit ?? PATTERN_SUGGESTION_DEFAULT_LIMIT;
+  const tier = classifyModelSize(modelId).tier;
+  const raw = suggestPatterns(task, PATTERN_SUGGESTION_MAX_LIMIT);
+
+  const filtered: PatternSuggestion[] = [];
+  for (const sugg of raw) {
+    const impact = impactForTier(sugg.pattern, tier);
+    if (impact === "regresses" && !opts.includeRegressions) {
+      continue;
+    }
+    if (impact === "boosts") {
+      filtered.push({
+        ...sugg,
+        score: sugg.score + 2,
+        rationale: `${sugg.rationale} (boosted: ${tier}-tier model benefits)`,
+      });
+    } else {
+      filtered.push(sugg);
+    }
+  }
+
+  filtered.sort((a, b) => {
+    if (a.score !== b.score) return b.score - a.score;
+    return a.pattern.name.localeCompare(b.pattern.name);
+  });
+  return filtered.slice(0, Math.max(0, Math.min(limit, PATTERN_SUGGESTION_MAX_LIMIT)));
 }
