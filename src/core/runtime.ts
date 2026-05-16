@@ -73,6 +73,26 @@ import type {
 } from "./types.js";
 import { extractTrackedFilePath } from "./tool-path-extractor.js";
 import { applyBoundToolFilter } from "./runtime/bound-tool-filter.js";
+import {
+  isGuardianEnabled,
+  isSteeringEnabled,
+  isContextualAbstentionEnabled,
+  isLspAgentToolsEnabled,
+  isHybridV2Enabled,
+  isOnnxEmbeddingsEnabled,
+  isThinkInCodeEnabled,
+  isAutoPopulateKGEnabled,
+  isCoveEnabled,
+  isHooksEnabled,
+  isMiddlewareEnabled,
+  isTTSREnabled,
+  isSemanticSearchEnabled,
+  isMemoryEnabled,
+  isWasmBypassEnabled,
+  isOmegaLayersEnabled,
+  isTemprEnabled,
+  resolveHookProfile,
+} from "./runtime/provider-gates.js";
 import { MessageQueue, type PendingMessage } from "./message-queue.js";
 import type { ProviderAdapter, ReasoningEffort, StreamChunk } from "../providers/types.js";
 import { discoverProviders } from "../providers/discovery.js";
@@ -1393,7 +1413,7 @@ export class WotannRuntime {
     this.config = config;
 
     // Phase H config flags (per-session state; never module-global caches).
-    this.guardianEnabled = config.enableGuardian ?? process.env["WOTANN_GUARDIAN"] === "1";
+    this.guardianEnabled = isGuardianEnabled(config);
     // Round 63: VerifierEngine opt-in. The legacy Guardian + CoVe blocks
     // remain unchanged for backward compat — the new engine path runs
     // alongside when enabled.
@@ -1405,7 +1425,7 @@ export class WotannRuntime {
     // `pending/` gets picked up at the next phase boundary. The callback
     // pushes into `steeringCommands`; autonomous phases drain the queue
     // and `clearProcessed` after handling to free disk slots.
-    if (config.enableSteering ?? process.env["WOTANN_STEERING"] === "1") {
+    if (isSteeringEnabled(config)) {
       try {
         const steeringDir = join(config.workingDir, ".wotann", "steering");
         this.steeringServer = new SteeringServer(steeringDir);
@@ -1416,11 +1436,10 @@ export class WotannRuntime {
         console.warn(`[WOTANN] SteeringServer init failed (non-fatal): ${(err as Error).message}`);
       }
     }
-    this.contextualAbstentionEnabled = config.enableContextualAbstention ?? true;
+    this.contextualAbstentionEnabled = isContextualAbstentionEnabled(config);
     this.progressiveTier = config.progressiveContextTier ?? "L1";
-    this.lspAgentToolsEnabled =
-      config.enableLspAgentTools ?? process.env["WOTANN_LSP_TOOLS"] === "1";
-    this.hybridV2Enabled = config.useHybridV2 ?? process.env["WOTANN_HYBRID_V2"] === "1";
+    this.lspAgentToolsEnabled = isLspAgentToolsEnabled(config);
+    this.hybridV2Enabled = isHybridV2Enabled(config);
     this.virtualPathsEnabled = config.virtualPathsEnabled ?? true;
     this.sandboxVirtualPathConfig = makeSandboxVirtualPathConfig(config.workingDir);
 
@@ -1429,17 +1448,7 @@ export class WotannRuntime {
     // then WOTANN_HOOK_PROFILE env var, then "standard" default.
     // Closes the "no env var, no CLI flag, no runtime switch" gap from
     // the architectural-thinking section of GAP_AUDIT.
-    const envProfile = process.env["WOTANN_HOOK_PROFILE"];
-    const validProfiles: ReadonlyArray<"minimal" | "standard" | "strict"> = [
-      "minimal",
-      "standard",
-      "strict",
-    ];
-    const profileFromEnv =
-      envProfile && validProfiles.includes(envProfile as "minimal" | "standard" | "strict")
-        ? (envProfile as "minimal" | "standard" | "strict")
-        : undefined;
-    this.hookEngine = new HookEngine(config.hookProfile ?? profileFromEnv ?? "standard");
+    this.hookEngine = new HookEngine(resolveHookProfile(config.hookProfile));
     // Shadow git: checkpoint-based rollback. Instantiated early so the
     // built-in pre/post checkpoint hooks can share this singleton with
     // the shadow.undo / shadow.checkpoints RPC handlers (otherwise the
@@ -1503,7 +1512,7 @@ export class WotannRuntime {
     // getQuantizedVectorStore() keep compiling; it just always reports
     // the TF-IDF backend. See src/memory/quantized-vector-store.ts.
     // Future: P1-M2 calls for native sqlite-vec + ONNX (no transformers).
-    if (process.env["WOTANN_ENABLE_ONNX_EMBEDDINGS"] === "1") {
+    if (isOnnxEmbeddingsEnabled(config)) {
       this.quantizedVectorStore = new QuantizedVectorStore();
     }
 
@@ -1548,7 +1557,7 @@ export class WotannRuntime {
     this.session = createSession(bootstrapProvider, config.defaultModel ?? "auto");
 
     // Initialize memory store (if enabled)
-    if (config.enableMemory !== false) {
+    if (isMemoryEnabled(config)) {
       const wotannDir = join(config.workingDir, ".wotann");
       const legacyDir = join(config.workingDir, ".wotann");
       const stateDir = existsSync(wotannDir)
@@ -2086,8 +2095,7 @@ export class WotannRuntime {
     if (this.memoryStore) {
       try {
         const store = this.memoryStore as unknown as SessionIngestStoreLike;
-        const autoPopulateKG =
-          config.autoPopulateKG ?? process.env["WOTANN_AUTO_POPULATE_KG"] === "1";
+        const autoPopulateKG = isAutoPopulateKGEnabled(config);
         const ingestOptions = autoPopulateKG
           ? {
               autoPopulateKG: true as const,
@@ -2676,7 +2684,7 @@ export class WotannRuntime {
     // trades ~2-5% more tokens for higher task success on math /
     // debugging / multi-step planning prompts. Closes the orphan
     // finding where wrapPromptWithThinkInCode had 0 external callers.
-    if (process.env["WOTANN_THINK_IN_CODE"] === "1") {
+    if (isThinkInCodeEnabled(this.config)) {
       this.systemPrompt = wrapPromptWithThinkInCode(this.systemPrompt);
     }
 
@@ -2927,7 +2935,7 @@ export class WotannRuntime {
 
     try {
       // ── Step 1: WASM Bypass ──
-      if (this.config.enableWasmBypass !== false && canBypass(options.prompt)) {
+      if (isWasmBypassEnabled(this.config) && canBypass(options.prompt)) {
         const result = executeBypass(options.prompt, options.prompt);
         if (result.output) {
           // WASM bypass runs locally. Attribute to the user's targeted
@@ -2999,7 +3007,7 @@ export class WotannRuntime {
       }
 
       // ── Step 2: Pre-query hooks ──
-      if (this.config.enableHooks !== false) {
+      if (isHooksEnabled(this.config)) {
         const hookResult = await this.hookEngine.fire({
           event: "UserPromptSubmit",
           content: options.prompt,
@@ -3014,7 +3022,7 @@ export class WotannRuntime {
 
       // ── Step 3: Middleware before ──
       let middlewareCtx: MiddlewareContext | undefined;
-      if (this.config.enableMiddleware !== false) {
+      if (isMiddlewareEnabled(this.config)) {
         // Bug 2026-05-16: `options.prompt` is typed `string` but at
         // runtime can arrive as undefined when callers pass through
         // incomplete option objects (e.g. tool-only continuation turns
@@ -3873,7 +3881,7 @@ export class WotannRuntime {
             // the client for execution. A blocking result aborts the
             // tool call with an error chunk so the model gets feedback
             // and can recover on its next turn.
-            if (this.config.enableHooks !== false) {
+            if (isHooksEnabled(this.config)) {
               const preResult = await this.hookEngine.fire({
                 event: "PreToolUse",
                 toolName: chunk.toolName,
@@ -4321,7 +4329,7 @@ export class WotannRuntime {
           }
 
           // TTSR: abort the stream and retry with corrected system context.
-          if (chunk.type === "text" && this.config.enableTTSR !== false) {
+          if (chunk.type === "text" && isTTSREnabled(this.config)) {
             const ttsrResult = this.ttsrEngine.processChunk(chunk.content);
             if (ttsrResult.shouldAbort) {
               retryTriggered = true;
@@ -4532,7 +4540,7 @@ export class WotannRuntime {
       // current response using the same bridge. When revisionNeeded is
       // true the revised answer is surfaced as a correction chunk.
       // Honest: on any failure we warn and continue.
-      if (process.env["WOTANN_COVE"] === "1" && this.infra && fullContent.length > 0) {
+      if (isCoveEnabled(this.config) && this.infra && fullContent.length > 0) {
         try {
           const judge: CoVeLlmQuery = async (p) => {
             let out = "";
@@ -4688,7 +4696,7 @@ export class WotannRuntime {
             const decidedAction = !verdict.bypassed
               ? this.verifierEngine.decide(verdict)
               : undefined;
-            if (this.config.enableHooks !== false) {
+            if (isHooksEnabled(this.config)) {
               const { buildVerifierGatePayload } =
                 await import("../hooks/verifier-gate-helpers.js");
               const verifierGatePayload = buildVerifierGatePayload({
@@ -4786,7 +4794,7 @@ export class WotannRuntime {
       const truncationWarning = buildPostQueryOverrideWarning(options.prompt, fullContent);
 
       // ── Step 8.5: Middleware after (activates 6 after-hooks) ──
-      if (this.config.enableMiddleware !== false && middlewareCtx && !blockedByEditTracker) {
+      if (isMiddlewareEnabled(this.config) && middlewareCtx && !blockedByEditTracker) {
         const agentResult: AgentResult = {
           content: fullContent,
           success: !fullContent.toLowerCase().startsWith("error"),
@@ -4951,7 +4959,7 @@ export class WotannRuntime {
         this.reasoningSandwich.recordCodeWrite();
       }
 
-      if (this.config.enableHooks !== false) {
+      if (isHooksEnabled(this.config)) {
         await this.hookEngine.fire({
           event: "PostToolUse",
           content: fullContent,
@@ -4982,7 +4990,7 @@ export class WotannRuntime {
         );
 
         // Also index in semantic search
-        if (this.config.enableSemanticSearch !== false) {
+        if (isSemanticSearchEnabled(this.config)) {
           const responseDocId = `response-${Date.now()}`;
           this.semanticIndex.addDocument(responseDocId, fullContent.slice(0, 1000));
           // Session-6 (GAP-11): mirror into the ONNX companion index when
@@ -5887,13 +5895,12 @@ export class WotannRuntime {
    *   config.enableOmegaLayers === false → always off (overrides env)
    */
   getOmegaLayers(): OmegaLayers | null {
-    const enabled =
-      // V9 T2.3 — Default-ON semantic. OMEGA was opt-in (`=== true || env === "1"`);
-      // now on by default unless explicitly disabled via `config.enableOmegaLayers = false`
-      // OR `WOTANN_OMEGA_LAYERS=0` env. Heuristic fallback when sqlite-vec/ONNX
-      // extensions aren't installed (T1.3/T1.4 attach APIs) — so default-on doesn't
-      // break runtimes without the extensions.
-      this.config.enableOmegaLayers !== false && process.env["WOTANN_OMEGA_LAYERS"] !== "0";
+    // V9 T2.3 — Default-ON semantic. OMEGA was opt-in (`=== true || env === "1"`);
+    // now on by default unless explicitly disabled via `config.enableOmegaLayers = false`
+    // OR `WOTANN_OMEGA_LAYERS=0` env. Heuristic fallback when sqlite-vec/ONNX
+    // extensions aren't installed (T1.3/T1.4 attach APIs) — so default-on doesn't
+    // break runtimes without the extensions.
+    const enabled = isOmegaLayersEnabled(this.config);
     if (!enabled) return null;
     if (!this.memoryStore) return null;
     if (!this.omegaLayers) {
@@ -5977,7 +5984,7 @@ export class WotannRuntime {
     // disabled via `config.useTempr = false` OR `WOTANN_USE_TEMPR=0` env.
     // Honest FTS5 fallback when no embedder is provided — TEMPR's vector
     // channel falls through to FTS+cosine — so default-on is safe.
-    const useTempr = this.config.useTempr !== false && process.env["WOTANN_USE_TEMPR"] !== "0";
+    const useTempr = isTemprEnabled(this.config);
     // Mode resolution: explicit config beats env var.
     const modeFromEnv = process.env["WOTANN_RECALL_MODE"];
     const recallMode =
@@ -6346,7 +6353,7 @@ export class WotannRuntime {
         contentForHooks = rawContent;
       }
     }
-    if (this.config.enableHooks === false) {
+    if (!isHooksEnabled(this.config)) {
       return { content: contentForHooks, blocked: false };
     }
     const result = await this.hookEngine.fire({
