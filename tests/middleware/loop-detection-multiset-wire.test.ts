@@ -75,10 +75,14 @@ describe("Audit #4 wire — MultisetLoopDetection in production pipeline", () =>
     expect(multisetIdx).toBe(legacyIdx + 1);
   });
 
-  it("keeps SelfReflection as the final layer (invariant preserved)", () => {
+  it("keeps SelfReflection as second-to-last (verifier added 2026-05-15)", () => {
+    // 2026-05-15 zombie-wire wave added VerifierMiddleware as a final
+    // post-effects layer. SelfReflection (regex pre-pass) runs first;
+    // verifier engine (potentially expensive) runs after.
     const pipeline = createDefaultPipeline();
     const names = pipeline.getLayerNames();
-    expect(names[names.length - 1]).toBe("SelfReflection");
+    expect(names[names.length - 2]).toBe("SelfReflection");
+    expect(names[names.length - 1]).toBe("verifier");
   });
 
   it("getDefaultMultisetLoopDetector returns the SAME shared instance across calls", () => {
