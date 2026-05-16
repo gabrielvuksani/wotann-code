@@ -31,6 +31,7 @@
  */
 
 import type { MemoryEntry, MemoryStore } from "./store.js";
+import { scanForInjection, type InjectionMatch } from "./injection-scanner.js";
 
 // ── Public types ───────────────────────────────────────────────
 
@@ -72,6 +73,26 @@ export interface MultiTierMemoryOptions {
   readonly workingCapacity?: number;
 }
 
+/**
+ * Thrown by `recordTurn` when the input content matches a prompt-injection
+ * pattern. The caller decides whether to log, alert, or re-prompt the user.
+ * Carries the list of matched patterns so a higher layer can show "which
+ * rule fired" — silent rejection would be the worse failure mode (QB#6).
+ */
+export class MemoryInjectionRejectedError extends Error {
+  public readonly turnId: string;
+  public readonly matches: readonly InjectionMatch[];
+  constructor(turnId: string, matches: readonly InjectionMatch[]) {
+    const ids = matches.map((m) => m.id);
+    super(
+      `Memory write rejected for turn ${turnId}: matched ${matches.length} injection pattern(s) (${ids.slice(0, 3).join(", ")}${ids.length > 3 ? ", …" : ""}). The turn is NOT stored.`,
+    );
+    this.name = "MemoryInjectionRejectedError";
+    this.turnId = turnId;
+    this.matches = matches;
+  }
+}
+
 // ── Implementation ────────────────────────────────────────────
 
 const DEFAULT_WORKING_CAPACITY = 50;
@@ -99,8 +120,25 @@ export class MultiTierMemory {
     this.working = [];
   }
 
-  /** Add a turn to the working window. Evicts oldest when capacity exceeded. */
+  /**
+   * Add a turn to the working window. Evicts oldest when capacity exceeded.
+   *
+   * Runs `scanForInjection` over the turn's content before admitting it
+   * into memory. Working memory is replayed on every prompt, so a
+   * compromised entry would re-inject the malicious instructions every
+   * session — gate the write boundary, not the read boundary. On a hit,
+   * the turn is REJECTED (not silently dropped): the caller learns the
+   * pattern that fired so a higher layer can surface the gap.
+   *
+   * This closes the V9-injection-scanner zombie wire flagged in the
+   * 2026-05-15 audit (commit e26286c claimed wire; only limits.ts was
+   * actually wired).
+   */
   recordTurn(turn: WorkingTurn): void {
+    const scan = scanForInjection(turn.content);
+    if (!scan.ok) {
+      throw new MemoryInjectionRejectedError(turn.id, scan.matches);
+    }
     // Push then trim — single allocation when within capacity.
     this.working.push(turn);
     if (this.working.length > this.capacity) {
