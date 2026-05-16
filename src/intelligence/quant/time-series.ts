@@ -12,6 +12,11 @@
  * are stateless functions returning structured `Stats` / `Anomaly` /
  * `TrendLine` records. No mutation, no hidden state, no provider calls.
  *
+ * Wire #13: pulls feature-extraction primitives (rollingMean, zScore) from
+ * `src/intelligence/qlib-patterns/feature-engineering.ts` to expose them as
+ * `TimeSeries`-shaped feature extractors (`extractMeanFeature`,
+ * `extractZScoreFeature`, `extractFeatures`).
+ *
  * Quality bars:
  *   QB #6  honest stubs — empty-series cases return typed empty results,
  *          never silent zeros that look like real data.
@@ -20,6 +25,11 @@
  *   QB #14 verification — tests cover every analyzer + edge-case (empty,
  *          single-point, constant series, NaN guard).
  */
+
+import {
+  rollingMean as qlibRollingMean,
+  zScore as qlibZScore,
+} from "../qlib-patterns/feature-engineering.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -223,4 +233,80 @@ export function linearTrend(series: TimeSeries): TrendLine {
   // r2 = (cov^2) / (varT * varV); guard varV=0 → constant-v series (perfect flat fit)
   const r2 = denomV === 0 ? 1 : (num * num) / (denomT * denomV);
   return Object.freeze({ slope, intercept, r2, defined: true });
+}
+
+// ── Feature extractors (Wire #13) ──────────────────────
+
+/**
+ * A single named feature column extracted from a TimeSeries. `values`
+ * is positionally aligned with the source series — index `i` in
+ * `values` corresponds to `series.samples[i]`. `null` marks positions
+ * where the feature is undefined (e.g. before a rolling window fills).
+ */
+export interface FeatureColumn {
+  readonly name: string;
+  /** Same length as the source `series.samples`. */
+  readonly values: readonly (number | null)[];
+}
+
+/**
+ * Bundle of feature columns extracted from one TimeSeries. The
+ * source's name is preserved so downstream consumers can correlate
+ * features back to their origin.
+ */
+export interface FeatureBundle {
+  readonly source: string;
+  readonly count: number;
+  readonly features: readonly FeatureColumn[];
+}
+
+/**
+ * Extract a rolling-mean feature column (delegates to qlib's
+ * `rollingMean`). Pure: returns a frozen result.
+ *
+ * QB #6: empty series → frozen empty values array, count=0.
+ * QB #7: per-call state; window is validated by the underlying qlib
+ * primitive which throws on invalid window.
+ */
+export function extractMeanFeature(series: TimeSeries, window: number): FeatureColumn {
+  const xs = series.samples.map((s) => s.v);
+  const values = qlibRollingMean(xs, window);
+  return Object.freeze({
+    name: `${series.name}.mean${window}`,
+    values: Object.freeze([...values]),
+  });
+}
+
+/**
+ * Extract a global z-score feature column (delegates to qlib's
+ * `zScore`). Empty series → frozen empty values array. Constant
+ * series → all-zero values (honest representation that variance is 0).
+ */
+export function extractZScoreFeature(series: TimeSeries): FeatureColumn {
+  const xs = series.samples.map((s) => s.v);
+  const raw = qlibZScore(xs);
+  const values: (number | null)[] = [...raw];
+  return Object.freeze({
+    name: `${series.name}.zscore`,
+    values: Object.freeze(values),
+  });
+}
+
+/**
+ * Convenience: extract a default feature bundle (rolling-mean over
+ * the same `DEFAULT_MA_WINDOW` used by `movingAverage`, plus a global
+ * z-score). Returns a frozen bundle. Empty series → bundle with both
+ * columns present and empty values arrays (QB #6: honest stub —
+ * structure is preserved, no fake data).
+ */
+export function extractFeatures(
+  series: TimeSeries,
+  window: number = DEFAULT_MA_WINDOW,
+): FeatureBundle {
+  const cols: FeatureColumn[] = [extractMeanFeature(series, window), extractZScoreFeature(series)];
+  return Object.freeze({
+    source: series.name,
+    count: series.samples.length,
+    features: Object.freeze(cols),
+  });
 }
