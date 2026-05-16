@@ -1507,6 +1507,15 @@ export {
   type IterativeRevisionResult,
   type RevisionAttempt,
 } from "./intelligence/iterative-revision.js";
+export {
+  flattenTool,
+  flattenToolCatalogue,
+  flattenedCatalogueToJson,
+  type FlattenableTool,
+  type FlattenedTool,
+  type FlattenedParameter,
+  type FlattenOptions,
+} from "./providers/tool-format-flattener.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
