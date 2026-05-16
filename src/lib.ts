@@ -2988,3 +2988,17 @@ export {
   type NonStealingKeyOptions,
   type NonStealingRunner,
 } from "./computer-use/non-stealing-input.js";
+
+// First-run runner factory — builds a FirstRunQueryRunner with rung-
+// specific tuning + cost computation. Per the audit, this replaces the
+// inline `defaultFirstRunRunner` placeholder in run-onboarding-wizard.
+// The Round-9 wire already shipped a runtime-backed runner; this factory
+// adds rung-selection + cost-attribution on top. Barrel-exported so the
+// SDK surface and the onboarding wizard can compose with it without
+// reaching into cli/.
+export {
+  buildFirstRunRunner,
+  parsePerMillionRate,
+  computeCostFromTokens,
+  type BuildFirstRunRunnerArgs,
+} from "./cli/first-run-runner-factory.js";
