@@ -32,6 +32,15 @@
  */
 
 import { deflateRawSync } from "node:zlib";
+// Round 64 wire (zombie #25) — `summarizeDeck` + `DeckSummary` from
+// ppt-generator.ts are now reachable through this writer. See bottom
+// of file for the wrapper. Runtime cycle safe: ppt-generator uses
+// `import type` for the types from this module, so importing the
+// runtime function here does not create a runtime cycle.
+import {
+  summarizeDeck,
+  type DeckSummary,
+} from "../../intelligence/learning-platform/ppt-generator.js";
 
 // ── Document model ────────────────────────────────────────
 
@@ -401,4 +410,34 @@ export function smokePptxPresentation(): PptxPresentation {
       { title: "Conclusion", bullets: ["wrap-up"] },
     ],
   };
+}
+
+// ── Round 64 wire (zombie #25) — DeckSummary integration ─────────────
+//
+// `src/intelligence/learning-platform/ppt-generator.ts` exposes the
+// `summarizeDeck()` function + `DeckSummary` type — a higher-level
+// domain helper that reports slide count, bullet count, and whether
+// metadata.title is set. Its zombie status was: no production
+// importer outside its own tests.
+//
+// RESOLUTION: thin wrapper exposed here that calls `summarizeDeck()`
+// and re-exports the `DeckSummary` type. Callers that want the buffer
+// get the existing `createPptxBuffer()`; callers that want both get
+// `createPptxBufferWithSummary()`. See top-of-file for the import.
+
+export type { DeckSummary };
+
+/**
+ * Build a `.pptx` buffer AND return a structural summary in one call.
+ * The summary uses ppt-generator's `summarizeDeck` so logs/UIs across
+ * WOTANN show the same slide/bullet/metadata stats regardless of
+ * which layer assembled the deck.
+ */
+export function createPptxBufferWithSummary(presentation: PptxPresentation): {
+  readonly buffer: Buffer;
+  readonly summary: DeckSummary;
+} {
+  const buffer = createPptxBuffer(presentation);
+  const summary = summarizeDeck(presentation);
+  return Object.freeze({ buffer, summary });
 }
