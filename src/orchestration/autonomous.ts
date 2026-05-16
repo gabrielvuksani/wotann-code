@@ -116,6 +116,24 @@ import {
 } from "./textgrad-refinement.js";
 import type { TextGradOptimizeResult } from "../optimize/textgrad-optimizer.js";
 import type { TaskInstance } from "../optimize/textgrad-types.js";
+// Zombie-wire: src/orchestration/long-horizon-runner.ts (deer-flow-style
+// parallel-fanout multi-phase orchestrator) had ZERO production callers.
+// We wire it as an ALTERNATE cycle driver, gated behind
+// `config.longHorizon`. When set, `executeLongHorizon()` is the entry
+// point instead of the per-cycle loop in `execute()`. The two coexist:
+// existing callers pass no `longHorizon` config and see the legacy path
+// verbatim; opt-in callers get the long-horizon driver.
+import {
+  startRun as startLongHorizonRun,
+  loadCheckpoint as loadLongHorizonCheckpoint,
+  type LongHorizonController,
+  type LongHorizonInput,
+  type LongHorizonPhase,
+  type RunCheckpoint as LongHorizonRunCheckpoint,
+  type SubAgentFn,
+  type SubAgentInput,
+  type SubAgentResult,
+} from "./long-horizon-runner.js";
 
 export interface AutonomousConfig {
   readonly maxCycles: number;
@@ -304,6 +322,30 @@ export interface AutonomousConfig {
    * cycle/verifier contract.
    */
   readonly useTextgradRefinement?: boolean;
+  /**
+   * Long-horizon driver wire (zombie-wire for
+   * src/orchestration/long-horizon-runner.ts).
+   *
+   * When set, `runLongHorizon()` exposes deer-flow's fan-out-per-phase
+   * orchestration as an ALTERNATE cycle driver. The per-phase
+   * `subAgentCount` sub-agents run in parallel; after every phase the
+   * runner atomically checkpoints state to
+   * `~/.wotann/long-horizon-checkpoints/<runId>.json` so a crash / pause
+   * can be resumed from the last completed phase.
+   *
+   * `enabled: false` (default) — the long-horizon entry point is
+   * available but inert; callers fall back to the standard cycle loop.
+   * `enabled: true` — calling `runLongHorizon()` invokes the long-
+   * horizon runner directly. The legacy `execute()` path is untouched
+   * either way; both can coexist in a session.
+   *
+   * Honest stub: when `subAgent` is omitted the runner uses its echo
+   * fixture (per QB #6). Callers wanting real LLM work supply a real
+   * sub-agent function.
+   */
+  readonly longHorizon?: {
+    readonly enabled: boolean;
+  };
 }
 
 export interface AutonomousCycleResult {
@@ -554,6 +596,76 @@ export class AutonomousExecutor {
     this.modeState = null;
     this.cancelled = false;
     return state;
+  }
+
+  /**
+   * Long-horizon alternate cycle driver (zombie-wire for
+   * src/orchestration/long-horizon-runner.ts).
+   *
+   * Launches deer-flow's parallel-fanout multi-phase runner. Each phase
+   * has N sub-agents that fan out simultaneously; the phase completes
+   * when all sub-agents return (or fail).
+   *
+   * Gated behind `config.longHorizon.enabled` — when the flag is unset
+   * or false, this method throws so callers can fail fast rather than
+   * silently degrade. QB #6 honest stub.
+   *
+   * Returns the LongHorizonController so the caller can pause/resume/
+   * cancel the run and await its final RunCheckpoint.
+   *
+   * QB #7 per-instance state: each call to runLongHorizon constructs
+   * a fresh `LongHorizonInput` and the runner's own per-run state lives
+   * on the returned controller — no shared mutable state between
+   * concurrent calls.
+   */
+  runLongHorizon(args: {
+    readonly runId: string;
+    readonly phases: readonly LongHorizonPhase[];
+    readonly subAgent?: SubAgentFn;
+  }): LongHorizonController {
+    if (!this.config.longHorizon?.enabled) {
+      throw new Error("autonomous: runLongHorizon called without config.longHorizon.enabled=true");
+    }
+    if (typeof args.runId !== "string" || args.runId.length === 0) {
+      throw new Error("autonomous: runLongHorizon requires a non-empty runId");
+    }
+    if (!Array.isArray(args.phases) || args.phases.length === 0) {
+      throw new Error("autonomous: runLongHorizon requires at least one phase");
+    }
+    const input: LongHorizonInput = args.subAgent
+      ? { runId: args.runId, phases: args.phases, subAgent: args.subAgent }
+      : { runId: args.runId, phases: args.phases };
+    return startLongHorizonRun(input);
+  }
+
+  /**
+   * Resume a long-horizon run from its on-disk checkpoint. Returns the
+   * checkpoint snapshot when present; `{ ok: false }` otherwise. Pure
+   * read — does not restart the run; callers feed the snapshot back to
+   * `runLongHorizon` with a phases array that skips already-completed
+   * phases when they want to continue execution.
+   *
+   * Honest stub: a corrupt or missing checkpoint surfaces the underlying
+   * `loadCheckpoint` error verbatim rather than silently returning a
+   * default.
+   */
+  async loadLongHorizonCheckpoint(
+    runId: string,
+  ): Promise<{ ok: true; checkpoint: LongHorizonRunCheckpoint } | { ok: false; error: string }> {
+    return loadLongHorizonCheckpoint(runId);
+  }
+
+  /**
+   * Echo-fixture sub-agent (re-export for tests). Pure, deterministic,
+   * no I/O — useful as a default for callers that want to exercise the
+   * long-horizon driver without wiring a real LLM. Mirrors the runner's
+   * internal default so wire-test assertions stay stable.
+   */
+  static buildEchoSubAgent(): SubAgentFn {
+    return async (input: SubAgentInput): Promise<SubAgentResult> => ({
+      ok: true,
+      output: `[echo] phase=${input.phaseName} idx=${input.subAgentIndex} prompt=${input.prompt}`,
+    });
   }
 
   /** Pause/resume autonomous mode */

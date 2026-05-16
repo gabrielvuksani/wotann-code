@@ -14,9 +14,33 @@
  *
  * This module is provider-agnostic and runtime-neutral. It MUST NOT import
  * runtime, ink, React, or any I/O. Pure data transform over BlockEvent[].
+ *
+ * Zombie-wire: this module also exposes a `BlockEntry` discriminated union
+ * that includes the OSC 133 `Block` AND the imperative `CommandBlock`
+ * subtype from `src/orchestration/agent-flows/command-blocks.ts`. The
+ * two block flavors share the timeline UI but differ in lifecycle:
+ *
+ *   - OSC 133 `Block` is shell-driven: created from terminal escape codes,
+ *     finalized when the shell emits the D marker.
+ *   - `CommandBlock` is caller-driven: created/started/finalized via the
+ *     pure functions in command-blocks.ts. The daemon and desktop replayer
+ *     use this when the shell does NOT speak OSC 133 (e.g. the WOTANN
+ *     internal command surface) so the same UI primitive renders both.
+ *
+ * Quality bars:
+ *   - QB #7 zero module-level state (constructor of every helper returns a
+ *     fresh union variant; the OSC path retains its existing per-buffer
+ *     state).
+ *   - QB #19 immutable updates only (variants are frozen via the
+ *     command-blocks pure helpers + Object.freeze in `finalize`).
  */
 
 import type { BlockEvent } from "./osc-133-parser.js";
+import type {
+  CommandBlock,
+  CommandBlockStatus,
+} from "../../orchestration/agent-flows/command-blocks.js";
+export type { CommandBlock, CommandBlockStatus };
 
 /** A single Warp-style terminal block. */
 export interface Block {
@@ -231,4 +255,77 @@ export class BlockBuffer {
 
 function assertNever(value: never): never {
   throw new Error(`BlockBuffer: unhandled event ${JSON.stringify(value)}`);
+}
+
+// ── BlockEntry discriminated union (zombie-wire) ────────────────
+//
+// `BlockEntry` is the broad type the terminal-blocks UI iterates over.
+// It tags each entry by its source so renderers/exporters can branch
+// on `entry.kind` without re-introspecting the payload:
+//
+//   { kind: "osc133",  block: Block }          ← shell-emitted (existing)
+//   { kind: "command", block: CommandBlock }   ← caller-driven (new)
+//
+// Why a wrapper union rather than mutating `Block` directly?
+//   1. The 3 existing callers of `Block` (App.tsx, TerminalBlocksView,
+//      lib.ts re-export) keep their narrow `Block` type unchanged. No
+//      cascading signature churn (QB #11 sibling-site check).
+//   2. The two flavors have ZERO field overlap (id is the only shared
+//      field name, and even there the semantics differ — OSC ids are
+//      auto-assigned, command ids are caller-supplied). A flat union
+//      would require either `kind?` on every Block (regression for
+//      existing consumers) or unsafe narrowing.
+//   3. Wrapping keeps `CommandBlock` as the canonical type — every
+//      command-blocks helper (createBlock/startBlock/attachOutput/
+//      finalizeBlock/serializeBlock/blocksByStatus) still works on
+//      `entry.block` without re-typing.
+
+/** Discriminated union covering both block flavors the UI accepts. */
+export type BlockEntry =
+  | { readonly kind: "osc133"; readonly block: Block }
+  | { readonly kind: "command"; readonly block: CommandBlock };
+
+/** Wrap an OSC-133 Block into a BlockEntry. Pure, frozen result. */
+export function osc133Entry(block: Block): BlockEntry {
+  return Object.freeze({ kind: "osc133" as const, block });
+}
+
+/** Wrap a CommandBlock into a BlockEntry. Pure, frozen result. */
+export function commandEntry(block: CommandBlock): BlockEntry {
+  return Object.freeze({ kind: "command" as const, block });
+}
+
+/**
+ * Stable, source-agnostic accessor for the entry's id. Useful in
+ * `keyExtractor`-style render contracts where the caller doesn't want
+ * to switch on kind. Both block flavors carry a unique id, so this is
+ * total.
+ */
+export function blockEntryId(entry: BlockEntry): string {
+  return entry.block.id;
+}
+
+/**
+ * Filter helper that returns every command-flavored entry. Mirrors
+ * `blocksByStatus` from command-blocks.ts but operates on the union so
+ * callers can extract command lifecycle data from a mixed timeline
+ * without touching the OSC entries.
+ */
+export function commandEntriesFrom(entries: readonly BlockEntry[]): readonly CommandBlock[] {
+  const out: CommandBlock[] = [];
+  for (const e of entries) {
+    if (e.kind === "command") out.push(e.block);
+  }
+  return out;
+}
+
+/**
+ * Filter helper for OSC entries (companion to `commandEntriesFrom`).
+ */
+export function osc133EntriesFrom(entries: readonly BlockEntry[]): readonly Block[] {
+  const out: Block[] = [];
+  for (const e of entries) {
+    if (e.kind === "osc133") out.push(e.block);
+  }
+  return out;
 }
