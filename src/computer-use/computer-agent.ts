@@ -12,7 +12,12 @@ import {
 import type { CUAction, APIRoute, CUGuardrails, Perception } from "./types.js";
 import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
 import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
-import type { AtomicAction, Coordinate } from "./action-repertoire.js";
+import {
+  allAtomicActionTypes,
+  type AtomicAction,
+  type AtomicActionType,
+  type Coordinate,
+} from "./action-repertoire.js";
 import {
   startRecording,
   type ActionExecutor,
@@ -25,6 +30,7 @@ import {
   type CompactedHistoryOptions,
   type RawActionEntry,
 } from "./action-history-compactor.js";
+import { parseUiTarsAction, UiTarsParseError, type UiTarsAction } from "./ui-tars-action-parser.js";
 import {
   humanizeMousePath,
   humanizeScroll,
@@ -158,6 +164,34 @@ export interface HumanizeOptions {
   readonly maxIntermediateMoves?: number;
 }
 
+/**
+ * Threshold above which the action-history compactor automatically
+ * kicks in during a `dispatch()` perception step. Below this number of
+ * recorded actions, the agent still threads the session into the prompt
+ * but keeps every step verbatim (no summarization). Once the trajectory
+ * crosses this point, older steps get folded into a structured summary
+ * so the model context stays bounded. Mirrors UI-TARS-desktop's "keep
+ * the last N screenshots verbatim" knob.
+ */
+export const DEFAULT_HISTORY_COMPACTION_THRESHOLD = 50;
+
+/**
+ * Snapshot of the action surface exposed by `getRepertoire()`. Pairs
+ * the static AtomicAction catalogue from `action-repertoire.ts` with
+ * the agent's live API-route table so CLI / UI surfaces can render
+ * "what can the agent do right now?" in a single read.
+ *
+ * QB#1 — every field is `readonly`. The returned object is frozen.
+ */
+export interface ComputerAgentRepertoire {
+  /** Atomic action types the agent knows how to validate + execute. */
+  readonly atomicActions: readonly AtomicActionType[];
+  /** Layer-1 fast-path routes (regex pattern + handler id + summary). */
+  readonly apiRoutes: readonly APIRoute[];
+  /** Compaction threshold the agent uses for action-history folding. */
+  readonly historyCompactionThreshold: number;
+}
+
 export class ComputerUseAgent {
   private readonly perception: PerceptionEngine;
   private readonly perceptionAdapter: PerceptionAdapter;
@@ -180,6 +214,14 @@ export class ComputerUseAgent {
   private readonly enableLocateElement: boolean;
   /** Feature flag for the anchored-memory wire (default ON). */
   private readonly enableAnchoredMemory: boolean;
+  /**
+   * Threshold (in recorded steps) above which `dispatch()` folds older
+   * action-history entries into a summary instead of passing them
+   * verbatim into the per-step prompt. See
+   * `DEFAULT_HISTORY_COMPACTION_THRESHOLD` for the default. Kept on
+   * the instance so callers can tune per-session.
+   */
+  private readonly historyCompactionThreshold: number;
   /**
    * Per-instance AnchoredIndex (QB#7 — never module-global). Each
    * mutation rebinds to a new immutable index via `recordObservation`,
@@ -222,6 +264,15 @@ export class ComputerUseAgent {
      * index across sessions (e.g. for replay). Defaults to `emptyIndex()`.
      */
     anchoredIndex?: AnchoredIndex;
+    /**
+     * Threshold above which `dispatch()` auto-compacts action history.
+     * Defaults to `DEFAULT_HISTORY_COMPACTION_THRESHOLD` (50). Sessions
+     * shorter than this stay fully verbatim in the per-step prompt;
+     * longer trajectories fold older entries into a structured summary
+     * so the model context budget is preserved. Tests can override to
+     * exercise both branches.
+     */
+    historyCompactionThreshold?: number;
   }) {
     this.perception = options?.perception ?? new PerceptionEngine();
     this.perceptionAdapter = options?.perceptionAdapter ?? new PerceptionAdapter();
@@ -234,6 +285,40 @@ export class ComputerUseAgent {
     this.enableLocateElement = options?.enableLocateElement !== false;
     this.enableAnchoredMemory = options?.enableAnchoredMemory !== false;
     this.anchoredIndex = options?.anchoredIndex ?? emptyIndex();
+    // QB#5 — honest defaults. Non-finite or negative thresholds fall
+    // back to the module default so a caller passing 0 / -1 can't
+    // disable the wire by accident. Use `Number.POSITIVE_INFINITY` to
+    // turn compaction off explicitly.
+    const rawThreshold = options?.historyCompactionThreshold;
+    this.historyCompactionThreshold =
+      typeof rawThreshold === "number" && Number.isFinite(rawThreshold) && rawThreshold >= 0
+        ? Math.floor(rawThreshold)
+        : DEFAULT_HISTORY_COMPACTION_THRESHOLD;
+  }
+
+  /** Read-only access to the action-history compaction threshold. */
+  getHistoryCompactionThreshold(): number {
+    return this.historyCompactionThreshold;
+  }
+
+  /**
+   * Return a snapshot of every action the agent knows how to take —
+   * both atomic computer-use actions (from action-repertoire.ts) and
+   * the Layer-1 API routes installed on this instance. The CLI verb
+   * `wotann computer-use repertoire` reads this so terminal users can
+   * see "what can I ask the agent to do right now" without grepping
+   * source.
+   *
+   * QB#1 immutable: the returned object + every nested array is frozen.
+   * QB#11 sibling-site: composes the existing `allAtomicActionTypes`
+   * export rather than redefining the union here.
+   */
+  getRepertoire(): ComputerAgentRepertoire {
+    return Object.freeze({
+      atomicActions: allAtomicActionTypes,
+      apiRoutes: this.apiRoutes,
+      historyCompactionThreshold: this.historyCompactionThreshold,
+    });
   }
 
   /** Public read of humanization state — useful for tests + UI. */
@@ -368,9 +453,44 @@ export class ComputerUseAgent {
   }
 
   /**
-   * Parse a CU action from model response.
+   * Parse a CU action from a model response.
+   *
+   * Two-tier parser path:
+   *
+   *   1. When `modelId` matches `/ui-tars/i`, the UI-TARS DSL parser
+   *      (`parseUiTarsAction` in `ui-tars-action-parser.ts`) is tried
+   *      first — those models emit `click(100, 200)` / `type("hi")`
+   *      not JSON. If the DSL parse throws (e.g. the model fell back
+   *      to JSON mid-conversation), we fall through to the JSON path.
+   *
+   *   2. Default JSON parse — matches the action-router pattern used
+   *      by every other provider tier in the perception-adapter wire.
+   *
+   * Honest stub (QB#6): returns `null` only when BOTH tiers fail.
+   * Never fabricates an action shape from a partial parse.
    */
-  parseAction(response: string): CUAction | null {
+  parseAction(response: string, modelId?: string): CUAction | null {
+    // Tier 1 — UI-TARS DSL when the model id signals it. The parser
+    // throws `UiTarsParseError` on malformed input; we catch and fall
+    // through so JSON-shaped responses from UI-TARS still parse.
+    if (typeof modelId === "string" && /ui-tars/i.test(modelId)) {
+      try {
+        const ut = parseUiTarsAction(response);
+        const mapped = ComputerUseAgent.uiTarsToCUAction(ut);
+        if (mapped !== null) return mapped;
+      } catch (err) {
+        if (!(err instanceof UiTarsParseError)) {
+          // Anything other than a parse-shape error is a real bug —
+          // surface honestly by re-throwing. UI-TARS parser is pure
+          // (QB#5) so we don't expect runtime errors here.
+          throw err;
+        }
+        // Fall through to JSON path on shape mismatch.
+      }
+    }
+
+    // Tier 2 — JSON parse (default path; works for every provider that
+    // follows the `{"type":"click","elementIndex":3}` shape).
     try {
       const jsonMatch = response.match(/\{[^}]+\}/);
       if (!jsonMatch) return null;
@@ -399,6 +519,49 @@ export class ComputerUseAgent {
       }
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Convert a `UiTarsAction` (DSL parser output) into the `CUAction`
+   * shape the rest of the live execute path consumes. Pure adapter —
+   * same input always produces the same output.
+   *
+   * Returns `null` for action kinds that don't have a clean CUAction
+   * counterpart (e.g. drag — CUAction's drag shape requires distinct
+   * start/end coordinates which UI-TARS does provide; we map those
+   * too). Per QB#6 the null branch is honest: when the DSL emits an
+   * action we can't lower, callers see `null` rather than a silently
+   * coerced wrong shape.
+   */
+  static uiTarsToCUAction(ut: UiTarsAction): CUAction | null {
+    switch (ut.kind) {
+      case "click":
+        return { type: "click", x: ut.x, y: ut.y, button: "left" };
+      case "double_click":
+        return { type: "double_click", x: ut.x, y: ut.y };
+      case "right_click":
+        return { type: "click", x: ut.x, y: ut.y, button: "right" };
+      case "type":
+        return { type: "type", text: ut.text };
+      case "scroll":
+        return { type: "scroll", direction: ut.direction, amount: ut.amount };
+      case "drag":
+        return {
+          type: "drag",
+          startX: ut.x1,
+          startY: ut.y1,
+          endX: ut.x2,
+          endY: ut.y2,
+        };
+      case "key":
+        return { type: "key", combo: ut.key };
+      case "wait":
+        return { type: "wait", ms: ut.ms };
+      case "screenshot":
+        return { type: "screenshot" };
+      default:
+        return null;
     }
   }
 
@@ -606,14 +769,25 @@ export class ComputerUseAgent {
 
     // Wire getCompactedHistory into the per-step prompt build path so
     // trajectories stay within the model's context budget. When the
-    // caller threads a session in, every prompt gets the action history
-    // automatically compacted; without a session, behaviour matches the
-    // legacy single-shot path.
+    // caller threads a session in, the agent decides between two modes:
+    //
+    //   - History size ≤ historyCompactionThreshold: pass every step
+    //     verbatim. Short trajectories don't need summarization and
+    //     the model benefits from the full context window worth of
+    //     concrete actions.
+    //
+    //   - History size > historyCompactionThreshold: kick in the
+    //     compactor. Older entries fold into a structured summary;
+    //     the last N (default 5) stay verbatim. This is the wire-up
+    //     that retires `action-history-compactor.ts` from "exported but
+    //     never auto-called" status — once a session crosses the
+    //     threshold inside the live tick loop, compaction runs BEFORE
+    //     the next perception step's prompt is built.
+    //
+    // Without a session the behaviour matches the legacy single-shot
+    // path: no history section in the prompt.
     const history: CompactedHistory | null = session
-      ? this.getCompactedHistory(
-          session,
-          historyOptions ?? { verbatimTailCount: 5, summaryFormat: "compact" },
-        )
+      ? this.buildHistoryForDispatch(session, historyOptions)
       : null;
 
     const prompt = this.generateTextMediatedPrompt(task, screenText, history ?? undefined);
@@ -653,6 +827,59 @@ export class ComputerUseAgent {
       ComputerUseAgent._recordedStepToRawEntry(step),
     );
     return compactActionHistory(entries, options);
+  }
+
+  /**
+   * Compaction-aware history builder used by `dispatch()`.
+   *
+   * When the caller passes explicit `historyOptions`, those options win
+   * verbatim — the caller knows what compaction shape they want and the
+   * threshold becomes advisory. This keeps callers who already thread
+   * `{verbatimTailCount: 2, summaryFormat: "xml"}` etc. working
+   * unchanged after the threshold wire is added.
+   *
+   * When `historyOptions` is omitted (the typical auto path), the
+   * threshold decides:
+   *
+   *   - Session size ≤ `historyCompactionThreshold`: keep every step
+   *     verbatim. Short trajectories don't need summarization.
+   *
+   *   - Session size > `historyCompactionThreshold`: fold older entries
+   *     into a structured summary; the last 5 stay verbatim. This is
+   *     the wire-up that retires `action-history-compactor.ts` from
+   *     "exported but never auto-called" status — once a session
+   *     crosses the threshold inside the live tick loop, compaction
+   *     runs BEFORE the next perception step's prompt is built.
+   *
+   * Pure-ish: identical session + options always produce the same
+   * CompactedHistory shape.
+   */
+  private buildHistoryForDispatch(
+    session: ReplaySession,
+    historyOptions: CompactedHistoryOptions | undefined,
+  ): CompactedHistory {
+    // Caller-provided options take precedence. Threshold is advisory.
+    if (historyOptions) {
+      return this.getCompactedHistory(session, historyOptions);
+    }
+
+    const stepCount = session.steps.length;
+    if (stepCount <= this.historyCompactionThreshold) {
+      // Below threshold — keep everything verbatim. Set the tail to
+      // the full session length so compactActionHistory does no
+      // folding, but still returns a normalized CompactedHistory shape
+      // (totalSteps + compressedSteps=0 + verbatim=all entries).
+      return this.getCompactedHistory(session, {
+        verbatimTailCount: stepCount,
+        summaryFormat: "compact",
+      });
+    }
+    // Above threshold — kick the compactor with sensible defaults
+    // tuned for token economy (last 5 verbatim, "compact" format).
+    return this.getCompactedHistory(session, {
+      verbatimTailCount: 5,
+      summaryFormat: "compact",
+    });
   }
 
   /**

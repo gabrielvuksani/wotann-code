@@ -15,6 +15,13 @@
  *   screenshot               — capture current screen (returns metadata)
  *   wait <ms>                — sleep N milliseconds (humanize cadence)
  *   scroll <x> <y> <delta>   — wheel scroll at coords
+ *   repertoire               — print known atomic actions + API routes
+ *                              (Phase-2 wire: surfaces what the agent
+ *                              can do without firing anything)
+ *   replay <file>            — load a serialized ReplaySession JSON file
+ *                              and play it back via action-replay
+ *                              (dry-run by default; --execute requires
+ *                              the daemon)
  *
  * Safety contract (QB #6 honest defaults):
  *   - Default behaviour: DRY-RUN. Action is parsed + validated + the
@@ -33,9 +40,43 @@
  * "fire one action" tool, primarily for testing the binding layer.
  */
 
+import { promises as fs } from "node:fs";
+import {
+  ComputerUseAgent,
+  type ComputerAgentRepertoire,
+} from "../../computer-use/computer-agent.js";
+import type { AtomicAction } from "../../computer-use/action-repertoire.js";
+import {
+  deserializeSession,
+  replaySession,
+  type ActionExecutor,
+  type ReplayReport,
+  type ReplaySession,
+} from "../../computer-use/action-replay.js";
 import type { ComputerAction } from "../../computer-use/driver-contract.js";
 
-export type ComputerUseSubcommand = "click" | "type" | "key" | "screenshot" | "wait" | "scroll";
+export type ComputerUseSubcommand =
+  | "click"
+  | "type"
+  | "key"
+  | "screenshot"
+  | "wait"
+  | "scroll"
+  | "repertoire"
+  | "replay";
+
+/** Subcommands that the CLI exposes. Source of truth for the
+ *  `src/index.ts` dispatcher's `valid` allow-list. */
+export const COMPUTER_USE_SUBCOMMANDS: readonly ComputerUseSubcommand[] = Object.freeze([
+  "click",
+  "type",
+  "key",
+  "screenshot",
+  "wait",
+  "scroll",
+  "repertoire",
+  "replay",
+]);
 
 export interface ComputerUseCommandOptions {
   readonly subcommand: ComputerUseSubcommand;
@@ -44,6 +85,18 @@ export interface ComputerUseCommandOptions {
   readonly execute?: boolean;
   /** Emit the normalized action envelope as JSON. Default false. */
   readonly json?: boolean;
+  /**
+   * Optional override for the file-system reader used by the `replay`
+   * subcommand. Tests inject an in-memory reader so the CLI never
+   * touches the real fs. When omitted, defaults to `fs.readFile`.
+   */
+  readonly readFile?: (path: string) => Promise<string>;
+  /**
+   * Optional override for the agent factory. Tests inject a stub agent
+   * so `repertoire` can be exercised without spinning up the perception
+   * engine. When omitted, a fresh `ComputerUseAgent` is constructed.
+   */
+  readonly makeAgent?: () => ComputerUseAgent;
 }
 
 export interface ComputerUseCommandResult {
@@ -52,6 +105,14 @@ export interface ComputerUseCommandResult {
   readonly action?: ComputerAction;
   readonly dryRun: boolean;
   readonly error?: string;
+  /** Populated by the `repertoire` subcommand. */
+  readonly repertoire?: ComputerAgentRepertoire;
+  /** Populated by the `replay` subcommand. */
+  readonly replay?: {
+    readonly sessionId: string;
+    readonly stepCount: number;
+    readonly report: ReplayReport;
+  };
 }
 
 // ── Argument parsing per subcommand ─────────────────────────────
@@ -127,10 +188,28 @@ function buildAction(
 /**
  * Run the computer-use command. Dry-run by default; `--execute` opts
  * into firing the action via the daemon RPC bridge.
+ *
+ * Phase-2 wires:
+ *   - `repertoire` returns the agent's known atomic actions + API
+ *     routes by calling `ComputerUseAgent.getRepertoire()`. Pure read.
+ *   - `replay` loads a serialized ReplaySession from disk and plays it
+ *     back via `replaySession` from action-replay.ts. Default executor
+ *     is a dry-run (records the action; never fires host input).
  */
 export async function runComputerUseCommand(
   opts: ComputerUseCommandOptions,
 ): Promise<ComputerUseCommandResult> {
+  // Phase-2 subcommand: repertoire snapshot. No action, no dispatch.
+  if (opts.subcommand === "repertoire") {
+    return runRepertoireSubcommand(opts);
+  }
+
+  // Phase-2 subcommand: replay a serialized session. Reads a JSON file
+  // and plays it back through action-replay.
+  if (opts.subcommand === "replay") {
+    return runReplaySubcommand(opts);
+  }
+
   const { action, error } = buildAction(opts.subcommand, opts.args);
   if (action === null) {
     return {
@@ -174,12 +253,133 @@ export async function runComputerUseCommand(
   }
 }
 
+// ── Phase-2 subcommand handlers ─────────────────────────────────
+
 /**
- * Format the result for human display.
+ * `wotann computer-use repertoire` — print every atomic action the
+ * agent knows + the Layer-1 API route table. Pure read — no perception
+ * engine probing, no daemon contact. The agent factory is overridable
+ * via `opts.makeAgent` so tests can inject a stub.
+ */
+function runRepertoireSubcommand(opts: ComputerUseCommandOptions): ComputerUseCommandResult {
+  const agent = opts.makeAgent ? opts.makeAgent() : new ComputerUseAgent();
+  const repertoire = agent.getRepertoire();
+  return {
+    ok: true,
+    subcommand: "repertoire",
+    dryRun: opts.execute !== true,
+    repertoire,
+  };
+}
+
+/**
+ * Build the dry-run executor used by `replay`. Honest stub: records
+ * the action and returns success WITHOUT touching the host. Per
+ * QB #6, the CLI only ever fires real input when `--execute` is set
+ * AND a daemon is reachable — and even then, dispatch is the daemon's
+ * job, not the CLI's. We surface that boundary explicitly via the
+ * outcome string so replay reports stay auditable.
+ */
+function buildDryRunExecutor(): ActionExecutor {
+  return {
+    execute: async (action: AtomicAction) => {
+      return { outcome: `dry-run:${action.type}` };
+    },
+  };
+}
+
+/**
+ * `wotann computer-use replay <file>` — load a serialized ReplaySession
+ * JSON file, deserialize it via action-replay's pure helpers, and play
+ * it back through `replaySession`. The default executor is a dry-run
+ * (records every step; never fires host input). With `--execute` the
+ * command surfaces an honest "daemon required" error — same boundary
+ * as the per-action --execute path.
+ */
+async function runReplaySubcommand(
+  opts: ComputerUseCommandOptions,
+): Promise<ComputerUseCommandResult> {
+  const dryRun = opts.execute !== true;
+  if (opts.args.length < 1) {
+    return {
+      ok: false,
+      subcommand: "replay",
+      dryRun,
+      error: "replay needs <file>",
+    };
+  }
+  const filePath = opts.args[0] ?? "";
+
+  // Read the file (test-injectable). fs.readFile throws ENOENT for
+  // missing files — we catch and surface a structured error per QB #6.
+  let raw: string;
+  try {
+    const reader = opts.readFile ?? ((p) => fs.readFile(p, "utf8"));
+    raw = await reader(filePath);
+  } catch (err) {
+    return {
+      ok: false,
+      subcommand: "replay",
+      dryRun,
+      error: `replay read failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const session: ReplaySession | null = deserializeSession(raw);
+  if (session === null) {
+    return {
+      ok: false,
+      subcommand: "replay",
+      dryRun,
+      error: "replay deserialize failed — file is not a valid ReplaySession",
+    };
+  }
+
+  // --execute path: replay against the real daemon is reserved for
+  // the orchestrator. Surface the boundary honestly rather than
+  // silently no-op'ing.
+  if (!dryRun) {
+    return {
+      ok: false,
+      subcommand: "replay",
+      dryRun: false,
+      error: "replay --execute requires daemon — run `wotann engine start`, then retry",
+    };
+  }
+
+  const report = await replaySession(session, { executor: buildDryRunExecutor() });
+
+  return {
+    ok: !report.stoppedEarly,
+    subcommand: "replay",
+    dryRun: true,
+    replay: {
+      sessionId: session.id,
+      stepCount: session.steps.length,
+      report,
+    },
+  };
+}
+
+/**
+ * Format the result for human display. Branches on the subcommand so
+ * the Phase-2 verbs (`repertoire`, `replay`) print their own concise
+ * one-liner instead of falling through to the generic action-shape
+ * formatter.
  */
 export function formatComputerUseResult(r: ComputerUseCommandResult): string {
   if (!r.ok) {
     return `computer-use · ${r.subcommand} · error: ${r.error ?? "unknown"}`;
+  }
+  if (r.subcommand === "repertoire" && r.repertoire) {
+    const atomicCount = r.repertoire.atomicActions.length;
+    const routeCount = r.repertoire.apiRoutes.length;
+    return `computer-use · repertoire · ${atomicCount} atomic actions, ${routeCount} api routes`;
+  }
+  if (r.subcommand === "replay" && r.replay) {
+    const okSteps = r.replay.report.results.filter((s) => s.status === "ok").length;
+    const mode = r.dryRun ? "dry-run" : "executed";
+    return `computer-use · replay · ${mode} · session ${r.replay.sessionId} · ${okSteps}/${r.replay.stepCount} ok`;
   }
   const mode = r.dryRun ? "dry-run" : "executed";
   const detail = r.action ? JSON.stringify(r.action) : "(none)";

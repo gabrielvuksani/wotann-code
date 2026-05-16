@@ -38,6 +38,7 @@ import {
 import { planMigration } from "../core/config-migration.js";
 import { discoverProviders } from "../providers/discovery.js";
 import type { FirstRunQueryRunner } from "./first-run-success.js";
+import { buildFirstRunRunner } from "./first-run-runner-factory.js";
 
 // ── Internal helpers ─────────────────────────────────────────
 
@@ -72,52 +73,89 @@ async function buildAvailabilityFromDiscovery(): Promise<ProviderAvailability> {
 }
 
 /**
- * Default first-run runner — Round 9 wire.
+ * Resolve the rung the default first-run runner should target.
  *
- * Previously: short-circuited with a stub message that lied to the
- * user ("Wizard runner not yet wired to live provider"). The wizard's
- * whole point is to confirm the user's first message works end-to-end;
- * a stub runner makes the success screen meaningless.
+ * Wave deferred-wire (2026-05-16): the rung the user *actually* picks
+ * lives inside the wizard's reducer state and isn't exposed to the
+ * launcher. The `<FirstRunScreen>` already gets `rung` as a prop, but
+ * the `FirstRunQueryRunner` contract is `(prompt) => stream` — it
+ * doesn't receive the rung as an argument. So the launcher resolves
+ * the canonical "best available" rung up-front and binds the factory
+ * to it. For the canonical auto-pick path (the dominant first-run
+ * codepath per the V9 strategy ordering) this matches the rung the
+ * wizard's reducer short-circuits to. For other strategies the runner
+ * targets the same canonical rung — still a real provider, still cost-
+ * attributed via the rung's `costNote`, just not always the literal
+ * rung the user manually picked. Documented here so future maintainers
+ * can plumb a rung-aware factory through `OnboardingAppProps.runner`
+ * when the props contract is refactored.
  *
- * Now: attempt a real WotannRuntime query against whichever provider
- * the wizard's discovery turned up. If discovery found nothing
- * (truly unconfigured environment), surface the underlying error
- * verbatim so the user knows what to fix.
+ * Returns `null` when no rung is available — the caller renders an
+ * honest "no provider configured" runner per QB #6.
+ *
+ * Exported so the factory-wire test can lock the resolution rule
+ * without spinning up the wizard.
  */
-const defaultFirstRunRunner: FirstRunQueryRunner = async function* (
-  prompt: string,
-): AsyncGenerator<{ readonly text?: string; readonly tokensUsed?: number }, void, unknown> {
-  let runtime: import("../core/runtime.js").WotannRuntime | null = null;
-  try {
-    const { WotannRuntime } = await import("../core/runtime.js");
-    const { loadConfig } = await import("../core/config.js");
-    const config = loadConfig(process.cwd());
-    runtime = new WotannRuntime({ ...config, workingDir: process.cwd() });
-    let totalTokens = 0;
-    for await (const chunk of runtime.query({ prompt })) {
-      if (chunk.type === "text" && chunk.content) {
-        yield { text: chunk.content };
-      }
-      const tokensUsed =
-        (chunk as { tokensUsed?: number }).tokensUsed ??
-        (chunk as { usage?: { total?: number } }).usage?.total;
-      if (typeof tokensUsed === "number") {
-        totalTokens = tokensUsed;
-      }
-    }
-    if (totalTokens > 0) {
-      yield { text: "", tokensUsed: totalTokens };
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    yield {
-      text: `[wizard] First-run query failed: ${message}\nConfigure a provider (e.g. set ANTHROPIC_API_KEY) and retry.\n`,
-      tokensUsed: 0,
+export function resolveDefaultRunnerRung(availability: ProviderAvailability): ProviderRung | null {
+  return selectFirstAvailable(availability);
+}
+
+/**
+ * Build the default first-run runner the wizard hands to
+ * `<FirstRunScreen>`. Round-9 inlined a runtime-construction stub
+ * here; the V9 GA-03 closure refactored that into a dedicated factory
+ * (`buildFirstRunRunner` in first-run-runner-factory.ts) that adds
+ * rung-aware cost attribution. This helper is the wire — it picks the
+ * rung via `resolveDefaultRunnerRung` and delegates the heavy lifting
+ * to the factory.
+ *
+ * Returns a runner that:
+ *  - Streams real provider responses via `buildFirstRunRunner({ rung })`
+ *    when a rung resolved, OR
+ *  - Yields a single honest-failure chunk explaining that no provider
+ *    was detected (QB #6: structured error, never a silent retry).
+ *
+ * Quality bars enforced:
+ *  - QB #6 honest failures: the no-rung branch yields a clear text
+ *    chunk pointing the user at provider configuration; never a
+ *    silent best-effort retry.
+ *  - QB #7 per-call state: the runner is built fresh per
+ *    `runOnboardingWizard()` invocation. No module-global cache.
+ *  - QB #11 sibling-site scan: the rung-blind Round-9 runtime path is
+ *    REMOVED in this same change so callers cannot accidentally route
+ *    around the factory.
+ */
+export function buildDefaultFirstRunRunner(args: {
+  readonly availability: ProviderAvailability;
+  readonly workingDir?: string;
+  /**
+   * Test-only injection so the factory call site can be observed
+   * without spinning up `createRuntime`. Production callers omit
+   * this; the default delegates to `buildFirstRunRunner`.
+   */
+  readonly factoryOverride?: (rung: ProviderRung) => FirstRunQueryRunner;
+}): FirstRunQueryRunner {
+  const rung = resolveDefaultRunnerRung(args.availability);
+  if (rung === null) {
+    return async function* noProviderRunner(): AsyncGenerator<
+      { readonly text?: string; readonly tokensUsed?: number },
+      void,
+      unknown
+    > {
+      yield {
+        text: "[wizard] No provider detected — set ANTHROPIC_API_KEY (or another supported provider) and re-run `wotann init`.\n",
+        tokensUsed: 0,
+      };
     };
-  } finally {
-    runtime?.close();
   }
-};
+  if (args.factoryOverride) {
+    return args.factoryOverride(rung);
+  }
+  return buildFirstRunRunner({
+    rung,
+    workingDir: args.workingDir,
+  });
+}
 
 // ── Public entry point ───────────────────────────────────────
 
@@ -143,7 +181,16 @@ export async function runOnboardingWizard(opts: RunWizardOptions = {}): Promise<
   const hardware = opts.hardwareOverride ?? detectHardware();
   const availability = opts.availabilityOverride ?? (await buildAvailabilityFromDiscovery());
   const migration = opts.migrationOverride === undefined ? planMigration() : opts.migrationOverride;
-  const runner = opts.firstRunRunner ?? defaultFirstRunRunner;
+  // Deferred-wire (2026-05-16): replace the rung-blind Round-9 default
+  // with a factory-backed runner. `buildDefaultFirstRunRunner` calls
+  // `buildFirstRunRunner({ rung })` for the canonical available rung
+  // (resolved via `selectFirstAvailable`). See `resolveDefaultRunnerRung`
+  // for why the rung is resolved up-front rather than per-pick.
+  const runner =
+    opts.firstRunRunner ??
+    buildDefaultFirstRunRunner({
+      availability,
+    });
   const modelLabel = opts.modelLabel ?? "(provider not yet selected)";
 
   await new Promise<void>((resolve) => {
