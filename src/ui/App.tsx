@@ -55,6 +55,7 @@ import {
 } from "./slash-commands/index.js";
 import { registerCodexParityCommands } from "./slash-commands/handlers/codex-parity.js";
 import { registerTerminalCommands } from "./slash-commands/handlers/terminal.js";
+import { registerCrossSurfaceCommands } from "./slash-commands/handlers/cross-surface.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import { MarkdownStreamState } from "./markdown-stream.js";
@@ -1341,6 +1342,7 @@ export function WotannApp({
         slashRouterRef.current = createSlashRouter();
         registerCodexParityCommands(slashRouterRef.current);
         registerTerminalCommands(slashRouterRef.current);
+        registerCrossSurfaceCommands(slashRouterRef.current);
       }
       if (slashRouterRef.current.resolve(cmd) !== null) {
         // Build the context lazily so we don't pay the cost on every
