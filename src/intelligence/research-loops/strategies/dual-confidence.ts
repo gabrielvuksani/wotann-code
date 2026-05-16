@@ -25,6 +25,7 @@
  */
 
 import { ResearchResultsCollector } from "../results-collector.js";
+import { ReflectiveDialog, type Reflector } from "../reflective-dialog.js";
 import {
   type BaseResearchStrategy,
   type ResearchContext,
@@ -63,6 +64,14 @@ export interface DualConfidenceOptions {
   readonly maxNegativeForMedium?: number;
   /** Negative threshold for early rejection (skips positive scoring). Default 0.25. */
   readonly rejectionNegativeThreshold?: number;
+  /**
+   * Optional reflector (reflective-dialog). When provided, the strategy
+   * runs one reflection cycle on the synthesized summary. The reflection
+   * score + strategy text are appended to the finding content as a
+   * trailing block (prefix `## Reflection`). When omitted, no reflection
+   * runs and the summary is unchanged. QB#11 sibling-site composition.
+   */
+  readonly reflector?: Reflector;
 }
 
 interface ResolvedOptions {
@@ -73,6 +82,7 @@ interface ResolvedOptions {
   readonly maxNegativeForMedium: number;
   readonly rejectionNegativeThreshold: number;
   readonly scorer?: ConfidenceScorer;
+  readonly reflector?: Reflector;
 }
 
 export class DualConfidenceStrategy implements BaseResearchStrategy {
@@ -88,6 +98,7 @@ export class DualConfidenceStrategy implements BaseResearchStrategy {
       maxNegativeForMedium: options.maxNegativeForMedium ?? 0.3,
       rejectionNegativeThreshold: options.rejectionNegativeThreshold ?? 0.25,
       scorer: options.scorer,
+      reflector: options.reflector,
     });
   }
 
@@ -176,10 +187,11 @@ export class DualConfidenceStrategy implements BaseResearchStrategy {
     const rejected = collector.citationsAtConfidence("rejected");
     const keep: readonly ResearchCitation[] = Object.freeze([...high, ...medium]);
 
-    const content = summarize(query, high, medium, rejected);
+    const baseContent = summarize(query, high, medium, rejected);
+    const reflected = await this.maybeReflect(query, baseContent);
     const finding: ResearchFinding = Object.freeze({
       question: query,
-      content,
+      content: reflected,
       citations: keep,
     });
 
@@ -191,6 +203,29 @@ export class DualConfidenceStrategy implements BaseResearchStrategy {
       stopReason,
       ok: true,
     });
+  }
+
+  /**
+   * Run one reflective-dialog cycle over the synthesized summary if a
+   * reflector is wired. Returns the original content when no reflector
+   * is set or when reflection throws — honest failure (QB#6), never
+   * fabricates a score.
+   */
+  private async maybeReflect(query: string, content: string): Promise<string> {
+    if (!this.opts.reflector) return content;
+    try {
+      const dialog = new ReflectiveDialog({
+        reflectionCadence: 1,
+        reflector: this.opts.reflector,
+      });
+      dialog.addUser(query);
+      const out = await dialog.addAssistant(content);
+      const r = out.reflectTurn;
+      if (!r || typeof r.score !== "number" || !r.strategy) return content;
+      return `${content}\n\n## Reflection\nscore=${r.score.toFixed(2)} — ${r.strategy}`;
+    } catch {
+      return content;
+    }
   }
 
   /** Bucket a dual-confidence score. Public for testability. */
