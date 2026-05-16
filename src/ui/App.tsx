@@ -5056,6 +5056,7 @@ export function WotannApp({
       promptValue,
       isIncognito,
       messages,
+      sessionGoal,
     ],
   );
 
@@ -5118,6 +5119,14 @@ export function WotannApp({
 
       const attachmentResolution = resolveFileAttachments(input, workingDir);
       let runtimePrompt = attachmentResolution.prompt;
+
+      // Prepend session-long goal (set via /goal) to the user's prompt
+      // so the model sees the goal context every turn. The goal stays
+      // separate from the visible user message to avoid cluttering the
+      // transcript — it's just transparently fed to the runtime.
+      if (sessionGoal !== undefined && sessionGoal.length > 0) {
+        runtimePrompt = `[Session goal: ${sessionGoal}]\n\n${runtimePrompt}`;
+      }
 
       // Expand @-references (e.g., @file:path, @git:diff, @memory:query)
       const refs = parseReferences(runtimePrompt);
@@ -5629,6 +5638,7 @@ export function WotannApp({
       syncStatsFromRuntime,
       workingDir,
       appendSystemMessage,
+      sessionGoal,
     ],
   );
 
