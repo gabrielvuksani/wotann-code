@@ -241,14 +241,16 @@ describe("gstack-onboarding-interview: runInterview", () => {
   });
 
   it("triggers a push-back follow-up for a vague short answer", async () => {
+    // 6 startup questions. First is vague → 1 followup → 7 prompts total.
+    // Script has 7 entries: q0, q0-followup, q1, q2, q3, q4, q5.
     const { ask, prompts } = scriptedAsker([
       "idk",
-      "Maria at LogisticsCo paid us $500 last week",
-      "current workaround is a Notion-to-Zapier setup",
-      "Maria, ops manager",
-      "the smallest wedge is a weekly Slack digest",
-      "watched a user copy data manually for 20 minutes",
-      "agents own more workflows, our queue gets more valuable",
+      "Maria at LogisticsCo paid us $500 last week as a deposit",
+      "current workaround is a Notion-to-Zapier setup, breaks weekly",
+      "Maria, head of ops at LogisticsCo, gets blamed for late reports",
+      "weekly Slack digest of stale invoices, ships next Friday",
+      "watched a user copy data manually for twenty minutes one time",
+      "agents own more workflows, our priority queue gets more valuable",
     ]);
     const result = await runInterview("startup", ask);
     expect(result.ok).toBe(true);
@@ -299,21 +301,21 @@ describe("gstack-onboarding-interview: runInterview", () => {
   });
 
   it("respects impatience limit and stops pushing after N vague answers", async () => {
-    // 6 questions in startup mode. Every answer below is vague (< 20 chars).
-    // With impatienceLimit=2, the 2nd vague answer should NOT trigger a
-    // followup; the engine moves on and records the original answer.
+    // 6 questions in startup mode. q0 vague → followup (consecutive=1, <2).
+    // q1 vague → consecutive=2, hits limit, no followup. q2..q5 same.
+    // Total prompts: 1(q0) + 1(q0-followup) + 5(q1..q5) = 7.
     const { ask, prompts } = scriptedAsker([
       "short1",
-      "answer is now long enough to be specific past threshold", // pushback for q0
-      "short2", // q1 vague but consecutiveVague becomes 2 → no followup
-      "short3", // q2 same
+      "answer is now long enough to be specific past threshold",
+      "short2",
+      "short3",
       "short4",
       "short5",
+      "short6",
     ]);
     const result = await runInterview("startup", ask, { impatienceLimit: 2 });
     expect(result.ok).toBe(true);
     if (result.ok) {
-      // Should be 6 questions answered, q0 had a followup so 7 prompts total
       expect(prompts.length).toBe(7);
       expect(result.answers.length).toBe(6);
     }

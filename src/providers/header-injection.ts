@@ -41,18 +41,27 @@ export interface ProviderHeaders {
 /**
  * Get provider-specific headers for API calls.
  * Injects beta headers, extended context flags, etc.
+ *
+ * `requiresComputerUse`: when true, Anthropic gets the
+ * `computer-use-2025-11-24` beta header so the model can return tool-use
+ * blocks for the `computer_20251124` action set (zoom, scroll, etc.).
+ * Set by the computer-use call sites; other providers ignore the flag.
  */
 export function getProviderHeaders(
   provider: string,
   model: string,
-  options?: { enableExtendedContext?: boolean },
+  options?: {
+    enableExtendedContext?: boolean;
+    requiresComputerUse?: boolean;
+  },
 ): ProviderHeaders {
   const extendedContext =
     options?.enableExtendedContext ?? isExtendedContextEnabled(provider, model);
+  const requiresComputerUse = options?.requiresComputerUse ?? false;
 
   switch (provider) {
     case "anthropic":
-      return getAnthropicHeaders(model, extendedContext);
+      return getAnthropicHeaders(model, extendedContext, requiresComputerUse);
     case "openai":
       return getOpenAIHeaders(model, extendedContext);
     case "gemini":
@@ -62,28 +71,44 @@ export function getProviderHeaders(
   }
 }
 
-function getAnthropicHeaders(model: string, extendedContext: boolean): ProviderHeaders {
+function getAnthropicHeaders(
+  model: string,
+  extendedContext: boolean,
+  requiresComputerUse: boolean,
+): ProviderHeaders {
   const headers: Record<string, string> = {
     "anthropic-version": ANTHROPIC_API_VERSION_MESSAGES,
   };
 
+  // Helper to append a beta marker to the comma-separated header.
+  // Anthropic's beta header is one value per request, comma-delimited.
+  const appendBeta = (marker: string): void => {
+    const existing = headers["anthropic-beta"] ?? "";
+    headers["anthropic-beta"] = existing ? `${existing},${marker}` : marker;
+  };
+
   // Extended context beta header for Opus 4.6 and Sonnet 4.6
   if (extendedContext && (model.includes("opus") || model.includes("sonnet"))) {
-    headers["anthropic-beta"] = "extended-context-2025-04-01";
+    appendBeta("extended-context-2025-04-01");
   }
 
   // Extended thinking is always enabled for capable models
   if (model.includes("opus") || model.includes("sonnet")) {
-    const existingBeta = headers["anthropic-beta"] ?? "";
-    const thinkingBeta = "extended-thinking-2025-01-24";
-    headers["anthropic-beta"] = existingBeta ? `${existingBeta},${thinkingBeta}` : thinkingBeta;
+    appendBeta("extended-thinking-2025-01-24");
   }
 
   // Prompt caching beta
   if (model.includes("opus") || model.includes("sonnet") || model.includes("haiku")) {
-    const existingBeta = headers["anthropic-beta"] ?? "";
-    const cachingBeta = "prompt-caching-2024-07-31";
-    headers["anthropic-beta"] = existingBeta ? `${existingBeta},${cachingBeta}` : cachingBeta;
+    appendBeta("prompt-caching-2024-07-31");
+  }
+
+  // Computer use beta — required for the `computer_20251124` tool
+  // schema (zoom action, hover, scroll deltas). Anthropic ships this
+  // behind a beta header until graduated. Only inject when the caller
+  // declares the turn will actually use the tool — keeps non-computer
+  // turns cleaner and avoids unnecessary opt-ins.
+  if (requiresComputerUse && (model.includes("opus") || model.includes("sonnet"))) {
+    appendBeta("computer-use-2025-11-24");
   }
 
   return { headers };

@@ -48,6 +48,40 @@ describe("Provider Header Injection", () => {
       expect(result.queryParams).toBeDefined();
       expect(result.queryParams!["model"]).toBe("gemini-2.5-pro");
     });
+
+    it("omits the computer-use beta header by default", () => {
+      const { headers } = getProviderHeaders("anthropic", "claude-opus-4-7");
+      expect(headers["anthropic-beta"]).not.toContain("computer-use");
+    });
+
+    it("appends computer-use-2025-11-24 when requiresComputerUse=true for Opus", () => {
+      const { headers } = getProviderHeaders("anthropic", "claude-opus-4-7", {
+        requiresComputerUse: true,
+      });
+      expect(headers["anthropic-beta"]).toContain("computer-use-2025-11-24");
+      // Doesn't break the other betas — they should still be present.
+      expect(headers["anthropic-beta"]).toContain("extended-thinking");
+      expect(headers["anthropic-beta"]).toContain("prompt-caching");
+    });
+
+    it("appends computer-use beta header for Sonnet too", () => {
+      const { headers } = getProviderHeaders("anthropic", "claude-sonnet-4-7", {
+        requiresComputerUse: true,
+      });
+      expect(headers["anthropic-beta"]).toContain("computer-use-2025-11-24");
+    });
+
+    it("does NOT add computer-use beta for Haiku (per Anthropic docs)", () => {
+      const { headers } = getProviderHeaders("anthropic", "claude-haiku-4-5", {
+        requiresComputerUse: true,
+      });
+      expect(headers["anthropic-beta"] ?? "").not.toContain("computer-use");
+    });
+
+    it("ignores requiresComputerUse on non-Anthropic providers", () => {
+      const result = getProviderHeaders("openai", "gpt-5.4", { requiresComputerUse: true });
+      expect(result.headers["anthropic-beta"]).toBeUndefined();
+    });
   });
 
   describe("buildProviderUrl", () => {
