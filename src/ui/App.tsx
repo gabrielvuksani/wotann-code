@@ -44,6 +44,7 @@ import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { OnboardingWizard, type WizardResult } from "./components/OnboardingWizard.js";
 import { KeybindingsEditor } from "./components/KeybindingsEditor.js";
 import { HelpOverlay } from "./components/HelpOverlay.js";
+import { ALL_HELP_ENTRIES } from "./help-registry.js";
 import {
   createSlashRouter,
   type SlashRouter,
@@ -1715,6 +1716,15 @@ export function WotannApp({
         }
 
         case "/help":
+          // /help opens the interactive HelpOverlay (paginated, searchable
+          // by category). The legacy ASCII path below is kept as a fallback
+          // when the user passes "--text" or "raw" so /help still works in
+          // piped/non-interactive contexts. The overlay is the default
+          // because it scales to the 80+ commands in the registry.
+          if (arg.trim() !== "raw" && arg.trim() !== "--text") {
+            setOverlayRequest({ kind: "help" });
+            return true;
+          }
           sysMsg(
             [
               "╭─ WOTANN Commands ──────────────────────────────────────────╮",
@@ -6030,11 +6040,21 @@ export function WotannApp({
         )}
         {overlayRequest?.kind === "help" && (
           <HelpOverlay
-            entries={(slashRouterRef.current?.list() ?? []).map((c) => ({
-              command: c.id,
-              description: c.description,
-              category: c.category,
-            }))}
+            entries={[
+              // Static catalogue from help-registry.ts: every legacy slash
+              // command in App.tsx + the codex-parity router commands,
+              // de-duplicated by command name. Router-managed entries
+              // already appear in the registry by convention — the filter
+              // here protects against accidental future double-listing.
+              ...ALL_HELP_ENTRIES,
+              ...(slashRouterRef.current?.list() ?? [])
+                .filter((c) => !ALL_HELP_ENTRIES.some((e) => e.command.split(/\s+/)[0] === c.id))
+                .map((c) => ({
+                  command: c.id,
+                  description: c.description,
+                  category: c.category,
+                })),
+            ]}
             onClose={() => setOverlayRequest(null)}
           />
         )}
