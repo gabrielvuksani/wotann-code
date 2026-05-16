@@ -1,10 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import {
-  FileDependencyGraph,
-  type DependencyGraph,
-  type FileDependency,
-  type ImpactAnalysis,
-} from "../../src/daemon/file-dep-graph.js";
+import { FileDependencyGraph } from "../../src/daemon/file-dep-graph.js";
 
 // ── Mock fs/promises ─────────────────────────────────────────
 
@@ -17,16 +12,24 @@ type Dirent = {
 const mockFiles: Map<string, string> = new Map();
 const mockDirs: Map<string, Dirent[]> = new Map();
 
+// Production code uses node:path `join`, which produces backslash separators
+// on Windows. The virtual filesystem this mock simulates is keyed by
+// forward-slash paths (Unix-flavored fixtures). Normalize at the lookup
+// boundary so the same fixtures work cross-platform.
+function normalizeKey(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
 vi.mock("node:fs/promises", () => ({
   readdir: vi.fn(async (dir: string, _opts: unknown): Promise<Dirent[]> => {
-    const entries = mockDirs.get(dir);
+    const entries = mockDirs.get(normalizeKey(dir));
     if (!entries) {
       throw new Error(`ENOENT: no such directory: ${dir}`);
     }
     return entries;
   }),
   readFile: vi.fn(async (path: string, _encoding: string): Promise<string> => {
-    const content = mockFiles.get(path);
+    const content = mockFiles.get(normalizeKey(path));
     if (content === undefined) {
       throw new Error(`ENOENT: no such file: ${path}`);
     }

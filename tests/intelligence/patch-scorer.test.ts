@@ -1,4 +1,7 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   parseVitestJson,
   parseGeneric,
@@ -120,6 +123,20 @@ describe("parseGeneric", () => {
 });
 
 describe("rankPatches (with stub parser)", () => {
+  // Each test writes throwaway files via rankPatches into workDir.
+  // Use a fresh temp dir per test so files never leak into the
+  // working tree (the previous bare `process.cwd()` workDir wrote
+  // p1.txt/p2.txt/p3.txt/big.txt/small.txt into repo root).
+  let workDir: string;
+
+  beforeEach(async () => {
+    workDir = await mkdtemp(join(tmpdir(), "wotann-patch-scorer-"));
+  });
+
+  afterEach(async () => {
+    await rm(workDir, { recursive: true, force: true });
+  });
+
   it("orders patches by compositeScore descending", async () => {
     // All three "patches" are placeholder - we stub the parser so
     // we don't actually need to write files or run tests.
@@ -161,7 +178,7 @@ describe("rankPatches (with stub parser)", () => {
     // installed — the parser ignores the output and uses the scenario table.
     const testCommand = ["node", "-e", "process.stdout.write('canned')"];
     const opts: PatchScorerOptions = {
-      workDir: process.cwd(),
+      workDir,
       testCommand,
       timeoutMs: 30_000,
       parser,
@@ -196,7 +213,7 @@ describe("rankPatches (with stub parser)", () => {
       parseSucceeded: true,
     });
     const ranked = await rankPatches(patches, {
-      workDir: process.cwd(),
+      workDir,
       testCommand: ["node", "-e", "process.stdout.write('x')"],
       parser,
       useShadowGit: false,

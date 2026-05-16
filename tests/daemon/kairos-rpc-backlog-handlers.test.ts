@@ -119,9 +119,19 @@ describe("manifest.render", () => {
 
   it("rejects missing file with structured error", async () => {
     const handler = new KairosRPCHandler();
-    const homedir = (await import("node:os")).homedir();
+    const { homedir } = await import("node:os");
+    const { join } = await import("node:path");
+    // Use platform path join so the prefix-validator (which canonicalizes
+    // with native path semantics) sees the path as "inside ~/.wotann" and
+    // then proceeds to the not-found branch — instead of rejecting up
+    // front because of mixed-separator drift on Windows.
     const r = (await call(handler, "manifest.render", {
-      trajectoryPath: `${homedir}/.wotann/trajectories/does-not-exist.json`,
+      trajectoryPath: join(
+        homedir(),
+        ".wotann",
+        "trajectories",
+        "does-not-exist.json",
+      ),
     })) as { ok: boolean; error: string };
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/not found/);

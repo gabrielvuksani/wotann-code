@@ -355,13 +355,19 @@ describe("UnifiedExecSession — platform-correct shell switch (CRIT-1 fix)", ()
     expect(r.stdout.trim()).toBe("unix-shell-routing");
   });
 
-  it("honors a caller-supplied shell override (legacy contract)", async () => {
-    // Sessions still accept options.shell explicitly. The CRIT-1 fix
-    // preserves this: when the caller overrides the shell, the switch
-    // flag adapts to the platform ("-c" on POSIX, "/c" on win32).
-    const session = new UnifiedExecSession({ shell: "/bin/sh" });
-    const r = await session.run("echo override-honored");
-    expect(r.exitCode).toBe(0);
-    expect(r.stdout.trim()).toBe("override-honored");
-  });
+  it.skipIf(process.platform === "win32")(
+    "honors a caller-supplied shell override (legacy contract)",
+    async () => {
+      // Sessions still accept options.shell explicitly. The CRIT-1 fix
+      // preserves this: when the caller overrides the shell, the switch
+      // flag adapts to the platform ("-c" on POSIX, "/c" on win32).
+      // /bin/sh doesn't exist on Windows runners, so the override path
+      // is exercised on POSIX only; the Windows shell is covered by the
+      // sibling "platform-correct shell switch" test above.
+      const session = new UnifiedExecSession({ shell: "/bin/sh" });
+      const r = await session.run("echo override-honored");
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout.trim()).toBe("override-honored");
+    },
+  );
 });

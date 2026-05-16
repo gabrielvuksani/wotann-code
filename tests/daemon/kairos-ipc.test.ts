@@ -76,8 +76,10 @@ describe("KairosIPCServer", () => {
 
     it("uses default config when not provided", () => {
       const defaultServer = new KairosIPCServer(rpcHandler);
-      // Default socket path is homedir + .wotann/kairos.sock
-      expect(defaultServer.getSocketPath()).toContain("kairos.sock");
+      // Default IPC endpoint: POSIX uses ~/.wotann/kairos.sock,
+      // Windows uses a named pipe at \\.\pipe\wotann-kairos. Match
+      // "kairos" either way so the contract test stays cross-platform.
+      expect(defaultServer.getSocketPath()).toMatch(/kairos/i);
     });
   });
 
