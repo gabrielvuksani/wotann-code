@@ -1,0 +1,80 @@
+/**
+ * Tests for `wotann shells` CLI verb.
+ *
+ * The verb is a pure introspection wrapper around the same resolvers
+ * `/shell-version` uses inside the TUI. The output shape MUST stay
+ * stable across releases so launch-script preflights (and any docs
+ * pointing at it) keep working.
+ *
+ * We test the verb by spawning the actual node binary with controlled
+ * env so the resolvers see what we want. Spawning is the only way to
+ * exercise the env-var path end-to-end — importing the verb directly
+ * would hit `process.env` snapshots from this test process.
+ */
+
+import { describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+
+const NODE_BIN = process.execPath;
+const WOTANN_ENTRY = resolve(__dirname, "..", "..", "dist", "index.js");
+
+function runShells(env: Record<string, string | undefined>): {
+  stdout: string;
+  stderr: string;
+  status: number;
+} {
+  // Strip any inherited shell vars so the test is deterministic, then
+  // overlay only the keys the test explicitly cares about.
+  const cleanEnv: Record<string, string> = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: process.env["HOME"] ?? "/tmp",
+  };
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) cleanEnv[k] = v;
+  }
+  const r = spawnSync(NODE_BIN, [WOTANN_ENTRY, "shells"], {
+    env: cleanEnv,
+    encoding: "utf-8",
+    timeout: 15_000,
+  });
+  return {
+    stdout: r.stdout,
+    stderr: r.stderr,
+    status: r.status ?? -1,
+  };
+}
+
+describe("wotann shells", () => {
+  it("reports V3 as the default when no shell env is set", () => {
+    const { stdout, status } = runShells({});
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/Active TUI shell on this invocation: V3/);
+    // The v3 line should be the one marked ACTIVE.
+    expect(stdout).toMatch(/v3 \(default\).*← ACTIVE/);
+  });
+
+  it("reports LEGACY when WOTANN_TUI_LEGACY=1", () => {
+    const { stdout, status } = runShells({ WOTANN_TUI_LEGACY: "1" });
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/Active TUI shell on this invocation: LEGACY/);
+    expect(stdout).toMatch(/legacy opt-out.*← ACTIVE/);
+  });
+
+  it("reports V2 when WOTANN_TUI_V3=0 + WOTANN_TUI_V2=composer", () => {
+    const { stdout, status } = runShells({
+      WOTANN_TUI_V3: "0",
+      WOTANN_TUI_V2: "composer",
+    });
+    expect(status).toBe(0);
+    expect(stdout).toMatch(/Active TUI shell on this invocation: V2/);
+    expect(stdout).toMatch(/v2 \(opt-in\).*← ACTIVE/);
+  });
+
+  it("falls back to legacy when v3 disabled and v2 not opted in", () => {
+    const { stdout, status } = runShells({ WOTANN_TUI_V3: "off" });
+    expect(status).toBe(0);
+    // No resolver matched → falls back to legacy per the priority list.
+    expect(stdout).toMatch(/Active TUI shell on this invocation: LEGACY/);
+  });
+});

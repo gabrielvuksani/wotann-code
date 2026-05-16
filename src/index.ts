@@ -852,6 +852,33 @@ program
     console.log(formatStuckReport(report));
   });
 
+// ── wotann shells (TUI shell introspection from the CLI) ─────────
+// Mirrors the /shell-version TUI slash command. Lets users find out
+// which shell variant will mount without launching the TUI (useful in
+// CI / launch-script preflights).
+program
+  .command("shells")
+  .description("Show which TUI shell (v3/v2/legacy) would mount + how to switch")
+  .action(async () => {
+    const { resolveTuiLegacyOptOut, resolveTuiV3Variant, resolveTuiV2Variant } =
+      await import("./ui/bootstrap.js");
+    const legacy = resolveTuiLegacyOptOut();
+    const v3 = legacy === null ? resolveTuiV3Variant() : null;
+    const v2 = legacy === null && v3 === null ? resolveTuiV2Variant() : null;
+    const active = legacy !== null ? "legacy" : v3 !== null ? "v3" : v2 !== null ? "v2" : "legacy";
+    const lines = [
+      `Active TUI shell on this invocation: ${active.toUpperCase()}`,
+      "",
+      "Mount precedence (top wins):",
+      `  1. legacy opt-out — WOTANN_TUI_LEGACY=1 or --tui-legacy  ${legacy !== null ? "← ACTIVE" : ""}`,
+      `  2. v3 (default)   — implicit, or WOTANN_TUI_V3=composer-frame, or --tui-v3  ${v3 !== null ? "← ACTIVE" : ""}`,
+      `  3. v2 (opt-in)    — WOTANN_TUI_V2=composer or --tui-v2  ${v2 !== null ? "← ACTIVE" : ""}`,
+      "",
+      "Disable v3 explicitly: WOTANN_TUI_V3=0 (or off / false / no), or --no-tui-v3",
+    ];
+    console.log(lines.join("\n"));
+  });
+
 // ── wotann trust (workspace trust ledger — SB-N1) ────────────
 // Without this CLI surface, users silently lose CLAUDE.md / AGENTS.md /
 // .cursorrules loading on every untrusted-workspace prompt.
