@@ -146,6 +146,12 @@ export interface GateConfig {
   readonly useTempr?: boolean;
   readonly enablePromptCacheWarmup?: boolean;
   readonly cove?: boolean;
+  // ── Follow-up helpers (2026-05-16 — agent-flagged NEAR-MATCH sites) ──
+  readonly enableVerifier?: boolean;
+  readonly enableTrajectoryReplan?: boolean;
+  readonly enablePreCompletionVerify?: boolean;
+  readonly enableProgressiveBudget?: boolean;
+  readonly enableGoalDrift?: boolean;
 }
 
 /** Default-OFF (opt-in) gates. */
@@ -242,8 +248,56 @@ export function isPromptCacheWarmupEnabled(
   c: GateConfig,
   env: EnvReader = defaultEnvReader(),
 ): boolean {
-  // Default-OFF: opt-in via either flag. T1.5 wires the warmup itself.
-  return gateDefaultOff(c.enablePromptCacheWarmup, env["WOTANN_PROMPT_CACHE_WARMUP"]);
+  // V9 T1.5 audit fix (2026-04-24): warmup runs by default to reclaim
+  // the 40%+ token-cache savings users were silently losing under the
+  // earlier opt-in semantic. Disabled ONLY when config=false OR env=falsy.
+  // This helper was flipped from gateDefaultOff -> gateDefaultOn on
+  // 2026-05-16 after the provider-gates Phase 2 audit (7d8e847) flagged
+  // the semantic mismatch between this helper and runtime.ts:5422.
+  return gateDefaultOn(c.enablePromptCacheWarmup, env["WOTANN_PROMPT_CACHE_WARMUP"]);
+}
+
+// ── Follow-up helpers (2026-05-16) ───────────────────────────────────
+//
+// These cover the 5 NEAR-MATCH sites the Phase 2 migration agent
+// (7d8e847) intentionally left unwired because the helpers didn't exist
+// yet. Adding them now closes the audit recommendation and unlocks the
+// runtime.ts migration of 5 more inline gate sites.
+
+export function isVerifierEnabled(c: GateConfig, env: EnvReader = defaultEnvReader()): boolean {
+  return gateDefaultOff(c.enableVerifier, env["WOTANN_VERIFIER"]);
+}
+
+export function isTrajectoryReplanEnabled(
+  c: GateConfig,
+  env: EnvReader = defaultEnvReader(),
+): boolean {
+  return gateDefaultOff(c.enableTrajectoryReplan, env["WOTANN_TRAJECTORY_REPLAN"]);
+}
+
+export function isPreCompletionVerifyEnabled(
+  c: GateConfig,
+  env: EnvReader = defaultEnvReader(),
+): boolean {
+  return gateDefaultOff(c.enablePreCompletionVerify, env["WOTANN_PRE_COMPLETION_VERIFY"]);
+}
+
+export function isProgressiveBudgetEnabled(
+  c: GateConfig,
+  env: EnvReader = defaultEnvReader(),
+): boolean {
+  return gateDefaultOff(c.enableProgressiveBudget, env["WOTANN_PROGRESSIVE_BUDGET"]);
+}
+
+export function isGoalDriftEnabled(c: GateConfig, env: EnvReader = defaultEnvReader()): boolean {
+  // Goal drift's inline shape was the strict form
+  //   config === true || (config === undefined && env === "1")
+  // which is the same as `gateDefaultOff` once you remember that
+  // `gateDefaultOff` returns false when config === false and returns
+  // env-truthy when config is undefined. The migration here expands
+  // the env-truthy set from `"1"` only to `"1"/"true"/"yes"/"on"` —
+  // see `parseEnvFlag`. No site asserts the narrower "1"-only set.
+  return gateDefaultOff(c.enableGoalDrift, env["WOTANN_GOAL_DRIFT"]);
 }
 
 // ── Hook profile resolver (string-valued, not boolean) ───────
