@@ -52,6 +52,7 @@ import {
   type OverlayRequest,
 } from "./slash-commands/index.js";
 import { registerCodexParityCommands } from "./slash-commands/handlers/codex-parity.js";
+import { registerTerminalCommands } from "./slash-commands/handlers/terminal.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import { MarkdownStreamState } from "./markdown-stream.js";
@@ -1316,6 +1317,7 @@ export function WotannApp({
       if (slashRouterRef.current === null) {
         slashRouterRef.current = createSlashRouter();
         registerCodexParityCommands(slashRouterRef.current);
+        registerTerminalCommands(slashRouterRef.current);
       }
       if (slashRouterRef.current.resolve(cmd) !== null) {
         // Build the context lazily so we don't pay the cost on every
@@ -1651,69 +1653,10 @@ export function WotannApp({
           return true;
         }
 
-        case "/tui": {
-          // Toggle the alt-screen mode at runtime. Codex parity:
-          // /tui always | never | auto | status. No arg = status.
-          const sub = (arg || "status").toLowerCase();
-          if (sub === "status") {
-            const current = process.env["WOTANN_TUI_ALT_SCREEN"] ?? "auto (default)";
-            sysMsg(
-              `Alt-screen mode: ${current}\n` +
-                `(Effective at next launch. Use /tui always|never|auto to override.)`,
-            );
-            return true;
-          }
-          if (sub !== "always" && sub !== "never" && sub !== "auto") {
-            sysMsg(`Unknown /tui argument "${sub}". Use one of: always, never, auto, status.`);
-            return true;
-          }
-          // Set the env var for this process so child processes (e.g.
-          // re-launched daemon, sub-agent) inherit the setting. The
-          // current TUI's alt-screen state was set at boot — restarting
-          // the TUI is the only way to apply mid-session.
-          process.env["WOTANN_TUI_ALT_SCREEN"] = sub;
-          sysMsg(
-            `Alt-screen mode set to "${sub}" for this session.\n` +
-              `Restart WOTANN for the change to take effect on the alt-screen entry. ` +
-              `For a persistent setting, run: /terminal-setup save`,
-          );
-          return true;
-        }
-
-        case "/terminal-setup": {
-          // Detect the current terminal + render the recommended profile.
-          // /terminal-setup save → persist the recommended profile to
-          // ~/.wotann/terminal-config.json so subsequent launches skip
-          // the detection round-trip.
-          (async () => {
-            try {
-              const {
-                detectTerminalKind,
-                recommendedProfile,
-                persistProfile,
-                renderProfileSummary,
-                configPath,
-              } = await import("./terminal-setup.js");
-              const kind = detectTerminalKind(process.env);
-              const profile = recommendedProfile(kind, process.env);
-              const summary = renderProfileSummary(profile);
-              const verb = arg.trim().toLowerCase();
-              if (verb === "save") {
-                const path = persistProfile(profile);
-                sysMsg(`${summary}\n\nSaved profile to ${path}`);
-              } else {
-                sysMsg(
-                  `${summary}\n\nTo persist: /terminal-setup save\n` +
-                    `Config path: ${configPath()}`,
-                );
-              }
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              sysMsg(`terminal-setup failed: ${msg}`);
-            }
-          })();
-          return true;
-        }
+        // /tui and /terminal-setup are now router-managed. Their
+        // handlers live in src/ui/slash-commands/handlers/terminal.ts
+        // and are registered in slashRouterRef.current at handleSlashCommand
+        // entry. The router fast-path above intercepts before this switch.
 
         case "/help":
           // /help opens the interactive HelpOverlay (paginated, searchable
