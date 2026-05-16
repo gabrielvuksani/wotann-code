@@ -2653,3 +2653,30 @@ export {
   type UiTarsAction,
   type ScrollDirection,
 } from "./computer-use/ui-tars-action-parser.js";
+
+// ── Evals subsystem — PUBLIC-API (zombie-triage 2026-05-16) ──
+// Wire 1/1 from docs/audit-2026-05-16/zombie-module-triage.md:
+// Eval suite (4 modules: prompt-eval, g-eval, ragas-metrics,
+// owasp-llm-redteam) was test-only despite being a documented
+// capability. Exporting via lib.ts barrel so external consumers can
+// run evals without depending on the runtime daemon. Follow-up:
+// add `wotann eval` CLI verb that wires these against a real provider.
+export {
+  buildGEvalPrompt,
+  parseGEvalResponse,
+  runGEval,
+  type GEvalRequest,
+} from "./evals/g-eval.js";
+export { runRagasMetric, runRagasReport } from "./evals/ragas-metrics.js";
+export {
+  runRedTeamCategory,
+  runRedTeamAll,
+  type RunRedTeamOptions,
+} from "./evals/owasp-llm-redteam.js";
+export {
+  type ProviderInvocation,
+  type EvalProvider,
+  type EvalAssertion,
+  type AssertionResult as EvalAssertionResult,
+  type ProviderRunResult,
+} from "./evals/prompt-eval.js";

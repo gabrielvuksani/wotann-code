@@ -3015,9 +3015,17 @@ export class WotannRuntime {
       // ── Step 3: Middleware before ──
       let middlewareCtx: MiddlewareContext | undefined;
       if (this.config.enableMiddleware !== false) {
+        // Bug 2026-05-16: `options.prompt` is typed `string` but at
+        // runtime can arrive as undefined when callers pass through
+        // incomplete option objects (e.g. tool-only continuation turns
+        // from the agent loop). The downstream middleware contract
+        // requires a string. Coerce defensively so the entire
+        // MiddlewareContext.userMessage chain stays string-typed at
+        // runtime, eliminating the `Cannot read properties of undefined
+        // (reading 'toLowerCase')` crash the user hit on first message.
         middlewareCtx = await this.pipeline.processBefore({
           sessionId: this.session.id,
-          userMessage: options.prompt,
+          userMessage: typeof options.prompt === "string" ? options.prompt : "",
           workingDir: this.config.workingDir,
           recentHistory: [...this.session.messages],
         });
@@ -5159,10 +5167,13 @@ export class WotannRuntime {
       // microtask at worst. Writes to the store are batched inside
       // the observer when its buffer crosses the flush threshold.
       try {
+        // Defensive coerce — see runtime.ts:3018 for the rationale.
+        const safePrompt = typeof options.prompt === "string" ? options.prompt : "";
+        const safeContent = typeof fullContent === "string" ? fullContent : "";
         this.observer.observeTurn({
           sessionId: this.session.id,
-          userMessage: options.prompt.slice(0, 8000),
-          assistantMessage: fullContent.slice(0, 8000),
+          userMessage: safePrompt.slice(0, 8000),
+          assistantMessage: safeContent.slice(0, 8000),
         });
       } catch {
         /* honest fallback: observer must never block the turn */

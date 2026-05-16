@@ -123,9 +123,16 @@ export class DeferredToolRegistry {
   /**
    * Walk user text for keyword triggers. Returns the set of tools to
    * enable (names present in the registry that have a matching keyword).
+   *
+   * Defensive against undefined input: the public type says `string`,
+   * but callers in the runtime path can pass through middleware contexts
+   * where `userMessage` may not be set (e.g. tool-only continuation
+   * turns, deep-link prompts, edge cases). Bug 2026-05-16: npx wotann
+   * users saw `Cannot read properties of undefined (reading 'toLowerCase')`
+   * because this matched on `undefined.toLowerCase()`.
    */
-  matchKeywords(userText: string): readonly string[] {
-    if (userText.length === 0) return [];
+  matchKeywords(userText: string | undefined | null): readonly string[] {
+    if (userText == null || userText.length === 0) return [];
     const lowered = userText.toLowerCase();
     const matched: string[] = [];
     for (const entry of this.entries.values()) {
@@ -204,7 +211,7 @@ export class DeferredToolFilterMiddleware {
    * Scan the user message for keyword triggers, enable matched tools,
    * and return the list of newly-enabled tool names (for tracing).
    */
-  applyKeywordTriggers(userText: string): readonly string[] {
+  applyKeywordTriggers(userText: string | undefined | null): readonly string[] {
     if (!this.autoEnable) return [];
     const matched = this.registry.matchKeywords(userText);
     if (matched.length === 0) return [];
