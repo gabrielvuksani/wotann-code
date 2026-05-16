@@ -355,13 +355,22 @@ describe("resolveBinaryWithExt + isBinaryOnPath", () => {
     ).toBeNull();
   });
 
-  it("finds an existing POSIX binary by bare name", () => {
-    const bin = join(dir, "mybin");
-    writeFileSync(bin, "#!/bin/sh\necho hello\n");
-    chmodSync(bin, 0o755);
-    expect(resolveBinaryWithExt("mybin", "linux", { PATH: dir })).toBe(bin);
-    expect(isBinaryOnPath("mybin", "linux", { PATH: dir })).toBe(true);
-  });
+  // Skip on Windows hosts: mkdtempSync(tmpdir(), ...) returns a path like
+  // `C:\Users\runner\AppData\Local\Temp\wotann-platform-test-xxx` which
+  // contains the POSIX path-list delimiter `:`. With the "linux" platform
+  // override, the resolver splits PATH on `:` and treats "C" as the first
+  // PATH entry. The function under test is correct; the test fixture
+  // cannot construct a POSIX-clean PATH on a Windows host.
+  it.skipIf(process.platform === "win32")(
+    "finds an existing POSIX binary by bare name",
+    () => {
+      const bin = join(dir, "mybin");
+      writeFileSync(bin, "#!/bin/sh\necho hello\n");
+      chmodSync(bin, 0o755);
+      expect(resolveBinaryWithExt("mybin", "linux", { PATH: dir })).toBe(bin);
+      expect(isBinaryOnPath("mybin", "linux", { PATH: dir })).toBe(true);
+    },
+  );
 
   it("returns null for a missing binary", () => {
     expect(resolveBinaryWithExt("nope", "linux", { PATH: dir })).toBeNull();
@@ -425,27 +434,35 @@ describe("resolveBinaryWithExt + isBinaryOnPath", () => {
     expect(resolved).toBe(exe);
   });
 
-  it("POSIX: searches every PATH entry until a match is found (':' separator)", () => {
-    const dirA = mkdtempSync(join(tmpdir(), "wotann-platform-A-"));
-    const dirB = mkdtempSync(join(tmpdir(), "wotann-platform-B-"));
-    cleanupPaths.push(dirA, dirB);
-    const bin = join(dirB, "needle");
-    writeFileSync(bin, "#!/bin/sh\n");
-    chmodSync(bin, 0o755);
-    const resolved = resolveBinaryWithExt("needle", "linux", {
-      PATH: `${dirA}:${dirB}`,
-    });
-    expect(resolved).toBe(bin);
-  });
+  // Skip on Windows hosts: see comment above the "POSIX bare name" test.
+  // The PATH string `C:\foo:C:\bar` is unparseable by the POSIX splitter.
+  it.skipIf(process.platform === "win32")(
+    "POSIX: searches every PATH entry until a match is found (':' separator)",
+    () => {
+      const dirA = mkdtempSync(join(tmpdir(), "wotann-platform-A-"));
+      const dirB = mkdtempSync(join(tmpdir(), "wotann-platform-B-"));
+      cleanupPaths.push(dirA, dirB);
+      const bin = join(dirB, "needle");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o755);
+      const resolved = resolveBinaryWithExt("needle", "linux", {
+        PATH: `${dirA}:${dirB}`,
+      });
+      expect(resolved).toBe(bin);
+    },
+  );
 
-  it("skips empty PATH segments (handles leading/trailing/double colons)", () => {
-    const bin = join(dir, "ok");
-    writeFileSync(bin, "#!/bin/sh\n");
-    chmodSync(bin, 0o755);
-    // Leading ':', trailing ':', and a '::' should not cause crashes.
-    const resolved = resolveBinaryWithExt("ok", "linux", { PATH: `:${dir}::` });
-    expect(resolved).toBe(bin);
-  });
+  it.skipIf(process.platform === "win32")(
+    "skips empty PATH segments (handles leading/trailing/double colons)",
+    () => {
+      const bin = join(dir, "ok");
+      writeFileSync(bin, "#!/bin/sh\n");
+      chmodSync(bin, 0o755);
+      // Leading ':', trailing ':', and a '::' should not cause crashes.
+      const resolved = resolveBinaryWithExt("ok", "linux", { PATH: `:${dir}::` });
+      expect(resolved).toBe(bin);
+    },
+  );
 });
 
 describe("claudeBinary uses the shared resolver on Windows", () => {

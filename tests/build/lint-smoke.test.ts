@@ -31,6 +31,10 @@ const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 // run finishes quickly even on cold caches.
 const SMOKE_FIXTURE = "src/cli/test-provider.ts";
 
+// Lint on the full src/ tree takes ~21-25s; per-test default vitest timeout
+// is 20s. Bump per-test timeout to 3 minutes to match the inner exec ceiling.
+const LINT_TEST_TIMEOUT_MS = 180_000;
+
 describe("lint smoke", () => {
   it("npm run lint exits without a crash on the full src/ tree", () => {
     let stdout = "";
@@ -74,7 +78,7 @@ describe("lint smoke", () => {
     // but flagged issues in src/). Anything else (2, null, signal) is a
     // toolchain failure we want to catch.
     expect(exitCode === 0 || exitCode === 1).toBe(true);
-  });
+  }, LINT_TEST_TIMEOUT_MS);
 
   it("toolchain dep manifest pins compatible versions", () => {
     const pkg = JSON.parse(
@@ -96,7 +100,13 @@ describe("lint smoke", () => {
     // Direct eslint invocation on a single file proves the binary launches
     // and the plugin loads — even if the wider tree has warnings, this
     // file should always be clean.
-    const eslintBin = join(REPO_ROOT, "node_modules", ".bin", "eslint");
+    // Windows ships .cmd shims for binaries inside node_modules/.bin/; use
+    // the shim suffix when present so execFile finds the launcher.
+    const eslintBinBase = join(REPO_ROOT, "node_modules", ".bin", "eslint");
+    const eslintBin =
+      process.platform === "win32" && require("node:fs").existsSync(`${eslintBinBase}.cmd`)
+        ? `${eslintBinBase}.cmd`
+        : eslintBinBase;
     let exitCode = 0;
     try {
       execFileSync(eslintBin, [SMOKE_FIXTURE], {
@@ -110,5 +120,5 @@ describe("lint smoke", () => {
       exitCode = typeof e.status === "number" ? e.status : 1;
     }
     expect(exitCode).toBe(0);
-  });
+  }, 90_000);
 });

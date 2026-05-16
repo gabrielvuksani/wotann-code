@@ -10,7 +10,17 @@ import {
 } from "../../src/sandbox/unified-exec.js";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+
+// Cross-platform runtime test fixtures.
+//   POSIX: tmpdir() -> "/tmp" or "/var/folders/...".
+//   Windows: tmpdir() -> "C:\\Users\\runner\\AppData\\Local\\Temp".
+// Both are guaranteed-existing dirs. Tests that run `cd <RT_TMP>` and
+// assert against `session.cwd` need this to work on Windows runners where
+// "/tmp" does not exist. Parser-only tests still use literal "/tmp" since
+// they assert on string parsing, not on the filesystem.
+const RT_TMP = tmpdir();
+const RT_TMP_PARENT = dirname(RT_TMP);
 
 describe("parseBuiltin", () => {
   it("returns null for non-builtin", () => {
@@ -71,9 +81,9 @@ describe("UnifiedExecSession — cd persistence", () => {
   it("cd updates internal cwd", async () => {
     const session = new UnifiedExecSession({ cwd: tempDir });
     expect(session.cwd).toBe(tempDir);
-    const r = await session.run("cd /tmp");
+    const r = await session.run(`cd ${RT_TMP}`);
     expect(r.exitCode).toBe(0);
-    expect(session.cwd).toBe("/tmp");
+    expect(session.cwd).toBe(RT_TMP);
   });
 
   it("cd to nonexistent returns error and preserves cwd", async () => {
@@ -84,17 +94,20 @@ describe("UnifiedExecSession — cd persistence", () => {
     expect(session.cwd).toBe(tempDir);
   });
 
-  it("pwd reflects post-cd cwd", async () => {
+  // pwd on Windows uses cmd.exe `cd` (no args) or `echo %CD%` — `pwd` is
+  // not a builtin in cmd.exe. UnifiedExecSession's pwd handling is POSIX-
+  // shaped, so this test exercises a POSIX-only path.
+  it.skipIf(process.platform === "win32")("pwd reflects post-cd cwd", async () => {
     const session = new UnifiedExecSession({ cwd: tempDir });
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     const r = await session.run("pwd");
-    expect(r.stdout.trim()).toBe("/tmp");
+    expect(r.stdout.trim()).toBe(RT_TMP);
   });
 
   it("cd with relative path resolves against current cwd", async () => {
-    const session = new UnifiedExecSession({ cwd: "/tmp" });
+    const session = new UnifiedExecSession({ cwd: RT_TMP });
     await session.run("cd ..");
-    expect(session.cwd).toBe("/");
+    expect(session.cwd).toBe(RT_TMP_PARENT);
   });
 });
 
@@ -154,22 +167,22 @@ describe("UnifiedExecSession — shell execution", () => {
 describe("UnifiedExecSession — snapshot/restore", () => {
   it("snapshot captures cwd + env + history", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     await session.run("export FOO=bar");
     const snap = session.snapshot();
-    expect(snap.cwd).toBe("/tmp");
+    expect(snap.cwd).toBe(RT_TMP);
     expect(snap.env["FOO"]).toBe("bar");
     expect(snap.history.length).toBeGreaterThanOrEqual(2);
   });
 
   it("restore resets state", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     const snap = session.snapshot();
-    await session.run("cd /");
-    expect(session.cwd).toBe("/");
+    await session.run(`cd ${RT_TMP_PARENT}`);
+    expect(session.cwd).toBe(RT_TMP_PARENT);
     session.restore(snap);
-    expect(session.cwd).toBe("/tmp");
+    expect(session.cwd).toBe(RT_TMP);
   });
 });
 
@@ -189,56 +202,58 @@ describe("UnifiedExecSession — history", () => {
 describe("UnifiedExecSession — shell_snapshot (Codex parity)", () => {
   it("shellSnapshot() carries version + capturedAt + state", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     await session.run("export PHASE_D_TEST=1");
     const snap = session.shellSnapshot();
     expect(snap.version).toBe(SHELL_SNAPSHOT_VERSION);
     expect(typeof snap.capturedAt).toBe("number");
-    expect(snap.cwd).toBe("/tmp");
+    expect(snap.cwd).toBe(RT_TMP);
     expect(snap.env["PHASE_D_TEST"]).toBe("1");
   });
 
   it("fromSnapshot() rehydrates cwd + env into a NEW session", async () => {
-    // Task spec: "start session, run `cd /tmp && export X=1`, snapshot,
-    //   create new session, restore → new session at /tmp with X=1."
+    // Task spec: "start session, run `cd <tmp> && export X=1`, snapshot,
+    //   create new session, restore → new session at <tmp> with X=1."
     const producer = new UnifiedExecSession();
-    await producer.run("cd /tmp");
+    await producer.run(`cd ${RT_TMP}`);
     await producer.run("export X=1");
     const snap = producer.shellSnapshot();
 
     const consumer = UnifiedExecSession.fromSnapshot(snap);
     expect(consumer).not.toBe(producer);
-    expect(consumer.cwd).toBe("/tmp");
+    expect(consumer.cwd).toBe(RT_TMP);
     expect(consumer.env["X"]).toBe("1");
 
     // Prove env persists into the next child spawn in the NEW session.
-    const r = await consumer.run("echo $X");
+    // Platform-aware variable expansion: $X on POSIX, %X% on Windows.
+    const expandCmd = process.platform === "win32" ? "echo %X%" : "echo $X";
+    const r = await consumer.run(expandCmd);
     expect(r.stdout.trim()).toBe("1");
   });
 
   it("fromSnapshot() accepts a plain SessionSnapshot too", async () => {
     const producer = new UnifiedExecSession();
-    await producer.run("cd /tmp");
+    await producer.run(`cd ${RT_TMP}`);
     const plain = producer.snapshot(); // SessionSnapshot, no version
     const consumer = UnifiedExecSession.fromSnapshot(plain);
-    expect(consumer.cwd).toBe("/tmp");
+    expect(consumer.cwd).toBe(RT_TMP);
   });
 
   it("restore() on an existing session accepts ShellSnapshot", async () => {
     const a = new UnifiedExecSession();
-    await a.run("cd /tmp");
+    await a.run(`cd ${RT_TMP}`);
     const snap = a.shellSnapshot();
     const b = new UnifiedExecSession();
-    expect(b.cwd).not.toBe("/tmp");
+    expect(b.cwd).not.toBe(RT_TMP);
     b.restore(snap);
-    expect(b.cwd).toBe("/tmp");
+    expect(b.cwd).toBe(RT_TMP);
   });
 });
 
 describe("serializeShellSnapshot / deserializeShellSnapshot", () => {
   it("round-trips a ShellSnapshot via JSON", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     await session.run("export ROUND_TRIP=ok");
     const snap = session.shellSnapshot();
 
@@ -246,13 +261,13 @@ describe("serializeShellSnapshot / deserializeShellSnapshot", () => {
     expect(typeof json).toBe("string");
     const restored = deserializeShellSnapshot(json);
     expect(restored.version).toBe(SHELL_SNAPSHOT_VERSION);
-    expect(restored.cwd).toBe("/tmp");
+    expect(restored.cwd).toBe(RT_TMP);
     expect(restored.env["ROUND_TRIP"]).toBe("ok");
   });
 
   it("wraps a plain SessionSnapshot into versioned JSON", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     const plain = session.snapshot();
     const json = serializeShellSnapshot(plain);
     const parsed = JSON.parse(json) as { version?: number };
@@ -310,7 +325,7 @@ describe("serializeShellSnapshot / deserializeShellSnapshot", () => {
 
   it("a deserialized snapshot is assignable to ShellSnapshot", async () => {
     const session = new UnifiedExecSession();
-    await session.run("cd /tmp");
+    await session.run(`cd ${RT_TMP}`);
     const json = serializeShellSnapshot(session.shellSnapshot());
     const typed: ShellSnapshot = deserializeShellSnapshot(json);
     expect(typed.version).toBe(SHELL_SNAPSHOT_VERSION);
