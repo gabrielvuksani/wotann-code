@@ -11167,7 +11167,21 @@ program
     ) => {
       const { runComputerUseCommand, formatComputerUseResult } =
         await import("./cli/commands/computer-use.js");
-      const valid = ["click", "type", "key", "screenshot", "wait", "scroll"] as const;
+      // Phase 2 wire: `repertoire` and `replay` reach the dispatcher
+      // through the same allow-list as the per-action verbs. The
+      // canonical source of truth for the subcommand set lives in
+      // src/cli/commands/computer-use.ts as `COMPUTER_USE_SUBCOMMANDS`;
+      // re-declaring here keeps the `as const` literal-tuple inference.
+      const valid = [
+        "click",
+        "type",
+        "key",
+        "screenshot",
+        "wait",
+        "scroll",
+        "repertoire",
+        "replay",
+      ] as const;
       type ValidSub = (typeof valid)[number];
       if (!(valid as readonly string[]).includes(subcommand)) {
         console.error(`error: unknown subcommand "${subcommand}". Valid: ${valid.join(", ")}`);
