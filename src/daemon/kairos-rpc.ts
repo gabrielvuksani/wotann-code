@@ -22,9 +22,8 @@ import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { clipboardCopy } from "../utils/platform.js";
-import { resolveOllamaHost, ollamaUrl } from "../providers/ollama-host.js";
+import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
-import { ANTHROPIC_API_VERSION_LISTING } from "../providers/header-injection.js";
 import type { WotannRuntime } from "../core/runtime.js";
 import type { KairosDaemon } from "./kairos.js";
 import type { QueryExecutor } from "../desktop/prompt-enhancer.js";
@@ -2696,31 +2695,6 @@ export class KairosRPCHandler {
       };
     });
 
-    this.handlers.set("companion.devices", async () => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        return [];
-      }
-
-      const activeDeviceIds = new Set(
-        companionServer
-          .getPairingManager()
-          .getActiveSessions()
-          .map((session) => session.device.id),
-      );
-
-      return companionServer
-        .getPairingManager()
-        .getPairedDevices()
-        .map((device) => ({
-          id: device.id,
-          name: device.name,
-          platform: device.platform,
-          lastSeen: device.lastSeen,
-          connected: activeDeviceIds.has(device.id),
-        }));
-    });
-
     const getCompanionServerForRemoteAccess = () => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
@@ -2755,50 +2729,8 @@ export class KairosRPCHandler {
     this.handlers.set("remote.access.configure", configureRemoteAccess);
     this.handlers.set("remote.access.clear", clearRemoteAccess);
 
-    this.handlers.set("companion.sessions", async () => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        return [];
-      }
-
-      return companionServer
-        .getPairingManager()
-        .getActiveSessions()
-        .map((session) => ({
-          id: session.id,
-          deviceId: session.device.id,
-          deviceName: session.device.name,
-          connectedAt: new Date(session.establishedAt).getTime(),
-          messagesExchanged: session.messagesExchanged,
-          status: session.status,
-        }));
-    });
-
-    this.handlers.set("companion.unpair", async (params) => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        throw new Error("Companion server not running");
-      }
-      const deviceId = params.deviceId as string | undefined;
-      if (!deviceId) {
-        throw new Error("deviceId required");
-      }
-      return { removed: companionServer.getPairingManager().unpairDevice(deviceId), deviceId };
-    });
-
-    this.handlers.set("companion.session.end", async (params) => {
-      const companionServer = this.daemon?.getCompanionServer();
-      if (!companionServer || !companionServer.isRunning()) {
-        throw new Error("Companion server not running");
-      }
-      const sessionId = params.sessionId as string | undefined;
-      if (!sessionId) {
-        throw new Error("sessionId required");
-      }
-      return { ended: companionServer.getPairingManager().endSession(sessionId), sessionId };
-    });
-
     // Session management — returns the active session
+    // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; surface for future session list view).
     this.handlers.set("session.list", async () => {
       if (!this.runtime) return [];
       const session = this.runtime.getSession();
@@ -2928,427 +2860,6 @@ export class KairosRPCHandler {
       return { ok: true, refreshedAt: Date.now() };
     });
 
-    // providers.import — import credentials from a discovered file path
-    this.handlers.set("providers.import", async (params) => {
-      const { providerId, path } = params as { providerId?: string; path?: string };
-      if (!providerId || !path) throw new Error("providerId and path required");
-      const { getProviderService } = await import("../providers/provider-service.js");
-      const state = await getProviderService().importFromPath(providerId, path);
-      return { ok: state !== null, provider: state?.id ?? null };
-    });
-
-    // Legacy handler kept for reference — now superseded by providers.snapshot.
-    this.handlers.set("providers.list.legacy", async () => {
-      type ProviderResult = {
-        id: string;
-        name: string;
-        enabled: boolean;
-        models: Array<{ id: string; name: string; contextWindow: number; costPerMTok: number }>;
-        defaultModel: string;
-      };
-      const results: ProviderResult[] = [];
-
-      // 1. Ollama — always probe (free, local, no auth)
-      try {
-        const ollamaHost = resolveOllamaHost();
-        const res = await fetch(`${ollamaHost}/api/tags`, { signal: AbortSignal.timeout(3000) });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            models: Array<{ name: string; details?: { parameter_size?: string }; size?: number }>;
-          };
-          const models = data.models.map((m) => ({
-            id: m.name,
-            name: m.name.replace(":latest", ""),
-            contextWindow: 128000,
-            costPerMTok: 0,
-          }));
-          if (models.length > 0) {
-            results.push({
-              id: "ollama",
-              name: "Ollama (Local)",
-              enabled: true,
-              models,
-              defaultModel: models[0]?.id ?? "",
-            });
-          }
-        }
-      } catch {
-        /* Ollama not running */
-      }
-
-      // 2. Anthropic — detect via API key, Claude CLI, or saved OAuth token
-      const anthropicKey = process.env["ANTHROPIC_API_KEY"];
-      const claudeOauthToken = process.env["CLAUDE_CODE_OAUTH_TOKEN"];
-      let hasClaudeCli = false;
-      if (!anthropicKey && !claudeOauthToken) {
-        try {
-          const { execFileSync } = await import("node:child_process");
-          execFileSync("claude", ["--version"], { stdio: "pipe", timeout: 3000 });
-          hasClaudeCli = true;
-        } catch {
-          /* claude CLI not installed */
-        }
-      }
-      // Legacy saved-OAuth path removed per V9 T0.1: WOTANN no longer
-      // writes its own copy of the Claude subscription token. The
-      // `claude` binary owns the credential and is detected via
-      // `hasClaudeCli` above.
-
-      if (anthropicKey || claudeOauthToken || hasClaudeCli) {
-        // If API key is available, try to fetch real model list from Anthropic API
-        let anthropicModels: Array<{
-          id: string;
-          name: string;
-          contextWindow: number;
-          costPerMTok: number;
-        }> = [];
-        if (anthropicKey) {
-          try {
-            const res = await fetch("https://api.anthropic.com/v1/models", {
-              headers: {
-                "x-api-key": anthropicKey,
-                "anthropic-version": ANTHROPIC_API_VERSION_LISTING,
-              },
-              signal: AbortSignal.timeout(5000),
-            });
-            if (res.ok) {
-              const data = (await res.json()) as {
-                data?: Array<{ id: string; display_name?: string }>;
-              };
-              anthropicModels = (data.data ?? []).slice(0, 10).map((m) => ({
-                id: m.id,
-                name: m.display_name ?? m.id,
-                contextWindow: 200000,
-                costPerMTok: 3,
-              }));
-            }
-          } catch {
-            /* API unreachable */
-          }
-        }
-        // Fallback to well-known models for CLI/OAuth users.
-        // V9 DEHARDCODE: derive the model triple from the canonical
-        // PROVIDER_DEFAULTS["anthropic"] (oracle/default/worker) so a
-        // new Anthropic model only needs updating in one place. The
-        // displayName/cost fields are kept honest with the source of
-        // truth at request time — pricing comes from cost-tracker's
-        // COST_TABLE if available, else falls back to neutral 0.
-        if (anthropicModels.length === 0) {
-          const { PROVIDER_DEFAULTS: ANTHROPIC_DEFAULTS_TABLE } =
-            await import("../providers/model-defaults.js");
-          const anthropicDefaults = ANTHROPIC_DEFAULTS_TABLE["anthropic"];
-          if (anthropicDefaults) {
-            const seen = new Set<string>();
-            const triple = [
-              anthropicDefaults.oracleModel,
-              anthropicDefaults.defaultModel,
-              anthropicDefaults.workerModel,
-            ];
-            for (const id of triple) {
-              if (seen.has(id)) continue;
-              seen.add(id);
-              anthropicModels.push({
-                id,
-                name: id, // Honest: use the id; richer display names come from the live API path above.
-                contextWindow: 200000,
-                costPerMTok: 0,
-              });
-            }
-          }
-        }
-        const authMethod = anthropicKey ? "API Key" : hasClaudeCli ? "Claude CLI" : "OAuth";
-        results.push({
-          id: "anthropic",
-          name: `Anthropic (${authMethod})`,
-          enabled: true,
-          models: anthropicModels,
-          defaultModel: anthropicModels[0]?.id ?? "",
-        });
-      }
-
-      // 3. OpenAI — query /v1/models if API key exists
-      const openaiKey = process.env["OPENAI_API_KEY"];
-      if (openaiKey) {
-        try {
-          const res = await fetch("https://api.openai.com/v1/models", {
-            headers: { Authorization: `Bearer ${openaiKey}` },
-            signal: AbortSignal.timeout(5000),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { data?: Array<{ id: string }> };
-            const chatModels = (data.data ?? [])
-              .filter((m) => m.id.includes("gpt") || m.id.includes("o3") || m.id.includes("o4"))
-              .slice(0, 10);
-            const models = chatModels.map((m) => ({
-              id: m.id,
-              name: m.id,
-              contextWindow: 128000,
-              costPerMTok: 2,
-            }));
-            if (models.length > 0) {
-              results.push({
-                id: "openai",
-                name: "OpenAI",
-                enabled: true,
-                models,
-                defaultModel: models[0]?.id ?? "",
-              });
-            }
-          }
-        } catch {
-          /* API unreachable */
-        }
-      }
-
-      // 4. Gemini — query if API key exists
-      // SECURITY (B2): send the API key via the `x-goog-api-key` header rather
-      // than as a query-string parameter, so it does not leak into server
-      // access logs, HTTP referers, or error traces.
-      const geminiKey = process.env["GEMINI_API_KEY"] ?? process.env["GOOGLE_API_KEY"];
-      if (geminiKey) {
-        try {
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models`, {
-            headers: { "x-goog-api-key": geminiKey },
-            signal: AbortSignal.timeout(5000),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as {
-              models?: Array<{ name: string; displayName?: string; inputTokenLimit?: number }>;
-            };
-            const models = (data.models ?? [])
-              .filter((m) => m.name.includes("gemini"))
-              .slice(0, 10)
-              .map((m) => ({
-                id: m.name.replace("models/", ""),
-                name: m.displayName ?? m.name,
-                contextWindow: m.inputTokenLimit ?? 1000000,
-                costPerMTok: 0,
-              }));
-            if (models.length > 0) {
-              results.push({
-                id: "gemini",
-                name: "Google Gemini",
-                enabled: true,
-                models,
-                defaultModel: models[0]?.id ?? "",
-              });
-            }
-          }
-        } catch {
-          /* API unreachable */
-        }
-      }
-
-      // 5. Groq — query /v1/models if API key exists
-      const groqKey = process.env["GROQ_API_KEY"];
-      if (groqKey) {
-        try {
-          const res = await fetch("https://api.groq.com/openai/v1/models", {
-            headers: { Authorization: `Bearer ${groqKey}` },
-            signal: AbortSignal.timeout(5000),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { data?: Array<{ id: string }> };
-            const models = (data.data ?? []).slice(0, 10).map((m) => ({
-              id: m.id,
-              name: m.id,
-              contextWindow: 128000,
-              costPerMTok: 0.5,
-            }));
-            if (models.length > 0) {
-              results.push({
-                id: "groq",
-                name: "Groq",
-                enabled: true,
-                models,
-                defaultModel: models[0]?.id ?? "",
-              });
-            }
-          }
-        } catch {
-          /* API unreachable */
-        }
-      }
-
-      // 6. GitHub Copilot — check for token
-      const ghToken = process.env["GH_TOKEN"] ?? process.env["GITHUB_TOKEN"];
-      if (ghToken) {
-        try {
-          // Exchange GH token for Copilot token and list models
-          const tokenRes = await fetch("https://api.github.com/copilot_internal/v2/token", {
-            headers: { Authorization: `token ${ghToken}` },
-            signal: AbortSignal.timeout(5000),
-          });
-          if (tokenRes.ok) {
-            const tokenData = (await tokenRes.json()) as {
-              token?: string;
-              endpoints?: { api?: string };
-            };
-            const copilotToken = tokenData.token;
-            const apiBase = tokenData.endpoints?.api ?? "https://api.githubcopilot.com";
-            if (copilotToken) {
-              const modelsRes = await fetch(`${apiBase}/models`, {
-                headers: { Authorization: `Bearer ${copilotToken}` },
-                signal: AbortSignal.timeout(5000),
-              });
-              if (modelsRes.ok) {
-                const modelsData = (await modelsRes.json()) as {
-                  data?: Array<{ id: string; name?: string }>;
-                };
-                const models = (modelsData.data ?? []).slice(0, 15).map((m) => ({
-                  id: m.id,
-                  name: m.name ?? m.id,
-                  contextWindow: 128000,
-                  costPerMTok: 0,
-                }));
-                if (models.length > 0) {
-                  results.push({
-                    id: "copilot",
-                    name: "GitHub Copilot",
-                    enabled: true,
-                    models,
-                    defaultModel: models[0]?.id ?? "",
-                  });
-                }
-              }
-            }
-          }
-        } catch {
-          /* Copilot not available */
-        }
-      }
-
-      // 7. Codex (ChatGPT subscription) — read auth.json, decode JWT plan type, map to models
-      // SECURITY (B3): verify JWT structure, expiration, and issuer before
-      // trusting any claims. We do not have the JWK to verify the signature
-      // locally, but at minimum we reject malformed, expired, or wrong-issuer
-      // tokens so a local attacker cannot forge claims by editing auth.json.
-      try {
-        const { readFileSync, existsSync } = await import("node:fs");
-        const { homedir } = await import("node:os");
-        const { join } = await import("node:path");
-        const authPath = join(homedir(), ".codex", "auth.json");
-        if (existsSync(authPath)) {
-          const authData = JSON.parse(readFileSync(authPath, "utf-8")) as {
-            auth_mode?: string;
-            tokens?: { id_token?: string; access_token?: string };
-          };
-
-          if (authData.tokens?.id_token) {
-            const verification = verifyCodexJWT(authData.tokens.id_token);
-            if (!verification.valid || !verification.payload) {
-              // Structural / exp / iss check failed — do NOT trust the claims.
-              console.warn(
-                `[WOTANN] codex.auth_invalid: ${verification.error ?? "jwt verification failed"}`,
-              );
-              throw new Error("codex.auth_invalid");
-            }
-            // B3 upgrade: attempt cryptographic signature verify in the
-            // background. Fire-and-forget so provider discovery stays fast;
-            // signature failures are logged but don't block startup.
-            const idToken = authData.tokens.id_token;
-            void verifyCodexJWTSignature(idToken).then((sig) => {
-              if (!sig.signatureVerified) {
-                console.warn(
-                  `[WOTANN] codex.signature_unverified: ${sig.error ?? "JWKS unreachable; relying on offline defence-in-depth checks"}`,
-                );
-              }
-            });
-            const decoded = verification.payload;
-            const planType = decoded["https://api.openai.com/auth"]?.chatgpt_plan_type ?? "free";
-
-            // Also read config.toml for the user's preferred model
-            let configModel = "";
-            try {
-              const configPath = join(homedir(), ".codex", "config.toml");
-              if (existsSync(configPath)) {
-                const configText = readFileSync(configPath, "utf-8");
-                const modelMatch = configText.match(/^model\s*=\s*"([^"]+)"/m);
-                if (modelMatch?.[1]) configModel = modelMatch[1];
-              }
-            } catch {
-              /* config read failed */
-            }
-
-            // Map plan type to available models (based on OpenAI's published tier access)
-            type ModelDef = {
-              id: string;
-              name: string;
-              contextWindow: number;
-              costPerMTok: number;
-            };
-            const modelsByPlan: Record<string, readonly ModelDef[]> = {
-              free: [
-                {
-                  id: "gpt-4.1-mini",
-                  name: "GPT-4.1 Mini",
-                  contextWindow: 1000000,
-                  costPerMTok: 0,
-                },
-                {
-                  id: "gpt-4.1-nano",
-                  name: "GPT-4.1 Nano",
-                  contextWindow: 1000000,
-                  costPerMTok: 0,
-                },
-              ],
-              plus: [
-                { id: "gpt-5.4", name: "GPT-5.4", contextWindow: 1000000, costPerMTok: 0 },
-                { id: "o4-mini", name: "o4-mini", contextWindow: 200000, costPerMTok: 0 },
-                { id: "o3", name: "o3", contextWindow: 200000, costPerMTok: 0 },
-                { id: "gpt-4.1", name: "GPT-4.1", contextWindow: 1000000, costPerMTok: 0 },
-                {
-                  id: "gpt-4.1-mini",
-                  name: "GPT-4.1 Mini",
-                  contextWindow: 1000000,
-                  costPerMTok: 0,
-                },
-                { id: "chatgpt-4o-latest", name: "GPT-4o", contextWindow: 128000, costPerMTok: 0 },
-              ],
-              pro: [
-                { id: "gpt-5.4", name: "GPT-5.4", contextWindow: 1000000, costPerMTok: 0 },
-                { id: "o3", name: "o3", contextWindow: 200000, costPerMTok: 0 },
-                { id: "o4-mini", name: "o4-mini", contextWindow: 200000, costPerMTok: 0 },
-                { id: "gpt-4.1", name: "GPT-4.1", contextWindow: 1000000, costPerMTok: 0 },
-                {
-                  id: "gpt-4.1-mini",
-                  name: "GPT-4.1 Mini",
-                  contextWindow: 1000000,
-                  costPerMTok: 0,
-                },
-                { id: "gpt-4.5", name: "GPT-4.5", contextWindow: 128000, costPerMTok: 0 },
-                { id: "chatgpt-4o-latest", name: "GPT-4o", contextWindow: 128000, costPerMTok: 0 },
-              ],
-            };
-
-            const models = [...(modelsByPlan[planType] ?? modelsByPlan["free"] ?? [])];
-
-            // Round 9 un-bias: drop the OpenAI-specific final fallback.
-            // models[0]?.id is honest (we just picked it from the
-            // plan's actual catalogue); when both configModel and
-            // models[0] are missing we surface an empty default and
-            // let the codex registration fail loudly upstream rather
-            // than silently routing to "gpt-4.1-mini".
-            const defaultModel = configModel || models[0]?.id || "";
-
-            const planLabel =
-              planType === "plus" ? "ChatGPT Plus" : planType === "pro" ? "ChatGPT Pro" : "ChatGPT";
-            results.push({
-              id: "codex",
-              name: `${planLabel} (Codex)`,
-              enabled: true,
-              models,
-              defaultModel,
-            });
-          }
-        }
-      } catch {
-        /* Codex auth not available */
-      }
-
-      return results;
-    });
-
     this.handlers.set("providers.switch", async (params) => {
       const provider = params.provider as string;
       const model = params.model as string;
@@ -3367,6 +2878,7 @@ export class KairosRPCHandler {
     });
 
     // Cost — returns real cost data from the runtime session and status
+    // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; cost-current snapshot accessor).
     this.handlers.set("cost.current", async () => {
       if (!this.runtime) {
         return {
@@ -3406,36 +2918,6 @@ export class KairosRPCHandler {
         }));
       } catch {
         // Hybrid search may not be initialized — fall back to empty
-        return [];
-      }
-    });
-
-    // V9 T1.9 — Expose the previously-orphaned
-    // `Runtime.searchUnifiedKnowledge()` over RPC. Fabric-level fan-out
-    // retrieval (MemoryStore FTS5 + ContextTreeManager markdown +
-    // whatever else registers retrievers) with dedup, confidence
-    // filtering, and provenance-tagged results. Different from
-    // `memory.search` above which only hits FTS5 hybrid search.
-    this.handlers.set("memory.searchUnified", async (params) => {
-      const query = params.query as string;
-      if (!query) return [];
-      if (!this.runtime) return [];
-      const maxResults =
-        typeof params["maxResults"] === "number" ? (params["maxResults"] as number) : 20;
-      const minConfidence =
-        typeof params["minConfidence"] === "number" ? (params["minConfidence"] as number) : 0;
-      try {
-        const results = await this.runtime.searchUnifiedKnowledge(query, maxResults, minConfidence);
-        // KnowledgeResult is already a POJO shape (id, content, score,
-        // source, metadata) — safe to ship over RPC without re-serialization.
-        return results;
-      } catch (err) {
-        // Knowledge fabric may be uninitialized (no retrievers
-        // registered). Surface as empty rather than throwing — matches
-        // memory.search fallback shape above.
-        console.warn(
-          `[kairos-rpc] memory.searchUnified failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
         return [];
       }
     });
@@ -4063,60 +3545,6 @@ export class KairosRPCHandler {
       }
     });
 
-    // connectors.save_config — persist a channel/connector config to wotann.yaml.
-    this.handlers.set("connectors.save_config", async (params) => {
-      const p = params as Record<string, unknown>;
-      const connectorType = p["connectorType"] as string | undefined;
-      const config = (p["config"] as Record<string, unknown>) ?? {};
-      if (!connectorType) return { ok: false, error: "connectorType required" };
-      const configPath = resolveWotannHomeSubdir("wotann.yaml");
-      try {
-        if (!existsSync(dirname(configPath))) mkdirSync(dirname(configPath), { recursive: true });
-        const root = existsSync(configPath)
-          ? ((yamlParse(readFileSync(configPath, "utf-8")) ?? {}) as Record<string, unknown>)
-          : {};
-        const channels = (root["channels"] ?? {}) as Record<string, Record<string, unknown>>;
-        const next: Record<string, Record<string, unknown>> = {
-          ...channels,
-          [connectorType]: { ...config, savedAt: new Date().toISOString() },
-        };
-        // Wave 6.5-UU (H-22) — channel connector config. Atomic write so
-        // a crash mid-save doesn't corrupt wotann.yaml.
-        writeFileAtomic(configPath, yamlStringify({ ...root, channels: next }), {
-          encoding: "utf-8",
-        });
-        return { ok: true, connectorType };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
-    // connectors.test — probe current health for a connector type.
-    // Returns latest heartbeat from the dispatch plane (no live connect yet).
-    this.handlers.set("connectors.test", async (params) => {
-      const connectorType = (params as Record<string, unknown>)["connectorType"] as
-        | string
-        | undefined;
-      if (!connectorType) return { ok: false, error: "connectorType required" };
-      if (!this.runtime) return { ok: false, error: "Runtime not initialized" };
-      try {
-        const dispatch = this.runtime.getDispatchPlane();
-        const health = dispatch.getChannelHealth().find((h) => h.channelType === connectorType);
-        const connectedList = dispatch.getConnectedChannels() as readonly string[];
-        const connected = connectedList.includes(connectorType);
-        return {
-          ok: true,
-          connectorType,
-          connected,
-          latencyMs: health?.latencyMs ?? null,
-          lastMessageAt: health?.lastMessageAt ?? null,
-          errors: health?.errors ?? 0,
-        };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
     // Cron jobs list — surface every cron-triggered schedule so callers
     // (`wotann cron list`, `wotann schedule list`, TUI schedule panel,
     // iOS bridge) see the actual state, not a stub. Wave 3H replaced
@@ -4238,20 +3666,6 @@ export class KairosRPCHandler {
       }
       const changed = store.setEnabled(id, enabled);
       return { ok: changed, id, enabled };
-    });
-
-    // Wave 4F: surface store-level summary for the CLI `status` view.
-    this.handlers.set("cron.status", async () => {
-      if (!this.daemon) return { available: false };
-      const store = this.daemon.getCronStore();
-      if (!store) return { available: false };
-      return {
-        available: true,
-        running: store.isRunning(),
-        dbPath: store.getDbPath(),
-        total: store.list().length,
-        enabled: store.countEnabled(),
-      };
     });
 
     // ── P1-C2: Hermes-style Cron Scheduler (at-most-once) ──
@@ -4408,18 +3822,6 @@ export class KairosRPCHandler {
       if (!this.daemon) throw new Error("Daemon not initialized");
       const deleted = this.daemon.getAutomationEngine().deleteAutomation(id);
       return { success: deleted, id };
-    });
-
-    // automations.status — get full automation engine status with next runs
-    this.handlers.set("automations.status", async () => {
-      if (!this.daemon)
-        return { running: false, automations: [], nextRuns: {}, recentExecutions: [] };
-      try {
-        return this.daemon.getAutomationEngine().getStatus();
-      } catch {
-        // Best-effort path — caller gets a safe fallback, no user-facing error.
-        return { running: false, automations: [], nextRuns: {}, recentExecutions: [] };
-      }
     });
 
     // Session create
@@ -4637,16 +4039,6 @@ export class KairosRPCHandler {
       });
     });
 
-    // shell.precheck — non-executing command validation for UI pre-flight.
-    // Returns the sanitizer verdict without spawning a process. Useful for
-    // disabling the "Run" button on iOS/desktop when the command is rejected.
-    this.handlers.set("shell.precheck", async (params) => {
-      const cmd =
-        (params.cmd as string | undefined) ?? (params.command as string | undefined) ?? "";
-      const allowPrivileged = params.allowPrivileged === true;
-      return sanitizeCommand(cmd, { allowPrivileged });
-    });
-
     // ── CLI-Parity Methods ──────────────────────────────
 
     // autonomous.run — actually invoke the AutonomousExecutor loop (S1-12).
@@ -4750,143 +4142,12 @@ export class KairosRPCHandler {
       }
     });
 
-    // session.resume — resume a saved session
-    this.handlers.set("session.resume", async (params) => {
-      const sessionId = params.sessionId as string | undefined;
-      if (!this.runtime) throw new Error("Runtime not initialized");
-      const sessionsDir = resolveWotannHomeSubdir("sessions");
-      if (!existsSync(sessionsDir)) return { success: false, reason: "No sessions directory" };
-
-      if (sessionId) {
-        // S2-6: validate sessionId before using it as a filename. Previously
-        // an RPC caller with `sessionId: "../../../../etc/passwd"` could
-        // read any file under `~/.wotann/sessions/../..` — i.e. anywhere.
-        // Restrict to a safe alphanumeric+hyphen+underscore regex and
-        // double-check the resolved path stays inside sessionsDir.
-        if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
-          return { success: false, reason: "Invalid sessionId format" };
-        }
-        const filePath = join(sessionsDir, `${sessionId}.json`);
-        const resolved = resolvePath(filePath);
-        const safeRoot = resolvePath(sessionsDir) + "/";
-        if (!resolved.startsWith(safeRoot)) {
-          return { success: false, reason: "Invalid sessionId path" };
-        }
-        if (!existsSync(resolved))
-          return { success: false, reason: `Session ${sessionId} not found` };
-        try {
-          const raw = readFileSync(resolved, "utf-8");
-          const snapshot = JSON.parse(raw) as Record<string, unknown>;
-          return { success: true, session: snapshot };
-        } catch {
-          // Best-effort path — caller gets a safe fallback, no user-facing error.
-          return { success: false, reason: "Failed to parse session file" };
-        }
-      }
-
-      // No sessionId — return the most recent session
-      try {
-        const files = (await import("node:fs"))
-          .readdirSync(sessionsDir)
-          .filter((f: string) => f.endsWith(".json"))
-          .sort()
-          .reverse();
-        const latest = files[0];
-        if (!latest) return { success: false, reason: "No saved sessions" };
-        const raw = readFileSync(join(sessionsDir, latest), "utf-8");
-        const snapshot = JSON.parse(raw) as Record<string, unknown>;
-        return { success: true, session: snapshot };
-      } catch {
-        // Best-effort path — caller gets a safe fallback, no user-facing error.
-        return { success: false, reason: "Failed to read sessions" };
-      }
-    });
-
-    // session.rewind — drop the last N turns or messages from a session.
-    // mode:"steps" (default) rewinds whole user→assistant→tool turns;
-    // mode:"messages" trims raw messages. Returns the new snapshot plus
-    // the count + payload of the removed events for caller-side undo UX.
-    this.handlers.set("session.rewind", async (params) => {
-      const sessionId = params["sessionId"] as string | undefined;
-      const n = Number(params["n"] ?? 1);
-      const mode = ((params["mode"] as string) ?? "steps") as "steps" | "messages";
-      if (!sessionId) return { success: false, reason: "sessionId required" };
-      if (!Number.isFinite(n) || n <= 0) {
-        return { success: false, reason: "n must be a positive integer" };
-      }
-      if (mode !== "steps" && mode !== "messages") {
-        return { success: false, reason: "mode must be 'steps' or 'messages'" };
-      }
-      if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
-        return { success: false, reason: "Invalid sessionId format" };
-      }
-      const sessionsDir = resolveWotannHomeSubdir("sessions");
-      const filePath = join(sessionsDir, `${sessionId}.json`);
-      const resolved = resolvePath(filePath);
-      const safeRoot = resolvePath(sessionsDir) + "/";
-      if (!resolved.startsWith(safeRoot)) {
-        return { success: false, reason: "Invalid sessionId path" };
-      }
-      if (!existsSync(resolved)) {
-        return { success: false, reason: `Session ${sessionId} not found` };
-      }
-      try {
-        const raw = readFileSync(resolved, "utf-8");
-        const snapshot = JSON.parse(raw) as Record<string, unknown>;
-        const messages = Array.isArray(snapshot["messages"])
-          ? (snapshot["messages"] as Record<string, unknown>[])
-          : [];
-        // Reconstruct the minimal SessionState shape rewind expects.
-        const session = {
-          id: sessionId,
-          startedAt: new Date(),
-          provider: (snapshot["provider"] as string) ?? "anthropic",
-          model: (snapshot["model"] as string) ?? "",
-          totalTokens: Number(snapshot["totalTokens"] ?? 0),
-          totalCost: Number(snapshot["totalCost"] ?? 0),
-          toolCalls: Number(snapshot["toolCalls"] ?? 0),
-          messages: messages as unknown as readonly import("../core/types.js").AgentMessage[],
-          incognito: Boolean(snapshot["incognito"] ?? false),
-          ...(typeof snapshot["title"] === "string" ? { title: snapshot["title"] as string } : {}),
-        } as import("../core/types.js").SessionState;
-
-        const { rewindBySteps, rewindByMessages } = await import("../core/session-rewind.js");
-        const result = mode === "steps" ? rewindBySteps(session, n) : rewindByMessages(session, n);
-
-        if (!result.changed) {
-          return { success: true, changed: false, removed: 0 };
-        }
-
-        const updated: Record<string, unknown> = {
-          ...snapshot,
-          messages: result.session.messages,
-          totalTokens: result.session.totalTokens,
-          totalCost: result.session.totalCost,
-          toolCalls: result.session.toolCalls,
-        };
-        writeFileAtomic(resolved, JSON.stringify(updated, null, 2), {
-          encoding: "utf-8",
-        });
-        return {
-          success: true,
-          changed: true,
-          mode,
-          removed: result.removed.length,
-          removedMessages: result.removed,
-        };
-      } catch (err) {
-        return {
-          success: false,
-          reason: `rewind failed: ${err instanceof Error ? err.message : String(err)}`,
-        };
-      }
-    });
-
     // research.run — surface dual-confidence + iterdrag strategies for
     // GUI/iOS callers. Mode "dual-confidence" is cheap (2 search calls);
     // "iterdrag" walks a depth-bounded decomposition tree. Search is
     // honest-stub by default so the call always returns a structured
     // payload even without a backend wired.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; dual-confidence/iterdrag research strategy).
     this.handlers.set("research.run", async (params) => {
       const query = (params["query"] as string) ?? "";
       if (!query) return { ok: false, error: "query required" };
@@ -4934,6 +4195,7 @@ export class KairosRPCHandler {
     // skill.optimize_description — surface the description-optimizer.
     // Caller passes the current description + labeled corpus
     // (positives/negatives). Returns the best variant + its eval.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; self-improvement loop).
     this.handlers.set("skill.optimize_description", async (params) => {
       const current = params["current"] as string | undefined;
       const positives = (params["positives"] as string[] | undefined) ?? [];
@@ -4960,6 +4222,7 @@ export class KairosRPCHandler {
     // manifest.render — surface run-manifest. Caller passes a path to
     // a saved trajectory JSON; we render Markdown + JSON forms so
     // desktop/iOS can show whichever fits their UI.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; manifest renderer).
     this.handlers.set("manifest.render", async (params) => {
       const trajectoryPath = params["trajectoryPath"] as string | undefined;
       if (!trajectoryPath) return { ok: false, error: "trajectoryPath required" };
@@ -5004,6 +4267,7 @@ export class KairosRPCHandler {
     // shared telemetry log. Cross-surface (CLI/desktop/iOS) callers all
     // hit the same path so the corpus mined for the description-optimizer
     // is consistent regardless of which surface the user prefers.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; skill outcome telemetry).
     this.handlers.set("skill.telemetry_record", async (params) => {
       try {
         const { SkillActivationTelemetry } = await import("../skills/activation-telemetry.js");
@@ -5049,6 +4313,7 @@ export class KairosRPCHandler {
     // skill.telemetry_mark_outcome — flag the last activation for a
     // session as ok | regret | unknown. The patch is appended to the
     // shared telemetry JSONL so a reload sees the corrected outcome.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; skill outcome telemetry).
     this.handlers.set("skill.telemetry_mark_outcome", async (params) => {
       try {
         const sessionId = params["sessionId"] as string | undefined;
@@ -5077,6 +4342,7 @@ export class KairosRPCHandler {
     // skill.telemetry_corpus — mine a positive/negative corpus for the
     // named skill from the telemetry log. Surfaces extractCorpusForSkill
     // so GUIs can preview what the optimizer will see before running it.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; skill telemetry corpus).
     this.handlers.set("skill.telemetry_corpus", async (params) => {
       try {
         const { loadTelemetryLog, extractCorpusForSkill } =
@@ -5108,6 +4374,7 @@ export class KairosRPCHandler {
     // Distinct from the existing `route.classify` handler (which delegates
     // to runtime.classifyAndRoute and returns an error envelope when the
     // runtime is uninitialised); this one is pure heuristics.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; effort classification).
     this.handlers.set("effort.classify", async (params) => {
       const prompt = params["prompt"] as string | undefined;
       if (typeof prompt !== "string") return { ok: false, error: "prompt required" };
@@ -5296,30 +4563,6 @@ export class KairosRPCHandler {
       return { symbols, count: symbols.length };
     });
 
-    // lsp.outline — get document symbol outline for a file
-    this.handlers.set("lsp.outline", async (params) => {
-      const uri = (params.uri as string) ?? (params.file as string);
-      if (!uri) throw new Error("uri required");
-      if (!this.runtime) throw new Error("Runtime not initialized");
-      const workspaceRoot = this.runtime.getWorkingDir();
-      const ops = new SymbolOperations({ workspaceRoot });
-      const symbols = await ops.getDocumentSymbols(uri);
-      return { symbols, count: symbols.length };
-    });
-
-    // lsp.refs — find references to a symbol at position
-    this.handlers.set("lsp.refs", async (params) => {
-      const uri = (params.uri as string) ?? (params.file as string);
-      const line = (params.line as number) ?? 0;
-      const character = (params.character as number) ?? 0;
-      if (!uri) throw new Error("uri required");
-      if (!this.runtime) throw new Error("Runtime not initialized");
-      const workspaceRoot = this.runtime.getWorkingDir();
-      const ops = new SymbolOperations({ workspaceRoot });
-      const refs = await ops.findReferences(uri, { line, character });
-      return { references: refs, count: refs.length };
-    });
-
     // lsp.hover — get type/hover info at position
     this.handlers.set("lsp.hover", async (params) => {
       const uri = (params.uri as string) ?? (params.file as string);
@@ -5396,24 +4639,9 @@ export class KairosRPCHandler {
       };
     });
 
-    // lsp.rename — rename a symbol across the codebase
-    this.handlers.set("lsp.rename", async (params) => {
-      const uri = (params.uri as string) ?? (params.file as string);
-      const line = (params.line as number) ?? 0;
-      const character = (params.character as number) ?? 0;
-      const newName = params.newName as string;
-      if (!uri || !newName) throw new Error("uri and newName required");
-      if (!this.runtime) throw new Error("Runtime not initialized");
-      const workspaceRoot = this.runtime.getWorkingDir();
-      const ops = new SymbolOperations({ workspaceRoot });
-      const result = await ops.rename(uri, { line, character }, newName);
-      return {
-        filesAffected: result.filesAffected,
-        editsApplied: result.editsApplied,
-      };
-    });
-
-    // repo.map — Aider-style repo map of symbols + centrality (for /init, planner context, command palette)
+    // LATENT (WIRE follow-up): repo.map — Aider-style repo map of symbols + centrality.
+    // Build path is real; no surface dispatches it yet. Targeted wires: /init, planner
+    // context injection, command palette repo overview. See docs/audit-2026-05-16/rpc-triage-report.md.
     this.handlers.set("repo.map", async (params) => {
       const { buildRepoMap, renderRepoMap, summariseRepoMap } =
         await import("../context/repo-map.js");
@@ -5807,57 +5035,6 @@ export class KairosRPCHandler {
       };
     });
 
-    // local.status — check Ollama/local model availability
-    this.handlers.set("local.status", async () => {
-      if (!this.runtime) return { available: false, models: [] };
-      const status = this.runtime.getStatus();
-      const hasOllama = status.providers.includes("ollama");
-      // Attempt to detect Ollama by checking its API
-      let models: string[] = [];
-      let ollamaRunning = false;
-      try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 2000);
-        const response = await fetch(ollamaUrl("/api/tags"), {
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-        if (response.ok) {
-          ollamaRunning = true;
-          const data = (await response.json()) as { models?: readonly { name: string }[] };
-          models = (data.models ?? []).map((m) => m.name);
-        }
-      } catch {
-        // Ollama not running
-      }
-      return {
-        available: ollamaRunning,
-        registeredProvider: hasOllama,
-        models,
-        // Round 9: report the resolved host so a user with
-        // OLLAMA_HOST=http://nas.local:11434 sees that string in the
-        // status panel instead of a stale 127.0.0.1 default.
-        endpoint: resolveOllamaHost(),
-      };
-    });
-
-    // skills.search — search available skills by query
-    this.handlers.set("skills.search", async (params) => {
-      const query = (params.query as string) ?? "";
-      if (!this.runtime) return { skills: [], count: 0 };
-      const registry = this.runtime.getSkillRegistry();
-      const summaries = registry.getSummaries();
-      if (!query) return { skills: summaries, count: summaries.length };
-      const lowerQuery = query.toLowerCase();
-      const matched = summaries.filter(
-        (s) =>
-          s.name.toLowerCase().includes(lowerQuery) ||
-          s.description.toLowerCase().includes(lowerQuery) ||
-          s.category.toLowerCase().includes(lowerQuery),
-      );
-      return { skills: matched, count: matched.length };
-    });
-
     // train.extract — extract training data from session recordings
     this.handlers.set("train.extract", async (params) => {
       const sessionDir = (params.sessionDir as string) ?? resolveWotannHomeSubdir("sessions");
@@ -5990,31 +5167,6 @@ export class KairosRPCHandler {
   // These expose the self-training subsystems to all surfaces via KAIROS.
 
   registerSelfImprovementHandlers(): void {
-    // Feedback — record thumbs up/down via daemon's FeedbackCollector
-    this.handlers.set("feedback.record", async (params) => {
-      const { prompt, response, feedback, provider, model, sessionId } = params as Record<
-        string,
-        string
-      >;
-      if (!prompt || !response || !feedback) throw new Error("prompt, response, feedback required");
-      if (!this.daemon) return { success: false, error: "Daemon not initialized" };
-      try {
-        const collector = this.daemon.getFeedbackCollector();
-        collector.recordFeedback(
-          prompt,
-          response,
-          feedback as "positive" | "negative",
-          provider ?? "unknown",
-          model ?? "unknown",
-          sessionId ?? "unknown",
-        );
-        const stats = collector.getStats();
-        return { success: true, recorded: true, stats };
-      } catch (err) {
-        return { success: false, error: String(err) };
-      }
-    });
-
     // Patterns — get crystallized patterns from daemon's PatternCrystallizer
     this.handlers.set("patterns.list", async () => {
       if (!this.daemon) return { patterns: [], crystallized: 0 };
@@ -6276,47 +5428,6 @@ export class KairosRPCHandler {
       }
     });
 
-    // completion.accept — telemetry when the user accepts a ghost-text
-    // suggestion. Persists per-day acceptance stats to
-    // ~/.wotann/completion-stats.json so cost-tracker / metrics can roll
-    // up acceptance rate over time. Atomic write via tmp + rename to
-    // handle concurrent acceptance events safely.
-    this.handlers.set("completion.accept", async (params) => {
-      const suggestionId = (params as Record<string, unknown>)["id"] as string | undefined;
-      const characters = Number((params as Record<string, unknown>)["characters"] ?? 0);
-      const safeChars = Number.isFinite(characters) && characters >= 0 ? characters : 0;
-      const today = new Date().toISOString().slice(0, 10);
-      const statsPath = resolveWotannHomeSubdir("completion-stats.json");
-      try {
-        const existing = existsSync(statsPath)
-          ? (JSON.parse(readFileSync(statsPath, "utf-8")) as Record<
-              string,
-              { acceptCount: number; charsAccepted: number }
-            >)
-          : {};
-        const day = existing[today] ?? { acceptCount: 0, charsAccepted: 0 };
-        const updated = {
-          ...existing,
-          [today]: {
-            acceptCount: day.acceptCount + 1,
-            charsAccepted: day.charsAccepted + safeChars,
-          },
-        };
-        // Wave 6.5-UU (H-22) — daily suggestion stats. Atomic write.
-        writeFileAtomic(statsPath, JSON.stringify(updated, null, 2), { mode: 0o600 });
-        return {
-          ok: true,
-          recorded: { id: suggestionId ?? null, characters: safeChars, day: today },
-          stats: updated[today],
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-    });
-
     // voice.transcribe — single-shot transcription via VoicePipeline's
     // existing STT fallback chain. Session-5 replaced the honest-error
     // stub after Phase-1 GAP-1 found session-4's "wired" claim was a
@@ -6366,6 +5477,7 @@ export class KairosRPCHandler {
     // underlying STTDetector.on("interim"/"result") events populate the
     // buffer as partial results arrive. Either way callers see the same
     // protocol shape: `{chunks: [{seq, text, isFinal}], done: boolean}`.
+    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
     this.handlers.set("voice.stream.start", async (params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const audioPath = typeof p["audioPath"] === "string" ? (p["audioPath"] as string) : null;
@@ -6420,6 +5532,7 @@ export class KairosRPCHandler {
     // voice.stream.poll — drain new chunks since `cursor`. Returns an
     // ordered slice of the stream's chunk buffer plus a `done` flag.
     // The client increments its local cursor by chunks.length.
+    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
     this.handlers.set("voice.stream.poll", async (params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const streamId = typeof p["streamId"] === "string" ? (p["streamId"] as string) : null;
@@ -6438,6 +5551,7 @@ export class KairosRPCHandler {
 
     // voice.stream.cancel — stop listening and free buffers. Safe to
     // call on an already-done stream (idempotent).
+    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
     this.handlers.set("voice.stream.cancel", async (params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const streamId = typeof p["streamId"] === "string" ? (p["streamId"] as string) : null;
@@ -6458,6 +5572,7 @@ export class KairosRPCHandler {
     // voice.stream — single-shot alias that wraps start/poll/cancel for
     // callers that want a blocking transcription without managing the
     // polling cursor themselves. Returns the final text directly.
+    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
     this.handlers.set("voice.stream", async (params) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const audioPath = typeof p["audioPath"] === "string" ? (p["audioPath"] as string) : null;
@@ -6679,61 +5794,6 @@ export class KairosRPCHandler {
         };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
-    // proofs.reverify — re-run the verification cascade against an
-    // existing proof bundle. Loads {workingDir}/.wotann/proofs/<id>.json,
-    // calls runtime.getVerificationCascade().run() for fresh
-    // tests/typecheck/lint results, and writes a new sibling bundle with
-    // the reverified state so the UI can compare. The original bundle is
-    // preserved (immutable history).
-    this.handlers.set("proofs.reverify", async (params) => {
-      const id = (params as Record<string, unknown>)["id"] as string | undefined;
-      if (!id) return { ok: false, error: "id required" };
-      // Path-traversal guard on id — must be safe filename chars only.
-      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-        return { ok: false, error: "id must match [a-zA-Z0-9_-]+" };
-      }
-      if (!this.runtime) return { ok: false, error: "Runtime not initialized" };
-      const proofDir = join(this.runtime.getWorkingDir(), ".wotann", "proofs");
-      const bundlePath = join(proofDir, `${id}.json`);
-      if (!existsSync(bundlePath)) {
-        return { ok: false, error: `proof bundle not found: ${id}` };
-      }
-      try {
-        const original = JSON.parse(readFileSync(bundlePath, "utf-8")) as Record<string, unknown>;
-        const cascade = this.runtime.getVerificationCascade();
-        const fresh = await cascade.run();
-        const reverifiedPath = join(proofDir, `${id}.reverified-${Date.now()}.json`);
-        const reverifiedBundle = {
-          originalId: id,
-          reverifiedAt: new Date().toISOString(),
-          original,
-          fresh,
-          drift: {
-            originalPassed:
-              typeof (original as { allPassed?: boolean }).allPassed === "boolean"
-                ? (original as { allPassed: boolean }).allPassed
-                : null,
-            currentPassed: fresh.allPassed,
-            stillPasses: fresh.allPassed === true,
-          },
-        };
-        // Wave 6.5-UU (H-22) — reverified proof bundle. Atomic write.
-        writeFileAtomic(reverifiedPath, JSON.stringify(reverifiedBundle, null, 2), {
-          encoding: "utf-8",
-        });
-        return {
-          ok: true,
-          id,
-          reverifiedPath: reverifiedPath.split("/").pop(),
-          stillPasses: fresh.allPassed,
-          drift: reverifiedBundle.drift,
-          fresh,
-        };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err), id };
       }
     });
 
@@ -7081,6 +6141,7 @@ export class KairosRPCHandler {
     // The legacy `computer.session.step` handler is intentionally untouched
     // — callers that need raw dispatch keep it; new callers (computer-agent
     // step loop, iOS guarded-step UI) opt into safe-execute via this RPC.
+    // LATENT (test-pinned via tests/daemon/kairos-rpc-safe-step.test.ts; guardrailed sibling of computer.session.step).
     this.handlers.set("computer.session.safeStep", async (params) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
@@ -7284,6 +6345,7 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (test-pinned via tests/daemon/computer-session.test.ts; approval gate for computer-use sessions).
     this.handlers.set("computer.session.requestApproval", async (params) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
@@ -7454,6 +6516,7 @@ export class KairosRPCHandler {
     // Polling-style stream: NDJSON IPC can't carry subscriptions, so `stream`
     // returns history-then-tail via an opaque subscription id. Caller repeats
     // with `since` to page new events. `close` releases the buffer.
+    // LATENT (test-pinned via tests/daemon/computer-session.test.ts; session event stream).
     this.handlers.set("computer.session.stream", async (params) => {
       const sessionId = params["sessionId"];
       const subscribeAll = params["subscribeAll"] === true;
@@ -7616,6 +6679,7 @@ export class KairosRPCHandler {
   // Errors surface as JSON-RPC errors with typed `.code`:
   //   CURSOR_INVALID_COORDINATES / CURSOR_SESSION_NOT_FOUND.
   private registerCursorHandlers(): void {
+    // LATENT (test-pinned via tests/session/cursor-stream.test.ts; cursor-presence emit).
     this.handlers.set("cursor.emit", async (params) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
@@ -7674,6 +6738,7 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (test-pinned via tests/session/cursor-stream.test.ts; cursor-presence subscription).
     this.handlers.set("cursor.subscribe", async (params) => {
       const sessionId = params["sessionId"];
       const subscriptionIdIn = params["subscriptionId"];
@@ -7777,6 +6842,7 @@ export class KairosRPCHandler {
   //   LIVE_ACTIVITY_INVALID_PROGRESS, LIVE_ACTIVITY_INVALID_TITLE,
   //   LIVE_ACTIVITY_INVALID_ICON, LIVE_ACTIVITY_INVALID_EXPANDED_DETAIL.
   private registerLiveActivityHandlers(): void {
+    // LATENT (test-pinned via tests/session/live-activity.test.ts; iOS Live Activity step push).
     this.handlers.set("liveActivity.step", async (params) => {
       const sessionId = params["sessionId"];
       const title = params["title"];
@@ -7831,6 +6897,7 @@ export class KairosRPCHandler {
       };
     });
 
+    // LATENT (test-pinned via tests/session/live-activity.test.ts; iOS Live Activity subscription).
     this.handlers.set("liveActivity.subscribe", async (params) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
@@ -7899,10 +6966,12 @@ export class KairosRPCHandler {
   // (unknown subscription id -> Error from RPC layer), mirroring
   // computer.session.stream's contract.
   private registerFleetHandlers(): void {
+    // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view list).
     this.handlers.set("fleet.list", async () => {
       return this.fleetView.snapshot();
     });
 
+    // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view summary).
     this.handlers.set("fleet.summary", async () => {
       return this.fleetView.summary();
     });
@@ -7911,6 +6980,7 @@ export class KairosRPCHandler {
     // streams, so callers open a subscription (subscribe=true), then
     // poll with subscriptionId. Each poll drains snapshots emitted
     // since the previous poll; close=true tears down the subscription.
+    // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view subscription).
     this.handlers.set("fleet.watch", async (params) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
@@ -7981,6 +7051,7 @@ export class KairosRPCHandler {
   // iOS/watchOS-side WCSession plumbing is OUT OF SCOPE for F12 — this
   // surface is the server-side primitive the mobile team will wire to.
   private registerWatchDispatchHandlers(): void {
+    // LATENT (test-pinned via tests/session/watch-dispatch.test.ts; watch-face template registry).
     this.handlers.set("watch.templates", async (params) => {
       // Optional `policyTags` forwarded for caller-side filtering. An
       // empty list filters nothing; a non-empty list retains templates
@@ -8062,6 +7133,7 @@ export class KairosRPCHandler {
   // iOS/CarPlay-side WCSession plumbing is OUT OF SCOPE for F13 — this
   // is the server-side primitive the mobile team will wire against.
   private registerCarPlayDispatchHandlers(): void {
+    // LATENT (test-pinned via tests/session/carplay-dispatch.test.ts; WIRE follow-up — CarPlay templates).
     this.handlers.set("carplay.templates", async (params) => {
       // Wire contract: templates are returned WITHOUT their regex/keywords
       // patterns. The iOS UI only needs to know what's available so the
@@ -8088,6 +7160,7 @@ export class KairosRPCHandler {
       };
     });
 
+    // LATENT (test-pinned via tests/session/carplay-dispatch.test.ts; WIRE follow-up — CarPlay voice parser).
     this.handlers.set("carplay.parseVoice", async (params) => {
       const transcript = params["transcript"];
       if (typeof transcript !== "string") {
@@ -8107,6 +7180,7 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (test-pinned via tests/session/carplay-dispatch.test.ts; WIRE follow-up — CarPlay dispatch).
     this.handlers.set("carplay.dispatch", async (params) => {
       const transcript = params["transcript"];
       const deviceId = params["deviceId"];
@@ -8202,6 +7276,7 @@ export class KairosRPCHandler {
   // iOS-side CreationsView is OUT OF SCOPE for F5 — this ships the
   // server-side primitive the mobile team will wire against.
   private registerCreationsHandlers(): void {
+    // LATENT (test-pinned via tests/session/creations.test.ts; creations save endpoint).
     this.handlers.set("creations.save", async (params) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
@@ -8655,6 +7730,7 @@ export class KairosRPCHandler {
   //   DELIVERY_NOT_FOUND / DELIVERY_EXPIRED / DELIVERY_CREATION_MISSING /
   //   DELIVERY_INVALID_TOKEN / DELIVERY_INVALID_PAYLOAD.
   private registerDeliveryHandlers(): void {
+    // LATENT (test-pinned via tests/session/file-delivery.test.ts; file-delivery notify channel).
     this.handlers.set("delivery.notify", async (params) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
@@ -8918,19 +7994,6 @@ export class KairosRPCHandler {
       };
     });
 
-    this.handlers.set("triggers.load", async (params) => {
-      if (!this.daemon) return { success: false, error: "Daemon not initialized" };
-      const system = this.daemon.getEventTriggerSystem();
-      const { configPath } = params as Record<string, string>;
-      if (!configPath) return { success: false, error: "configPath required" };
-      try {
-        const count = await system.loadConfig(configPath);
-        return { success: true, loadedCount: count };
-      } catch (err) {
-        return { success: false, error: String(err) };
-      }
-    });
-
     // 10. Smart File Search — frecency-based file ranking
     this.handlers.set("files.search", async (params) => {
       if (!this.daemon) return { results: [] };
@@ -8952,30 +8015,6 @@ export class KairosRPCHandler {
       return this.runtime.classifyAndRoute(prompt);
     });
 
-    // 12. Parallel Search — multi-source search dispatch
-    this.handlers.set("search.parallel", async (params) => {
-      if (!this.runtime) return { error: "Runtime not initialized" };
-      const { query } = params as Record<string, string>;
-      if (!query) return { error: "query required" };
-      return this.runtime.searchAll(query);
-    });
-
-    // 13. Action Check — confirm-action gate classification
-    this.handlers.set("action.check", async (params) => {
-      if (!this.runtime) return { error: "Runtime not initialized" };
-      const p = params as Record<string, unknown>;
-      const tool = p["tool"] as string | undefined;
-      if (!tool) return { error: "tool required" };
-      const args = (p["args"] as Record<string, unknown>) ?? {};
-      return this.runtime.checkActionApproval(tool, args);
-    });
-
-    // 14. Action Pending — pending approval queue
-    this.handlers.set("action.pending", async () => {
-      if (!this.runtime) return { error: "Runtime not initialized" };
-      return { pending: this.runtime.getConfirmAction().getPendingApprovals() };
-    });
-
     // 15. Agent Hierarchy — agent tree + active count
     this.handlers.set("agents.hierarchy", async () => {
       if (!this.runtime) return { error: "Runtime not initialized" };
@@ -8984,12 +8023,6 @@ export class KairosRPCHandler {
         tree: hierarchy.getTree(),
         activeCount: hierarchy.getActiveCount(),
       };
-    });
-
-    // 16. Agent Workspace — message count + size stats
-    this.handlers.set("agents.workspace", async () => {
-      if (!this.runtime) return { error: "Runtime not initialized" };
-      return this.runtime.getAgentWorkspace().getStats();
     });
 
     // 17. Memory Fence — context fence statistics
@@ -9276,6 +8309,7 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; snippet import).
     this.handlers.set("snippet.import", async (params) => {
       if (!this.runtime) return { error: "Runtime not initialized" };
       const store = this.runtime.getSnippetStore();
@@ -9356,17 +8390,7 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("snippet.count", async () => {
-      if (!this.runtime) return { error: "Runtime not initialized" };
-      const store = this.runtime.getSnippetStore();
-      if (!store) return { error: "SnippetStore not available" };
-      try {
-        return { count: store.count() };
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
+    // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; ingest capability surface).
     this.handlers.set("ingest.capabilities", async () => {
       try {
         const markitdown = await getMarkitdownCapabilities();
@@ -9491,25 +8515,6 @@ export class KairosRPCHandler {
     this.handlers.set("terminal.lastError", async () => {
       const monitor = this.daemon?.getTerminalMonitor();
       return monitor?.getLastErrorWithSuggestion() ?? null;
-    });
-
-    // 26. Terminal Monitor — recent error events as suggestions
-    this.handlers.set("terminal.suggestions", async () => {
-      const monitor = this.daemon?.getTerminalMonitor();
-      return monitor?.getErrors(10) ?? [];
-    });
-
-    // 27. File Dependency Graph — impact analysis for a given file
-    this.handlers.set("files.impact", async (params) => {
-      const graph = this.daemon?.getFileDependencyGraph();
-      const file = (params as { file?: string })?.file;
-      if (!graph || !file) return { impacted: [] };
-      const analysis = graph.analyzeImpact(file);
-      return {
-        impacted: analysis.transitiveDependents,
-        direct: analysis.directDependents,
-        totalImpact: analysis.totalImpact,
-      };
     });
 
     // 28. File Dependency Graph — most-imported hotspot files
@@ -9779,34 +8784,8 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.driver.observe", async () => {
-      try {
-        const img = takeScreenshot();
-        if (!img) return { error: "Screen recording permission required" };
-        const image = readFileSync(img.path).toString("base64");
-        const observation = buildObservationFrame({
-          screenshot: img,
-          image,
-          environment:
-            process.platform === "darwin"
-              ? "macos"
-              : process.platform === "linux"
-                ? "linux"
-                : process.platform === "win32"
-                  ? "windows"
-                  : "unknown",
-        });
-        try {
-          unlinkSync(img.path);
-        } catch {
-          /* best-effort cleanup */
-        }
-        return observation;
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
+    // LATENT (test-pinned via tests/daemon/kairos-rpc.test.ts; sibling of computer.session.step,
+    // kept so the driver-level execute can be invoked directly without the session wrapper).
     this.handlers.set("computer.driver.execute", async (params) => {
       const normalized = normalizeComputerAction({
         action: params["action"],
@@ -10361,42 +9340,6 @@ export class KairosRPCHandler {
       }
     });
 
-    // Read the LOCAL system clipboard. Companion of clipboard.inject —
-    // gives the daemon a way to capture the user's current local
-    // clipboard so it can be shared cross-device.
-    this.handlers.set("clipboard.read", async () => {
-      try {
-        const bindings = ext()?.getComputerBindings?.();
-        // bindings doesn't yet declare getClipboard in its public type
-        // (it does declare setClipboard). Cast through `unknown` to
-        // probe the runtime member without locking the platform-bindings
-        // contract — when the binding adds getClipboard, the cast
-        // becomes a no-op.
-        const probe = bindings as unknown as { getClipboard?: () => Promise<string> };
-        if (typeof probe?.getClipboard === "function") {
-          const text = await probe.getClipboard();
-          return { ok: true, text, length: text.length };
-        }
-        // Fallback platform shells.
-        const { execFile } = await import("node:child_process");
-        const { promisify } = await import("node:util");
-        const run = promisify(execFile);
-        if (process.platform === "darwin") {
-          const r = await run("pbpaste", []);
-          const text = (r.stdout as string) ?? "";
-          return { ok: true, text, length: text.length };
-        }
-        if (process.platform === "linux") {
-          const r = await run("xclip", ["-selection", "clipboard", "-o"]);
-          const text = (r.stdout as string) ?? "";
-          return { ok: true, text, length: text.length };
-        }
-        return { error: `Unsupported platform: ${process.platform}` };
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
     // ── Clipboard inject ───────────────────────────────────────
     this.handlers.set("clipboard.inject", async (params) => {
       const { text } = params as { text?: string };
@@ -10668,6 +9611,7 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (WIRE follow-up — iOS WorkspaceTrustView comment promises this wire; sibling workspace.trust is wired).
     this.handlers.set("workspace.untrust", async (params) => {
       try {
         const { path: workspacePath } = (params ?? {}) as { path?: string };
@@ -10703,21 +9647,11 @@ export class KairosRPCHandler {
       }
     });
 
+    // LATENT (test-pinned via tests/daemon/kairos-rpc/auto-update-plugins-webhook.test.ts; model auto-update probe).
     this.handlers.set("models.checkForUpdates", async () => {
       try {
         const { checkForUpdates } = await import("./auto-update.js");
         return await checkForUpdates();
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
-    });
-
-    this.handlers.set("models.pull", async (params) => {
-      try {
-        const { pullModel } = await import("./auto-update.js");
-        const { name } = params as { name?: string };
-        if (!name) return { error: "name required" };
-        return await pullModel(name);
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
