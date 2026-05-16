@@ -1477,6 +1477,13 @@ export { DeferredToolFilterMiddleware } from "./middleware/deferred-tool-filter.
 // ── Security (extended) ─────────────────────────────────
 export { SkillsGuard, type SkillScanResult } from "./security/skills-guard.js";
 export { HashAuditChain, type AuditEntry } from "./security/hash-audit-chain.js";
+export {
+  redactSecretText,
+  redactArgList,
+  redactJson,
+  SECRET_NAME_PATTERN,
+  SECRET_VALUE_PATTERN,
+} from "./security/secret-redactor.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
