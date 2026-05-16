@@ -9,6 +9,7 @@
  */
 
 import type { Middleware, MiddlewareContext, AgentResult } from "./types.js";
+import { createSecretRedactorMiddleware } from "./secret-redactor.js";
 import { intentGateMiddleware } from "./intent-gate.js";
 import {
   threadDataMiddleware,
@@ -345,6 +346,7 @@ function createMultisetLoopDetectionMiddleware(instance: MultisetLoopDetector): 
 // ── Pipeline Definition (31 layers in order, 6 Lane 2 additions) ─
 
 const PIPELINE: readonly Middleware[] = [
+  createSecretRedactorMiddleware(), // 0.5. Secret redaction (Warp-parity). Before: opt-in user-input scrub (WOTANN_REDACT_USER_INPUT=1). After: ALWAYS scrubs result.content so persisted memory + channel sinks never carry raw bearer / sk- / ghp_ tokens.
   createToolPairValidatorMiddleware(defaultToolPairValidatorInstance), // 0. Tool use/result pair validation
   intentGateMiddleware, // 1. Intent analysis
   threadDataMiddleware, // 2. Thread isolation
@@ -538,6 +540,7 @@ export function createPipelineWithInstances(
   const verifierEngine: VerifierEngine = opts?.verifierEngine ?? new BypassedVerifierEngine();
 
   const layers: readonly Middleware[] = [
+    createSecretRedactorMiddleware(),
     createToolPairValidatorMiddleware(toolPairValidator),
     intentGateMiddleware,
     threadDataMiddleware,
