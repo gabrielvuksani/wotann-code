@@ -2680,3 +2680,246 @@ export {
   type AssertionResult as EvalAssertionResult,
   type ProviderRunResult,
 } from "./evals/prompt-eval.js";
+
+// ── Library Surface — PUBLIC-API (zombie-triage 2026-05-16) ──
+// Wire 2/2 from docs/audit-2026-05-16/zombie-module-triage.md (audit's
+// recommendation #6 "Library Surface in lib.ts"). 20 KEEP-AS-LIBRARY
+// modules — pure utilities / data layers intentionally designed for
+// external composition. Barrel-exporting here gives external SDK
+// consumers stable access without spelunking the source tree. Each
+// module's docstring describes its caller-injects-strategy intent.
+//
+// Collision aliasing notes:
+//   - `topologicalOrder` exists in BOTH visual-flow.ts and repo-graph.ts
+//     with different signatures; aliased here to disambiguate.
+//   - `ConversationTurn` in fact-extraction.ts collides with the existing
+//     core/conversation-branching export at line 18; aliased.
+
+// Marker-polling — terminal output marker wrap/extract for long-running shells
+export {
+  markerWrap,
+  findMarker,
+  stripMarker,
+  TimedOutWithoutMarker,
+  type MarkerWrapOptions,
+  type MarkerWrapResult,
+  type PollOptions,
+  type PollResult,
+  type FindMarkerResult,
+} from "./utils/marker-polling.js";
+
+// RAG visual-flow — DAG executor for graph-of-thought / agent flows
+export {
+  validateFlow,
+  topologicalOrder as topologicalOrderFlow,
+  type FlowNode,
+  type FlowEdge,
+  type FlowDefinition,
+  type FlowValidationError,
+  type FlowValidationResult,
+  type NodeContext,
+  type NodeRunner,
+  type NodeRegistry,
+} from "./rag/visual-flow.js";
+
+// RAG chunker — 5 chunking strategies for memory + indexer pipelines
+export {
+  chunkFixed,
+  chunkSentence,
+  chunkParagraph,
+  chunkSemantic,
+  chunkHierarchical,
+  chunk,
+  type ChunkKind,
+  type Chunk,
+  type ChunkOptions,
+} from "./rag/chunker.js";
+
+// RAG reranker — RRF + cross-encoder wrappers (caller injects scoring)
+export {
+  reciprocalRankFusion,
+  reciprocalRankFusionReranker,
+  crossEncoderRerank,
+  identityReranker,
+  type RerankInputDoc,
+  type RerankedDoc,
+  type Reranker,
+  type RankedList,
+  type RrfOptions,
+  type CrossEncoderScoreFn,
+} from "./rag/reranker.js";
+
+// Checkpoint-supersede — pure data primitive for checkpoint stores
+export {
+  supersedeCheckpoint,
+  currentHead,
+  isSingleHead,
+  CheckpointNotFoundError,
+  CheckpointIdCollisionError,
+  type Checkpoint,
+  type SupersedeOptions,
+  type SupersedeResult,
+} from "./storage/checkpoint-supersede.js";
+
+// Comment-watcher — Aider-style `// AI:` marker extractor
+export { extractMarkers, type AiMarker } from "./daemon/comment-watcher.js";
+
+// No-change-timeout — higher-order wrapper for sandbox runners
+export {
+  withNoChangeTimeout,
+  NoChangeTimeoutError,
+  type SandboxRunResult,
+  type OutputListener,
+  type SandboxRunHandle,
+  type SandboxRunFn,
+  type ClockHandle,
+  type Clock,
+  type NoChangeTimeoutOptions,
+} from "./sandbox/no-change-timeout.js";
+
+// WCU — WOTANN Compute Unit pure formula (cost-preview, daily total)
+export {
+  computeWcu,
+  computeWcuBreakdown,
+  validateWcuInputs,
+  DEFAULT_WCU_WEIGHTS,
+  DEFAULT_TIER_MULTIPLIERS,
+  type ModelTier,
+  type WcuInputs,
+  type WcuWeights,
+  type WcuBreakdown,
+} from "./telemetry/wotann-compute-unit.js";
+
+// Symphony conductor — fan-out + score + pick primitive (caller-supplied scoring)
+export {
+  scoreByLength,
+  type Performer,
+  type ScoredResult,
+  type ScoreFn,
+  type ConductOutcome,
+  type ConductOptions,
+} from "./orchestration/symphony/conductor.js";
+
+// Fact-extraction — mem0 atomic-fact extractor (caller injects LLM)
+export {
+  buildExtractionPrompt,
+  dedupeFacts,
+  type AtomicFact,
+  type ConversationTurn as FactExtractionTurn,
+  type LlmCall,
+  type ExtractOptions,
+  type ExtractOk,
+  type ExtractErr,
+  type ExtractResult,
+} from "./intelligence/fact-extraction.js";
+
+// RL feedback export — DPO/RM training corpus serializer
+export {
+  exportRlPairs,
+  parseRlPairs,
+  DEFAULT_EXPORT_OPTIONS,
+  type CorrectionRecord,
+  type ExportOptions,
+  type ExportResult,
+} from "./learning/rl-feedback-export.js";
+
+// Composio adapter — third-party tool registry (HTTP, honest no-op on missing key)
+export {
+  type ComposioToolDescriptor,
+  type ComposioListSuccess,
+  type ComposioExecuteSuccess,
+  type ComposioFailure,
+  type ComposioListResult,
+  type ComposioExecuteResult,
+  type ComposioListOptions,
+  type ComposioExecuteOptions,
+  type ComposioFetcher,
+  type ComposioAdapterOptions,
+} from "./tools/composio-adapter.js";
+
+// OpenCode Zen research metadata — investigation registry entry
+export {
+  OPENCODE_ZEN_RESEARCH,
+  type PublicTierResearchEntry,
+} from "./providers/public-tier/opencode-zen-research.js";
+
+// Time-series — pure analyzer for cost/latency/token streams
+export {
+  makeSeries,
+  stats,
+  movingAverage,
+  findAnomalies,
+  linearTrend,
+  type Sample,
+  type TimeSeries,
+  type SeriesStats,
+  type Anomaly,
+  type TrendLine,
+} from "./intelligence/quant/time-series.js";
+
+// Anthropic courses catalog — for onboarding + skill discovery
+export {
+  ANTHROPIC_COURSES,
+  findCourse,
+  coursesByTopic,
+  coursesUpToDifficulty,
+  recommendedOrder,
+  type CourseDifficulty,
+  type CourseTopic,
+  type Course,
+} from "./intelligence/courses-index/anthropic.js";
+
+// Repo-knowledge graph — Nx-style dependency graph (pure data layer)
+// `DependencyEdge` collides with sub-recipe-orchestrator's export; aliased.
+export {
+  buildRepoGraph,
+  topologicalOrder as topologicalOrderRepoGraph,
+  depsOf,
+  reverseDepsOf,
+  type RepoEcosystem,
+  type PackageManifest,
+  type PackageNode,
+  type DependencyEdgeKind,
+  type DependencyEdge as RepoDependencyEdge,
+  type RepoGraph,
+} from "./intelligence/repo-knowledge/graph.js";
+
+// LangChain patterns — LCEL-style typed Chain<I, O> composition primitive
+export {
+  Chain,
+  makeChain,
+  identityChain,
+  liftChain,
+  type ChainFn,
+  type ChainResult,
+  type RetryOptions,
+} from "./intelligence/langchain-patterns/chain.js";
+
+// Finance terminal shell — Bloomberg-style REPL pattern (NOT finance-specific)
+export {
+  TerminalShell,
+  parseInput,
+  formatHelp,
+  type CommandHandler,
+  type CommandResult,
+  type CommandSpec,
+  type ParsedInput,
+} from "./intelligence/finance-terminal-shell/shell.js";
+
+// Recon username-search — pure URL planner (no network calls)
+export {
+  planUsernameSearch,
+  DEFAULT_SITE_TEMPLATES,
+  DEFAULT_TEMPLATE_COUNT,
+  type SiteTemplate,
+  type UsernameSearchPlan,
+} from "./security/recon-osint/username-search.js";
+
+// DESIGN.md linter — WCAG + token validator (pairs with designmd-parser)
+export {
+  contrastRatio,
+  lintDesignMd,
+  type LintLocation,
+  type Lint,
+  type LintReport,
+} from "./design/designmd-linter.js";
