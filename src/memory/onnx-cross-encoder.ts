@@ -51,12 +51,15 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
   createHeuristicCrossEncoder,
   type CrossEncoder,
   type CrossEncoderCandidate,
   type CrossEncoderHit,
 } from "./cross-encoder.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Types ──────────────────────────────────────────────
 

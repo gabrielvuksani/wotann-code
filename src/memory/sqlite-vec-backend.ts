@@ -36,7 +36,10 @@
  */
 
 import type Database from "better-sqlite3";
+import { createRequire } from "node:module";
 import { initSqliteStore } from "../utils/sqlite-store-init.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Types ──────────────────────────────────────────────
 

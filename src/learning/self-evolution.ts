@@ -13,8 +13,11 @@
  */
 
 import { writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { resolveWotannHome } from "../utils/wotann-home.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Types ────────────────────────────────────────────────
 

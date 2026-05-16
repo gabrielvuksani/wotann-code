@@ -9,9 +9,9 @@ One install. Every model. Every channel. Full autonomy.
 <p>
   <a href="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml"><img src="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/gabrielvuksani/wotann/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="#requirements"><img src="https://img.shields.io/badge/node-%E2%89%A520-43853d.svg?logo=node.js&logoColor=white" alt="Node 20+"></a>
-  <a href="#platforms"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20iOS-supported-555.svg" alt="Platforms"></a>
-  <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-22-0A84FF.svg" alt="22 providers"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/node-%E2%89%A522.13-43853d.svg?logo=node.js&logoColor=white" alt="Node 22.13+"></a>
+  <a href="#platforms"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows%20%C2%B7%20iOS-supported-555.svg" alt="Platforms"></a>
+  <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-25-0A84FF.svg" alt="25 providers"></a>
   <a href="#headline-capabilities"><img src="https://img.shields.io/badge/channels-25%2B-0A84FF.svg" alt="25+ channels"></a>
   <a href="#by-the-numbers"><img src="https://img.shields.io/badge/tests-passing-green.svg" alt="tests passing"></a>
   <a href="https://wotann.com"><img src="https://img.shields.io/badge/wotann.com-Norse%20themed-8B5CF6.svg" alt="wotann.com"></a>
@@ -42,7 +42,7 @@ Most agent frameworks lock you to a vendor, degrade quietly when a model can't t
 
 |   | Most agents | **WOTANN** |
 |---|---|---|
-| **Provider** | Locked to one vendor | **22 providers** via openai-compat router; Anthropic + OpenAI subscriptions OR API keys |
+| **Provider** | Locked to one vendor | **25 providers** via openai-compat router; Anthropic + OpenAI subscriptions OR API keys |
 | **Capabilities** | Tool-calling, vision, thinking gated by model support | **Capability augmentation injects all three** for any model — even a 3B local Gemma |
 | **Free tier** | An afterthought | **First-class**: Ollama + Groq + Gemini 2.5 Flash free tier give the full experience |
 | **Memory** | Short-lived prompt context | **8-layer persistent**: SQLite + FTS5 + vector + graph-RAG + episodic + temporal + provenance |
@@ -55,10 +55,16 @@ Most agent frameworks lock you to a vendor, degrade quietly when a model can't t
 ## Quick Start
 
 ```bash
+# Try without installing (any platform — needs Node 22.13+)
+npx wotann@latest
+
 # One-line install (macOS or Linux)
 curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
 
-# Or from npm (when published)
+# Windows (PowerShell — see install.ps1)
+irm https://wotann.com/install.ps1 | iex
+
+# Or from npm (any platform)
 npm install -g wotann
 
 # Initialize a workspace
@@ -199,11 +205,11 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
 ┌─────────────────────────────────────────────────────────────────────┐
 │  WotannRuntime (composition root)                                   │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
-│  │ 37-layer    │ │ 63 intel    │ │ 10 orch    │ │ 21-event hooks │  │
-│  │ middleware  │ │ modules     │ │ patterns   │ │ + DoomLoop     │  │
+│  │ 43-layer    │ │ 129 intel   │ │ 88 orch    │ │ 22-event hooks │  │
+│  │ middleware  │ │ modules     │ │ modules    │ │ + DoomLoop     │  │
 │  └─────────────┘ └─────────────┘ └────────────┘ └────────────────┘  │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
-│  │ 8-layer     │ │ 4-layer     │ │ 22 prov    │ │ Skill registry │  │
+│  │ 8-layer     │ │ 4-layer     │ │ 25 prov    │ │ Skill registry │  │
 │  │ memory      │ │ Computer Use│ │ + fallback │ │ + MCP registry │  │
 │  └─────────────┘ └─────────────┘ └────────────┘ └────────────────┘  │
 └──────────────────┬──────────────────────────────────────────────────┘
@@ -220,16 +226,16 @@ See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.m
 
 |   |   |
 |---|---|
-| **Source** | 1 419 TypeScript files (835 src · 584 tests) · ~427 000 LOC |
-| **Tests** | 583 test files · **9 512 passing** · 7 skipped · 33 failing · 46 s |
-| **Middleware** | 34 PIPELINE layers (in `src/middleware/pipeline.ts`) |
-| **Providers** | 19 (with capability augmentation) |
-| **Channels** | 25+ messaging adapters |
+| **Source** | 2 168 TypeScript files (1 178 src · 990 tests) |
+| **Middleware** | 43 PIPELINE layers (in `src/middleware/pipeline.ts`) |
+| **Providers** | 25 entries in `PROVIDER_DEFAULTS` (7 distinct adapter backends + capability augmentation) |
+| **Channels** | 35 messaging-adapter modules |
 | **Surfaces** | 7 (CLI · TUI · Desktop · iOS · Watch · CarPlay · Channels) |
 | **Memory layers** | 8 (FTS5 · vector · graph-RAG · episodic · semantic · temporal · working · archival) |
-| **Orchestration patterns** | 10 genuine multi-step patterns |
-| **Skills** | 142 markdown files (101 in `skills/` + 20 in `.wotann/skills/` + 21 BUILT_IN) |
-| **Hook events** | 21 (10 producer-wired · 11 advisory) with 23 BUILT_IN guards |
+| **Intelligence modules** | 129 in `src/intelligence/` (auto-reviewer · verification-cascade · DAP · karpathy-principles · …) |
+| **Orchestration patterns** | 88 modules in `src/orchestration/` (coordinator · waves · PWR · Ralph · council · squads · canary · …) |
+| **Skills** | 308 markdown files in `skills/` (plus `.wotann/skills/` and BUILT_IN guards) |
+| **Hook events** | 22 (10 producer-wired · 12 advisory) with 23 BUILT_IN guards |
 
 ---
 
@@ -238,10 +244,10 @@ See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.m
 ```
 src/
 ├── core/             Composition root (WotannRuntime) · agent bridge · types
-├── providers/        19 adapters · router · rate limiter · format translator
-├── middleware/       37-layer PIPELINE in `pipeline.ts` + TTSR streaming
-├── intelligence/     63 modules that meaningfully affect model behavior
-├── orchestration/    10 multi-step patterns (coordinator · waves · PWR · Ralph · council · ...)
+├── providers/        25 entries in PROVIDER_DEFAULTS · router · rate limiter · format translator
+├── middleware/       43-layer PIPELINE in `pipeline.ts` + TTSR streaming
+├── intelligence/     129 modules that meaningfully affect model behavior
+├── orchestration/    88 modules — coordinator · waves · PWR · Ralph · council · squads · canary · ...
 ├── memory/           SQLite + FTS5 · 8 layers · vector · graph-RAG · episodic
 ├── context/          5 compaction strategies · Ollama KV cache compression
 ├── prompt/           Engine · 18 prompt modules · instruction provenance

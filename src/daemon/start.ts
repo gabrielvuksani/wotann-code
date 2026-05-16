@@ -9,10 +9,13 @@
 import { KairosDaemon } from "./kairos.js";
 import { join } from "node:path";
 import { readFileSync, mkdirSync, existsSync, unlinkSync, appendFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { ensureAllSidecars } from "../utils/sidecar-downloader.js";
 import { resolveWotannHome } from "../utils/wotann-home.js";
 import { installProcessHandlers } from "../utils/process-handlers.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+
+const require = createRequire(import.meta.url);
 
 const wotannDir = resolveWotannHome();
 if (!existsSync(wotannDir)) {

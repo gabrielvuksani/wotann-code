@@ -14,12 +14,15 @@
  */
 
 import { existsSync, statSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { extname } from "node:path";
 import { processPDF } from "./pdf-processor.js";
 import { processDocx } from "./docx-processor.js";
 import { processXlsx } from "./xlsx-processor.js";
 import { ocrImage } from "../utils/vision-ocr.js";
 import { execFileNoThrow } from "../utils/execFileNoThrow.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Public types ────────────────────────────────────────────────────────
 

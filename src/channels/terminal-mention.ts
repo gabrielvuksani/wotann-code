@@ -13,6 +13,10 @@
  * snapshot in.
  */
 
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
 export interface TerminalSnapshot {
   readonly cwd: string;
   readonly lastCommand: string | undefined;

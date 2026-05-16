@@ -115,7 +115,9 @@ import {
   createSleepTimeConsumer,
   type SleepTimeConsumer,
 } from "../orchestration/sleep-time-consumer.js";
+import { createRequire } from "node:module";
 
+const require = createRequire(import.meta.url);
 const execFileAsync = promisify(execFile);
 
 export type DaemonStatus = "stopped" | "starting" | "running" | "stopping";
