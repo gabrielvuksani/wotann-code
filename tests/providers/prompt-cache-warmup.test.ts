@@ -174,13 +174,19 @@ describe("CacheHitTracker", () => {
 });
 
 // ── V9 T14.1b — 1h TTL variant ────────────────────────────────────────────
+//
+// 2026-05-16 S0-3: the default flipped. Anthropic changed the default
+// `cache_control` TTL from 1h to 5min in March 2026. WOTANN now
+// defaults to 1h (preserving pre-March-2026 behavior) and ALWAYS emits
+// `ttl` explicitly on every marker — silent defaults are dangerous
+// when the provider can change them under us.
 
 describe("resolveCacheTtl", () => {
-  it("defaults to 5m when no env gate", () => {
-    expect(resolveCacheTtl({})).toBe("5m");
+  it("defaults to 1h when no env gate (S0-3 preserves pre-March-2026 behavior)", () => {
+    expect(resolveCacheTtl({})).toBe("1h");
   });
 
-  it("returns 1h when ENABLE_PROMPT_CACHING_1H=1", () => {
+  it("returns 1h when legacy ENABLE_PROMPT_CACHING_1H=1 is set (no-op now)", () => {
     expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "1" })).toBe("1h");
   });
 
@@ -190,15 +196,22 @@ describe("resolveCacheTtl", () => {
     expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: " True " })).toBe("1h");
   });
 
-  it("stays at 5m for any non-truthy value", () => {
-    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "0" })).toBe("5m");
-    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "false" })).toBe("5m");
-    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "yes" })).toBe("5m");
-    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "" })).toBe("5m");
+  it("WOTANN_CACHE_TTL=5m opts out to the post-March-2026 Anthropic default", () => {
+    expect(resolveCacheTtl({ WOTANN_CACHE_TTL: "5m" })).toBe("5m");
+  });
+
+  it("legacy non-truthy values still resolve to 1h default (S0-3 change)", () => {
+    // Before S0-3 these returned 5m because that was the default.
+    // Now the default is 1h, so non-truthy legacy env values
+    // fall through to the new default.
+    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "0" })).toBe("1h");
+    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "false" })).toBe("1h");
+    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "yes" })).toBe("1h");
+    expect(resolveCacheTtl({ ENABLE_PROMPT_CACHING_1H: "" })).toBe("1h");
   });
 });
 
-describe("annotatePromptForCaching with 1h TTL", () => {
+describe("annotatePromptForCaching with explicit TTL", () => {
   it("whole strategy with ttl=1h emits ttl field on the marker", () => {
     const r = annotatePromptForCaching("sys".repeat(200), "whole", "1h");
     expect(r.blocks).toHaveLength(1);
@@ -208,13 +221,19 @@ describe("annotatePromptForCaching with 1h TTL", () => {
     expect(marker?.ttl).toBe("1h");
   });
 
-  it("whole strategy with default ttl (5m) omits the ttl field for wire compat", () => {
+  it("whole strategy with default ttl (S0-3: now defaults to 5m, explicit) emits ttl explicitly", () => {
+    // S0-3: the function signature default is still "5m" (the
+    // argument-level default) so callers who explicitly pass nothing
+    // get 5m. But the WIRE format now ALWAYS includes `ttl` — never
+    // omitted — to prevent the next default change from silently
+    // regressing behavior.
     const r = annotatePromptForCaching("sys".repeat(200), "whole");
     expect(r.blocks).toHaveLength(1);
     const marker = r.blocks[0]?.cache_control;
     expect(marker).toBeDefined();
     expect(marker?.type).toBe("ephemeral");
-    expect(marker?.ttl).toBeUndefined();
+    // S0-3 contract: ttl is ALWAYS defined — never undefined.
+    expect(marker?.ttl).toBeDefined();
   });
 
   it("no-cache with ttl=1h still emits no cache_control (no-cache wins)", () => {

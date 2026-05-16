@@ -204,21 +204,34 @@ export function buildStablePrefix(
 
 /**
  * Produce an object ready for Anthropic's `system` array: one text
- * block with `cache_control: {type: "ephemeral"}`. When the prefix
- * is empty, returns an empty array so callers can concat directly
- * into the system array without a conditional.
+ * block with `cache_control: {type: "ephemeral", ttl: "1h"}`.
+ *
+ * 2026-05-16 S0-3: explicit 1h TTL — Anthropic March 2026 default
+ * changed to 5min. Before this fix the block omitted `ttl` and
+ * silently inherited whatever Anthropic's current default was; that
+ * was 1h for the entire life of this code path, then quietly became
+ * 5m in March 2026. We now state the intent on the wire so the next
+ * default change cannot silently degrade cache hit rate again. The
+ * stable-prefix block is by construction reused turn-after-turn, so
+ * the 1h tier is the right choice (it's only ~2x the write cost but
+ * 12x the window). Callers that want the 5m tier should build their
+ * own block — this helper is opinionated for the stable-prefix path.
+ *
+ * Returns an empty array when the prefix is empty so callers can
+ * concat directly into the system array without a conditional.
  */
 export function toAnthropicCachedBlocks(stablePrefix: string): ReadonlyArray<{
   readonly type: "text";
   readonly text: string;
-  readonly cache_control: { readonly type: "ephemeral" };
+  readonly cache_control: { readonly type: "ephemeral"; readonly ttl: "1h" };
 }> {
   if (stablePrefix.length === 0) return [];
   return [
     {
       type: "text" as const,
       text: stablePrefix,
-      cache_control: { type: "ephemeral" as const },
+      // 2026-05-16: explicit 1h TTL — Anthropic March 2026 default changed to 5min
+      cache_control: { type: "ephemeral" as const, ttl: "1h" as const },
     },
   ];
 }

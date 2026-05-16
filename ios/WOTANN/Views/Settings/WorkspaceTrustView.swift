@@ -93,6 +93,30 @@ struct WorkspaceTrustView: View {
                 .disabled(newPath.trimmingCharacters(in: .whitespaces).isEmpty || isLoading)
                 .accessibilityLabel("Trust this workspace")
 
+                // 2026-05-16 — closes WIRE-followup #4 from
+                // docs/audit-2026-05-16/rpc-triage-report.md. The
+                // workspace.untrust RPC handler already existed but had
+                // no calling surface. Untrust by exact path — the list
+                // above shows anonymized hashes only, so we can't bind
+                // an untrust button to a row. Asking for the path keeps
+                // the privacy guarantee while making the surface live.
+                Button(role: .destructive) {
+                    Task { @MainActor in
+                        await untrustWorkspace()
+                    }
+                } label: {
+                    HStack(spacing: WTheme.Spacing.xs) {
+                        Image(systemName: "minus.shield")
+                            .font(.wotannScaled(size: 14, weight: .semibold))
+                        Text("Remove Trust for This Workspace")
+                            .font(.wotannScaled(size: 15, weight: .semibold, design: .rounded))
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .disabled(newPath.trimmingCharacters(in: .whitespaces).isEmpty || isLoading)
+                .accessibilityLabel("Untrust this workspace")
+
                 if let msg = statusMessage {
                     HStack(alignment: .top, spacing: WTheme.Spacing.sm) {
                         Image(systemName: msg.starts(with: "Error") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
@@ -158,6 +182,29 @@ struct WorkspaceTrustView: View {
                 await loadTrusted()
             } else {
                 statusMessage = "Error: trust handler did not return ok"
+            }
+        } catch {
+            statusMessage = "Error: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func untrustWorkspace() async {
+        let path = newPath.trimmingCharacters(in: .whitespaces)
+        guard !path.isEmpty else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let response = try await connectionManager.rpcClient.send(
+                "workspace.untrust", params: ["path": .string(path)]
+            )
+            if response.result?.objectValue?["ok"]?.boolValue == true {
+                let removed = response.result?.objectValue?["removed"]?.boolValue ?? false
+                statusMessage = removed ? "Untrusted: \(path)" : "Was not trusted: \(path)"
+                newPath = ""
+                await loadTrusted()
+            } else {
+                statusMessage = "Error: untrust handler did not return ok"
             }
         } catch {
             statusMessage = "Error: \(error.localizedDescription)"

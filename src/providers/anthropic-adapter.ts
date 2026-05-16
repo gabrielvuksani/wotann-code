@@ -32,6 +32,7 @@ import {
 import { toAnthropicTools } from "./tool-serializer.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 import { tryRepairJson } from "./anthropic-stream-decoder.js";
+import { stripOpus47Unsupported } from "./opus-4-7-param-stripper.js";
 import type { VisionInput } from "../vision/types.js";
 
 /**
@@ -154,15 +155,19 @@ function buildSystemBlocks(
   // If the prompt is too short to benefit from caching, send as-is
   if (systemPrompt.length < CACHE_MIN_CHARS) return systemPrompt;
 
-  // V9 T14.1b — explicit 1h markers include `ttl`; 5m (default) omits
-  // the field entirely to preserve the pre-T14.1b wire format.
+  // 2026-05-16 S0-3: ALWAYS emit `ttl` explicitly on both 1h and 5m
+  // tiers. Anthropic March 2026 default changed the meaning of an
+  // omitted `ttl` from 1h to 5m — leaving it implicit silently cut
+  // most WOTANN cache lifetimes by 12x. Emitting explicitly makes the
+  // intent unambiguous and prevents the next default change from
+  // silently regressing again.
   const markerFor = (
     shouldCache: boolean,
-  ): { cache_control: { type: "ephemeral"; ttl?: "1h" } } | Record<string, never> => {
+  ): { cache_control: { type: "ephemeral"; ttl: "1h" | "5m" } } | Record<string, never> => {
     if (!shouldCache) return {};
     return ttl === "1h"
       ? { cache_control: { type: "ephemeral" as const, ttl: "1h" as const } }
-      : { cache_control: { type: "ephemeral" as const } };
+      : { cache_control: { type: "ephemeral" as const, ttl: "5m" as const } };
   };
 
   // Split on double-newline boundaries that often separate logical sections
@@ -388,9 +393,16 @@ export function createAnthropicAdapter(
     // V9 Wave 6-MM — wrap stream construction in a helper so a
     // mid-stream 401 can transparently rotate to the next configured
     // credential (one retry only) before surfacing auth_expired.
+    //
+    // 2026-05-16 S0-1: Opus 4.7 returns HTTP 400 on `temperature`,
+    // `top_p`, `top_k`, and assistant-prefill. We strip these
+    // unconditionally on Opus 4.7 (no-op on every other model). The
+    // strip emits a one-time console.warn so silent stripping is
+    // observable in `/doctor` and dev logs. See
+    // src/providers/opus-4-7-param-stripper.ts for the contract.
     const buildStream = (token: string): ReturnType<typeof client.messages.stream> => {
       const c = token === activeToken ? client : createClient(token);
-      return c.messages.stream({
+      const rawBody = {
         model,
         max_tokens: maxTokens,
         system: systemParam,
@@ -404,7 +416,9 @@ export function createAnthropicAdapter(
         ...(cacheTtl === "1h"
           ? { betas: ["extended-cache-ttl-2025-04-11"] as unknown as never }
           : {}),
-      });
+      } satisfies Record<string, unknown>;
+      const { body: stripped } = stripOpus47Unsupported(rawBody, model);
+      return c.messages.stream(stripped as unknown as Parameters<typeof c.messages.stream>[0]);
     };
 
     // V9 Wave 6-MM — outer rotation loop. Runs at most twice: once

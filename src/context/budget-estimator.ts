@@ -33,6 +33,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { isWorkspaceTrusted } from "../utils/trusted-workspaces.js";
+import { tokenMultiplierForModel } from "./inspector.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -54,6 +55,15 @@ export interface BudgetEstimateOptions {
    * the active model's `maxContextTokens` for a precise meter.
    */
   readonly maxContextTokens?: number;
+  /**
+   * 2026-05-16 S0-2: the active model id. When set to an Opus 4.7
+   * variant, the estimator scales the chars/4 baseline by 1.35x to
+   * match Opus 4.7's new tokenizer (which uses ~35% more tokens than
+   * Opus 4.6 for the same text). Omitting `model` preserves the
+   * legacy estimate — the field is optional so existing callers do
+   * not need to change shape.
+   */
+  readonly model?: string;
 }
 
 export interface FileBudgetEntry {
@@ -136,8 +146,11 @@ function safeStatBytes(path: string): number {
   }
 }
 
-function entry(label: string, bytes: number): FileBudgetEntry {
-  return { label, bytes, estimatedTokens: Math.ceil(bytes / 4) };
+function entry(label: string, bytes: number, multiplier: number): FileBudgetEntry {
+  // 2026-05-16 S0-2: apply the model-conditional multiplier so per-file
+  // token counts in the TUI overlay match what the model will actually
+  // see (Opus 4.7 = 1.35x).
+  return { label, bytes, estimatedTokens: Math.ceil((bytes / 4) * multiplier) };
 }
 
 /**
@@ -149,6 +162,10 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
   const trustResult = isWorkspaceTrusted(options.workspaceRoot);
   const trusted = trustResult.trusted;
   const maxTokens = options.maxContextTokens ?? 200_000;
+  // 2026-05-16 S0-2: scale all per-file token counts by the model's
+  // tokenizer multiplier (Opus 4.7 = 1.35x). Defaults to 1.0 when no
+  // model is given so the legacy estimate is preserved exactly.
+  const multiplier = tokenMultiplierForModel(options.model);
 
   const ignoreTrust = options.ignoreTrustGate === true;
   if (!trusted && !ignoreTrust) {
@@ -190,13 +207,13 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
     const actual = rootByLower.get(canonical.toLowerCase());
     if (!actual) continue;
     const bytes = safeStatBytes(join(options.workspaceRoot, actual));
-    if (bytes > 0) files.push(entry(actual, bytes));
+    if (bytes > 0) files.push(entry(actual, bytes, multiplier));
   }
   for (const filename of ROOT_EXACT_FILES) {
     const fullPath = join(options.workspaceRoot, filename);
     if (!existsSync(fullPath)) continue;
     const bytes = safeStatBytes(fullPath);
-    if (bytes > 0) files.push(entry(filename, bytes));
+    if (bytes > 0) files.push(entry(filename, bytes, multiplier));
   }
 
   // Per-subdir AGENTS.md scan
@@ -215,7 +232,7 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
     const matched = childEntries.find((e) => e.toLowerCase() === AGENTS_MD_LOWER);
     if (!matched) continue;
     const bytes = safeStatBytes(join(subdirPath, matched));
-    if (bytes > 0) files.push(entry(`${subdir}/${matched}`, bytes));
+    if (bytes > 0) files.push(entry(`${subdir}/${matched}`, bytes, multiplier));
   }
 
   // .wotann bootstrap
@@ -225,7 +242,7 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
       const path = join(wotannDir, name);
       if (!existsSync(path)) continue;
       const bytes = safeStatBytes(path);
-      if (bytes > 0) wotannEntries.push(entry(`.wotann/${name}`, bytes));
+      if (bytes > 0) wotannEntries.push(entry(`.wotann/${name}`, bytes, multiplier));
     }
     // .wotann/rules/*.md
     const rulesDir = join(wotannDir, "rules");
@@ -240,7 +257,7 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
         if (!r.endsWith(".md")) continue;
         const path = join(rulesDir, r);
         const bytes = safeStatBytes(path);
-        if (bytes > 0) wotannEntries.push(entry(`.wotann/rules/${r}`, bytes));
+        if (bytes > 0) wotannEntries.push(entry(`.wotann/rules/${r}`, bytes, multiplier));
       }
     }
   }
@@ -250,7 +267,12 @@ export function estimateContextBudget(options: BudgetEstimateOptions): ContextBu
 
   const totalBytes =
     files.reduce((s, f) => s + f.bytes, 0) + wotannEntries.reduce((s, f) => s + f.bytes, 0);
-  const estimatedTokens = Math.ceil(totalBytes / 4);
+  // 2026-05-16 S0-2: sum per-file `estimatedTokens` (already
+  // multiplier-adjusted) instead of recomputing from bytes/4 — the
+  // multiplier must apply to the aggregate, not just the per-file UI.
+  const estimatedTokens =
+    files.reduce((s, f) => s + f.estimatedTokens, 0) +
+    wotannEntries.reduce((s, f) => s + f.estimatedTokens, 0);
   const contextFraction = maxTokens > 0 ? estimatedTokens / maxTokens : 0;
 
   let hint: string | undefined;

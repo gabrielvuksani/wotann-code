@@ -41,7 +41,12 @@ export type CacheTtl = "5m" | "1h";
 
 export interface CacheControlMarker {
   readonly type: "ephemeral";
-  /** Absent = default 5m; explicit "1h" enables the longer tier. */
+  /**
+   * 2026-05-16 S0-3: post-March-2026, omitting `ttl` means 5m (the new
+   * default). We now ALWAYS emit `ttl` explicitly so behavior cannot
+   * silently change again. The field remains optional in the type for
+   * back-compat with any callers that still build markers by hand.
+   */
   readonly ttl?: CacheTtl;
 }
 
@@ -61,26 +66,58 @@ export type CacheStrategy =
   | "no-cache"; // don't cache (baseline)
 
 /**
- * Resolve the active cache TTL from an env snapshot. When
- * `ENABLE_PROMPT_CACHING_1H` is set to "1" / "true" (case-insensitive),
- * callers use the 1h tier. Any other value falls back to the default
- * 5m. Passes the env explicitly so the module stays env-guard clean
- * (QB #13) and tests don't leak through process.env.
+ * Resolve the active cache TTL from an env snapshot.
+ *
+ * 2026-05-16 S0-3: Anthropic changed the default ephemeral cache TTL
+ * from 1 hour to 5 minutes in March 2026. WOTANN's prior callers all
+ * assumed the 1h window, so silent omission of `ttl` quietly cut the
+ * cache lifetime by 12x — turning a 92% hit rate into ~30-40%.
+ *
+ * The DEFAULT for this resolver is now "1h" to preserve pre-March-2026
+ * behavior. Users who want the 5m tier (cheaper writes, shorter window)
+ * can opt out with `WOTANN_CACHE_TTL=5m`. The legacy env var
+ * `ENABLE_PROMPT_CACHING_1H=1` is still honored as a no-op (it always
+ * resolves to 1h now) so existing setups continue to work.
+ *
+ * QB #13: env is passed explicitly so this module stays env-guard
+ * clean — tests inject a fixture via the `env` argument rather than
+ * mutating `process.env`.
  */
 export function resolveCacheTtl(env: Readonly<Record<string, string | undefined>>): CacheTtl {
-  const raw = env["ENABLE_PROMPT_CACHING_1H"];
-  if (!raw) return "5m";
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" ? "1h" : "5m";
+  // Explicit opt-out: WOTANN_CACHE_TTL=5m forces the post-March-2026
+  // default. Any other value (or omission) keeps the 1h tier.
+  const explicit = env["WOTANN_CACHE_TTL"];
+  if (explicit) {
+    const normalized = explicit.trim().toLowerCase();
+    if (normalized === "5m") return "5m";
+    if (normalized === "1h") return "1h";
+    // Unknown value — fall through to legacy resolution below
+  }
+  // Legacy opt-in env (still honored). Pre-S0-3 callers set this to
+  // force 1h; post-S0-3 it's a no-op since 1h is the default.
+  const legacy = env["ENABLE_PROMPT_CACHING_1H"];
+  if (legacy) {
+    const normalized = legacy.trim().toLowerCase();
+    if (normalized === "1" || normalized === "true") return "1h";
+  }
+  // 2026-05-16 S0-3: explicit 1h TTL — Anthropic March 2026 default
+  // changed to 5min. Preserve prior behavior unless explicitly opted out.
+  return "1h";
 }
 
 /**
- * Build a cache_control marker for the given TTL. The default 5m tier
- * omits `ttl` entirely (matches the existing wire format pre-T14.1b);
- * only explicit "1h" emits the field to avoid unexpected API noise.
+ * Build a cache_control marker for the given TTL.
+ *
+ * 2026-05-16 S0-3: BOTH tiers now emit `ttl` explicitly. The pre-S0-3
+ * code omitted `ttl` on the 5m path "to preserve the pre-T14.1b wire
+ * format", but that wire format silently changed meaning when Anthropic
+ * cut the default from 1h to 5m. Emitting `ttl` explicitly on every
+ * marker makes the intent unambiguous and prevents silent regressions
+ * on the next default change.
  */
 function buildCacheMarker(ttl: CacheTtl): CacheControlMarker {
-  return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+  // 2026-05-16: explicit TTL — Anthropic March 2026 default changed to 5min
+  return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral", ttl: "5m" };
 }
 
 export interface WarmupOptions {

@@ -230,10 +230,52 @@ export class ContextSourceInspector {
 
 /**
  * Fast token estimation using character count heuristic.
- * Accurate to ±10% for English text.
+ * Accurate to ±10% for English text on the GPT-2 / Claude 4.6 / Gemini 2
+ * tokenizers (the 2025-era baseline).
+ *
+ * Pass `model` to get a model-conditional estimate. Opus 4.7 shipped
+ * with a NEW tokenizer in 2026 that uses ~35% more tokens than 4.6 for
+ * the same text — without this correction, every budget heuristic
+ * (compaction floor, window-intelligence, budget-estimator, sharding)
+ * silently underestimates Opus 4.7 cost. See `opus47TokenMultiplier`
+ * below for the source.
+ *
+ * When `model` is omitted, the legacy 4-chars-per-token heuristic
+ * applies. Callers that don't know the model (e.g. middleware that
+ * runs before model selection) get the baseline; callers that do know
+ * (provider adapter, budget estimator UI, cost predictor) pass it.
  */
-export function estimateTokens(text: string): number {
+export function estimateTokens(text: string, model?: string): number {
   if (text.length === 0) return 0;
   // Average: 4 characters per token for English text
-  return Math.ceil(text.length / 4);
+  const baseline = Math.ceil(text.length / 4);
+  return Math.ceil(baseline * tokenMultiplierForModel(model));
+}
+
+/**
+ * Opus 4.7's new tokenizer burns ~35% more tokens than Opus 4.6 / 4.5
+ * for the same text. Source: research-2026-sota.md §2.2 "What's new in
+ * Opus 4.7" + dev.to/anthropic-tokenizer-shift Apr 2026 community
+ * measurements (averaged 33-37% expansion across HumanEval+, SWE-bench
+ * snippets, conversational text). The multiplier is documented as a
+ * single source of truth so all token estimators stay in sync.
+ *
+ * The 1.35 factor is conservative (mid-range of the observed band).
+ * Callers that need a tighter bound on a specific corpus should run
+ * the real tokenizer; the multiplier exists for heuristic budgeting.
+ */
+export const OPUS_4_7_TOKEN_MULTIPLIER = 1.35;
+
+/**
+ * Return the multiplier to apply to the baseline (chars/4) estimate
+ * for a given model. Pure: only branches on the model id, no IO, no
+ * cached state — safe to call per-keystroke in TUI overlays.
+ *
+ * Pattern: case-insensitive prefix match on the model family. Returns
+ * 1.0 for unknown models so the legacy estimate is preserved.
+ */
+export function tokenMultiplierForModel(model: string | undefined): number {
+  if (!model) return 1.0;
+  if (/^claude-opus-4-7/i.test(model)) return OPUS_4_7_TOKEN_MULTIPLIER;
+  return 1.0;
 }
