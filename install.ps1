@@ -84,8 +84,8 @@ if (-not $nodeVer) {
     exit 1
 }
 
-if ($nodeVer.Major -lt 20) {
-    Write-Err "Node $($nodeVer.Raw) is too old. WOTANN requires Node 20 or newer."
+if ($nodeVer.Major -lt 22) {
+    Write-Err "Node $($nodeVer.Raw) is too old. WOTANN requires Node 22 or newer."
     Write-Err "Upgrade via: winget upgrade OpenJS.NodeJS.LTS"
     exit 1
 }
