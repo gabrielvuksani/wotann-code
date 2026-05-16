@@ -1516,6 +1516,10 @@ export {
   type FlattenedParameter,
   type FlattenOptions,
 } from "./providers/tool-format-flattener.js";
+export {
+  getAmplifierConfigForModel,
+  getAmplifierConfigForTier,
+} from "./intelligence/amplifier-config-selector.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";

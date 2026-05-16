@@ -1,0 +1,103 @@
+/**
+ * Tests for the amplifier-config-selector — collapses the
+ * model-size-classifier + AmplifierConfig wire into one function.
+ */
+
+import { describe, it, expect } from "vitest";
+import {
+  getAmplifierConfigForModel,
+  getAmplifierConfigForTier,
+} from "../../src/intelligence/amplifier-config-selector.js";
+
+describe("getAmplifierConfigForModel — tier mapping", () => {
+  it("tiny tier → mandatoryRetrieval ON + 1.5× reasoning multiplier", () => {
+    const c = getAmplifierConfigForModel("gemma-2b");
+    expect(c.mandatoryRetrieval).toBe(true);
+    expect(c.reasoningBudgetMultiplier).toBe(1.5);
+    expect(c.mandatoryPlanning).toBe(true);
+    expect(c.forcedVerification).toBe(true);
+  });
+
+  it("small tier → mandatoryRetrieval ON + 1.25× reasoning multiplier", () => {
+    const c = getAmplifierConfigForModel("qwen2.5-coder:7b");
+    expect(c.mandatoryRetrieval).toBe(true);
+    expect(c.reasoningBudgetMultiplier).toBe(1.25);
+  });
+
+  it("medium tier → mandatoryRetrieval OFF + 1.0× multiplier", () => {
+    const c = getAmplifierConfigForModel("yi-9b-chat");
+    expect(c.mandatoryRetrieval).toBe(false);
+    expect(c.reasoningBudgetMultiplier).toBe(1.0);
+  });
+
+  it("large tier → light touch (no retrieval, no extra reasoning)", () => {
+    const c = getAmplifierConfigForModel("claude-opus-4-7");
+    expect(c.mandatoryRetrieval).toBe(false);
+    expect(c.reasoningBudgetMultiplier).toBe(1.0);
+  });
+
+  it("unknown tier → conservative default (matches medium)", () => {
+    const c = getAmplifierConfigForModel("custom-finetune-2026");
+    expect(c.mandatoryRetrieval).toBe(false);
+    expect(c.reasoningBudgetMultiplier).toBe(1.0);
+  });
+});
+
+describe("getAmplifierConfigForModel — monotonicity invariant", () => {
+  it("reasoning multiplier shrinks as model size grows", () => {
+    const tiny = getAmplifierConfigForModel("gemma-2b").reasoningBudgetMultiplier;
+    const small = getAmplifierConfigForModel("qwen-7b").reasoningBudgetMultiplier;
+    const medium = getAmplifierConfigForModel("qwen-14b").reasoningBudgetMultiplier;
+    const large = getAmplifierConfigForModel("claude-opus-4-7").reasoningBudgetMultiplier;
+    expect(tiny).toBeGreaterThanOrEqual(small);
+    expect(small).toBeGreaterThanOrEqual(medium);
+    expect(medium).toBeGreaterThanOrEqual(large);
+  });
+});
+
+describe("getAmplifierConfigForModel — overrides", () => {
+  it("caller overrides win over tier defaults", () => {
+    const c = getAmplifierConfigForModel("gemma-2b", { mandatoryRetrieval: false });
+    expect(c.mandatoryRetrieval).toBe(false);
+    // Other tier defaults preserved
+    expect(c.reasoningBudgetMultiplier).toBe(1.5);
+  });
+
+  it("partial overrides merge cleanly", () => {
+    const c = getAmplifierConfigForModel("claude-opus-4-7", {
+      mandatoryRetrieval: true,
+      reasoningBudgetMultiplier: 2.0,
+    });
+    expect(c.mandatoryRetrieval).toBe(true);
+    expect(c.reasoningBudgetMultiplier).toBe(2.0);
+    expect(c.forcedVerification).toBe(true); // tier default preserved
+  });
+});
+
+describe("getAmplifierConfigForTier", () => {
+  it("returns the same base config the model lookup uses", () => {
+    const fromTier = getAmplifierConfigForTier("small");
+    const fromModel = getAmplifierConfigForModel("qwen-7b");
+    expect(fromTier.mandatoryRetrieval).toBe(fromModel.mandatoryRetrieval);
+    expect(fromTier.reasoningBudgetMultiplier).toBe(fromModel.reasoningBudgetMultiplier);
+  });
+
+  it("returned base config is frozen (no in-place mutation)", () => {
+    const c = getAmplifierConfigForTier("tiny");
+    expect(Object.isFrozen(c)).toBe(true);
+  });
+});
+
+describe("integration with IntelligenceAmplifier", () => {
+  it("can drive the amplifier directly without manual config build", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const config = getAmplifierConfigForModel("gemma-2b");
+    const amp = new IntelligenceAmplifier(config);
+    const result = amp.amplify(
+      "Refactor the authentication system across multiple files to use the new OAuth provider",
+    );
+    // Tiny-tier preamble should fire mandatoryRetrieval before planning.
+    expect(result.amplified).toContain("BEFORE planning or coding, retrieve relevant context");
+    expect(result.amplified).toContain("BEFORE writing any code");
+  });
+});
