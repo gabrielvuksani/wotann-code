@@ -46,6 +46,7 @@ import { join as pathJoin } from "node:path";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
+import { clipboardCopy } from "../utils/platform.js";
 import { resolveCompanionPort } from "../daemon/port-resolver.js";
 import { WebSocketServer } from "ws";
 import { parse as yamlParse } from "yaml";
@@ -1323,10 +1324,7 @@ export class CompanionServer {
    * pipeline — tasks resolve with { success, result } when the underlying
    * stream ends, or { success:false, result:"error…" } on exception.
    */
-  setRuntime(
-    runtime: import("../core/runtime.js").WotannRuntime,
-    ready?: Promise<void>,
-  ): void {
+  setRuntime(runtime: import("../core/runtime.js").WotannRuntime, ready?: Promise<void>): void {
     this.runtime = runtime;
     this.runtimeReady = ready ?? null;
     this.taskMonitor = new TaskMonitorHandler(async (prompt: string) => {
@@ -1435,7 +1433,11 @@ export class CompanionServer {
     const endpoints = this.getRemoteEndpoints();
     const hasConfiguredEndpoint = endpoints.some((endpoint) => endpoint.kind === "configured");
     const hasTailnetEndpoint = endpoints.some((endpoint) => endpoint.kind === "tailnet");
-    const mode = hasConfiguredEndpoint ? "configured-url" : hasTailnetEndpoint ? "tailscale" : "unconfigured";
+    const mode = hasConfiguredEndpoint
+      ? "configured-url"
+      : hasTailnetEndpoint
+        ? "tailscale"
+        : "unconfigured";
     const status = endpoints.length > 0 ? "ready" : "missing-endpoint";
     const setupOptions: CompanionRemoteSetupOption[] = [
       {
@@ -1452,7 +1454,7 @@ export class CompanionServer {
         detail:
           "Use any free tunnel or reverse proxy you already trust, then point WOTANN at its WebSocket URL.",
         command:
-          "printf '{\"remoteUrl\":\"wss://your-host.example\"}\\n' > ~/.wotann/remote-access.json",
+          'printf \'{"remoteUrl":"wss://your-host.example"}\\n\' > ~/.wotann/remote-access.json',
         recommended: false,
       },
     ];
@@ -1480,11 +1482,9 @@ export class CompanionServer {
     }
     const configPath = resolveWotannHomeSubdir("remote-access.json");
     mkdirSync(resolveWotannHomeSubdir(), { recursive: true });
-    writeFileAtomic(
-      configPath,
-      `${JSON.stringify({ remoteUrl: rawUrl.trim() }, null, 2)}\n`,
-      { mode: 0o600 },
-    );
+    writeFileAtomic(configPath, `${JSON.stringify({ remoteUrl: rawUrl.trim() }, null, 2)}\n`, {
+      mode: 0o600,
+    });
     return this.getRemoteAccessStatus();
   }
 
@@ -2300,7 +2300,9 @@ export class CompanionServer {
   }
 
   private promptFromChatParams(params: Record<string, unknown>): string {
-    return (params["content"] as string | undefined) ?? (params["prompt"] as string | undefined) ?? "";
+    return (
+      (params["content"] as string | undefined) ?? (params["prompt"] as string | undefined) ?? ""
+    );
   }
 
   private conversationIdFromChatParams(params: Record<string, unknown>): string | null {
@@ -2310,7 +2312,9 @@ export class CompanionServer {
       : null;
   }
 
-  private attachmentsFromChatParams(params: Record<string, unknown>): readonly Attachment[] | undefined {
+  private attachmentsFromChatParams(
+    params: Record<string, unknown>,
+  ): readonly Attachment[] | undefined {
     const attachments = params["attachments"];
     if (Array.isArray(attachments)) {
       return attachments.filter((item): item is Attachment => {
@@ -2623,14 +2627,19 @@ export class CompanionServer {
       if (!text) {
         return { accepted: false, reason: "Empty clipboard content" };
       }
-      // Actually write to macOS clipboard via pbcopy
+      // HIGH-2 audit fix: route via clipboardCopy() so Windows (clip) and
+      // Linux (xclip) work too — the prior hardcoded pbcopy was macOS-only
+      // and silently ENOENT on Windows/Linux companion hosts.
       try {
-        const pbcopy = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
-        pbcopy.stdin?.write(text);
-        pbcopy.stdin?.end();
+        const cb = clipboardCopy();
+        const child = spawn(cb.file, [...cb.argv], {
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.stdin?.write(text);
+        child.stdin?.end();
         console.info(`[companion] Clipboard injected from ${source}: ${text.length} chars`);
       } catch (err) {
-        console.error("[companion] pbcopy failed:", err);
+        console.error("[companion] clipboard write failed:", err);
       }
       return {
         accepted: true,

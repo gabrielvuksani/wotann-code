@@ -16,7 +16,12 @@
 import { execFileSync } from "node:child_process";
 import { homedir, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import { whichBinary } from "../utils/platform.js";
+// HIGH-2 audit fix: `clipboardCopy` from platform.ts collides with the
+// local Ctrl+C-simulator export of the same name in this file. Alias the
+// platform helper to `platformClipboardWrite` so both APIs coexist —
+// platformClipboardWrite returns the {file, argv} tuple for writing via
+// stdin, while the local clipboardCopy() simulates a Cmd/Ctrl+C keystroke.
+import { whichBinary, clipboardCopy as platformClipboardWrite } from "../utils/platform.js";
 
 // V9 T1.1 follow-up: keep CamoufoxBrowser as a type-only top-level
 // import + lazy runtime-value import inside launchStealthBrowser().
@@ -997,22 +1002,22 @@ const ROUTE_TABLE: ReadonlyMap<string, RouteHandler> = new Map<string, RouteHand
     (p: Record<string, string>) => {
       const text = p["text"] ?? "";
       try {
-        if (detectPlatform() === "darwin") {
-          execFileSync("pbcopy", [], {
-            input: text,
-            stdio: ["pipe", "pipe", "pipe"],
-            timeout: 3000,
-          });
-          return { success: true, output: "Copied to clipboard" };
+        // HIGH-2 audit fix: route through platformClipboardWrite() which
+        // returns the platform-correct binary + argv (pbcopy on macOS,
+        // clip on Windows, xclip on Linux). The legacy branching on
+        // detectPlatform + isAvailable("xclip") missed Windows entirely.
+        const cb = platformClipboardWrite();
+        // For Linux, only attempt if xclip is on PATH — clip is always
+        // present on Windows since XP; pbcopy is always present on macOS.
+        if (cb.file === "xclip" && !isAvailable("xclip")) {
+          return { success: false, output: "Clipboard not available (xclip missing)" };
         }
-        if (isAvailable("xclip")) {
-          execFileSync("xclip", ["-selection", "clipboard"], {
-            input: text,
-            stdio: ["pipe", "pipe", "pipe"],
-            timeout: 3000,
-          });
-          return { success: true, output: "Copied to clipboard" };
-        }
+        execFileSync(cb.file, [...cb.argv], {
+          input: text,
+          stdio: ["pipe", "pipe", "pipe"],
+          timeout: 3000,
+        });
+        return { success: true, output: "Copied to clipboard" };
       } catch {
         /* fall through */
       }
@@ -1120,5 +1125,31 @@ export async function launchStealthBrowser(url: string): Promise<PageResult> {
   } finally {
     // Close the persistent driver subprocess now that this one-shot op is done.
     await browser.close();
+  }
+}
+
+// ── Android Backend (2026-05-16 Top-priority research-extraction.md #13) ─
+//
+// AdbAndroid is the Android control surface (operator-adb pattern from
+// UI-TARS-desktop). Registered here as a backend that the desktop-action
+// router can dispatch to via the "android-*" action prefix. We keep this
+// registration minimal — the adb-android module owns the heavy lifting.
+// Lazy-imported so platform-bindings module-load doesn't probe for adb on
+// every consumer (the constructor invokes commandExists which spawns
+// `which adb` synchronously).
+
+/**
+ * Acquire the Android backend on demand. Returns null when adb is not
+ * installed; the caller decides whether to surface a warning. Never
+ * throws — keeps consumers of platform-bindings safe to import on
+ * adb-free machines.
+ */
+export async function getAndroidBackend(): Promise<unknown | null> {
+  try {
+    const { registerAdbAndroidBackend } = await import("./adb-android.js");
+    return registerAdbAndroidBackend();
+  } catch {
+    // adb-android module load failure (rare — only if the build is broken)
+    return null;
   }
 }

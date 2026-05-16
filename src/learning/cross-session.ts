@@ -17,6 +17,16 @@ import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import type { MemoryStore } from "../memory/store.js";
 
+// Per-project learnings injection (gstack-pattern). Re-exported so the
+// cross-session surface owns the full "extract -> inject" pipeline.
+export {
+  injectPerProjectLearnings,
+  persistExtractedLearning,
+  loadProjectLearnings,
+  recordProjectLearning,
+} from "./per-project-learnings-injection.js";
+export type { ProjectLearning, InjectionOptions } from "./per-project-learnings-injection.js";
+
 export interface Learning {
   readonly id: string;
   readonly type: LearningType;
@@ -53,12 +63,17 @@ export interface TraceAction {
   readonly timestamp: number;
 }
 
+// Imported lazily inside extractLearnings to keep the cross-session
+// surface usable in test contexts that haven't set WOTANN_HOME.
+import { persistExtractedLearning as _persistExtractedLearningImpl } from "./per-project-learnings-injection.js";
+
 export class CrossSessionLearner {
   private learnings: Map<string, Learning> = new Map();
   private currentTrace: TraceAction[] = [];
   private sessionId: string;
   private readonly persistPath: string | undefined;
   private memoryStore: MemoryStore | null = null;
+  private projectRoot: string | null = null;
 
   constructor(sessionId?: string, persistPath?: string) {
     this.sessionId = sessionId ?? randomUUID();
@@ -78,6 +93,16 @@ export class CrossSessionLearner {
    */
   setMemoryStore(store: MemoryStore): void {
     this.memoryStore = store;
+  }
+
+  /**
+   * Set the project root for per-project learnings injection (gstack pattern).
+   * When set, every extractLearnings() call also appends entries to the
+   * project's JSONL store via {@link _persistExtractedLearningImpl}. When
+   * unset (default), this remains a pure cross-session-only learner.
+   */
+  setProjectRoot(root: string): void {
+    this.projectRoot = root;
   }
 
   /**
@@ -135,8 +160,26 @@ export class CrossSessionLearner {
 
     this.persist();
     this.persistToMemoryStore(extracted);
+    this.persistToProjectJsonl(extracted);
 
     return extracted;
+  }
+
+  /**
+   * Per-project learnings injection sink (gstack pattern). When a
+   * projectRoot has been set, every newly-extracted learning is appended
+   * to the project's JSONL store so future sessions can inject them.
+   */
+  private persistToProjectJsonl(extracted: readonly Learning[]): void {
+    if (this.projectRoot === null || extracted.length === 0) return;
+    for (const l of extracted) {
+      try {
+        _persistExtractedLearningImpl(this.projectRoot, l);
+      } catch {
+        // Best-effort: per-project learnings is an optimization, not a
+        // correctness path. Persisting must never crash the extractor.
+      }
+    }
   }
 
   /**

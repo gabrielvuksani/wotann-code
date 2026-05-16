@@ -15,7 +15,7 @@
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { execFileSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
-import { platform } from "node:os";
+import { urlOpener, UnsafeUrlError } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────────
 
@@ -59,20 +59,27 @@ function generateCodeChallenge(verifier: string): string {
 
 // ── Browser Opening ────────────────────────────────────────
 
+/**
+ * LOW-4 audit fix: the inline openBrowser used to duplicate the platform
+ * branching from src/utils/platform.ts:urlOpener(). Two divergent
+ * implementations meant fixes (Windows `start ""` empty-title quirk, URL
+ * validator that rejects shell metacharacters) had to be applied in both
+ * places. Routing through the canonical helper gives us a single source
+ * of truth AND the stricter URL validator (UnsafeUrlError on shell-meta
+ * characters / control chars / non-http(s) schemes) for free.
+ *
+ * Returns false when urlOpener rejects the URL (malicious input) or when
+ * execFileSync throws (no opener binary on PATH, headless environment).
+ */
 function openBrowser(url: string): boolean {
   try {
-    const os = platform();
-    if (os === "darwin") {
-      execFileSync("open", [url], { stdio: "pipe" });
-    } else if (os === "linux") {
-      execFileSync("xdg-open", [url], { stdio: "pipe" });
-    } else if (os === "win32") {
-      execFileSync("cmd", ["/c", "start", "", url], { stdio: "pipe" });
-    } else {
-      return false;
-    }
+    const { file, argv } = urlOpener(url);
+    execFileSync(file, [...argv], { stdio: "pipe" });
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof UnsafeUrlError) {
+      console.error(`[wotann] openBrowser: refusing unsafe URL — ${err.message}`);
+    }
     return false;
   }
 }

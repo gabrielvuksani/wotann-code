@@ -1850,13 +1850,14 @@ export class KairosDaemon {
     // (auth/pairing/rate-limit/escalation/response-formatting) that
     // was previously unreachable from the gateway code path.
     //
-    // TODO(channels.setPolicy RPC): the richer RoutePolicy type here
-    // differs from kairos-rpc.ts's DispatchRoutePolicy (which only
-    // covers provider/model routing). Once the RPC surface is
-    // unified, expose `channels.setPolicy(channel, policy)` via
-    // kairos-rpc.ts to let CLI/Desktop mutate these policies at
-    // runtime — matching the existing channels.policy.{list,add,remove}
-    // pattern but targeting this engine instead of the dispatch plane's.
+    // Deferred to v0.7 (RPC surface unification): the richer RoutePolicy
+    // type here differs from kairos-rpc.ts's DispatchRoutePolicy (which
+    // only covers provider/model routing). When the RPC surface is
+    // unified, `channels.setPolicy(channel, policy)` will mirror the
+    // existing channels.policy.{list,add,remove} pattern but target
+    // this engine instead of the dispatch plane's. Until then,
+    // policies are construction-only (createDefaultPolicy below) —
+    // intentional, not a placeholder; runtime mutation is a v0.7 ask.
     this.routePolicyEngine = new RoutePolicyEngine();
     for (const channel of this.gateway.getRegisteredChannels()) {
       this.routePolicyEngine.registerChannel(channel, createDefaultPolicy(channel));

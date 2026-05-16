@@ -42,6 +42,8 @@ import { GdprPanel } from "./components/GdprPanel.js";
 import { AuditLogPanel } from "./components/AuditLogPanel.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { OnboardingWizard, type WizardResult } from "./components/OnboardingWizard.js";
+import { FirstLaunchTour } from "./components/FirstLaunchTour.js";
+import { isFirstLaunch } from "../cli/first-launch-state.js";
 import { KeybindingsEditor } from "./components/KeybindingsEditor.js";
 import { HelpOverlay } from "./components/HelpOverlay.js";
 import { ALL_HELP_ENTRIES } from "./help-registry.js";
@@ -77,7 +79,7 @@ import { SkillRegistry } from "../skills/loader.js";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
-import { whichBinary, nodeToolBinary } from "../utils/platform.js";
+import { whichBinary, nodeToolBinary, clipboardCopy } from "../utils/platform.js";
 import { KeybindingManager } from "./keybindings.js";
 import {
   detectKeyboardProtocolSupport,
@@ -529,6 +531,15 @@ export function WotannApp({
   // Per-session — not persisted, so a fresh launch with no providers gets
   // the wizard again (QB#7 honest-defaults: no surprise silent dismissal).
   const [wizardDismissed, setWizardDismissed] = useState(false);
+  // 2026-05-16: First-launch TUI tour. Mounts once per fresh install (or
+  // after a major-version bump >30 days post-install). Calling isFirstLaunch
+  // synchronously on mount is fine — it's a single readFileSync. The state
+  // value is null while we haven't checked yet (hides the tour during the
+  // initial render flash), then true/false after the first paint.
+  const [tourPending, setTourPending] = useState<boolean | null>(null);
+  useEffect(() => {
+    setTourPending(isFirstLaunch());
+  }, []);
   const { exit } = useApp();
   const workingDir = runtime?.getWorkingDir() ?? process.cwd();
   const uiStatePath = join(workingDir, ".wotann", "ui-state.json");
@@ -989,11 +1000,19 @@ export function WotannApp({
           const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
           if (lastAssistant) {
             try {
-              execFileSync("pbcopy", [], { input: lastAssistant.content, timeout: 2000 });
+              // HIGH-2 audit fix: pbcopy is macOS-only and ENOENTs on
+              // Windows/Linux. clipboardCopy() returns the platform-correct
+              // {file, argv} tuple (pbcopy on macOS, clip on Windows,
+              // xclip on Linux).
+              const cb = clipboardCopy();
+              execFileSync(cb.file, [...cb.argv], {
+                input: lastAssistant.content,
+                timeout: 2000,
+              });
               appendSystemMessage("Last response copied to clipboard.");
             } catch (err) {
               console.warn(
-                `[WOTANN] pbcopy unavailable — falling back to inline preview: ${(err as Error).message}`,
+                `[WOTANN] clipboard unavailable — falling back to inline preview: ${(err as Error).message}`,
               );
               appendSystemMessage(
                 `Last response preview: ${lastAssistant.content.slice(0, 200)}${lastAssistant.content.length > 200 ? "..." : ""}`,
@@ -1257,13 +1276,17 @@ export function WotannApp({
       switch (action) {
         case "copy":
           try {
-            execFileSync("pbcopy", [], { input: targetMsg.content, timeout: 2000 });
+            // HIGH-2 audit fix: pbcopy is macOS-only. clipboardCopy()
+            // picks the platform-correct binary (pbcopy/clip/xclip).
+            const cb = clipboardCopy();
+            execFileSync(cb.file, [...cb.argv], {
+              input: targetMsg.content,
+              timeout: 2000,
+            });
             appendSystemMessage("Copied to clipboard.");
           } catch (err) {
-            console.warn(`[WOTANN] pbcopy unavailable: ${(err as Error).message}`);
-            appendSystemMessage(
-              "⚠ Clipboard unavailable (pbcopy missing or blocked). Message not copied.",
-            );
+            console.warn(`[WOTANN] clipboard unavailable: ${(err as Error).message}`);
+            appendSystemMessage("⚠ Clipboard unavailable. Message not copied.");
           }
           break;
         case "retry":
@@ -5665,7 +5688,18 @@ export function WotannApp({
           <StartupScreen version={version} providers={providers} palette={currentTheme.colors} />
         )}
 
-        {needsOnboarding && !wizardDismissed && (
+        {/* First-launch tour. Mounts BEFORE the wizard so users see the
+            TUI overview, then dismiss into the provider-setup flow. We
+            gate on `tourPending === true` (not just truthy) so the
+            initial null state doesn't render. */}
+        {tourPending === true && (
+          <FirstLaunchTour
+            onComplete={() => setTourPending(false)}
+            onSkip={() => setTourPending(false)}
+          />
+        )}
+
+        {needsOnboarding && !wizardDismissed && tourPending !== true && (
           <OnboardingWizard
             onComplete={(result: WizardResult) => {
               // Persist the user's choice marker so we don't re-prompt this

@@ -19,6 +19,20 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Investigation gate (gstack-pattern). Re-exported so the verification
+// cascade surface owns both pre-fix investigation enforcement and
+// post-fix cascade runs.
+export {
+  investigateGate,
+  investigateGateOrThrow,
+  InvestigationRequiredError,
+} from "./investigate-gate.js";
+export type {
+  InvestigationInput,
+  InvestigateResult,
+  InvestigateGateOptions,
+} from "./investigate-gate.js";
+
 // -- Types ------------------------------------------------------------------
 
 export interface VerificationStep {
@@ -52,10 +66,7 @@ export interface CascadeResult {
 /**
  * Execute a single verification step as a child process.
  */
-function executeStep(
-  step: VerificationStep,
-  workingDir: string,
-): Promise<VerificationResult> {
+function executeStep(step: VerificationStep, workingDir: string): Promise<VerificationResult> {
   const start = Date.now();
 
   return new Promise<VerificationResult>((resolve) => {
@@ -73,9 +84,7 @@ function executeStep(
         const output = (stdout + "\n" + stderr).trim();
 
         if (error) {
-          const exitCode = typeof error.code === "number"
-            ? error.code
-            : (error.killed ? 137 : 1);
+          const exitCode = typeof error.code === "number" ? error.code : error.killed ? 137 : 1;
 
           resolve({
             step: step.name,
@@ -147,12 +156,8 @@ function detectSteps(workingDir: string): readonly VerificationStep[] {
 
   // Step 1: TypeScript typecheck
   if (hasFile(workingDir, "tsconfig.json")) {
-    const command = scripts["typecheck"]
-      ? "npm"
-      : "npx";
-    const args = scripts["typecheck"]
-      ? ["run", "typecheck"]
-      : ["tsc", "--noEmit"];
+    const command = scripts["typecheck"] ? "npm" : "npx";
+    const args = scripts["typecheck"] ? ["run", "typecheck"] : ["tsc", "--noEmit"];
 
     steps.push({
       name: "typecheck",
@@ -258,6 +263,27 @@ export class VerificationCascade {
    */
   getSteps(): readonly VerificationStep[] {
     return this.steps;
+  }
+
+  /**
+   * Pre-fix investigation check (gstack `/investigate` pattern). Run this
+   * BEFORE asking the cascade to verify a proposed fix. If investigation
+   * is incomplete (zero hypotheses), an InvestigationRequiredError is
+   * thrown synchronously so the caller can refuse to ship the fix.
+   *
+   * This is a thin re-export of investigateGateOrThrow scoped to the
+   * cascade surface — keeps the verification stack's pre/post lifecycle
+   * in one place.
+   */
+  requireInvestigation(input: {
+    readonly problem: string;
+    readonly hypotheses: readonly string[];
+    readonly evidence: readonly string[];
+  }): string {
+    // Lazy import keeps the cascade module's load-graph thin.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./investigate-gate.js") as typeof import("./investigate-gate.js");
+    return mod.investigateGateOrThrow(input);
   }
 
   /**

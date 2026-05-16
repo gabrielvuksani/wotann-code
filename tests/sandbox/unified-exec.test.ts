@@ -316,3 +316,34 @@ describe("serializeShellSnapshot / deserializeShellSnapshot", () => {
     expect(typed.version).toBe(SHELL_SNAPSHOT_VERSION);
   });
 });
+
+// CRIT-1 audit fix: previously `runShell` hardcoded ["-c", cmd] which
+// silently broke Windows because cmd.exe uses /c not -c. The session now
+// routes shell exec through buildShellCommand() which returns the
+// platform-correct file + argv. This test exercises the live executor on
+// the host; on POSIX we verify /bin/sh -c works. The Windows behavior is
+// covered by tests/utils/platform.test.ts (buildShellCommand returns
+// cmd.exe /c on win32) — running cmd.exe in vitest on a darwin/linux
+// runner isn't possible, so the integration coverage there is what
+// catches regressions.
+describe("UnifiedExecSession — platform-correct shell switch (CRIT-1 fix)", () => {
+  it("runs pipelines via the platform shell selected by getPlatformShell()", async () => {
+    // On POSIX this exercises /bin/sh -c "...". On Windows the same code
+    // path would execute cmd.exe /c "..." — the host-portable verification
+    // is that the pipeline succeeds and produces the right stdout.
+    const session = new UnifiedExecSession();
+    const r = await session.run("echo unix-shell-routing");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.trim()).toBe("unix-shell-routing");
+  });
+
+  it("honors a caller-supplied shell override (legacy contract)", async () => {
+    // Sessions still accept options.shell explicitly. The CRIT-1 fix
+    // preserves this: when the caller overrides the shell, the switch
+    // flag adapts to the platform ("-c" on POSIX, "/c" on win32).
+    const session = new UnifiedExecSession({ shell: "/bin/sh" });
+    const r = await session.run("echo override-honored");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.trim()).toBe("override-honored");
+  });
+});

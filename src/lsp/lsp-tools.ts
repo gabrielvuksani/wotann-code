@@ -33,6 +33,27 @@ import type {
   LSPPosition,
 } from "./symbol-operations.js";
 
+// DAP adapter (oh-my-pi pattern). Re-exported from the lsp barrel so the
+// agent's tool catalog can surface debug ops next to LSP ops.
+export {
+  DapAdapter,
+  NoopDapServer,
+  NoDapServerError,
+  DapProtocolError,
+  detectDapServer,
+} from "./dap-adapter.js";
+export type {
+  BreakpointSpec,
+  BreakpointInfo,
+  StackFrame,
+  EvaluateResult,
+  DapEvent,
+  DapTransport,
+  DapServerSpec,
+  DapAdapterOptions,
+  CapturedRequest,
+} from "./dap-adapter.js";
+
 // ── Types ──────────────────────────────────────────────
 
 export interface ToolCallResult {

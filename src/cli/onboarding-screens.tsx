@@ -58,6 +58,7 @@ import type { BridgeChoice } from "./onboarding-screens/bridge-opt-in-screen.js"
 // by the SB-07 wave. See src/auth/auth-mode.ts for the policy basis.
 import { AuthModeBanner } from "./components/AuthModeBanner.js";
 import type { AuthMode } from "../auth/auth-mode.js";
+import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 
 // ═══ Types ════════════════════════════════════════════════════════════════
 
@@ -782,7 +783,13 @@ function ConfirmScreen({
             </Text>
           ))}
           <Text dimColor>
-            Your old config will be backed up to {migration.backupPath ?? "~/.wotann/.legacy/"}.
+            Your old config will be backed up to{" "}
+            {/* MED-5 audit fix: the legacy `~/.wotann/.legacy/` glyph
+                doesn't render meaningfully to Windows users — they expect
+                %USERPROFILE%\.wotann\.legacy or C:\Users\<name>\…. Use
+                resolveWotannHomeSubdir() so the user sees the actual
+                resolved path on their host. */}
+            {migration.backupPath ?? resolveWotannHomeSubdir(".legacy")}.
           </Text>
         </Box>
       )}

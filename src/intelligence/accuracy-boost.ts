@@ -31,6 +31,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import { basename, dirname, join } from "node:path";
+import { nodeToolBinary } from "../utils/platform.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -374,10 +375,16 @@ export class AccuracyBooster {
     }
 
     try {
-      const { stdout, stderr } = await execFileAsync("npx", ["vitest", "run", ...testFiles], {
-        cwd: workingDir,
-        timeout: 30_000,
-      });
+      // HIGH-3 audit fix: bare "npx" ENOENTs on Windows. nodeToolBinary
+      // picks "npx.cmd" on win32 so spawn() resolves the shim correctly.
+      const { stdout, stderr } = await execFileAsync(
+        nodeToolBinary("npx"),
+        ["vitest", "run", ...testFiles],
+        {
+          cwd: workingDir,
+          timeout: 30_000,
+        },
+      );
 
       const output = stdout + stderr;
       const { passed, failed } = parseTestOutput(output);

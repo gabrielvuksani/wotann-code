@@ -282,8 +282,14 @@ export class KairosIPCServer {
       this.server = null;
     }
 
-    // Clean up socket file
-    if (existsSync(this.config.socketPath)) {
+    // CRIT-4 audit fix: mirror the pipeMode check from start(). Named
+    // pipes live in the kernel namespace, not the filesystem — existsSync
+    // returns false on Windows for those paths so the unlink never runs
+    // in practice today, but the missing guard is fragile and would bite
+    // if Node ever changed named-pipe FS semantics. POSIX cleanup is the
+    // same as before (orphan .sock file removal).
+    const pipeMode = isNamedPipe(this.config.socketPath);
+    if (!pipeMode && existsSync(this.config.socketPath)) {
       unlinkSync(this.config.socketPath);
     }
   }
@@ -431,7 +437,12 @@ export class KairosIPCClient {
    */
   async connect(): Promise<boolean> {
     return new Promise((resolve) => {
-      if (!existsSync(this.socketPath)) {
+      // CRIT-5 audit fix: existsSync returns false for Windows named pipes
+      // (kernel namespace, not filesystem). Skip the cheap fs check on
+      // Windows so the connect attempt actually runs. On POSIX, existsSync
+      // still saves us a connect attempt against a missing .sock file.
+      const pipeMode = isNamedPipe(this.socketPath);
+      if (!pipeMode && !existsSync(this.socketPath)) {
         resolve(false);
         return;
       }
@@ -556,9 +567,61 @@ export class KairosIPCClient {
 
   /**
    * Check if KAIROS daemon is running (socket exists).
+   *
+   * @deprecated existsSync is a poor liveness check: it returns true for
+   *   stale .sock files left behind by crashed daemons (POSIX), and false
+   *   for live Windows named pipes (kernel namespace, not filesystem).
+   *   Prefer {@link isDaemonReachable} which actually attempts a TCP-like
+   *   connect probe. Retained for backward compatibility with callers
+   *   that can't await, and updated here so the Windows pipe case at
+   *   least returns true when the path looks like a named pipe.
    */
   static isDaemonRunning(socketPath?: string): boolean {
-    return existsSync(socketPath ?? DEFAULT_SOCKET_PATH);
+    const path = socketPath ?? DEFAULT_SOCKET_PATH;
+    // CRIT-5 audit fix: named pipes don't exist on the filesystem on
+    // Windows. existsSync would always return false for them. We can't
+    // do an actual connect probe synchronously, so report true for any
+    // path that looks like a named pipe — the caller's next connect()
+    // attempt is the authoritative liveness check.
+    if (isNamedPipe(path)) return true;
+    return existsSync(path);
+  }
+
+  /**
+   * Async liveness probe — actually attempts to connect to the daemon
+   * socket and resolves true only when the OS accepts the connection.
+   *
+   * Works correctly on Windows (named pipes are exercised by connect,
+   * not by existsSync) AND on POSIX with stale .sock files (a stale file
+   * causes ECONNREFUSED, which resolves false here).
+   *
+   * @param socketPath  Daemon socket / pipe path. Defaults to {@link DEFAULT_SOCKET_PATH}.
+   * @param timeoutMs   Maximum time to wait for connect. Defaults to 500ms.
+   */
+  static async isDaemonReachable(socketPath?: string, timeoutMs: number = 500): Promise<boolean> {
+    const path = socketPath ?? DEFAULT_SOCKET_PATH;
+    // On POSIX, an absent .sock file means no daemon — skip the connect
+    // attempt. On Windows, named pipes don't exist on the filesystem so
+    // we always need to attempt the connect.
+    if (!isNamedPipe(path) && !existsSync(path)) return false;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      const client = createConnection(path, () => {
+        client.end();
+        finish(true);
+      });
+      client.setTimeout(timeoutMs, () => {
+        client.destroy();
+        finish(false);
+      });
+      client.on("error", () => finish(false));
+      client.on("close", () => finish(false));
+    });
   }
 }
 

@@ -84,6 +84,15 @@ export interface Palette {
   readonly hudYellow: string;
   readonly hudOrange: string;
   readonly hudRed: string;
+
+  /**
+   * Norse signature accent — optional. When set, `buildTone()` resolves
+   * `tone.rune` to this color (otherwise falls back to `accent`). Lets
+   * dark/sepia/monochrome palettes give the runes a distinct hue so they
+   * pop against the cyan accent surface instead of dissolving into it.
+   * See `src/ui/components/v2/` for the consumer surfaces.
+   */
+  readonly rune?: string;
 }
 
 /**
@@ -144,6 +153,9 @@ const DARK_PALETTE: Palette = {
   hudYellow: "#fbbf24",
   hudOrange: "#f97316",
   hudRed: "#f87171",
+  // Amber — Norse signature distinct from the cyan accent so runes
+  // (`ᚠᚱᛉ`) actually read as brand marks instead of decoration.
+  rune: "#facc15",
 };
 
 const LIGHT_PALETTE: Palette = {
@@ -210,6 +222,9 @@ const SEPIA_PALETTE: Palette = {
   hudYellow: "#e8a857",
   hudOrange: "#d17d3d",
   hudRed: "#c87a5e",
+  // Gold — matches the sepia accent family but a half-step richer so
+  // runes still feel like a brand mark instead of plain accent.
+  rune: "#e8c275",
 };
 
 const MONOCHROME_PALETTE: Palette = {
@@ -232,6 +247,9 @@ const MONOCHROME_PALETTE: Palette = {
   hudYellow: "#999999",
   hudOrange: "#777777",
   hudRed: "#555555",
+  // Pure white — in a fully grayscale palette this is the only way to
+  // give runes a separable rank without breaking the palette discipline.
+  rune: "#ffffff",
 };
 
 /** Canonical palettes indexed by name. */

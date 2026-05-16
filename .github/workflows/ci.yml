@@ -126,6 +126,40 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
 
+  # HIGH-7 audit fix (Windows compat, 2026-05-15): the macOS-only `test`
+  # job above never exercises Windows-specific branches (paths, named-pipe
+  # IPC, cmd.exe quoting, `.cmd` shim resolution, `existsSync` on pipe
+  # paths). Most of CRIT-1 through CRIT-5 in the Windows audit would have
+  # been caught by a Windows CI run. We do NOT run the full 14k-test suite
+  # on Windows (cost prohibitive on the windows-latest pool, ~2x the price
+  # of macOS minutes and slower per-test). Instead we curate the subset
+  # that actually has Windows-divergent code paths:
+  #   - tests/utils/       platform helpers (claudeBinary, buildShellCommand, urlOpener)
+  #   - tests/sandbox/     unified-exec shell switch flag, sandbox backends
+  #   - tests/daemon/      named-pipe IPC liveness probes
+  #   - tests/cli/         doctor checks, command resolution
+  # Any future Windows-specific fix should add coverage in these dirs.
+  test-windows:
+    name: Tests (Windows curated subset)
+    needs: typecheck-build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Rebuild native modules (better-sqlite3)
+        run: npm rebuild better-sqlite3
+      - name: Test (curated Windows-relevant suites)
+        run: npx vitest run tests/utils tests/sandbox tests/daemon tests/cli --reporter=default
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          WOTANN_TEST_TRACE_LOAD: "0"
+
   desktop-typecheck:
     name: Desktop typecheck
     runs-on: ubuntu-latest
