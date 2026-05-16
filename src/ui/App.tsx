@@ -41,6 +41,7 @@ import { TrustPanel } from "./components/TrustPanel.js";
 import { GdprPanel } from "./components/GdprPanel.js";
 import { AuditLogPanel } from "./components/AuditLogPanel.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
+import { OnboardingWizard, type WizardResult } from "./components/OnboardingWizard.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import { MarkdownStreamState } from "./markdown-stream.js";
@@ -511,6 +512,12 @@ export function WotannApp({
   // onboarding banner instead of silently routing to a phantom
   // ollama+gemma4 default that will fail on first message.
   const needsOnboarding = providers.length === 0 || providers.every((p) => p.available === false);
+  // Track whether the user has interacted with the in-TUI onboarding wizard
+  // this session. When dismissed (completed or cancelled), we fall through
+  // to the legacy banner instead of re-mounting the overlay on every render.
+  // Per-session — not persisted, so a fresh launch with no providers gets
+  // the wizard again (QB#7 honest-defaults: no surprise silent dismissal).
+  const [wizardDismissed, setWizardDismissed] = useState(false);
   const { exit } = useApp();
   const workingDir = runtime?.getWorkingDir() ?? process.cwd();
   const uiStatePath = join(workingDir, ".wotann", "ui-state.json");
@@ -5556,7 +5563,38 @@ export function WotannApp({
           <StartupScreen version={version} providers={providers} palette={currentTheme.colors} />
         )}
 
-        {needsOnboarding && (
+        {needsOnboarding && !wizardDismissed && (
+          <OnboardingWizard
+            onComplete={(result: WizardResult) => {
+              // Persist the user's choice marker so we don't re-prompt this
+              // session. The wizard already writes the bridge opt-in via
+              // persistSubscriptionOptIn; the actual provider token must be
+              // surfaced to the user (env or config file) since we can't
+              // hot-reload providers mid-process.
+              setWizardDismissed(true);
+              if (result.envKey && result.token) {
+                appendSystemMessage(
+                  `Provider ${result.providerId} selected. Set ${result.envKey}=<your-token> and relaunch wotann to activate. ` +
+                    (result.bridgeOptIn
+                      ? "Claude SDK bridge is enabled for this account."
+                      : "Claude SDK bridge will remain off (recommended default)."),
+                );
+              } else {
+                appendSystemMessage(
+                  `Provider ${result.providerId} selected (local-only — no token needed). Relaunch wotann to pick up the new config.`,
+                );
+              }
+            }}
+            onCancel={() => {
+              setWizardDismissed(true);
+              appendSystemMessage(
+                "Onboarding skipped. Run `wotann init` or `wotann login <provider>` to configure providers, or re-trigger via the /onboarding slash command.",
+              );
+            }}
+          />
+        )}
+
+        {needsOnboarding && wizardDismissed && (
           <Box
             flexDirection="column"
             paddingX={2}
