@@ -51,6 +51,21 @@ export interface AmplifierConfig {
   readonly preCompletionChecklist: boolean;
   /** Reasoning budget multiplier (1.0 = normal, 2.0 = double thinking) */
   readonly reasoningBudgetMultiplier: number;
+  /**
+   * Mandatory retrieval preamble — instructs the model to retrieve
+   * relevant memory / RAG chunks BEFORE attempting the task.
+   *
+   * Evidence base: small-model-amplification-2026-05-16.md notes that
+   * small models cannot effectively browse memory mid-context — pre-
+   * fetched chunks injected into the prompt outperform large context
+   * windows for sub-13B models. The amplifier instructs; the caller
+   * is responsible for running the retrieval step (typically via
+   * src/memory/hybrid-retrieval-v2.ts).
+   *
+   * Default false. Recommended ON for tiny/small model tiers (read
+   * the active model via src/providers/model-size-classifier.ts).
+   */
+  readonly mandatoryRetrieval: boolean;
 }
 
 const DEFAULT_CONFIG: AmplifierConfig = {
@@ -61,6 +76,7 @@ const DEFAULT_CONFIG: AmplifierConfig = {
   toolCallCorrection: true,
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.0,
+  mandatoryRetrieval: false,
 };
 
 export interface AmplifiedPrompt {
@@ -109,10 +125,7 @@ export class IntelligenceAmplifier {
    * Verify a model's response against the pre-completion checklist.
    * Returns issues found (empty = all good).
    */
-  verifyCompletion(
-    response: string,
-    context?: AmplifyContext,
-  ): readonly CompletionIssue[] {
+  verifyCompletion(response: string, context?: AmplifyContext): readonly CompletionIssue[] {
     if (!this.config.preCompletionChecklist) return [];
 
     const issues: CompletionIssue[] = [];
@@ -127,8 +140,11 @@ export class IntelligenceAmplifier {
     }
 
     // Check for stub implementations
-    if (response.includes("throw new Error(\"Not implemented\")") ||
-        response.includes("// stub") || response.includes("pass  #")) {
+    if (
+      response.includes('throw new Error("Not implemented")') ||
+      response.includes("// stub") ||
+      response.includes("pass  #")
+    ) {
       issues.push({
         type: "stub",
         message: "Response contains stub/placeholder implementations",
@@ -297,6 +313,20 @@ function buildAmplificationPreamble(
 
   const sections: string[] = [];
 
+  // Mandatory retrieval — for small models, force a memory/RAG pull
+  // BEFORE planning so the plan is grounded in actual prior context
+  // instead of guessed-from-name assumptions.
+  if (config.mandatoryRetrieval) {
+    sections.push(
+      "BEFORE planning or coding, retrieve relevant context:",
+      "1. Search memory for prior decisions about this area.",
+      "2. Read any referenced or adjacent files in full.",
+      "3. Note 1-2 sentences summarising what you found.",
+      "Skip retrieval ONLY when the task is fully self-contained.",
+      "",
+    );
+  }
+
   // Planning instruction
   if (budget.planningRequired && config.mandatoryPlanning) {
     sections.push(
@@ -330,10 +360,7 @@ function buildAmplificationPreamble(
 
   // Progressive reasoning
   if (config.progressiveReasoning && budget.thinkingTokens > 0) {
-    sections.push(
-      "",
-      `Task complexity: ${complexity}. Think carefully before acting.`,
-    );
+    sections.push("", `Task complexity: ${complexity}. Think carefully before acting.`);
   }
 
   // Context injection
