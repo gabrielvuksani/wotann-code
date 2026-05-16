@@ -51,16 +51,37 @@ afterEach(async () => {
 // ── Static shape ──────────────────────────────────────────────────────────
 
 describe("CROSS_SURFACE_COMMANDS shape", () => {
-  it("exports both /see and /computer-use", () => {
+  it("exports /see, /computer-use, /shell-version", () => {
     const ids = CROSS_SURFACE_COMMANDS.map((c) => c.id).sort();
-    expect(ids).toEqual(["/computer-use", "/see"]);
+    expect(ids).toEqual(["/computer-use", "/see", "/shell-version"]);
   });
 
   it("registerCrossSurfaceCommands populates the supplied router", () => {
     const router = createSlashRouter();
     registerCrossSurfaceCommands(router);
     const ids = router.list().map((c) => c.id).sort();
-    expect(ids).toEqual(["/computer-use", "/see"]);
+    expect(ids).toEqual(["/computer-use", "/see", "/shell-version"]);
+  });
+
+  it("/shell-version is also reachable via the /tui-version alias", () => {
+    const router = createSlashRouter();
+    registerCrossSurfaceCommands(router);
+    const resolved = router.resolve("/tui-version");
+    expect(resolved).not.toBeNull();
+    expect(resolved?.id).toBe("/shell-version");
+  });
+});
+
+describe("/shell-version", () => {
+  const handler = CROSS_SURFACE_COMMANDS.find((c) => c.id === "/shell-version")!.handler;
+
+  it("returns a structured message naming the active shell", async () => {
+    const result = await handler(makeContext(), "");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.message).toMatch(/Active TUI shell: (V3|V2|LEGACY)/);
+    expect(result.message).toMatch(/Source:/);
+    expect(result.message).toMatch(/Switch/);
   });
 });
 
