@@ -35,12 +35,18 @@ describe("WOTANN_TOKENS canonical token graph", () => {
     }
   });
 
-  it("19 × 5 = 95 total palette-color tokens", () => {
+  it("19 × 5 + 3 rune overrides = 98 total palette-color tokens", () => {
+    // 19 base color tokens × 5 canonical palettes = 95, plus an optional
+    // `rune` color on the dark/sepia/monochrome palettes (the v2 TUI
+    // redesign — see docs/audit-2026-05-15/tui-revamp-design.md §4.3 —
+    // separated Norse-rune signature from accent so the runes finally
+    // pop visually). light + high-contrast inherit (rune = accent), so
+    // the rune key is absent there. Net: 95 + 3 = 98.
     let count = 0;
     for (const name of CANONICAL_PALETTES) {
       count += Object.keys(WOTANN_TOKENS.palettes[name]).length;
     }
-    expect(count).toBe(95);
+    expect(count).toBe(98);
   });
 
   it("all color values are valid 6-digit hex", () => {
@@ -159,7 +165,13 @@ describe("Motion tokens", () => {
 
 describe("assertPaletteComplete", () => {
   it("passes for a valid palette", () => {
-    expect(() => assertPaletteComplete(WOTANN_TOKENS.palettes.dark)).not.toThrow();
+    // Cast: Palette is a fixed shape (no index signature) but
+    // assertPaletteComplete accepts the open Record form so it can
+    // also validate user-loaded palette JSON. The runtime shape is
+    // identical; the cast just bridges the type-system view.
+    expect(() =>
+      assertPaletteComplete(WOTANN_TOKENS.palettes.dark as unknown as Record<string, unknown>),
+    ).not.toThrow();
   });
 
   it("throws on missing keys", () => {
