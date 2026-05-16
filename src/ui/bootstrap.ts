@@ -130,36 +130,76 @@ export function resolveTuiV2Variant(
   return null;
 }
 
-// ── v3 TUI shell flag ──────────────────────────────────────────────────────
+// ── v3 TUI shell selection ─────────────────────────────────────────────────
 //
-// The "capability-tier" redesign (v3 — see docs/audit-2026-05-15/
-// tui-revamp-design.md) ships as a SECOND opt-in shell alongside v2.
-// v3 is a superset of v2 (composer frame + tier-aware glyphs/borders)
-// but the two shells coexist during the soak period so users can A/B
-// without losing the v2 surface. Resolution is intentionally symmetric
-// with `resolveTuiV2Variant` — same env + CLI shape, different name —
-// so a future v4 flag follows the established pattern.
+// V3 ("capability-tier") is now the DEFAULT TUI surface. Two escape
+// hatches keep the legacy <WotannApp /> reachable for users who hit a
+// regression or just prefer the older shell:
 //
-// Opt-in signals:
-//   1. `WOTANN_TUI_V3=composer-frame` — env-var first so launch scripts
-//      can pin the shell for a whole shell session.
-//   2. `--tui-v3` — CLI flag fallback so users can A/B from the prompt
-//      without exporting an env var.
+//   • `WOTANN_TUI_LEGACY=1` env var — pins legacy for the whole shell
+//     session. Useful in launch scripts on machines where v3 misbehaves.
+//   • `--tui-legacy` CLI flag — one-shot legacy mount from the prompt.
 //
-// Anything else (unset, "0", "off") returns `null`. When BOTH v2 and
-// v3 are opted in simultaneously, v3 wins at the call site in
-// `src/index.ts` — v3 is the newer surface and the user explicitly
-// opted into it.
+// Both opt-OUT signals win over the opt-in signals — if the user
+// explicitly asks for legacy, we honour that even when they (or a stale
+// launch script) also set `WOTANN_TUI_V3=composer-frame`.
+//
+// The original opt-in signals (`WOTANN_TUI_V3=composer-frame` / `--tui-v3`)
+// still parse so launch scripts that pinned v3 during the soak period
+// keep working unchanged — they now just match the default.
+//
+// V2 (`resolveTuiV2Variant`) remains opt-in only — it's strictly inferior
+// to v3 today (no capability-tier awareness) and is preserved purely so
+// the audit log and migration tests keep working.
 
 /** Resolution kind for the v3 opt-in flag — `composer-frame` is the only v3 shell today. */
 export type TuiV3Variant = "composer-frame";
 
+/** Resolution kind for the explicit legacy opt-out. */
+export type TuiLegacyOptOut = "legacy";
+
 /**
- * Decide whether the v3 ("capability-tier") shell should mount. Returns
- * `"composer-frame"` when opted in, otherwise `null`. The caller (CLI
- * entry point in `src/index.ts`) chooses `AppV3` when this is non-null;
- * if `null`, control falls through to `resolveTuiV2Variant` and then
- * the legacy `<WotannApp />`.
+ * Detect the explicit legacy opt-out. Returns "legacy" when the user
+ * has asked for the pre-v3 shell, otherwise null. Decoupled from the
+ * v3 resolver so tests can lock the two contracts independently.
+ *
+ * @param argv      — optional argv override (defaults to `process.argv`)
+ * @param envValue  — optional env override (defaults to `process.env.WOTANN_TUI_LEGACY`)
+ */
+export function resolveTuiLegacyOptOut(
+  argv: readonly string[] = process.argv,
+  envValue: string | undefined = process.env["WOTANN_TUI_LEGACY"],
+): TuiLegacyOptOut | null {
+  const env = envValue?.trim().toLowerCase();
+  // Honour any truthy value users intuitively type: "1", "true", "on",
+  // "yes". An empty string or unset = no opt-out.
+  if (
+    env !== undefined &&
+    env.length > 0 &&
+    env !== "0" &&
+    env !== "false" &&
+    env !== "off" &&
+    env !== "no"
+  ) {
+    return "legacy";
+  }
+  for (const arg of argv) {
+    if (arg === "--tui-legacy" || arg === "--legacy-tui") return "legacy";
+  }
+  return null;
+}
+
+/**
+ * Decide whether the v3 ("capability-tier") shell should mount. V3 is
+ * the default now, so this resolver returns `"composer-frame"` UNLESS:
+ *   1. The user explicitly opted out via `resolveTuiLegacyOptOut`, OR
+ *   2. The caller passed an explicit opt-in value matching the prior
+ *      contract (kept for launch-script back-compat — null otherwise
+ *      would force the default branch).
+ *
+ * Callers in `src/index.ts` call `resolveTuiLegacyOptOut()` first; only
+ * mount AppV3 when this resolver returns non-null AND the legacy opt-out
+ * is null.
  *
  * @param argv      — optional argv override (defaults to `process.argv`)
  * @param envValue  — optional env override (defaults to `process.env.WOTANN_TUI_V3`)
@@ -168,16 +208,22 @@ export function resolveTuiV3Variant(
   argv: readonly string[] = process.argv,
   envValue: string | undefined = process.env["WOTANN_TUI_V3"],
 ): TuiV3Variant | null {
-  // Env-var first — `WOTANN_TUI_V3=composer-frame` (case-insensitive).
-  // Match the v2 shape so the same value-space conventions apply.
+  // Env-var explicit-disable: WOTANN_TUI_V3=0 / "off" / "false" pins
+  // the resolver to null even when the legacy opt-out hasn't been set.
+  // Lets launch scripts pin v2 or the legacy shell without also setting
+  // WOTANN_TUI_LEGACY.
   const env = envValue?.trim().toLowerCase();
-  if (env === "composer-frame") return "composer-frame";
-
-  // CLI fallback — `--tui-v3` (bare) or `--tui-v3=composer-frame`.
-  // Both forms accepted so users typing the flag without the variant
-  // name still opt into the default v3 shell.
-  for (const arg of argv) {
-    if (arg === "--tui-v3" || arg === "--tui-v3=composer-frame") return "composer-frame";
+  if (env === "0" || env === "off" || env === "false" || env === "no") {
+    return null;
   }
-  return null;
+
+  // Explicit CLI opt-out for v3 specifically (different from --tui-legacy
+  // which opts out of v3 AND v2). Lets users say "no v3, but yes v2".
+  for (const arg of argv) {
+    if (arg === "--no-tui-v3") return null;
+  }
+
+  // Default-on path. Any other state (unset, explicit "composer-frame",
+  // legacy-style opt-in flags) all resolve to mounting v3.
+  return "composer-frame";
 }

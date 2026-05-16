@@ -1,61 +1,43 @@
 /**
- * CursorOverlay — transparent, click-through React overlay that
- * paints one colored virtual cursor per active session.
+ * CursorOverlay — transparent, click-through React overlay that paints
+ * one colored virtual cursor per active session.
  *
  * Purpose
  * ───────
- * Unblocks the "parallel agents on one desktop" demo: the daemon's
+ * Renders the "parallel agents on one desktop" view: the daemon's
  * `VirtualCursorPool` (see `src/computer-use/virtual-cursor-pool.ts`)
- * emits `CursorFrame` events for every active session, but until now
- * there was no React surface in the Desktop app to paint them. This
- * component is that surface.
+ * emits `CursorFrame` events for every active session; this component
+ * is the React surface that subscribes (via `useCursorFrames`) and
+ * paints the frames.
  *
- * Wire-up (DOES NOT register a Tauri window — that needs
- *          src-tauri/ changes; out of scope for this commit)
- * ────────────────────────────────────────────────────────────
+ * End-to-end wiring (LIVE — verified in this codebase)
+ * ────────────────────────────────────────────────────
  *
- *   1. In `tauri.conf.json`, add a new window:
+ *   1. Tauri window registered as `cursor-overlay` in
+ *      `desktop-app/src-tauri/tauri.conf.json:25` (transparent,
+ *      always-on-top, fullscreen, click-through via
+ *      `acceptFirstMouse: false`).
  *
- *        {
- *          "label": "cursor-overlay",
- *          "url": "cursor-overlay.html",
- *          "transparent": true,
- *          "decorations": false,
- *          "alwaysOnTop": true,
- *          "skipTaskbar": true,
- *          "focus": false,
- *          "resizable": false,
- *          "fullscreen": true
- *        }
+ *   2. The window loads `desktop-app/cursor-overlay.html` whose Vite
+ *      entry (`desktop-app/src/cursor-overlay-entry.tsx`) mounts this
+ *      component into the document root.
  *
- *      (NOTE: `desktop-app/cursor-overlay.html` ALREADY EXISTS — it
- *       was added by `useAgentCursor` for the single-cursor case.
- *       Either reuse it and swap its inner script for a React
- *       bootstrap of <CursorOverlay />, or add a new HTML entry.)
- *
- *   2. Mount this component as the root of that window:
- *
- *        import { createRoot } from "react-dom/client";
- *        import { CursorOverlay } from "./components/cursor-overlay/CursorOverlay";
- *        createRoot(document.getElementById("root")!).render(
- *          <CursorOverlay sessionIds={activeSessionIds} />
- *        );
- *
- *   3. The overlay CSS sets `pointer-events: none` on the root, so
- *      every click falls through to whatever app is underneath.
+ *   3. Rust commands in `desktop-app/src-tauri/src/cursor_overlay.rs`
+ *      (`show_agent_cursor`, `move_agent_cursor`, `hide_agent_cursor`,
+ *      `destroy_agent_cursor`, `set_agent_cursor_action`) drive
+ *      visibility + emit `cursor-action` events the frontend listens to.
  *
  *   4. Esc closes the overlay window via the Tauri global-shortcut
- *      plugin OR via the in-window keydown handler we install here.
- *      Both paths call `props.onDismiss` so a single hander can drive
- *      window-close logic from the host.
+ *      plugin AND via the in-window keydown handler this component
+ *      installs. Both paths call `props.onDismiss`.
  *
  * Embedding inside a normal panel
  * ───────────────────────────────
  * The component can also be embedded inside any panel — it
- * absolutely-positions itself against the nearest positioned
- * ancestor (the host should give it a `position: relative` parent).
- * Useful for the demo dashboard where multiple cursors are shown in
- * a captured screenshot rather than over the live desktop.
+ * absolutely-positions itself against the nearest positioned ancestor
+ * (the host should give it `position: relative`). Used by the
+ * Workshop's `ComputerSessionPanel` to preview the cursor swarm over
+ * a captured screenshot, in addition to the live overlay window.
  */
 
 import { useEffect, type ReactElement } from "react";

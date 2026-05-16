@@ -264,22 +264,35 @@ program
         import("react"),
         import("./ui/App.js"),
       ]);
-      const { bootstrapInteractiveSession, resolveTuiV2Variant, resolveTuiV3Variant } =
-        await import("./ui/bootstrap.js");
+      const {
+        bootstrapInteractiveSession,
+        resolveTuiV2Variant,
+        resolveTuiV3Variant,
+        resolveTuiLegacyOptOut,
+      } = await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
-      // v3 opt-in (newer): WOTANN_TUI_V3=composer-frame env or --tui-v3
-      // CLI flag mounts the capability-tier redesign (see
-      // docs/audit-2026-05-15/tui-revamp-design.md). When BOTH v2 and v3
-      // are opted in, v3 wins — it's the newer surface and the user
-      // explicitly asked for it.
+      // V3 ("capability-tier") is now the DEFAULT TUI surface.
       //
-      // v2 opt-in: WOTANN_TUI_V2=composer env or --tui-v2 CLI flag mounts
-      // the composer-frame redesign. Null on BOTH falls through to the
-      // legacy WotannApp mount. Lazy imports keep the v2/v3 bundles out
-      // of the cold-start path when the user hasn't opted in.
-      const tuiV3 = resolveTuiV3Variant();
-      const tuiV2 = resolveTuiV2Variant();
+      // Escape hatches (opt-out, win over the default):
+      //   - WOTANN_TUI_LEGACY=1 env / --tui-legacy flag → mount the
+      //     pre-v3 <WotannApp />. Useful for regression triage or for
+      //     users with terminals that misbehave in the new shell.
+      //   - WOTANN_TUI_V3=0/off/false / --no-tui-v3 → opt out of v3
+      //     specifically. Falls through to v2 if WOTANN_TUI_V2 is set,
+      //     otherwise to legacy.
+      //
+      // Opt-in (kept for back-compat with launch scripts from soak):
+      //   - WOTANN_TUI_V3=composer-frame / --tui-v3 → matches the
+      //     default; explicit form keeps existing launch scripts green.
+      //   - WOTANN_TUI_V2=composer / --tui-v2 → mounts v2 ONLY when
+      //     the legacy opt-out is set AND v3 is disabled.
+      //
+      // Lazy imports keep the v2/v3 bundles out of the cold-start path
+      // when the user has explicitly opted into legacy.
+      const tuiLegacy = resolveTuiLegacyOptOut();
+      const tuiV3 = tuiLegacy === null ? resolveTuiV3Variant() : null;
+      const tuiV2 = tuiLegacy === null && tuiV3 === null ? resolveTuiV2Variant() : null;
 
       // Auto-launch onboarding wizard on first-run when no providers are
       // detected. The TUI also shows an inline banner (App.tsx

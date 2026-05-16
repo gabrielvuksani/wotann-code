@@ -107,6 +107,27 @@ ollama pull qwen2.5-coder:7b
 wotann                              # auto-detects Ollama
 ```
 
+### Zero-config public tier (no signup, no key)
+
+If you have no API keys and no local Ollama, WOTANN still works out of the box. The runtime auto-falls through to an anonymous public-tier chain — no account, no credit card, no environment variable required.
+
+```bash
+# Cold-start with nothing configured. The TUI mounts and the first
+# message routes through the public tier automatically.
+npx wotann@latest
+```
+
+The chain is ordered by latency + rate-limit headroom (you can introspect with `wotann providers list`):
+
+| Order | Provider | Model surface | Why |
+|---|---|---|---|
+| 1 | Pollinations.ai anonymous | `openai-fast` (GPT-OSS 20B reasoning, OVH backend) | Fast, ~1 req queued/IP |
+| 2 | LLM7.io anonymous | GLM-4.6V (vision) + Codestral (code) | 30 RPM, vision-capable |
+| 3 | OVHcloud anonymous | Llama 3.3 70B, GPT-OSS 120B, Qwen2.5-VL 72B | 2 RPM/IP, vision-capable |
+| 4 | AI Horde | Community-pooled models | Uncensored fallback; queue-dependent |
+
+Rate-limit errors fall through to the next adapter without surfacing to the user. When all four are saturated WOTANN reports honestly — no silent retries, no fake success. Disable the public tier entirely with `WOTANN_DISABLE_PUBLIC=1` for sandboxed/offline runs.
+
 ---
 
 ## A Minute of WOTANN
