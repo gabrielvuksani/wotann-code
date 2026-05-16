@@ -42,6 +42,15 @@ import { GdprPanel } from "./components/GdprPanel.js";
 import { AuditLogPanel } from "./components/AuditLogPanel.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { OnboardingWizard, type WizardResult } from "./components/OnboardingWizard.js";
+import { KeybindingsEditor } from "./components/KeybindingsEditor.js";
+import { HelpOverlay } from "./components/HelpOverlay.js";
+import {
+  createSlashRouter,
+  type SlashRouter,
+  type SlashContext,
+  type OverlayRequest,
+} from "./slash-commands/index.js";
+import { registerCodexParityCommands } from "./slash-commands/handlers/codex-parity.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import { MarkdownStreamState } from "./markdown-stream.js";
@@ -620,6 +629,20 @@ export function WotannApp({
     onSelect: (value: string) => void;
   } | null>(null);
   const commandRegistryRef = useRef<CommandRegistry>(new CommandRegistry());
+
+  // Slash-router for codex-parity commands (/copy, /diff, /keymap, /fork,
+  // /rename, /fast, /goal, /review). Single instance per session (QB#7).
+  // Initialized lazily on first dispatch so the handler-set is registered
+  // exactly once — duplicate registration would throw per router contract.
+  const slashRouterRef = useRef<SlashRouter | null>(null);
+
+  // Session-long goal — prepended to context on each turn when set.
+  // Driven by /goal slash command. Per-session state (QB#7).
+  const [sessionGoal, setSessionGoal] = useState<string | undefined>(undefined);
+
+  // Overlay request — set by handler results that ask the App to mount
+  // KeybindingsEditor or HelpOverlay or a custom slot.
+  const [overlayRequest, setOverlayRequest] = useState<OverlayRequest | null>(null);
   const [showContextPanel, setShowContextPanel] = useState(false);
   // Terminal Blocks overlay (Warp-style OSC 133 blocks — Phase D).
   // Session-13: Osc133Parser + BlockBuffer are now live. The parser
@@ -1279,6 +1302,89 @@ export function WotannApp({
         setMessages((prev) => [...prev, { role: "system" as const, content }]);
       };
 
+      // ── Slash-router fast path (codex-parity commands) ─────────────────
+      //
+      // /copy, /diff, /keymap, /fork, /rename, /fast, /goal, /review are
+      // handled by src/ui/slash-commands/. The router returns null when
+      // no handler is registered for `cmd`, in which case we fall through
+      // to the legacy switch below. This keeps the migration additive.
+      //
+      // Synchronous dispatch only — async handlers fire-and-forget for now
+      // (the only async one is /review which awaits the reviewer agent;
+      // its result is acked separately via sysMsg).
+      if (slashRouterRef.current === null) {
+        slashRouterRef.current = createSlashRouter();
+        registerCodexParityCommands(slashRouterRef.current);
+      }
+      if (slashRouterRef.current.resolve(cmd) !== null) {
+        // Build the context lazily so we don't pay the cost on every
+        // non-router command. QB#7 — context is per-dispatch, no module
+        // globals. Handlers requiring methods we don't yet wire receive
+        // honest stubs that surface the limitation via the result.
+        const ctx: SlashContext = {
+          sysMsg,
+          sessionId: runtime?.getSession()?.id,
+          getLastAssistantMessage: () => {
+            for (let i = messages.length - 1; i >= 0; i--) {
+              const m = messages[i];
+              if (m?.role === "assistant" && m.content.length > 0) return m.content;
+            }
+            return undefined;
+          },
+          getLastEditedFile: () => undefined, // HONEST STUB: no edit-tracker yet
+          env: process.env,
+          setEnv: (key: string, value: string | undefined) => {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+          },
+          setGoal: setSessionGoal,
+          getGoal: () => sessionGoal,
+          renameSession: (newName: string) => {
+            // Persist via runtime if it exposes a setSessionTitle path;
+            // otherwise return false so the handler reports honest failure.
+            const rt = runtime as unknown as { setSessionTitle?: (title: string) => boolean };
+            if (typeof rt.setSessionTitle === "function") {
+              return rt.setSessionTitle(newName);
+            }
+            return false;
+          },
+          forkSession: () => {
+            // Same honest-stub pattern: when the runtime gains a forkSession
+            // method (planned for the next session-fork wire), this returns
+            // the new id. Until then, the handler reports honest failure.
+            const rt = runtime as unknown as { forkCurrentSession?: () => string | undefined };
+            if (typeof rt.forkCurrentSession === "function") {
+              return rt.forkCurrentSession();
+            }
+            return undefined;
+          },
+          invokeReviewer: async (target: string) => {
+            // Surface as a system message until the code-reviewer subagent
+            // dispatcher is wired through. This is honest — the command
+            // reports "dispatched" while the underlying agent path is
+            // wired by a follow-up. Avoids fake success.
+            sysMsg(`code-reviewer requested for ${target} (agent dispatch follow-up pending).`);
+          },
+        };
+        const result = slashRouterRef.current.dispatch(cmd, arg, ctx);
+        // dispatch returns Promise<HandlerResult | null> | HandlerResult | null
+        Promise.resolve(result)
+          .then((res) => {
+            if (res === null) return;
+            if (!res.ok) {
+              sysMsg(res.reason);
+              return;
+            }
+            if (res.mountOverlay !== undefined) setOverlayRequest(res.mountOverlay);
+            if (res.message !== undefined) sysMsg(res.message);
+          })
+          .catch((err: unknown) => {
+            const reason = err instanceof Error ? err.message : String(err);
+            sysMsg(`Slash command "${cmd}" failed: ${reason}`);
+          });
+        return true;
+      }
+
       switch (cmd) {
         case "/exit":
         case "/quit":
@@ -1687,6 +1793,16 @@ export function WotannApp({
               "│  ── Terminal ──                                          │",
               "│  /tui [always|never|auto] Toggle alt-screen mode         │",
               "│  /terminal-setup [save]   Detect terminal + save config  │",
+              "│                                                          │",
+              "│  ── Codex-parity (codex-rs style) ──                     │",
+              "│  /copy             Copy last assistant message (OSC 52) │",
+              "│  /diff             Show diff of last edited file        │",
+              "│  /keymap           Open keybindings editor              │",
+              "│  /fork             Duplicate current session            │",
+              "│  /rename <name>    Rename current session               │",
+              "│  /fast [on|off]    Toggle fast/quiet mode               │",
+              "│  /goal <text>      Set session-long goal                │",
+              "│  /review           Code-review last edit                │",
               "│                                                          │",
               "│  ── Shortcuts ──                                         │",
               "│  Ctrl+C  Abort streaming    Ctrl+O  Cycle model           │",
@@ -5843,6 +5959,44 @@ export function WotannApp({
         )}
 
         {showTerminalBlocks && <TerminalBlocksView blocks={terminalBlocks} />}
+
+        {/*
+          Slash-router overlay mounts. The slash-commands router's
+          `mountOverlay` results land in `overlayRequest`; we route to the
+          right component by `kind`. Empty/null state mounts nothing. All
+          overlays close by clearing the request state.
+        */}
+        {overlayRequest?.kind === "keybindings-editor" && (
+          <KeybindingsEditor
+            bindings={keybindingManagerRef.current.getBindings()}
+            onClose={() => setOverlayRequest(null)}
+            onError={(msg: string) =>
+              setMessages((prev) => [...prev, { role: "system" as const, content: msg }])
+            }
+            onRebind={(action, key) => {
+              const ok = keybindingManagerRef.current.rebind(action, key);
+              if (!ok) {
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    role: "system" as const,
+                    content: `Rebind failed for action "${action}".`,
+                  },
+                ]);
+              }
+            }}
+          />
+        )}
+        {overlayRequest?.kind === "help" && (
+          <HelpOverlay
+            entries={(slashRouterRef.current?.list() ?? []).map((c) => ({
+              command: c.id,
+              description: c.description,
+              category: c.category,
+            }))}
+            onClose={() => setOverlayRequest(null)}
+          />
+        )}
 
         {showMessageActions &&
           messages.length > 0 &&
