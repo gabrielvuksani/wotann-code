@@ -37,13 +37,14 @@ import { ThemeProvider, useThemeTone } from "../../theme/context.js";
 import { PALETTES, ThemeManager } from "../../themes.js";
 import { detectCapabilityProfile, type CapabilityProfile } from "../../capability-tier.js";
 import { PromptInput } from "../PromptInput.js";
-import { Splash } from "./Splash.js";
 import { Composer } from "./Composer.js";
 import { StatusBar } from "./StatusBar.js";
 import { Transcript, type TranscriptMessageV3, type TranscriptRole } from "./Transcript.js";
 import { WidthAwareLayout } from "./WidthAwareLayout.js";
 import { OverlayManager, useOverlayManager } from "./OverlayManager.js";
-import { CapabilityTierIndicator } from "./CapabilityTierIndicator.js";
+import { GradientBanner, type BannerState } from "./GradientBanner.js";
+import { ModeCycle, type AgentMode } from "./ModeCycle.js";
+import { ProviderStrip } from "./ProviderStrip.js";
 
 export interface AppV3Props {
   readonly version: string;
@@ -112,7 +113,6 @@ function useThemeManager(): ThemeManager {
  * inner component is free to call `useOverlayManager` + `useThemeTone`.
  */
 function AppV3Inner({
-  version,
   providers,
   initialModel,
   initialProvider,
@@ -126,7 +126,6 @@ function AppV3Inner({
   escPrimed,
   quitConfirm,
 }: {
-  readonly version: string;
   readonly providers: readonly ProviderStatus[];
   readonly initialModel: string;
   readonly initialProvider: ProviderName;
@@ -145,12 +144,10 @@ function AppV3Inner({
 
   const transcriptMessages = useMemo(() => toTranscriptMessages(messages), [messages]);
 
-  // Splash shows ONLY at zero messages — once the user types, the
-  // transcript replaces it. This is the v3 minimal-start scope rule.
+  // Ready state (no transcript yet) — shows GradientBanner + ModeCycle +
+  // ProviderStrip. Once the user submits, the transcript replaces the
+  // ProviderStrip + ready hint.
   const showSplash = transcriptMessages.length === 0;
-
-  const providerReady = providers.filter((p) => p.available).length;
-  const providerTotal = providers.length;
 
   // Status data — runtime when present, honest zeros otherwise. The
   // promotion phase will lift the legacy runtime wiring here.
@@ -177,45 +174,46 @@ function AppV3Inner({
     [setDraftValue],
   );
 
+  // Derive the banner state from runtime + streaming + provider availability.
+  // Auto-advance contract per spec; explicit user override via Shift+Tab is
+  // handled by a separate keybind (followup commit), defaulting to "ask" today.
+  const bannerState: BannerState =
+    providers.length === 0
+      ? "onboarding"
+      : runtime === undefined
+        ? "offline"
+        : isStreaming
+          ? "streaming"
+          : "ready";
+  const currentMode: AgentMode = isStreaming ? "execute" : "ask";
+
   return (
     <Box flexDirection="column">
-      {/* Splash band — only on a fresh session. */}
-      {showSplash && (
-        <Splash
-          version={version}
-          providerReady={providerReady}
-          providerTotal={providerTotal}
-          profile={profile}
-        />
-      )}
+      {/* Chrome row 1 — Aurora gradient banner, always rendered. */}
+      <GradientBanner profile={profile} state={bannerState} />
 
-      {/* Transcript — borderless above the composer. */}
-      {!showSplash && (
-        <Box flexDirection="column" marginBottom={1}>
+      {/* Chrome row 2 — Night-Drive mode-cycle (hides if width < 60). */}
+      <ModeCycle profile={profile} currentMode={currentMode} />
+
+      {/* Body region — transcript when active, ready-state body when idle. */}
+      {showSplash ? (
+        <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
+          <Text color={tone.muted}>
+            Ready. Type to begin, / for commands, @ to reference files.
+          </Text>
+          <Box marginTop={1}>
+            <ProviderStrip providers={providers} profile={profile} />
+          </Box>
+        </Box>
+      ) : (
+        <Box flexDirection="column" marginTop={1} marginBottom={1}>
           <Transcript messages={transcriptMessages} profile={profile} />
         </Box>
       )}
 
-      {/* Composer — the ONE bordered surface on screen. */}
-      <Composer
-        isStreaming={isStreaming}
-        profile={profile}
-        status={
-          <StatusBar
-            model={initialModel}
-            provider={initialProvider}
-            mode="default"
-            usedTokens={usedTokens}
-            maxTokens={maxTokens}
-            costUsd={0}
-            reads={0}
-            edits={0}
-            bashCalls={0}
-            isStreaming={isStreaming}
-            profile={profile}
-          />
-        }
-      >
+      {/* Composer — borderless, just the input. The `> ` prefix is owned
+          by PromptInput. */}
+      <Composer profile={profile}>
         <PromptInput
           onSubmit={handleSubmit}
           onChange={handleChange}
@@ -224,12 +222,10 @@ function AppV3Inner({
         />
       </Composer>
 
-      {/* Tier indicator + footer hints below the composer. The v3
-          spec keeps the tier indicator on the StatusBar's right edge
-          AND repeats it here so users can find it even when the
-          status row is collapsed on narrow widths. */}
-      <Box justifyContent="space-between" paddingX={1}>
-        <Box>
+      {/* Footer hints — Esc-prime / Ctrl-C-quit / overlay state, all on one
+          row above the bottom statusline. Empty when idle. */}
+      {(escPrimed || quitConfirm || overlay.state.kind !== "none") && (
+        <Box paddingX={2} marginTop={1}>
           {escPrimed && <Text color={tone.warning}>Press Esc again to cancel · </Text>}
           {quitConfirm && <Text color={tone.warning}>Press Ctrl+C again to quit · </Text>}
           {overlay.state.kind === "help" && <Text color={tone.muted}>help · Esc to close</Text>}
@@ -237,18 +233,24 @@ function AppV3Inner({
             <Text color={tone.muted}>palette · Esc to close</Text>
           )}
         </Box>
-        <CapabilityTierIndicator profile={profile} verbose />
-      </Box>
-
-      {/* No-provider banner — same pattern as AppV2 so first-run
-          users on v3 see the hint without falling back to v1. */}
-      {providers.length === 0 && (
-        <Box paddingX={1} marginTop={1}>
-          <Text color={tone.warning} bold>
-            No providers configured. Run `wotann init` to add one.
-          </Text>
-        </Box>
       )}
+
+      {/* Chrome row last — claude-hud-condensed bottom statusline. */}
+      <Box marginTop={1}>
+        <StatusBar
+          model={initialModel}
+          provider={initialProvider}
+          mode={currentMode}
+          usedTokens={usedTokens}
+          maxTokens={maxTokens}
+          costUsd={0}
+          reads={0}
+          edits={0}
+          bashCalls={0}
+          isStreaming={isStreaming}
+          profile={profile}
+        />
+      </Box>
     </Box>
   );
 }
@@ -324,7 +326,6 @@ export function AppV3({
             prime from latching. */}
         <OverlayManager closeOnEscape={false}>
           <AppV3Inner
-            version={version}
             providers={providers}
             initialModel={initialModel}
             initialProvider={initialProvider}

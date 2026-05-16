@@ -1,13 +1,17 @@
 /**
- * Splash — tier-aware hero band tests.
+ * Splash — v3 chrome-contract boot state tests (2026-05-16 redesign).
  *
- * Tier A/B paints the embossed wordmark (ANSI 256-color bg shading);
- * Tier C drops to the flat ASCII wordmark so the bg sequences don't
- * leak as escape garbage into multiplexer scrollback.
+ * The new Splash is the BOOT moment only — gradient strip + WOTANN +
+ * "initializing…" subtitle. The big embossed wordmark + runic tagline
+ * from the v3-original have been replaced; the steady-state ready UX is
+ * composed by AppV3 from GradientBanner + ModeCycle + ProviderStrip
+ * (see AppV3.test.tsx).
  *
- * The tagline shape also differs:
- *   - Tier A/B includes runic glyphs (ᚨ ᚱ ᛟ — Unicode block 16A0-16FF)
- *   - Tier C uses spelled-out "Ask · Relay · Autopilot"
+ * What we still verify here:
+ *   - Tier A/B paints the truecolor gradient (`█▇▆▅▄▃▂▁` half-blocks)
+ *   - Tier C falls back to plain `########` (no half-block glyphs)
+ *   - All tiers render the WOTANN identity + version + provider count
+ *   - The "initializing…" affordance is present so users know it's boot
  */
 
 import React from "react";
@@ -36,7 +40,7 @@ function profileForTier(tier: "A" | "B" | "C"): CapabilityProfile {
 }
 
 describe("Splash — tier paths", () => {
-  it("Tier A renders the embossed wordmark with version + provider count", () => {
+  it("Tier A renders the Aurora half-block gradient + identity + provider count", () => {
     const profile = profileForTier("A");
     const { lastFrame } = render(
       withTheme(
@@ -44,14 +48,17 @@ describe("Splash — tier paths", () => {
       ),
     );
     const frame = lastFrame() ?? "";
-    // Tier A uses the full-block wordmark — the ██ glyph is present
-    // in some row whenever the emboss path is taken.
-    expect(frame).toContain("██");
+    // Tier A/B uses the truecolor half-block gradient.
+    expect(frame).toContain("█");
+    expect(frame).toContain("WOTANN");
     expect(frame).toContain("v0.6.0");
     expect(frame).toContain("5/7 providers");
+    // Boot affordance: the "initializing…" subtitle tells users this is
+    // a transient frame, not the steady-state ready UI.
+    expect(frame).toContain("initializing");
   });
 
-  it("Tier B also uses the full-block embossed wordmark", () => {
+  it("Tier B also uses the half-block gradient", () => {
     const profile = profileForTier("B");
     const { lastFrame } = render(
       withTheme(
@@ -59,11 +66,12 @@ describe("Splash — tier paths", () => {
       ),
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("██");
+    expect(frame).toContain("█");
+    expect(frame).toContain("WOTANN");
     expect(frame).toContain("3/3 providers");
   });
 
-  it("Tier C falls back to the ASCII '##' wordmark — no full-block glyphs", () => {
+  it("Tier C falls back to plain '########' (no half-block glyphs)", () => {
     const profile = profileForTier("C");
     const { lastFrame } = render(
       withTheme(
@@ -71,34 +79,23 @@ describe("Splash — tier paths", () => {
       ),
     );
     const frame = lastFrame() ?? "";
-    // Tier C wordmark uses `##` rather than `██` to avoid the
-    // full-block glyph that some legacy fonts render hollow. The
-    // version + provider line is always present.
-    expect(frame).toContain("##");
+    // Tier C gradient is the ASCII `########` row — half-block glyphs
+    // do not paint reliably under multiplexers.
+    expect(frame).toContain("########");
+    expect(frame).not.toContain("█");
+    expect(frame).toContain("WOTANN");
     expect(frame).toContain("v0.6.0");
     expect(frame).toContain("1/1 providers");
   });
-
-  it("Tier C uses spelled-out tagline (no runes)", () => {
-    const profile = profileForTier("C");
-    const { lastFrame } = render(
-      withTheme(
-        <Splash version="0.1.0" providerReady={0} providerTotal={0} profile={profile} />,
-      ),
-    );
-    const frame = lastFrame() ?? "";
-    // Spelled-out tagline is the unambiguous Tier C signal.
-    expect(frame).toContain("Ask");
-    expect(frame).toContain("Relay");
-    expect(frame).toContain("Autopilot");
-  });
 });
 
-describe("Splash — width collapse", () => {
-  it("compact wordmark appears below the full-wordmark width threshold", () => {
+describe("Splash — width invariance", () => {
+  // The new Splash is intentionally compact (2 rows) so no width-collapse
+  // logic is needed below 24 cols — it just truncates naturally. The chrome
+  // contract delegates the steady-state width logic to GradientBanner /
+  // ModeCycle / StatusBar, not to Splash.
+  it("renders the gradient + identity at narrow widths (30 cols)", () => {
     const profile = profileForTier("A");
-    // 30 cols is below the Tier A full-wordmark threshold (~55) but
-    // above the 24-col floor — should land in compact mode.
     const { lastFrame } = render(
       withTheme(
         <Splash version="0.6.0" providerReady={1} providerTotal={1} profile={profile} />,
@@ -106,22 +103,8 @@ describe("Splash — width collapse", () => {
       ),
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("W O T A N N");
-  });
-
-  it("below 24 cols the wordmark is dropped entirely", () => {
-    const profile = profileForTier("A");
-    const { lastFrame } = render(
-      withTheme(
-        <Splash version="0.6.0" providerReady={1} providerTotal={1} profile={profile} />,
-        20,
-      ),
-    );
-    const frame = lastFrame() ?? "";
-    // Neither the full nor the compact wordmark should render below
-    // the 24-col floor. The provider line still does.
-    expect(frame).not.toContain("██");
-    expect(frame).not.toContain("W O T A N N");
+    expect(frame).toContain("█");
+    expect(frame).toContain("WOTANN");
     expect(frame).toContain("v0.6.0");
   });
 });

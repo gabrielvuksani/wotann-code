@@ -1,21 +1,23 @@
 /**
- * AppV3 — slim shell integration tests.
+ * AppV3 — chrome-contract integration tests (2026-05-16 redesign).
  *
- * These verify:
- *   1. With zero messages, the Splash is mounted and the composer
- *      border surrounds the prompt (one bordered surface rule).
- *   2. With a non-empty `initialMessages`, the Splash is dropped and
- *      the Transcript replaces it (the composer is still present).
- *   3. The CapabilityTierIndicator's verbose label appears below the
- *      composer so the user can identify the active tier.
- *   4. The no-providers banner appears when `providers` is empty.
+ * The chrome contract: every screen reserves a 2-row top banner
+ * (GradientBanner + ModeCycle) and a 1-row bottom statusline. The
+ * body region fills the gap — ProviderStrip + ready hint when idle,
+ * Transcript when active.
  *
- * Profile is pinned via `profileOverride` so we don't depend on the
- * live host terminal. Columns are pinned via `columnsOverride` so the
- * width-aware layout snaps to a deterministic breakpoint.
+ * What we verify:
+ *   1. Fresh session paints the Aurora gradient, the WOTANN identity,
+ *      the mode-cycle ask-position, the ready hint, and the provider strip.
+ *   2. A session with messages drops the ready body and renders the
+ *      transcript (gradient + mode-cycle still pinned at top).
+ *   3. Empty providers list switches the banner state to `onboarding`
+ *      (tagline morphs) — the wotann-init affordance is no longer a
+ *      separate banner block, it's embedded in the chrome.
+ *
+ * Profile + columns pinned via overrides so the layout is deterministic.
  */
 
-import React from "react";
 import { describe, it, expect } from "vitest";
 import { render } from "ink-testing-library";
 import type { AgentMessage, ProviderName, ProviderStatus } from "../../../../src/core/types.js";
@@ -48,7 +50,7 @@ const sampleProviders: readonly ProviderStatus[] = [
 const noProviders: readonly ProviderStatus[] = [];
 
 describe("AppV3 — fresh session (no messages)", () => {
-  it("renders the Splash band when initialMessages is empty", async () => {
+  it("renders the chrome contract: gradient + WOTANN identity + ready hint", async () => {
     const { lastFrame } = render(
       <AppV3
         version="0.6.0"
@@ -59,15 +61,18 @@ describe("AppV3 — fresh session (no messages)", () => {
         columnsOverride={120}
       />,
     );
-    // Ink renders async — give it a frame.
     await new Promise((r) => setTimeout(r, 50));
     const frame = lastFrame() ?? "";
-    // Splash carries the version + provider-count line.
-    expect(frame).toContain("v0.6.0");
-    expect(frame).toContain("1/2 providers");
+    // Chrome row 1 — Aurora gradient + identity.
+    expect(frame).toContain("█");
+    expect(frame).toContain("WOTANN");
+    // Ready-state body — the ready hint replaces the page-1/4 modal.
+    expect(frame).toContain("Ready");
+    // Provider strip lists at least one provider name.
+    expect(frame).toContain("anthropic");
   });
 
-  it("composer is mounted alongside the splash (one bordered surface)", async () => {
+  it("renders the mode-cycle row with `ask` highlighted on fresh session", async () => {
     const { lastFrame } = render(
       <AppV3
         version="0.6.0"
@@ -80,14 +85,17 @@ describe("AppV3 — fresh session (no messages)", () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     const frame = lastFrame() ?? "";
-    // Tier A on a wide breakpoint paints the rounded-border corner
-    // glyph for the composer frame. `╭` is its top-left corner.
-    expect(frame).toContain("╭");
+    // Mode-cycle labels are present in order at full width.
+    expect(frame).toContain("ask");
+    expect(frame).toContain("plan");
+    expect(frame).toContain("execute");
+    expect(frame).toContain("verify");
+    expect(frame).toContain("done");
   });
 });
 
 describe("AppV3 — session with messages", () => {
-  it("hides the splash and renders the transcript when initialMessages is non-empty", async () => {
+  it("hides the ready hint and renders the transcript", async () => {
     const initialMessages: readonly AgentMessage[] = [
       { role: "user", content: "hello wotann" },
       { role: "assistant", content: "hello back" },
@@ -108,13 +116,13 @@ describe("AppV3 — session with messages", () => {
     // Transcript present — user and assistant messages both rendered.
     expect(frame).toContain("hello wotann");
     expect(frame).toContain("hello back");
-    // Splash line is NOT rendered when messages exist.
-    expect(frame).not.toContain("1/2 providers");
+    // Chrome stays pinned — gradient + identity still there.
+    expect(frame).toContain("WOTANN");
   });
 });
 
-describe("AppV3 — tier indicator", () => {
-  it("shows the verbose tier label below the composer (Tier A)", async () => {
+describe("AppV3 — tier-aware gradient", () => {
+  it("Tier A paints the half-block Aurora gradient", async () => {
     const { lastFrame } = render(
       <AppV3
         version="0.6.0"
@@ -127,10 +135,10 @@ describe("AppV3 — tier indicator", () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("Tier A");
+    expect(frame).toContain("█");
   });
 
-  it("shows the verbose tier label below the composer (Tier C)", async () => {
+  it("Tier C falls back to '########' ASCII gradient", async () => {
     const { lastFrame } = render(
       <AppV3
         version="0.6.0"
@@ -143,12 +151,17 @@ describe("AppV3 — tier indicator", () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("Tier C");
+    // Tier C uses the ASCII '########' fallback gradient in the
+    // banner (verified independently in GradientBanner.test). The
+    // full frame may still contain unrelated half-block glyphs from
+    // non-chrome elements like the PromptInput cursor; we only assert
+    // that the Tier C banner gradient itself is present.
+    expect(frame).toContain("########");
   });
 });
 
-describe("AppV3 — no-providers banner", () => {
-  it("renders the wotann-init banner when providers list is empty", async () => {
+describe("AppV3 — onboarding state (no providers)", () => {
+  it("morphs the banner tagline to the onboarding state when providers is empty", async () => {
     const { lastFrame } = render(
       <AppV3
         version="0.6.0"
@@ -161,7 +174,7 @@ describe("AppV3 — no-providers banner", () => {
     );
     await new Promise((r) => setTimeout(r, 50));
     const frame = lastFrame() ?? "";
-    expect(frame).toContain("No providers configured");
-    expect(frame).toContain("wotann init");
+    // Onboarding tagline replaces the "all-father agent harness" default.
+    expect(frame).toContain("first time");
   });
 });
