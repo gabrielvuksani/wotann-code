@@ -23,7 +23,10 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { filetypeinfo } from "magic-bytes.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -190,7 +193,6 @@ function decodePng(bytes: Uint8Array): {
 
   let inflated: Buffer;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const zlib = require("node:zlib") as typeof import("node:zlib");
     inflated = zlib.inflateSync(Buffer.from(compressed));
   } catch {

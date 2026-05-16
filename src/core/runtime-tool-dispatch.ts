@@ -10,6 +10,7 @@
  * runtime.ts can import and delegate to this module in a future refactor.
  */
 
+import { createRequire } from "node:module";
 import type { ProviderName, AgentMessage } from "./types.js";
 import type { WebFetchResult } from "../tools/web-fetch.js";
 import type { MonitorEvent, MonitorOptions, MonitorSession } from "../tools/monitor.js";
@@ -30,6 +31,8 @@ import {
   type ParallelSearchAgentBudget,
 } from "../intelligence/parallel-search-agent.js";
 import type { SearchType } from "../intelligence/parallel-search.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Tool Timing Tracker ─────────────────────────────────────
 

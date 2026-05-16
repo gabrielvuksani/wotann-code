@@ -25,8 +25,11 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
 
 const ENV_KEY = "WOTANN_SUBSCRIPTION_SDK_ENABLED";
 

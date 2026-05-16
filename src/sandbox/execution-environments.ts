@@ -18,6 +18,9 @@
  * layer so the agent can route before dispatch.
  */
 
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+
 export type ExecutionEnvName = "local" | "worktree" | "docker";
 
 export type RiskLevel = "safe" | "caution" | "dangerous" | "destructive";

@@ -49,12 +49,15 @@ import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 
 import { readFileSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { execFileNoThrow } from "./utils/execFileNoThrow.js";
 import { setupProxyFromEnv } from "./utils/proxy-setup.js";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "./utils/wotann-home.js";
 import { installProcessHandlers } from "./utils/process-handlers.js";
 import { resolveDaemonSocketPath, isNamedPipe } from "./daemon/transport/socket-path.js";
 import { buildShellCommand } from "./utils/platform.js";
+
+const require = createRequire(import.meta.url);
 
 // V9 Wave 6-RR (SB-9): install uncaughtException + unhandledRejection
 // handlers BEFORE any subsystem boots. Without this, a single async

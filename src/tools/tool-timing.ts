@@ -15,6 +15,10 @@
  * ~20 tokens — but unlocks model-driven performance awareness.
  */
 
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
 export interface ToolTimingAnnotation {
   readonly durationMs: number;
   readonly cached?: boolean;

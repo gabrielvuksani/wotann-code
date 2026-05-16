@@ -17,7 +17,10 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
 
 // Investigation gate (gstack-pattern). Re-exported so the verification
 // cascade surface owns both pre-fix investigation enforcement and
@@ -281,7 +284,6 @@ export class VerificationCascade {
     readonly evidence: readonly string[];
   }): string {
     // Lazy import keeps the cascade module's load-graph thin.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require("./investigate-gate.js") as typeof import("./investigate-gate.js");
     return mod.investigateGateOrThrow(input);
   }

@@ -24,8 +24,11 @@
  */
 
 import type { ExecutionEnvironment } from "./execution-environments.js";
+import { createRequire } from "node:module";
 import { join as pathJoin } from "node:path";
 import { getPathDelimiter } from "../utils/platform.js";
+
+const require = createRequire(import.meta.url);
 
 // ── Extended catalog ──────────────────────────────────
 
