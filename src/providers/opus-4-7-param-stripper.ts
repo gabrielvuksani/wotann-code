@@ -98,7 +98,6 @@ const warnedFields = new Set<string>();
 function warnOnce(field: string, model: string): void {
   if (warnedFields.has(field)) return;
   warnedFields.add(field);
-  // eslint-disable-next-line no-console
   console.warn(
     `[anthropic-adapter] Opus 4.7 (${model}) does not support '${field}' — stripped from request. ` +
       `Use thinking.effort instead. This warning prints once per session per field.`,

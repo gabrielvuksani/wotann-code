@@ -256,7 +256,12 @@ function AppV3Inner({
 }
 
 export function AppV3({
-  version,
+  // `version` is accepted in the public AppV3Props for back-compat with
+  // existing call-sites but is no longer rendered by the chrome contract
+  // (the gradient banner replaced the version-tagged splash). Prefixed
+  // with `_` so the noUnusedParameters check is satisfied while the
+  // prop stays in the public interface.
+  version: _version,
   providers,
   initialModel = "",
   initialProvider = "" as ProviderName,

@@ -814,14 +814,6 @@ function querySelectorAll(nodes: readonly BridgeNode[], selector: string): reado
     }
     return true;
   }
-  function isAncestor(ancestor: BridgeNode, descendant: BridgeNode): boolean {
-    let p: BridgeNode | null = descendant.parent;
-    while (p) {
-      if (p === ancestor) return true;
-      p = p.parent;
-    }
-    return false;
-  }
   // Match the last part directly, then walk back through earlier parts.
   const lastPart = parts[parts.length - 1] ?? "";
   const candidates = nodes.filter((n) => matchOne(lastPart, n));
@@ -848,7 +840,7 @@ function querySelectorAll(nodes: readonly BridgeNode[], selector: string): reado
   });
 }
 
-function buildAdapter(root: BridgeNode, allNodes: readonly BridgeNode[]): DomAdapter<BridgeNode> {
+function buildAdapter(_root: BridgeNode, allNodes: readonly BridgeNode[]): DomAdapter<BridgeNode> {
   return {
     query: (selector) => querySelectorAll(allNodes, selector),
     queryFrom: (rootNode, selector) => {
