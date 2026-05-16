@@ -402,6 +402,26 @@ export function createAnthropicAdapter(
     // src/providers/opus-4-7-param-stripper.ts for the contract.
     const buildStream = (token: string): ReturnType<typeof client.messages.stream> => {
       const c = token === activeToken ? client : createClient(token);
+      // Accumulate per-request betas. Anthropic's request body accepts
+      // ONE `betas: string[]` field — multiple sources need to merge
+      // into the same array.
+      //
+      //   1) extended-cache-ttl-2025-04-11 — V9 T14.1b 1h cache TTL.
+      //   2) computer-use-2025-11-24 — required when any tool in the
+      //      request declares the `computer_20251124` action set so
+      //      Anthropic accepts the zoom/scroll/hover deltas. Detected
+      //      by scanning the converted tool list for a type prefix —
+      //      keeps the test free of brittle full-string matches.
+      const betas: string[] = [];
+      if (cacheTtl === "1h") betas.push("extended-cache-ttl-2025-04-11");
+      const usesComputerTool =
+        anthropicTools !== undefined &&
+        anthropicTools.some((t) => {
+          const tType = (t as { type?: unknown }).type;
+          return typeof tType === "string" && tType.startsWith("computer_");
+        });
+      if (usesComputerTool) betas.push("computer-use-2025-11-24");
+
       const rawBody = {
         model,
         max_tokens: maxTokens,
@@ -410,12 +430,7 @@ export function createAnthropicAdapter(
         temperature: options.temperature,
         ...(anthropicTools ? { tools: anthropicTools as unknown as never } : {}),
         ...(thinkingParam ? { thinking: thinkingParam as unknown as never } : {}),
-        // V9 T14.1b — opt into the 1h cache TTL by surfacing the Anthropic
-        // beta flag. Harmless to include when ttl=5m too, but we only emit
-        // it on the 1h path so the request stays minimal otherwise.
-        ...(cacheTtl === "1h"
-          ? { betas: ["extended-cache-ttl-2025-04-11"] as unknown as never }
-          : {}),
+        ...(betas.length > 0 ? { betas: betas as unknown as never } : {}),
       } satisfies Record<string, unknown>;
       const { body: stripped } = stripOpus47Unsupported(rawBody, model);
       return c.messages.stream(stripped as unknown as Parameters<typeof c.messages.stream>[0]);
