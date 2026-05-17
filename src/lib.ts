@@ -3185,6 +3185,15 @@ export {
   FAST_MODE_ENV,
 } from "./ui/slash-commands/handlers/codex-parity.js";
 
+// OSC-8 hyperlink helper — wraps a URL+label so the terminal renders
+// the label as a clickable link to the URL even when the label wraps
+// across visual rows (Codex `mark_url_hyperlink` parity). Public API
+// so embedders (CLI banners, auth prompts, onboarding wizards) can
+// emit clickable URLs without re-implementing the escape format. The
+// `supportsOsc8` helper lets callers conditionally fall back to a
+// bare-URL hint on terminals that don't recognise OSC 8.
+export { osc8Hyperlink, supportsOsc8 } from "./ui/theme/osc8-hyperlink.js";
+
 // Terminal slash commands — /tui, /terminal-setup.
 export {
   TERMINAL_COMMANDS,
