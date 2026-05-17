@@ -76,32 +76,43 @@ export type ArchitectEditorExecutor = (options: {
 
 // ── Default Model Pairs ────────────────────────────────────
 
+// Round 64 (2026-05-16) vendor-agnostic audit closure: every pair
+// now derives from PROVIDER_DEFAULTS instead of literal model strings.
+// Adding a new flagship model to the registry automatically updates
+// these pairings — no second-source-of-truth maintenance. The labels
+// stay literal because they're user-facing UI text.
 const MODEL_PAIRS: ReadonlyArray<{
   architect: { provider: ProviderName; model: string };
   editor: { provider: ProviderName; model: string };
   label: string;
 }> = [
   {
-    architect: { provider: "anthropic", model: "claude-opus-4-7" },
-    editor: { provider: "anthropic", model: "claude-sonnet-4-7" },
+    // Anthropic Opus → Sonnet: oracle = strongest, worker = cheap-but-capable.
+    architect: { provider: "anthropic", model: PROVIDER_DEFAULTS["anthropic"]!.oracleModel },
+    editor: { provider: "anthropic", model: PROVIDER_DEFAULTS["anthropic"]!.workerModel },
     label: "Claude Opus→Sonnet (highest quality)",
   },
   {
-    architect: { provider: "anthropic", model: "claude-sonnet-4-7" },
-    editor: { provider: "gemini", model: "gemini-2.5-flash" },
+    // Cross-vendor hybrid: Anthropic worker as planner, Gemini Flash as
+    // editor. Cost-optimised — Gemini Flash is currently the cheapest
+    // 1M-context tool-capable editor.
+    architect: { provider: "anthropic", model: PROVIDER_DEFAULTS["anthropic"]!.workerModel },
+    editor: { provider: "gemini", model: PROVIDER_DEFAULTS["gemini"]!.workerModel },
     label: "Claude Sonnet→Gemini Flash (cost-effective)",
   },
   {
-    architect: { provider: "openai", model: "gpt-5.4" },
-    editor: { provider: "openai", model: "gpt-4.1" },
-    label: "GPT-5.4→GPT-4.1 (OpenAI native)",
+    // OpenAI native: oracle for planning, default for editing.
+    architect: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.oracleModel },
+    editor: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.defaultModel },
+    label: "GPT oracle→default (OpenAI native)",
   },
   {
-    architect: { provider: "copilot", model: "gpt-4.1" },
-    // Wave A2: derive Ollama editor model from PROVIDER_DEFAULTS source-of-
-    // truth. Previously hardcoded "qwen3-coder" which contradicts the
-    // workshop policy of "user installs whatever model they want" (Ollama
-    // default ships as gemma4:e4b — see model-defaults.ts:194).
+    // Subscription-Copilot architect → local Ollama editor. The Ollama
+    // entry is intentionally the *defaultModel* (whatever the user
+    // installed locally), not a hardcoded model — workshop policy is
+    // "user installs whatever model they want" (Ollama default ships
+    // as gemma4:e4b but the override is the right contract).
+    architect: { provider: "copilot", model: PROVIDER_DEFAULTS["copilot"]!.defaultModel },
     editor: { provider: "ollama", model: PROVIDER_DEFAULTS["ollama"]!.defaultModel },
     label: "Copilot→Ollama (hybrid, low cost)",
   },
