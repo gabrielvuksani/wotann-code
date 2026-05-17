@@ -1520,6 +1520,10 @@ export {
   getAmplifierConfigForModel,
   getAmplifierConfigForTier,
 } from "./intelligence/amplifier-config-selector.js";
+export {
+  createVerifierScorer,
+  type VerifierScorerOptions,
+} from "./intelligence/verifier-scorer.js";
 
 // ── Training Pipeline ───────────────────────────────────
 export { TrainingPipeline, type TrainingPair, type TrainingConfig } from "./training/pipeline.js";
