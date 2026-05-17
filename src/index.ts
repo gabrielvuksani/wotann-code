@@ -3685,6 +3685,54 @@ skillsCmd
     console.log();
   });
 
+// ── wotann skills install ─────────────────────────────────────
+//
+// First user-facing surface that lands a NEW skill into
+// ~/.wotann/skills/ (or .wotann/skills/ in the workspace) so the
+// existing SkillRegistry.scanDirectory discovery loop picks it up.
+// Implementation in src/cli/commands/skills-install.ts; the verb
+// here is a thin shell that routes flags through.
+skillsCmd
+  .command("install <source>")
+  .description(
+    "Install a skill from a git URL, local path, or https tarball (registry source not yet supported)",
+  )
+  .option("--target <where>", "Install to 'user' (~/.wotann/skills) or 'workspace'", "user")
+  .option("--force", "Overwrite an existing skill of the same name")
+  .option("--version <tag>", "Git tag/branch to check out (git source only)")
+  .option("--subdir <path>", "Sub-directory inside the source that holds SKILL.md")
+  .option("--verify-checksum <sha256>", "Reject install if SKILL.md sha256 doesn't match")
+  .action(
+    async (
+      source: string,
+      opts: {
+        target?: string;
+        force?: boolean;
+        version?: string;
+        subdir?: string;
+        verifyChecksum?: string;
+      },
+    ) => {
+      const { runSkillsInstall } = await import("./cli/commands/skills-install.js");
+      const target = opts.target === "workspace" ? "workspace" : ("user" as "user" | "workspace");
+      const cli: {
+        target: "user" | "workspace";
+        force?: boolean;
+        version?: string;
+        subdir?: string;
+        verifyChecksum?: string;
+      } = { target };
+      if (opts.force !== undefined) cli.force = opts.force;
+      if (opts.version !== undefined) cli.version = opts.version;
+      if (opts.subdir !== undefined) cli.subdir = opts.subdir;
+      if (opts.verifyChecksum !== undefined) cli.verifyChecksum = opts.verifyChecksum;
+      const out = await runSkillsInstall(source, cli);
+      if (out.stdout) process.stdout.write(out.stdout);
+      if (out.stderr) process.stderr.write(out.stderr);
+      if (out.exitCode !== 0) process.exit(out.exitCode);
+    },
+  );
+
 // ── wotann cost ──────────────────────────────────────────────
 //
 // Wave 4G: the cost command now accepts an optional `period` argument
