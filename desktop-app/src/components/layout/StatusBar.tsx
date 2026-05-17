@@ -19,6 +19,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useStore } from "../../store";
 import { WORKSPACE_PRESETS } from "../../lib/workspace-presets";
+import { ModelTierBadgeDesktop } from "../chrome/ModelTierBadgeDesktop";
 
 function getCostColor(cost: number): string {
   if (cost >= 5) return "var(--color-error)";
@@ -123,6 +124,15 @@ export function StatusBar() {
       >
         {model || "No model"}
       </button>
+
+      {/*
+        Cross-surface tier badge — mirrors src/ui/components/v3/ModelTierBadge.tsx
+        (TUI). Calls model.size.classify + amplifier.config.recommend via the
+        existing Tauri rpcCall bridge and renders a tiny tier chip with an
+        amplifier-stack tooltip. Honest fallback on RPC error (QB#6) — no
+        silent default to "medium".
+      */}
+      {model && <ModelTierBadgeDesktop modelId={model} />}
 
       <span className="statusbar-separator">&middot;</span>
 
