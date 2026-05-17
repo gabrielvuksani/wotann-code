@@ -23,6 +23,7 @@ import { useThemeTone } from "../../theme/context.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
 import { glyphsForTier, spacingForWidth } from "../../theme/tokens-v3.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
+import { parseSlashResultMessage, SystemMessageCard } from "./SystemMessageCard.js";
 
 export type TranscriptRole = "user" | "assistant" | "system" | "tool";
 
@@ -98,6 +99,17 @@ export function Transcript({ messages, profile }: TranscriptProps): React.ReactE
   return (
     <Box flexDirection="column" paddingX={spacing.transcriptRowPaddingX}>
       {messages.map((msg) => {
+        // Route slash-command results to the richer SystemMessageCard so
+        // a `/model` dispatch reads as a harness response rather than a
+        // user message. The marker-based handshake keeps the Transcript
+        // schema unchanged — system messages without the marker fall
+        // through to the default render below.
+        if (msg.role === "system") {
+          const payload = parseSlashResultMessage(msg.content);
+          if (payload !== null) {
+            return <SystemMessageCard key={msg.id} payload={payload} profile={profile} />;
+          }
+        }
         const style = styles[msg.role];
         const gutterColor = tone[style.gutterTone];
         const timeString = formatTime(msg.timestamp);

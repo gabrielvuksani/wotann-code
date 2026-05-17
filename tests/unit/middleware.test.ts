@@ -24,11 +24,12 @@ describe("Middleware Pipeline", () => {
       // 2026-05-16 Warp-parity wave added SecretRedactor at 0.5 (closes
       // competitor audit finding #2 — scrubs result.content always,
       // userMessage opt-in).
-      // Total: 40 layers.
+      // Total: 41 layers (+1 from c92af943: tool-result-summarizer
+      // mounted at order 6.6 — small-model context-rescue middleware).
       const pipeline = createDefaultPipeline();
       const names = pipeline.getLayerNames();
 
-      expect(names).toHaveLength(40);
+      expect(names).toHaveLength(41);
       expect(names[0]).toBe("secret-redactor");
       expect(names[1]).toBe("ToolPairValidator");
       expect(names[2]).toBe("IntentGate");

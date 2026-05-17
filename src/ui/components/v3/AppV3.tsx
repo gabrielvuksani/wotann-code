@@ -12,7 +12,20 @@
  *   - v3 (this file) — same visual evolution PLUS terminal-capability
  *     tiering. A single `CapabilityProfile` flows down so every leaf
  *     component knows what glyphs / borders / colour fidelity the host
- *     terminal can reliably render. Opt-in.
+ *     terminal can reliably render. v3 is now the DEFAULT.
+ *
+ * 2026-05-16 revamp summary:
+ *   - GradientBanner no longer double-renders at narrow widths
+ *     (single-row spacer-based layout — see GradientBanner.tsx).
+ *   - Slash commands typed in the composer are routed through the
+ *     slash router instead of echoed as user messages. `/model`,
+ *     `/provider`, `/help`, `/status`, `/clear`, `/quit` are wired.
+ *   - Typed-slash auto-suggest panel mounts above the composer when
+ *     the draft starts with `/` (TypedSlashPanel).
+ *   - Slash results render as a SystemMessageCard with a distinct
+ *     `⟫ system` gutter so they don't look like user prompts.
+ *   - Splash variant cycle: `.` (when input is empty) rotates the
+ *     gradient ramp through 3 deterministic variants.
  *
  * Scope discipline (mirrors the v2 comment): AppV3 is *slim*. It does
  * NOT re-implement the legacy orchestration surface — when v3 is
@@ -21,8 +34,9 @@
  *
  *   1. The opt-in shell renders end-to-end without touching App.tsx
  *      or AppV2.tsx.
- *   2. The component tree (Splash + Composer[StatusBar] + Transcript +
- *      CapabilityTierIndicator) is exercised by the bootstrap path.
+ *   2. The component tree (GradientBanner + ModeCycle + Composer +
+ *      StatusBar + TypedSlashPanel + Transcript + tier indicator) is
+ *      exercised by the bootstrap path.
  *   3. Snapshot + integration tests can mount `<AppV3 />` standalone.
  *
  * The prop shape mirrors AppV2 verbatim so the bootstrap step can swap
@@ -42,14 +56,24 @@ import { StatusBar } from "./StatusBar.js";
 import { Transcript, type TranscriptMessageV3, type TranscriptRole } from "./Transcript.js";
 import { WidthAwareLayout } from "./WidthAwareLayout.js";
 import { OverlayManager, OverlayPaletteMount, useOverlayManager } from "./OverlayManager.js";
-import { createSlashRouter } from "../../slash-commands/index.js";
-import type { SlashCommand, SlashContext } from "../../slash-commands/index.js";
+import {
+  createSlashRouter,
+  type SlashCommand,
+  type SlashContext,
+  type SlashRouter,
+} from "../../slash-commands/index.js";
 import { TERMINAL_COMMANDS } from "../../slash-commands/handlers/terminal.js";
 import { CODEX_PARITY_COMMANDS } from "../../slash-commands/handlers/codex-parity.js";
 import { CROSS_SURFACE_COMMANDS } from "../../slash-commands/handlers/cross-surface.js";
+import {
+  buildV3IntrinsicCommands,
+  type ShellStateAccessor,
+} from "../../slash-commands/handlers/v3-intrinsics.js";
 import { GradientBanner, type BannerState } from "./GradientBanner.js";
 import { ModeCycle, type AgentMode } from "./ModeCycle.js";
 import { ProviderStrip } from "./ProviderStrip.js";
+import { TypedSlashPanel, draftIsExactSlashMatch } from "./TypedSlashPanel.js";
+import { formatSlashResultMessage } from "./SystemMessageCard.js";
 
 export interface AppV3Props {
   readonly version: string;
@@ -112,10 +136,12 @@ function useThemeManager(): ThemeManager {
 }
 
 /**
- * Inner shell — composes Splash + Transcript + Composer + tier
- * indicator. Lives in its own component so the OverlayManager + Theme
- * + WidthAwareLayout providers wrap once at the AppV3 root and the
- * inner component is free to call `useOverlayManager` + `useThemeTone`.
+ * Inner shell — composes the chrome contract (GradientBanner + ModeCycle
+ * + body + Composer + StatusBar) and wires slash-command dispatch.
+ *
+ * Lives in its own component so the OverlayManager + Theme + Width
+ * providers wrap once at the AppV3 root and the inner component is free
+ * to call `useOverlayManager` + `useThemeTone`.
  */
 function AppV3Inner({
   providers,
@@ -130,6 +156,10 @@ function AppV3Inner({
   runtime,
   escPrimed,
   quitConfirm,
+  bannerVariant,
+  setBannerVariant,
+  slashRouter,
+  slashContext,
 }: {
   readonly providers: readonly ProviderStatus[];
   readonly initialModel: string;
@@ -143,80 +173,38 @@ function AppV3Inner({
   readonly runtime: WotannRuntime | undefined;
   readonly escPrimed: boolean;
   readonly quitConfirm: boolean;
+  readonly bannerVariant: number;
+  readonly setBannerVariant: React.Dispatch<React.SetStateAction<number>>;
+  readonly slashRouter: SlashRouter;
+  readonly slashContext: SlashContext;
 }): React.ReactElement {
   const { tone } = useThemeTone();
   const overlay = useOverlayManager();
 
-  // Slash command palette wiring — build the router once and feed its
-  // command list to the OverlayPaletteMount below. The router itself is
-  // the same instance the caller-side slash dispatcher uses; for the
-  // bones shell we register the bundled command bundles directly.
-  // Future commits can lift this to runtime-supplied registration so
-  // workspace skills + MCP-supplied commands show up too.
-  const slashRouter = useMemo(() => {
-    const router = createSlashRouter();
-    for (const cmd of TERMINAL_COMMANDS) router.register(cmd);
-    for (const cmd of CODEX_PARITY_COMMANDS) router.register(cmd);
-    for (const cmd of CROSS_SURFACE_COMMANDS) router.register(cmd);
-    return router;
-  }, []);
+  // Palette commands list — re-materialised whenever the router emits a
+  // new registration. The router itself is stable per mount.
   const paletteCommands: readonly SlashCommand[] = useMemo(() => slashRouter.list(), [slashRouter]);
-  // Minimal SlashContext for palette-triggered dispatch in the bones
-  // shell. The real wire is via promote: AppV3Inner's `runtime` prop
-  // already threads the live runtime; once the inner shell is promoted
-  // to be runtime-aware (planned), this stub will be replaced by the
-  // session-scoped context the legacy App.tsx builds. For now: every
-  // method is an honest no-op (logs to system message) so palette
-  // selection actually does SOMETHING visible to the user instead of
-  // silently swallowing the click.
-  const paletteSlashContext = useMemo<SlashContext>(
-    () => ({
-      sysMsg: (content: string) => {
-        // Echo to stderr so palette-driven actions are observable
-        // even before the runtime wire lands. The legacy in-TUI
-        // path will route to the transcript instead.
-        process.stderr.write(`[palette] ${content}\n`);
-      },
-      sessionId: undefined,
-      getLastAssistantMessage: () => undefined,
-      getLastEditedFile: () => undefined,
-      env: process.env,
-      setEnv: (key: string, value: string | undefined) => {
-        if (value === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = value;
-        }
-      },
-      setGoal: () => {
-        /* runtime-bound — bones shell no-op */
-      },
-      getGoal: () => undefined,
-      renameSession: () => false,
-      forkSession: () => undefined,
-      invokeReviewer: async () => {
-        /* runtime-bound — bones shell no-op */
-      },
-    }),
-    [],
-  );
 
   const transcriptMessages = useMemo(() => toTranscriptMessages(messages), [messages]);
 
-  // CommandPalette keybinding — Ctrl-K opens, Ctrl-P also opens (Codex /
-  // Crush / Cursor muscle-memory). The overlay manager already handles
-  // Esc-to-close, so we only need the open binding here. This useInput
-  // lives in AppV3Inner because the overlay context isn't reachable
-  // from the outer AppV3's keyboard handler.
+  // ── Keyboard wiring ───────────────────────────────────────────────
+  // Ctrl+K / Ctrl+P opens the modal palette (Codex / Crush / Cursor
+  // muscle memory). `.` rotates the gradient variant ONLY when the
+  // composer is empty so we don't intercept the dot from a typed
+  // slash-command argument or filename.
   useInput((input, key) => {
     if (key.ctrl && (input === "k" || input === "p")) {
       overlay.open("palette");
+      return;
+    }
+    if (input === "." && draftValue.length === 0 && !key.ctrl && !key.meta) {
+      setBannerVariant((v) => v + 1);
     }
   });
 
   // Ready state (no transcript yet) — shows GradientBanner + ModeCycle +
-  // ProviderStrip. Once the user submits, the transcript replaces the
-  // ProviderStrip + ready hint.
+  // ProviderStrip + ready hint. Once the user submits, the transcript
+  // replaces the ready-state body.
   const showSplash = transcriptMessages.length === 0;
 
   // Status data — runtime when present, honest zeros otherwise. The
@@ -224,17 +212,101 @@ function AppV3Inner({
   const usedTokens = 0;
   const maxTokens = runtime?.getMaxContextTokens?.() ?? 200_000;
 
-  // The PromptInput owns its submission flow; for the bones shell we
-  // just echo into the transcript. The promotion step routes through
-  // runtime.query() — the same pattern as AppV2.
+  // ── Submit handler ────────────────────────────────────────────────
+  // The core fix for the "/model echoes as user message" bug:
+  //   1. trim the input
+  //   2. if it starts with `/`, route through slashRouter.dispatch()
+  //      and surface the result as a SystemMessageCard
+  //   3. otherwise fall through to the existing user-message echo
+  //      (promotion will replace this with runtime.query())
   const handleSubmit = useCallback(
     (value: string): void => {
       const trimmed = value.trim();
       if (trimmed.length === 0) return;
+      if (trimmed.startsWith("/")) {
+        // Parse `/cmd arg1 arg2 ...` — the dispatcher accepts the bare
+        // command id as the routing key and the rest of the line as the
+        // argument string.
+        const firstSpace = trimmed.indexOf(" ");
+        const cmd = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
+        const arg = firstSpace === -1 ? "" : trimmed.slice(firstSpace + 1);
+        // Reset the composer immediately — the dispatch is async and we
+        // don't want the draft to linger as if the command failed to
+        // submit.
+        setDraftValue("");
+        // Echo the user's typed command into the transcript so the
+        // turn boundary is visible — this is the same pattern claude-
+        // code uses for "/" commands. We use the standard `user` role
+        // so the message renders with the regular gutter.
+        setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
+        // Fire the dispatch. The router is async-capable, so we wrap
+        // in an IIFE to keep handleSubmit's signature synchronous.
+        void (async () => {
+          try {
+            const result = await slashRouter.dispatch(cmd, arg, slashContext);
+            if (result === null) {
+              // No handler registered — surface an honest failure
+              // rather than swallow the keypress. This is the QB#6
+              // contract: never silent-success on a typed command.
+              const formatted = formatSlashResultMessage({
+                command: cmd,
+                ok: false,
+                reason: `Unknown command: ${cmd}. Type /help for the registered list.`,
+              });
+              setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              return;
+            }
+            if (result.ok) {
+              if (result.message !== undefined && result.message.length > 0) {
+                const formatted = formatSlashResultMessage({
+                  command: cmd,
+                  ok: true,
+                  body: result.message,
+                });
+                setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              } else if (result.mountOverlay !== undefined) {
+                // Overlay-mount results don't have a textual message;
+                // surface a confirmation so the user knows the command
+                // landed. The overlay itself is mounted by the App
+                // (when the helper exists); the bones shell logs a
+                // breadcrumb so the dispatch isn't silent.
+                const formatted = formatSlashResultMessage({
+                  command: cmd,
+                  ok: true,
+                  body: `Overlay requested: ${result.mountOverlay.kind}`,
+                });
+                setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              }
+              // If result.ok && no message && no overlay, dispatch was
+              // intentionally silent (e.g. /quit). Don't add a system
+              // message row.
+            } else {
+              const formatted = formatSlashResultMessage({
+                command: cmd,
+                ok: false,
+                reason: result.reason,
+              });
+              setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+            }
+          } catch (err) {
+            // Dispatch never throws (router catches), but defence in depth.
+            const reason = err instanceof Error ? err.message : String(err);
+            const formatted = formatSlashResultMessage({
+              command: cmd,
+              ok: false,
+              reason: `Dispatch threw: ${reason}`,
+            });
+            setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+          }
+        })();
+        return;
+      }
+      // Regular user message — echo to the transcript. Promotion will
+      // wire this through runtime.query().
       setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
       setDraftValue("");
     },
-    [setMessages, setDraftValue],
+    [setMessages, setDraftValue, slashRouter, slashContext],
   );
 
   const handleChange = useCallback(
@@ -244,9 +316,10 @@ function AppV3Inner({
     [setDraftValue],
   );
 
-  // Derive the banner state from runtime + streaming + provider availability.
-  // Auto-advance contract per spec; explicit user override via Shift+Tab is
-  // handled by a separate keybind (followup commit), defaulting to "ask" today.
+  // Banner state derives from runtime + streaming + provider availability.
+  // Auto-advance contract per spec; explicit user override via Shift+Tab
+  // is handled by a separate keybind (followup commit), defaulting to
+  // "ask" today.
   const bannerState: BannerState =
     providers.length === 0
       ? "onboarding"
@@ -257,10 +330,22 @@ function AppV3Inner({
           : "ready";
   const currentMode: AgentMode = isStreaming ? "execute" : "ask";
 
+  // Show the typed-slash auto-suggest above the composer whenever the
+  // draft starts with `/`. The panel is purely visual — it doesn't
+  // take input. The composer (PromptInput) keeps owning every keystroke.
+  const showTypedSlashPanel = draftValue.startsWith("/");
+  // Exact-match flag — drives a small inline hint near the composer so
+  // the user sees that Enter will dispatch the typed command.
+  const draftMatchesCommand = useMemo(
+    () => draftIsExactSlashMatch(paletteCommands, draftValue),
+    [paletteCommands, draftValue],
+  );
+
   return (
     <Box flexDirection="column">
-      {/* Chrome row 1 — Aurora gradient banner, always rendered. */}
-      <GradientBanner profile={profile} state={bannerState} />
+      {/* Chrome row 1 — Aurora gradient banner. Single-row contract;
+          variant cycles on `.` keypress. */}
+      <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
 
       {/* Chrome row 2 — Night-Drive mode-cycle (hides if width < 60). */}
       <ModeCycle profile={profile} currentMode={currentMode} />
@@ -278,6 +363,15 @@ function AppV3Inner({
       ) : (
         <Box flexDirection="column" marginTop={1} marginBottom={1}>
           <Transcript messages={transcriptMessages} profile={profile} />
+        </Box>
+      )}
+
+      {/* Typed-slash auto-suggest panel — mounts above the composer
+          whenever the draft starts with `/`. Visual-only; no keyboard
+          ownership. */}
+      {showTypedSlashPanel && (
+        <Box marginBottom={0}>
+          <TypedSlashPanel draft={draftValue} commands={paletteCommands} />
         </Box>
       )}
 
@@ -300,23 +394,60 @@ function AppV3Inner({
       <OverlayPaletteMount
         commands={paletteCommands}
         onSelect={(cmd) => {
-          // Dispatch through the router with the empty arg + minimal ctx;
-          // the slash handler decides what to do. Close the overlay after
-          // selection so muscle memory matches Codex/Crush.
-          void slashRouter.dispatch(cmd.id, "", paletteSlashContext);
+          // Dispatch through the router with the empty arg + the real
+          // slash context (so /clear actually clears, etc.). Close the
+          // overlay after selection so muscle memory matches Codex/Crush.
+          void (async () => {
+            try {
+              const result = await slashRouter.dispatch(cmd.id, "", slashContext);
+              if (result === null) {
+                const formatted = formatSlashResultMessage({
+                  command: cmd.id,
+                  ok: false,
+                  reason: `Unknown command: ${cmd.id}.`,
+                });
+                setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+                return;
+              }
+              if (result.ok && result.message !== undefined) {
+                const formatted = formatSlashResultMessage({
+                  command: cmd.id,
+                  ok: true,
+                  body: result.message,
+                });
+                setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              } else if (!result.ok) {
+                const formatted = formatSlashResultMessage({
+                  command: cmd.id,
+                  ok: false,
+                  reason: result.reason,
+                });
+                setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              }
+            } catch {
+              // Router catches handler exceptions; this branch is defence
+              // in depth.
+            }
+          })();
           overlay.close();
         }}
       />
 
       {/* Footer hints — Esc-prime / Ctrl-C-quit / overlay state, all on one
-          row above the bottom statusline. Empty when idle. */}
-      {(escPrimed || quitConfirm || overlay.state.kind !== "none") && (
+          row above the bottom statusline. Empty when idle. Also surfaces a
+          subtle "Enter dispatches" hint when the user has typed an exact
+          slash-command match — visual confirmation that submission will
+          run the command rather than echo as a user message. */}
+      {(escPrimed || quitConfirm || overlay.state.kind !== "none" || draftMatchesCommand) && (
         <Box paddingX={2} marginTop={1}>
           {escPrimed && <Text color={tone.warning}>Press Esc again to cancel · </Text>}
           {quitConfirm && <Text color={tone.warning}>Press Ctrl+C again to quit · </Text>}
           {overlay.state.kind === "help" && <Text color={tone.muted}>help · Esc to close</Text>}
           {overlay.state.kind === "palette" && (
             <Text color={tone.muted}>palette · Esc to close</Text>
+          )}
+          {draftMatchesCommand && overlay.state.kind === "none" && (
+            <Text color={tone.success}>Enter dispatches {draftValue.split(/\s+/)[0]}</Text>
           )}
         </Box>
       )}
@@ -365,6 +496,10 @@ export function AppV3({
   const [draftValue, setDraftValue] = useState("");
   const [escPrimed, setEscPrimed] = useState(false);
   const [quitConfirm, setQuitConfirm] = useState(false);
+  // Banner variant counter — `.` rotates through the gradient ramps.
+  // Lives at the AppV3 root so the variant survives any inner state
+  // changes (transcript updates, draft typing).
+  const [bannerVariant, setBannerVariant] = useState(0);
 
   // Capability profile — detect ONCE at mount. The tier is a property
   // of the host terminal, not the running session, so re-detecting
@@ -374,6 +509,84 @@ export function AppV3({
     () => profileOverride ?? detectCapabilityProfile(),
     [profileOverride],
   );
+
+  // ── Slash router — built once per mount with the full command bundle
+  //
+  // The router and the SlashContext are stable per session (QB#7). The
+  // router is given the intrinsic v3 commands (model/provider/help/...)
+  // plus the existing terminal/codex-parity/cross-surface bundles so
+  // every command the palette lists is also dispatchable from typing.
+  //
+  // The context's `sysMsg` writes into the transcript via setMessages so
+  // handlers that emit informational text (e.g. /tui status) surface
+  // their output instead of disappearing into stderr.
+  const slashContextRef = useRef<SlashContext | null>(null);
+  const slashRouter = useMemo<SlashRouter>(() => {
+    const router = createSlashRouter();
+    const shellState: ShellStateAccessor = {
+      getModel: () => initialModel,
+      getProvider: () => initialProvider,
+      getMode: () => (isStreaming ? "execute" : "ask"),
+      listProviders: () => providers.map((p) => ({ name: p.provider, available: p.available })),
+      listCommands: () => router.list().map((c) => ({ id: c.id, description: c.description })),
+      clearTranscript: () => setMessages([]),
+      // Quit is intentionally NOT wired in the bones shell — the user
+      // expects Ctrl+C to exit, and /quit prints an informational
+      // message explaining that.
+    };
+    for (const cmd of buildV3IntrinsicCommands(shellState)) router.register(cmd);
+    for (const cmd of TERMINAL_COMMANDS) router.register(cmd);
+    for (const cmd of CODEX_PARITY_COMMANDS) router.register(cmd);
+    for (const cmd of CROSS_SURFACE_COMMANDS) router.register(cmd);
+    return router;
+    // Intentionally stable for the session lifetime — the live-state
+    // accessors (getMode, listCommands) are called on every dispatch so
+    // current values flow without rebuilding the router. We do NOT
+    // include `initialModel`/`initialProvider` in deps because they're
+    // only the seed values; updates to the live model/provider will
+    // route through the promoted shell's state, not the prop. The
+    // `react-hooks/exhaustive-deps` rule is not in this repo's ESLint
+    // config, so an inline disable is not needed and would itself
+    // fail lint with "rule not found".
+  }, []);
+
+  if (slashContextRef.current === null) {
+    slashContextRef.current = {
+      sysMsg: (content: string) => {
+        // Surface handler-emitted text as a non-card system message so
+        // it doesn't compete with the formatted slash-result cards. This
+        // path is rarely hit today — most v3 handlers return a
+        // `message` instead.
+        setMessages((prev) => [...prev, { role: "system", content }]);
+      },
+      sessionId: undefined,
+      getLastAssistantMessage: () => {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const msg = messages[i];
+          if (msg !== undefined && msg.role === "assistant") return msg.content;
+        }
+        return undefined;
+      },
+      getLastEditedFile: () => undefined,
+      env: process.env,
+      setEnv: (key: string, value: string | undefined) => {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      },
+      setGoal: () => {
+        /* runtime-bound — bones shell no-op */
+      },
+      getGoal: () => undefined,
+      renameSession: () => false,
+      forkSession: () => undefined,
+      invokeReviewer: async () => {
+        /* runtime-bound — bones shell no-op */
+      },
+    };
+  }
 
   // Theme cycle (Ctrl+Y), Esc-prime (two-step cancel), and Ctrl+C
   // (two-step quit) all mirror AppV2 so muscle memory carries over.
@@ -429,6 +642,10 @@ export function AppV3({
             runtime={runtime}
             escPrimed={escPrimed}
             quitConfirm={quitConfirm}
+            bannerVariant={bannerVariant}
+            setBannerVariant={setBannerVariant}
+            slashRouter={slashRouter}
+            slashContext={slashContextRef.current}
           />
         </OverlayManager>
       </WidthAwareLayout>

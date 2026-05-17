@@ -62,7 +62,7 @@ export { CommandPaletteV3 } from "./CommandPaletteV3.js";
 export type { CommandPaletteV3Props } from "./CommandPaletteV3.js";
 
 // ── v3 chrome contract (2026-05-16 redesign — Aurora + Night-Drive) ──
-export { GradientBanner } from "./GradientBanner.js";
+export { GradientBanner, GRADIENT_VARIANT_COUNT } from "./GradientBanner.js";
 export type { GradientBannerProps, BannerState } from "./GradientBanner.js";
 
 export { ModeCycle, MODE_ORDER } from "./ModeCycle.js";
@@ -70,3 +70,18 @@ export type { ModeCycleProps, AgentMode } from "./ModeCycle.js";
 
 export { ProviderStrip } from "./ProviderStrip.js";
 export type { ProviderStripProps } from "./ProviderStrip.js";
+
+// ── v3 typed-slash autosuggest + slash-result card (2026-05-16) ──────
+// TypedSlashPanel surfaces a panel ABOVE the composer when the draft
+// starts with `/`. SystemMessageCard renders the result of a slash
+// dispatch with a distinct gutter so it doesn't read as a user message.
+export { TypedSlashPanel, draftIsExactSlashMatch } from "./TypedSlashPanel.js";
+export type { TypedSlashPanelProps } from "./TypedSlashPanel.js";
+
+export {
+  SystemMessageCard,
+  SLASH_RESULT_MARKER,
+  formatSlashResultMessage,
+  parseSlashResultMessage,
+} from "./SystemMessageCard.js";
+export type { SystemMessageCardProps, SlashResultPayload } from "./SystemMessageCard.js";
