@@ -1463,8 +1463,16 @@ export class WotannRuntime {
     this.shadowGit = new ShadowGit(config.workingDir);
     registerBuiltinHooks(this.hookEngine, this.shadowGit);
 
-    // Initialize middleware pipeline
-    this.pipeline = createDefaultPipeline();
+    // Initialize middleware pipeline. Threads an activeModelResolver
+    // into the verifier middleware so the small-model amplifier
+    // sampling bump (verifier-engine 2dc4dae) fires on every turn —
+    // a 4B local Gemma at the user's default samplingRate=0.3 gets
+    // verified on EVERY turn; claude-opus-4-7 keeps the 0.3 rate.
+    // Reads this.session.model lazily so a mid-session model switch
+    // takes effect immediately.
+    this.pipeline = createDefaultPipeline({
+      activeModelResolver: () => this.session?.model,
+    });
 
     // Initialize cost tracker. Single authoritative source for cost AND
     // token accounting since session-5 deleted the parallel TokenPersistence

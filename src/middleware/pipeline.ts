@@ -474,9 +474,37 @@ export class MiddlewarePipeline {
 
 /**
  * Create the default 24-layer pipeline.
+ *
+ * `opts.activeModelResolver` (optional): when provided, the default
+ * pipeline is rebuilt with a fresh verifier middleware that threads
+ * the modelId onto every artifact. Closes the small-model amplifier
+ * sampling-bump wire end-to-end. When omitted (current behaviour),
+ * the static PIPELINE constant is reused — zero allocation, zero
+ * behaviour change.
  */
-export function createDefaultPipeline(): MiddlewarePipeline {
-  return new MiddlewarePipeline();
+export function createDefaultPipeline(opts?: {
+  readonly activeModelResolver?: (
+    ctx: MiddlewareContext,
+    result: AgentResult,
+  ) => string | undefined;
+}): MiddlewarePipeline {
+  if (opts?.activeModelResolver === undefined) {
+    return new MiddlewarePipeline();
+  }
+  // Rebuild the layer array with a fresh verifier middleware carrying
+  // the resolver. Every OTHER layer reuses its singleton — only the
+  // verifier needs a per-resolver instance because the engine.judge
+  // call reads modelId off the artifact.
+  const resolver = opts.activeModelResolver;
+  const layers: readonly Middleware[] = PIPELINE.map((m) =>
+    m.name === "verifier"
+      ? createVerifierMiddleware({
+          engine: defaultVerifierEngine,
+          activeModelResolver: resolver,
+        })
+      : m,
+  );
+  return new MiddlewarePipeline(layers);
 }
 
 /**
