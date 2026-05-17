@@ -43,6 +43,8 @@ import { createServer as createSecureServer } from "node:https";
 import { execFileSync, spawn } from "node:child_process";
 import { hostname, networkInterfaces, platform as osPlatform } from "node:os";
 import { join as pathJoin } from "node:path";
+import { runAgent } from "../core/runtime-agent-loop.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
@@ -3303,12 +3305,35 @@ export class CompanionServer {
       const model = params["model"] as string | undefined;
       const provider = params["provider"] as import("../core/types.js").ProviderName | undefined;
 
+      // #43: agentic via runAgent so the companion "query" RPC (desktop
+      // pairing path) can run tools and iterate, not one-shot. Tools
+      // execute in the runtime's canonical workspace under its
+      // permission mode — same safe paths as the daemon chat.send wire.
+      const rt = this.runtime;
       const chunks: string[] = [];
-      for await (const chunk of this.runtime.query({ prompt, model, provider })) {
-        if (chunk.type === "text") {
-          chunks.push(chunk.content);
-        } else if (chunk.type === "error") {
-          return { error: chunk.content };
+      for await (const ev of runAgent({
+        prompt,
+        context: [],
+        model,
+        provider,
+        tools: AGENT_TOOL_DEFINITIONS,
+        query: (o) => rt.query(o),
+        executeTool: (name, input) =>
+          executeAgentTool(name, input, {
+            workingDir: rt.getWorkingDir(),
+            permissionMode: rt.getPermissionMode() as
+              | "ask-always"
+              | "smart"
+              | "auto-approve"
+              | "autonomous"
+              | undefined,
+          }),
+      })) {
+        if ("kind" in ev) continue; // loop-control events: no RPC payload
+        if (ev.type === "text") {
+          chunks.push(ev.content);
+        } else if (ev.type === "error") {
+          return { error: ev.content };
         }
       }
       return { text: chunks.join("") };
