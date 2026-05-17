@@ -4207,6 +4207,44 @@ export class KairosRPCHandler {
       return this.taskCostTracker.endTask(taskId);
     });
 
+    // ── model.size.classify — heuristic param-count + tier lookup ─────
+    //
+    // Cross-surface: iOS settings shows "running on a 7B model" badge;
+    // desktop /providers panel shows the tier next to the model name;
+    // TUI /shell-version style command can extend to /model-info.
+    // Pure pass-through to src/providers/model-size-classifier.ts.
+    this.handlers.set("model.size.classify", async (params) => {
+      const modelId = params["modelId"] as string | undefined;
+      if (typeof modelId !== "string") {
+        return { ok: false, error: "modelId required" };
+      }
+      const { classifyModelSize, getAmplifierProfile } =
+        await import("../providers/model-size-classifier.js");
+      const classification = classifyModelSize(modelId);
+      const amplifierProfile = getAmplifierProfile(modelId);
+      return {
+        ok: true,
+        classification,
+        amplifierProfile,
+      };
+    });
+
+    // ── amplifier.config.recommend — tier-appropriate config bundle ───
+    //
+    // iOS surface: "Should we enable mandatory retrieval for this
+    // model?" — one call to find out. Returns the frozen-base config;
+    // callers can spread overrides client-side.
+    this.handlers.set("amplifier.config.recommend", async (params) => {
+      const modelId = params["modelId"] as string | undefined;
+      if (typeof modelId !== "string") {
+        return { ok: false, error: "modelId required" };
+      }
+      const { getAmplifierConfigForModel } =
+        await import("../intelligence/amplifier-config-selector.js");
+      const config = getAmplifierConfigForModel(modelId);
+      return { ok: true, modelId, config };
+    });
+
     // execute — shell command execution with sanitizer pre-check (B5).
     //
     // SECURITY (B5): every shell command arriving from an iOS/desktop frontend
