@@ -23,6 +23,7 @@ import type {
   ProviderCapabilities,
 } from "./types.js";
 import { toOllamaTools } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { resolveOllamaHost } from "./ollama-host.js";
 
 interface OllamaModel {
@@ -320,8 +321,17 @@ export function createOllamaAdapter(
     // provider's tool shape, (b) $ref detection + clean error message
     // shared with every other adapter, (c) no silent drift when OpenAI
     // tool shape evolves. Preserves the exact wire shape Ollama expects.
+    //
+    // Small-model amplifier: Ollama-hosted models are disproportionately
+    // tiny/small (Gemma 4B, Qwen 7B, Llama 3 8B). Run the tool list
+    // through maybeFlattenToolsForModel before serializing so nested
+    // schemas collapse to dot-notation hints when the active model
+    // resolves to a small tier. Big-model Ollama hosts (e.g. Llama 3
+    // 70B) pass through verbatim — the helper is identity-preserving
+    // when the tier doesn't warrant flattening.
     if (options.tools && options.tools.length > 0) {
-      body["tools"] = toOllamaTools(options.tools);
+      const flatTools = maybeFlattenToolsForModel(options.tools, options.model);
+      body["tools"] = toOllamaTools(flatTools);
     }
 
     const timeoutMs = resolveOllamaChatTimeoutMs();
