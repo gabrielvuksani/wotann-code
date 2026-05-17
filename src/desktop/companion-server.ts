@@ -2203,6 +2203,7 @@ export class CompanionServer {
     const model = message.params["model"] as string | undefined;
 
     const beforeSession = this.runtime.getSession();
+    const rt = this.runtime;
     let content = "";
     const beforeTokens = beforeSession.totalTokens;
     const beforeCost = beforeSession.totalCost;
@@ -2220,7 +2221,31 @@ export class CompanionServer {
     }
 
     try {
-      for await (const chunk of this.runtime.query({ prompt, provider, model })) {
+      // #43: agentic streaming chat — runAgent owns the tool loop so
+      // the paired client's chat can actually run tools and iterate.
+      // StreamChunks still stream to ws unchanged; loop-control events
+      // (iteration_start / tool_result) are loop-internal, not wire
+      // payload. Tools run in the runtime's canonical workspace.
+      for await (const ev of runAgent({
+        prompt,
+        context: [],
+        provider,
+        model,
+        tools: AGENT_TOOL_DEFINITIONS,
+        query: (o) => rt.query(o),
+        executeTool: (name, input) =>
+          executeAgentTool(name, input, {
+            workingDir: rt.getWorkingDir(),
+            permissionMode: rt.getPermissionMode() as
+              | "ask-always"
+              | "smart"
+              | "auto-approve"
+              | "autonomous"
+              | undefined,
+          }),
+      })) {
+        if ("kind" in ev) continue;
+        const chunk = ev;
         if (chunk.type === "text") {
           content += chunk.content;
         }
