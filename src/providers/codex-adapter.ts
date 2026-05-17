@@ -27,6 +27,7 @@ import type {
 } from "./types.js";
 import { getModelContextConfig } from "../context/limits.js";
 import { toCodexTools } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { getProviderService } from "./provider-service.js";
 import { discoverCodexModels, resolveCodexAlias } from "./codex-models.js";
 
@@ -267,8 +268,16 @@ export function createCodexAdapter(rawToken?: string): ProviderAdapter {
     // schema preserved verbatim and `$ref`-bearing schemas rejected up
     // front. Distinct from OpenAI Chat Completions where `parameters` is
     // nested under `function:`.
+    //
+    // Small-model amplifier (cross-adapter symmetry): Codex's GPT-5.x
+    // models are large-tier so maybeFlattenToolsForModel is identity-
+    // preserving today. Wire stays for consistency with the Ollama
+    // (802dad5), OpenAI-compat (b5c1304), and Anthropic (6d271a5)
+    // adapters.
     const codexTools =
-      options.tools && options.tools.length > 0 ? toCodexTools(options.tools) : undefined;
+      options.tools && options.tools.length > 0
+        ? toCodexTools(maybeFlattenToolsForModel(options.tools, options.model))
+        : undefined;
 
     // Reasoning effort plumbing. Without an explicit `reasoning.effort`
     // the chatgpt-backend defaults gpt-5.5 to `xhigh` (per `codex-tui.log`
