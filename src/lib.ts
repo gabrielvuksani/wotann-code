@@ -2348,6 +2348,40 @@ export {
   type TripleExtractorLLM,
 } from "./ports/mem0-graph-memory.js";
 
+// Mem0 v3 fact-corpus (LoCoMo / LongMemEval top-1 ranking pipeline):
+// single-pass ADD-only extractor + multi-signal retriever + dedicated
+// SQLite+FTS5 store. Augments the existing memory stack — does NOT
+// replace block-memory / multi-tier / context-builder.
+export {
+  Mem0Store,
+  createMem0Store,
+  MEM0_V3_SCHEMA_VERSION,
+  type Mem0V3Fact,
+  type Mem0StoreOptions,
+} from "./memory/mem0-store.js";
+export {
+  Mem0Extractor,
+  createMem0Extractor,
+  mem0Extract,
+  type Mem0ExtractInput,
+  type Mem0ExtractResult,
+  type Mem0ExtractOk,
+  type Mem0ExtractErr,
+  type Mem0LlmExtractor,
+  type Mem0ExtractorOptions,
+} from "./memory/mem0-extractor.js";
+export {
+  Mem0Retriever,
+  createMem0Retriever,
+  mem0Retrieve,
+  DEFAULT_MEM0_WEIGHTS,
+  type Mem0Weights,
+  type Mem0RetrieveInput,
+  type Mem0RetrieverOptions,
+  type Mem0Embedder,
+  type RankedFact,
+} from "./memory/mem0-retriever.js";
+
 // promptfoo-style assertion engine: declarative assertions over LLM
 // outputs (contains, regex, equals, cost, latency, llm-rubric, etc.)
 // with weighted pass/fail aggregation.
