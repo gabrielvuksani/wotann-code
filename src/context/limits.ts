@@ -7,7 +7,16 @@
  *
  * That distinction matters because some providers expose long-context tiers only
  * behind beta headers, account flags, or provider-managed routing.
+ *
+ * Per-model entries are stored in PROVIDER_DEFAULTS[provider].modelContextConfigs;
+ * see src/providers/model-defaults.ts (ModelContextConfigData interface).
+ * Folded in 2026-05-17 from a local MODEL_CONTEXT_MAP literal — same pattern
+ * as the prior MODEL_FAMILY_PREFIXES and MODEL_PROFILES folds. Each provider
+ * now owns its envKeys + baseUrl + defaultModel + modelFamilies +
+ * modelHarnessProfiles + modelContextConfigs in a single source-of-truth.
  */
+
+import { PROVIDER_DEFAULTS, type ModelContextConfigData } from "../providers/model-defaults.js";
 
 export type ContextActivationMode =
   | "default"
@@ -82,436 +91,6 @@ export interface OpusAvailability {
   readonly requiresExplicitEnablement: boolean;
 }
 
-/**
- * Known model context windows as of April 3, 2026.
- *
- * Effective limits reflect what WOTANN uses by default.
- * Documented limits reflect the upper bound published by providers.
- */
-const MODEL_CONTEXT_MAP: readonly ModelContextConfig[] = [
-  // Anthropic: Both Opus 4.7 and Sonnet 4.7 — 1M context GA since March 13, 2026.
-  // No beta header needed. Standard pricing, no surcharge. The old context-1m-2025-08-07
-  // header is being retired April 30, 2026. Bumped 4-6 → 4-7 (V14.1+V14.3): 4-6 retires
-  // June 15, 2026 — pre-emptive migration avoids hardcoded-string deathmarch.
-  {
-    model: "claude-opus-4-7",
-    provider: "anthropic",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 128_000,
-    supportsExtendedContext: false, // GA — no special activation needed
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.005,
-    cachedInputCostPer1K: 0.00125,
-    activationMode: "default",
-    notes: "1M context GA since March 13, 2026. No surcharge. Prompt caching: 75% savings.",
-  },
-  {
-    model: "claude-sonnet-4-7",
-    provider: "anthropic",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 64_000,
-    supportsExtendedContext: false, // GA — no special activation needed
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.003,
-    cachedInputCostPer1K: 0.00075,
-    activationMode: "default",
-    notes: "1M context GA since March 13, 2026. Best value for long-context tasks.",
-  },
-  {
-    model: "claude-haiku-4-5",
-    provider: "anthropic",
-    maxContextTokens: 200_000,
-    documentedMaxContextTokens: 200_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.0008,
-    cachedInputCostPer1K: 0.0002,
-    activationMode: "default",
-  },
-
-  // OpenAI
-  {
-    model: "gpt-5.4",
-    provider: "openai",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 128_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0.0025,
-    cachedInputCostPer1K: 0.0025,
-    activationMode: "default",
-    notes:
-      "GPT-5.4 supports 1M context and 128K output per OpenAI docs (Apr 2026). Pricing: $2.50/M in, $15/M out.",
-  },
-  {
-    model: "gpt-5.3-codex",
-    provider: "openai",
-    maxContextTokens: 400_000,
-    documentedMaxContextTokens: 400_000,
-    defaultMaxOutputTokens: 16_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0.005,
-    cachedInputCostPer1K: 0.005,
-    activationMode: "default",
-  },
-  {
-    model: "gpt-4.1",
-    provider: "openai",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0.002,
-    cachedInputCostPer1K: 0.002,
-    activationMode: "default",
-  },
-
-  // Codex / ChatGPT backend
-  {
-    model: "codexplan",
-    provider: "codex",
-    maxContextTokens: 400_000,
-    documentedMaxContextTokens: 400_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "subscription-route",
-    notes: "Subscription route mapped to the current public Codex/GPT-5-class 400K context tier.",
-  },
-  {
-    model: "codexspark",
-    provider: "codex",
-    maxContextTokens: 400_000,
-    documentedMaxContextTokens: 400_000,
-    defaultMaxOutputTokens: 16_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "subscription-route",
-  },
-  {
-    model: "codexmini",
-    provider: "codex",
-    maxContextTokens: 400_000,
-    documentedMaxContextTokens: 400_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "subscription-route",
-  },
-
-  // Copilot
-  {
-    model: "gpt-4.1",
-    provider: "copilot",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 4_096,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    // V14.3: bumped from "claude-sonnet-4" (retires June 15, 2026) to current GA
-    // Copilot variant. Copilot model namespace uses dot-notation; the underlying
-    // RLHF/context window unchanged.
-    model: "claude-sonnet-4.7",
-    provider: "copilot",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 4_096,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    model: "gpt-5",
-    provider: "copilot",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 16_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-
-  // Gemini
-  {
-    model: "gemini-2.5-flash",
-    provider: "gemini",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: true,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "default",
-  },
-  {
-    model: "gemini-2.5-pro",
-    provider: "gemini",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.00125,
-    cachedInputCostPer1K: 0.000315,
-    activationMode: "default",
-  },
-  {
-    model: "gemini-2.0-flash",
-    provider: "gemini",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "default",
-    notes:
-      "Deprecated by Google in favor of Gemini 2.5 Flash. Retained for backward compatibility.",
-  },
-  {
-    model: "gemini-3.1-pro-preview",
-    provider: "gemini",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 65_536,
-    supportsExtendedContext: false,
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.00125,
-    cachedInputCostPer1K: 0.000315,
-    activationMode: "default",
-    notes:
-      "Google's latest Gemini 3.1 Pro Preview. 1M+ context, native tool calling, computer use support.",
-  },
-
-  // Ollama / local
-  {
-    model: "qwen3-coder-next",
-    provider: "ollama",
-    maxContextTokens: 131_072,
-    documentedMaxContextTokens: 131_072,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "qwen3.5:27b",
-    provider: "ollama",
-    maxContextTokens: 262_144,
-    documentedMaxContextTokens: 262_144,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "devstral:24b",
-    provider: "ollama",
-    maxContextTokens: 131_072,
-    documentedMaxContextTokens: 131_072,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "gemma4:27b",
-    provider: "ollama",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "gemma4:12b",
-    provider: "ollama",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "nemotron-cascade-2",
-    provider: "ollama",
-    maxContextTokens: 131_072,
-    documentedMaxContextTokens: 131_072,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-  {
-    model: "minimax-m2.7",
-    provider: "ollama",
-    maxContextTokens: 200_000,
-    documentedMaxContextTokens: 200_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
-
-  // Free/open router style providers
-  {
-    model: "meta-llama/Llama-3.3-70B-Instruct",
-    provider: "huggingface",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    model: "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-    provider: "huggingface",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    model: "deepseek-ai/DeepSeek-R1",
-    provider: "huggingface",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    model: "cerebras-llama-3.3-70b",
-    provider: "free",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  {
-    model: "groq-llama-3.3-70b",
-    provider: "free",
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-
-  // DeepSeek V4 (March 2026) — cheapest 1M option
-  {
-    model: "deepseek-v4",
-    provider: "openai", // via OpenAI-compatible API
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: true,
-    inputCostPer1K: 0.0003,
-    cachedInputCostPer1K: 0.00003,
-    activationMode: "default",
-    notes: "DeepSeek V4 (March 2026). 1M context, cheapest per-token. Cached input 90% discount.",
-  },
-  // Llama 4 Maverick (local via Ollama)
-  {
-    model: "llama4-maverick",
-    provider: "ollama",
-    maxContextTokens: 1_000_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-    notes: "Llama 4 Maverick 400B MoE (17B active). Requires massive VRAM for full 1M.",
-  },
-  // Mistral Large 3
-  {
-    model: "mistral-large-3",
-    provider: "openai", // via OpenAI-compatible API
-    maxContextTokens: 256_000,
-    documentedMaxContextTokens: 256_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "default",
-    notes: "Mistral Large 3 (41B active, 675B MoE). 256K context.",
-  },
-  // Grok 3
-  {
-    model: "grok-3",
-    provider: "openai", // via OpenAI-compatible API
-    maxContextTokens: 131_000,
-    documentedMaxContextTokens: 1_000_000,
-    defaultMaxOutputTokens: 32_000,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0.003,
-    cachedInputCostPer1K: 0.003,
-    activationMode: "default",
-    notes: "Grok 3 from xAI. Documented 1M but practical ceiling ~131K. $3/M input.",
-  },
-];
-
 function normalizeModelName(model: string): string {
   return model.replace(/\s*\[1m\]\s*$/i, "").trim();
 }
@@ -527,9 +106,160 @@ export function isExtendedContextEnabled(provider?: string, model?: string): boo
 }
 
 /**
+ * Per-provider fallback defaults applied when the requested provider is known
+ * but the specific model id isn't present in
+ * `PROVIDER_DEFAULTS[provider].modelContextConfigs`. Same conservative
+ * profiles the old MODEL_CONTEXT_MAP-based code used for unknown models —
+ * each entry represents the safe baseline if a brand-new model id shows up
+ * for an established provider. The provider keys here intentionally mirror
+ * the canonical provider ids in PROVIDER_DEFAULTS so new providers added
+ * upstream don't silently lose a fallback path.
+ */
+const PROVIDER_FALLBACK_DEFAULTS: Readonly<
+  Record<string, Omit<ModelContextConfig, "model" | "provider">>
+> = {
+  anthropic: {
+    maxContextTokens: 200_000,
+    documentedMaxContextTokens: 200_000,
+    defaultMaxOutputTokens: 8_192,
+    supportsExtendedContext: false,
+    supportsPromptCaching: true,
+    inputCostPer1K: 0.003,
+    cachedInputCostPer1K: 0.00075,
+    activationMode: "default",
+  },
+  openai: {
+    maxContextTokens: 128_000,
+    documentedMaxContextTokens: 128_000,
+    defaultMaxOutputTokens: 4_096,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0.005,
+    cachedInputCostPer1K: 0.005,
+    activationMode: "default",
+  },
+  codex: {
+    maxContextTokens: 400_000,
+    documentedMaxContextTokens: 400_000,
+    defaultMaxOutputTokens: 16_000,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "subscription-route",
+  },
+  copilot: {
+    maxContextTokens: 128_000,
+    documentedMaxContextTokens: 128_000,
+    defaultMaxOutputTokens: 4_096,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "provider-managed",
+  },
+  ollama: {
+    maxContextTokens: 131_072,
+    documentedMaxContextTokens: 131_072,
+    defaultMaxOutputTokens: 4_096,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "local-config",
+  },
+  gemini: {
+    maxContextTokens: 1_000_000,
+    documentedMaxContextTokens: 1_000_000,
+    defaultMaxOutputTokens: 8_192,
+    supportsExtendedContext: false,
+    supportsPromptCaching: true,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "default",
+  },
+  huggingface: {
+    maxContextTokens: 128_000,
+    documentedMaxContextTokens: 128_000,
+    defaultMaxOutputTokens: 8_192,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "provider-managed",
+  },
+  free: {
+    maxContextTokens: 128_000,
+    documentedMaxContextTokens: 128_000,
+    defaultMaxOutputTokens: 8_192,
+    supportsExtendedContext: false,
+    supportsPromptCaching: false,
+    inputCostPer1K: 0,
+    cachedInputCostPer1K: 0,
+    activationMode: "provider-managed",
+  },
+};
+
+/**
+ * Final-stop fallback for unknown provider + unknown model. Conservative
+ * 128K window with a pessimistic cost guess, ensuring callers always get
+ * a usable config rather than throwing or undefined.
+ */
+const ULTIMATE_FALLBACK: Omit<ModelContextConfig, "model" | "provider"> = {
+  maxContextTokens: 128_000,
+  documentedMaxContextTokens: 128_000,
+  defaultMaxOutputTokens: 4_096,
+  supportsExtendedContext: false,
+  supportsPromptCaching: false,
+  inputCostPer1K: 0.01,
+  cachedInputCostPer1K: 0.01,
+  activationMode: "default",
+};
+
+function hydrate(
+  model: string,
+  provider: string,
+  data: Omit<ModelContextConfig, "model" | "provider">,
+): ModelContextConfig {
+  return { model, provider, ...data };
+}
+
+function findExactConfig(model: string, provider: string): ModelContextConfigData | undefined {
+  return PROVIDER_DEFAULTS[provider]?.modelContextConfigs?.[model];
+}
+
+function findCrossProviderConfig(
+  model: string,
+): { provider: string; data: ModelContextConfigData } | undefined {
+  for (const providerKey of Object.keys(PROVIDER_DEFAULTS)) {
+    const data = PROVIDER_DEFAULTS[providerKey]?.modelContextConfigs?.[model];
+    if (data !== undefined) return { provider: providerKey, data };
+  }
+  return undefined;
+}
+
+function promoteIfExtended(base: ModelContextConfig, wantsExtended: boolean): ModelContextConfig {
+  if (base.supportsExtendedContext && wantsExtended) {
+    return {
+      ...base,
+      maxContextTokens: Math.max(base.maxContextTokens, base.documentedMaxContextTokens),
+    };
+  }
+  return base;
+}
+
+/**
  * Look up context limits for a specific model and provider.
  * Returns an effective runtime profile, optionally promoting to the documented
  * long-context tier when the session explicitly enables it.
+ *
+ * Resolution order:
+ *   1. exact (model, provider) in PROVIDER_DEFAULTS[provider].modelContextConfigs
+ *   2. any provider's modelContextConfigs[model] — config is borrowed but the
+ *      caller's `provider` is preserved (matches MODEL_CONTEXT_MAP's
+ *      `{...modelMatch, provider}` cross-provider behavior)
+ *   3. PROVIDER_FALLBACK_DEFAULTS[provider] — provider known, model unknown
+ *   4. ULTIMATE_FALLBACK — neither provider nor model recognized
  */
 export function getModelContextConfig(
   model: string,
@@ -539,132 +269,47 @@ export function getModelContextConfig(
   const normalizedModel = normalizeModelName(model);
   const wantsExtended = options.enableExtendedContext ?? isExtendedContextEnabled(provider, model);
 
-  const exact = MODEL_CONTEXT_MAP.find(
-    (entry) => entry.model === normalizedModel && entry.provider === provider,
-  );
-  const modelMatch = MODEL_CONTEXT_MAP.find((entry) => entry.model === normalizedModel);
-
-  const defaults: Record<string, ModelContextConfig> = {
-    anthropic: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 200_000,
-      documentedMaxContextTokens: 200_000,
-      defaultMaxOutputTokens: 8_192,
-      supportsExtendedContext: false,
-      supportsPromptCaching: true,
-      inputCostPer1K: 0.003,
-      cachedInputCostPer1K: 0.00075,
-      activationMode: "default",
-    },
-    openai: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 128_000,
-      documentedMaxContextTokens: 128_000,
-      defaultMaxOutputTokens: 4_096,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0.005,
-      cachedInputCostPer1K: 0.005,
-      activationMode: "default",
-    },
-    codex: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 400_000,
-      documentedMaxContextTokens: 400_000,
-      defaultMaxOutputTokens: 16_000,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "subscription-route",
-    },
-    copilot: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 128_000,
-      documentedMaxContextTokens: 128_000,
-      defaultMaxOutputTokens: 4_096,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "provider-managed",
-    },
-    ollama: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 131_072,
-      documentedMaxContextTokens: 131_072,
-      defaultMaxOutputTokens: 4_096,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "local-config",
-    },
-    gemini: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 1_000_000,
-      documentedMaxContextTokens: 1_000_000,
-      defaultMaxOutputTokens: 8_192,
-      supportsExtendedContext: false,
-      supportsPromptCaching: true,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "default",
-    },
-    huggingface: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 128_000,
-      documentedMaxContextTokens: 128_000,
-      defaultMaxOutputTokens: 8_192,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "provider-managed",
-    },
-    free: {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 128_000,
-      documentedMaxContextTokens: 128_000,
-      defaultMaxOutputTokens: 8_192,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0,
-      cachedInputCostPer1K: 0,
-      activationMode: "provider-managed",
-    },
-  };
-
-  const base = exact ??
-    (modelMatch ? { ...modelMatch, provider } : defaults[provider]) ?? {
-      model: normalizedModel,
-      provider,
-      maxContextTokens: 128_000,
-      documentedMaxContextTokens: 128_000,
-      defaultMaxOutputTokens: 4_096,
-      supportsExtendedContext: false,
-      supportsPromptCaching: false,
-      inputCostPer1K: 0.01,
-      cachedInputCostPer1K: 0.01,
-      activationMode: "default" as const,
-    };
-
-  if (base.supportsExtendedContext && wantsExtended) {
-    return {
-      ...base,
-      maxContextTokens: Math.max(base.maxContextTokens, base.documentedMaxContextTokens),
-    };
+  const exactData = findExactConfig(normalizedModel, provider);
+  if (exactData) {
+    return promoteIfExtended(hydrate(normalizedModel, provider, exactData), wantsExtended);
   }
 
-  return base;
+  const crossProviderMatch = findCrossProviderConfig(normalizedModel);
+  if (crossProviderMatch) {
+    return promoteIfExtended(
+      hydrate(normalizedModel, provider, crossProviderMatch.data),
+      wantsExtended,
+    );
+  }
+
+  const providerFallback = PROVIDER_FALLBACK_DEFAULTS[provider];
+  if (providerFallback) {
+    return promoteIfExtended(hydrate(normalizedModel, provider, providerFallback), wantsExtended);
+  }
+
+  return promoteIfExtended(hydrate(normalizedModel, provider, ULTIMATE_FALLBACK), wantsExtended);
+}
+
+/**
+ * Iterate every (model, provider, data) triple in the registry, scoped to
+ * the caller's provider set. Shared by `getMaxAvailableContext`,
+ * `getMaxDocumentedContext`, and `is1MContextAvailable` so all three
+ * walk the registry through the same code path.
+ */
+function* iterateRegistryFor(
+  providers: ReadonlySet<string>,
+): Iterable<{ model: string; provider: string; data: ModelContextConfigData }> {
+  for (const providerKey of Object.keys(PROVIDER_DEFAULTS)) {
+    if (!providers.has(providerKey)) continue;
+    const configs = PROVIDER_DEFAULTS[providerKey]?.modelContextConfigs;
+    if (!configs) continue;
+    for (const modelKey of Object.keys(configs)) {
+      const data = configs[modelKey];
+      if (data !== undefined) {
+        yield { model: modelKey, provider: providerKey, data };
+      }
+    }
+  }
 }
 
 /**
@@ -675,16 +320,10 @@ export function getMaxAvailableContext(
   options: ContextResolutionOptions = {},
 ): number {
   let maxContext = 0;
-
-  for (const config of MODEL_CONTEXT_MAP) {
-    if (providers.has(config.provider)) {
-      maxContext = Math.max(
-        maxContext,
-        getModelContextConfig(config.model, config.provider, options).maxContextTokens,
-      );
-    }
+  for (const { model, provider } of iterateRegistryFor(providers)) {
+    const effective = getModelContextConfig(model, provider, options).maxContextTokens;
+    if (effective > maxContext) maxContext = effective;
   }
-
   return maxContext || 128_000;
 }
 
@@ -693,13 +332,11 @@ export function getMaxAvailableContext(
  */
 export function getMaxDocumentedContext(providers: ReadonlySet<string>): number {
   let maxContext = 0;
-
-  for (const config of MODEL_CONTEXT_MAP) {
-    if (providers.has(config.provider)) {
-      maxContext = Math.max(maxContext, config.documentedMaxContextTokens);
+  for (const { data } of iterateRegistryFor(providers)) {
+    if (data.documentedMaxContextTokens > maxContext) {
+      maxContext = data.documentedMaxContextTokens;
     }
   }
-
   return maxContext || 128_000;
 }
 
@@ -720,13 +357,14 @@ export function getOllamaKVCacheConfig(modelContextLength: number): {
 
 /**
  * Reports whether any 1M+ long-context model is reachable given the
- * currently-available providers. Registry-driven: scans
- * `MODEL_CONTEXT_MAP` for entries with
+ * currently-available providers. Registry-driven: scans every provider's
+ * `modelContextConfigs` for entries with
  * `documentedMaxContextTokens >= 1_000_000` whose provider is in the
- * caller-supplied set. As of 2026-05, only Anthropic ships
- * 1M-capable production models, but the check is no longer
- * Anthropic-locked: a future Gemini-1M or Codex-1M will register in
- * `MODEL_CONTEXT_MAP` and automatically qualify.
+ * caller-supplied set. As of 2026-05, Anthropic (opus + sonnet) and Ollama
+ * (llama4-maverick) are the only providers in the registry advertising 1M+
+ * but the check is no longer vendor-locked: a future Gemini-1M, Codex-1M,
+ * or any other 1M-class model will register in PROVIDER_DEFAULTS and
+ * automatically qualify.
  *
  * Exported under two names for back-compat:
  *   - `isOpus1MAvailable` — original name, retained so existing
@@ -737,24 +375,31 @@ export function is1MContextAvailable(
   providers: ReadonlySet<string>,
   options: ContextResolutionOptions = {},
 ): OpusAvailability {
-  const configs = MODEL_CONTEXT_MAP.filter(
-    (entry) => entry.documentedMaxContextTokens >= 1_000_000 && providers.has(entry.provider),
-  ).map((entry) => getModelContextConfig(entry.model, entry.provider, options));
+  const candidates: Array<{
+    effective: ModelContextConfig;
+    documented: ModelContextConfigData;
+  }> = [];
+  for (const { model, provider, data } of iterateRegistryFor(providers)) {
+    if (data.documentedMaxContextTokens < 1_000_000) continue;
+    candidates.push({
+      effective: getModelContextConfig(model, provider, options),
+      documented: data,
+    });
+  }
 
-  const best = configs.reduce<ModelContextConfig | null>(
+  const best = candidates.reduce<ModelContextConfig | null>(
     (currentBest, current) =>
-      !currentBest || current.maxContextTokens > currentBest.maxContextTokens
-        ? current
+      !currentBest || current.effective.maxContextTokens > currentBest.maxContextTokens
+        ? current.effective
         : currentBest,
     null,
   );
 
-  const documentedBest = MODEL_CONTEXT_MAP.filter(
-    (entry) => entry.documentedMaxContextTokens >= 1_000_000 && providers.has(entry.provider),
-  ).reduce<ModelContextConfig | null>(
+  const documentedBest = candidates.reduce<ModelContextConfigData | null>(
     (currentBest, current) =>
-      !currentBest || current.documentedMaxContextTokens > currentBest.documentedMaxContextTokens
-        ? current
+      !currentBest ||
+      current.documented.documentedMaxContextTokens > currentBest.documentedMaxContextTokens
+        ? current.documented
         : currentBest,
     null,
   );

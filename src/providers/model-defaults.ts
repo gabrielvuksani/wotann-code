@@ -1,3 +1,10 @@
+// Type-only import — erased at runtime; no circular value dep with limits.ts
+// even though limits.ts imports PROVIDER_DEFAULTS from this file. The actual
+// data this type annotates (per-model context configs) is folded into the
+// per-provider entries below; see ModelContextConfigData below + the
+// modelContextConfigs field on ProviderDefault.
+import type { ContextActivationMode } from "../context/limits.js";
+
 /**
  * Single source of truth for provider defaults (S1-16/17/18 follow-up).
  *
@@ -96,6 +103,44 @@ export interface ProviderDefault {
    * `getModelProfile()` hydrates those fields on return.
    */
   readonly modelHarnessProfiles?: Readonly<Record<string, ModelHarnessProfileData>>;
+  /**
+   * Per-model context-window + cost configs, keyed on the bare model id.
+   * Folded in from MODEL_CONTEXT_MAP at src/context/limits.ts. Optional
+   * because not every provider has empirically-tested entries — unknown
+   * models fall back to provider-level conservative defaults in
+   * `getModelContextConfig()`. See `ModelContextConfigData` above.
+   */
+  readonly modelContextConfigs?: Readonly<Record<string, ModelContextConfigData>>;
+}
+
+/**
+ * Per-model context-window + cost data. Folded in from MODEL_CONTEXT_MAP at
+ * `src/context/limits.ts` so each provider owns its full per-model knowledge
+ * (envKeys + baseUrl + defaultModel + modelFamilies + modelHarnessProfiles +
+ * modelContextConfigs) in one place. Same pattern as the prior
+ * MODEL_FAMILY_PREFIXES and MODEL_PROFILES folds.
+ *
+ * Storage is keyed by bare model id in the enclosing provider's
+ * `modelContextConfigs` map; the public `ModelContextConfig` shape in
+ * limits.ts adds `model` + `provider` at lookup time (hydrated from the
+ * map key + provider key by `getModelContextConfig()`).
+ *
+ * Two values are intentionally separate:
+ *   - `maxContextTokens`: what WOTANN can actually rely on right now
+ *   - `documentedMaxContextTokens`: vendor-advertised upper bound (may
+ *     require beta header / subscription route / account flag)
+ * This drives the activation-mode plumbing in limits.ts.
+ */
+export interface ModelContextConfigData {
+  readonly maxContextTokens: number;
+  readonly documentedMaxContextTokens: number;
+  readonly defaultMaxOutputTokens: number;
+  readonly supportsExtendedContext: boolean;
+  readonly supportsPromptCaching: boolean;
+  readonly inputCostPer1K: number;
+  readonly cachedInputCostPer1K: number;
+  readonly activationMode: ContextActivationMode;
+  readonly notes?: string;
 }
 
 /**
@@ -148,6 +193,40 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
         strengthAdjustments: ["fast iteration", "good at targeted edits"],
       },
     },
+    modelContextConfigs: {
+      [ANTHROPIC_OPUS]: {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 128_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.005,
+        cachedInputCostPer1K: 0.00125,
+        activationMode: "default",
+        notes: "1M context GA since March 13, 2026. No surcharge. Prompt caching: 75% savings.",
+      },
+      [ANTHROPIC_SONNET]: {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 64_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.003,
+        cachedInputCostPer1K: 0.00075,
+        activationMode: "default",
+        notes: "1M context GA since March 13, 2026. Best value for long-context tasks.",
+      },
+      "claude-haiku-4-5": {
+        maxContextTokens: 200_000,
+        documentedMaxContextTokens: 200_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.0008,
+        cachedInputCostPer1K: 0.0002,
+        activationMode: "default",
+      },
+    },
   },
   "anthropic-cli": {
     defaultModel: ANTHROPIC_SONNET,
@@ -185,6 +264,79 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
         strengthAdjustments: ["extremely fast", "code-first approach"],
       },
     },
+    modelContextConfigs: {
+      [OPENAI_ORACLE]: {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 128_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0.0025,
+        cachedInputCostPer1K: 0.0025,
+        activationMode: "default",
+        notes:
+          "GPT-5.4 supports 1M context and 128K output per OpenAI docs (Apr 2026). Pricing: $2.50/M in, $15/M out.",
+      },
+      "gpt-5.3-codex": {
+        maxContextTokens: 400_000,
+        documentedMaxContextTokens: 400_000,
+        defaultMaxOutputTokens: 16_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0.005,
+        cachedInputCostPer1K: 0.005,
+        activationMode: "default",
+      },
+      "gpt-4.1": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0.002,
+        cachedInputCostPer1K: 0.002,
+        activationMode: "default",
+      },
+      // OpenAI-compatible routes for non-OpenAI models. MODEL_CONTEXT_MAP
+      // originally listed these under provider: "openai" because the
+      // OpenAI-compat adapter routes them through the same client. Preserved
+      // here for exact behavioral compatibility — getModelContextConfig
+      // looks up `(model, "openai")` for these via the same path.
+      "deepseek-v4": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.0003,
+        cachedInputCostPer1K: 0.00003,
+        activationMode: "default",
+        notes:
+          "DeepSeek V4 (March 2026). 1M context, cheapest per-token. Cached input 90% discount.",
+      },
+      "mistral-large-3": {
+        maxContextTokens: 256_000,
+        documentedMaxContextTokens: 256_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "default",
+        notes: "Mistral Large 3 (41B active, 675B MoE). 256K context.",
+      },
+      "grok-3": {
+        maxContextTokens: 131_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0.003,
+        cachedInputCostPer1K: 0.003,
+        activationMode: "default",
+        notes: "Grok 3 from xAI. Documented 1M but practical ceiling ~131K. $3/M input.",
+      },
+    },
   },
   "openai-compat": {
     defaultModel: OPENAI_DEFAULT,
@@ -202,6 +354,40 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: [],
     label: "Codex (ChatGPT subscription)",
     modelFamilies: ["codex"],
+    modelContextConfigs: {
+      codexplan: {
+        maxContextTokens: 400_000,
+        documentedMaxContextTokens: 400_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "subscription-route",
+        notes:
+          "Subscription route mapped to the current public Codex/GPT-5-class 400K context tier.",
+      },
+      codexspark: {
+        maxContextTokens: 400_000,
+        documentedMaxContextTokens: 400_000,
+        defaultMaxOutputTokens: 16_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "subscription-route",
+      },
+      codexmini: {
+        maxContextTokens: 400_000,
+        documentedMaxContextTokens: 400_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "subscription-route",
+      },
+    },
   },
   copilot: {
     defaultModel: "gpt-4.1",
@@ -210,6 +396,41 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["GH_TOKEN", "GITHUB_TOKEN"],
     label: "GitHub Copilot",
     modelFamilies: ["claude-", "gpt-"],
+    modelContextConfigs: {
+      "gpt-4.1": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 4_096,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+      // V14.3: bumped from "claude-sonnet-4" (retires June 15, 2026) to
+      // current GA Copilot variant. Copilot's model namespace uses
+      // dot-notation; underlying RLHF/context window unchanged.
+      "claude-sonnet-4.7": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 4_096,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+      "gpt-5": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 16_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+    },
   },
   gemini: {
     defaultModel: "gemini-3.1-pro",
@@ -227,6 +448,52 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
         preferredTemperature: 0.5,
         knownWeaknesses: ["inconsistent tool argument names"],
         strengthAdjustments: ["strong multi-modal", "large context window"],
+      },
+    },
+    modelContextConfigs: {
+      "gemini-2.5-flash": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "default",
+      },
+      "gemini-2.5-pro": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.00125,
+        cachedInputCostPer1K: 0.000315,
+        activationMode: "default",
+      },
+      "gemini-2.0-flash": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "default",
+        notes:
+          "Deprecated by Google in favor of Gemini 2.5 Flash. Retained for backward compatibility.",
+      },
+      "gemini-3.1-pro-preview": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 65_536,
+        supportsExtendedContext: false,
+        supportsPromptCaching: true,
+        inputCostPer1K: 0.00125,
+        cachedInputCostPer1K: 0.000315,
+        activationMode: "default",
+        notes:
+          "Google's latest Gemini 3.1 Pro Preview. 1M+ context, native tool calling, computer use support.",
       },
     },
   },
@@ -272,6 +539,28 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     // so cross-provider hops route through this entry if the user
     // selected the "free" alias explicitly.
     modelFamilies: ["llama-", "mixtral-", "gemma-"],
+    modelContextConfigs: {
+      "cerebras-llama-3.3-70b": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+      "groq-llama-3.3-70b": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+    },
   },
   together: {
     defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -305,6 +594,38 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     label: "HuggingFace",
     baseUrl: "https://router.huggingface.co/v1",
     modelFamilies: ["meta-llama/", "qwen/", "mistralai/"],
+    modelContextConfigs: {
+      "meta-llama/Llama-3.3-70B-Instruct": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+      "Qwen/Qwen3-Coder-480B-A35B-Instruct": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+      "deepseek-ai/DeepSeek-R1": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "provider-managed",
+      },
+    },
   },
   nvidia: {
     defaultModel: NVIDIA_DEFAULT,
@@ -357,6 +678,89 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
       "hermes",
       "phi-",
     ],
+    modelContextConfigs: {
+      "qwen3-coder-next": {
+        maxContextTokens: 131_072,
+        documentedMaxContextTokens: 131_072,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "qwen3.5:27b": {
+        maxContextTokens: 262_144,
+        documentedMaxContextTokens: 262_144,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "devstral:24b": {
+        maxContextTokens: 131_072,
+        documentedMaxContextTokens: 131_072,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "gemma4:27b": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "gemma4:12b": {
+        maxContextTokens: 128_000,
+        documentedMaxContextTokens: 128_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "nemotron-cascade-2": {
+        maxContextTokens: 131_072,
+        documentedMaxContextTokens: 131_072,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "minimax-m2.7": {
+        maxContextTokens: 200_000,
+        documentedMaxContextTokens: 200_000,
+        defaultMaxOutputTokens: 8_192,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+      },
+      "llama4-maverick": {
+        maxContextTokens: 1_000_000,
+        documentedMaxContextTokens: 1_000_000,
+        defaultMaxOutputTokens: 32_000,
+        supportsExtendedContext: false,
+        supportsPromptCaching: false,
+        inputCostPer1K: 0,
+        cachedInputCostPer1K: 0,
+        activationMode: "local-config",
+        notes: "Llama 4 Maverick 400B MoE (17B active). Requires massive VRAM for full 1M.",
+      },
+    },
   },
   cerebras: {
     defaultModel: "llama-4-scout-17b-16e",
