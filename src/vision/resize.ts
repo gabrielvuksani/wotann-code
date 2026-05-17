@@ -185,9 +185,22 @@ export async function resizeImage(req: ResizeRequest): Promise<ResizeResult> {
       height: outMeta.height,
     };
   } catch (err) {
+    // QB#6 honest fallback + test contract "never silent drop".
+    // Sharp can throw on edge-case inputs (truncated/IDAT-less PNGs, HEIC
+    // without libheif support, malformed JPEG, etc.). When that happens we
+    // pass the original bytes through with a structured skippedReason
+    // rather than discarding the request. Callers that genuinely need a
+    // resize can branch on `resized === false`.
+    //
+    // Input-validation errors (empty bytes, bad maxDimension) are still
+    // surfaced as `ok:false` at the top of the function — those are
+    // caller-side bugs, not transient library failures.
     return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      ok: true,
+      resized: false,
+      bytes: req.bytes,
+      mime: req.mime,
+      skippedReason: `sharp processing failed (${err instanceof Error ? err.message : String(err)}) — returning original bytes`,
     };
   }
 }
