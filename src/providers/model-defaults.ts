@@ -64,6 +64,26 @@ export interface ProviderDefault {
    *  like `bedrock` or `vertex` that compute the host per-region leave it
    *  undefined and continue using their bespoke adapters. */
   readonly baseUrl?: string;
+  /**
+   * Model-id prefixes / substrings this provider claims. Used by
+   * `providerSupportsModel()` in `src/core/agent-bridge.ts` to decide
+   * whether a cross-provider hop can carry the user's chosen model
+   * (matching prefix means the provider speaks that model id natively).
+   *
+   * Vendor-bias purge (folded in from MODEL_FAMILY_PREFIXES at
+   * `src/core/agent-bridge.ts` so each provider owns ALL its vendor
+   * knowledge, not just the model-id + envKeys + baseUrl):
+   *   - Real-vendor providers list their own slug roots (e.g. anthropic:
+   *     ["claude-"], gemini: ["gemini-"]).
+   *   - Cloud aggregators (groq, sambanova, cerebras, bedrock) list the
+   *     families they re-host.
+   *   - Wildcard / alias providers (openai-compat, free, public) use
+   *     `[]` so they only claim models the user explicitly picks.
+   *
+   * Empty array = the provider doesn't claim any model by prefix —
+   * cross-provider hop will route via explicit `defaultModel` instead.
+   */
+  readonly modelFamilies: readonly string[];
 }
 
 /**
@@ -76,6 +96,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: ANTHROPIC_OPUS,
     envKeys: ["ANTHROPIC_API_KEY"],
     label: "Anthropic",
+    modelFamilies: ["claude-"],
   },
   "anthropic-cli": {
     defaultModel: ANTHROPIC_SONNET,
@@ -83,6 +104,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: ANTHROPIC_OPUS,
     envKeys: [],
     label: "Claude (subscription)",
+    modelFamilies: ["claude-"],
   },
   openai: {
     defaultModel: OPENAI_DEFAULT,
@@ -91,6 +113,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["OPENAI_API_KEY"],
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
+    modelFamilies: ["gpt-", "o1-", "o3-"],
   },
   "openai-compat": {
     defaultModel: OPENAI_DEFAULT,
@@ -98,6 +121,8 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: OPENAI_ORACLE,
     envKeys: [],
     label: "OpenAI-compatible",
+    // Wildcard: claims no model by prefix. Users opt in explicitly.
+    modelFamilies: [],
   },
   codex: {
     defaultModel: "codexspark",
@@ -105,6 +130,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "codexplan",
     envKeys: [],
     label: "Codex (ChatGPT subscription)",
+    modelFamilies: ["codex"],
   },
   copilot: {
     defaultModel: "gpt-4.1",
@@ -112,6 +138,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "gpt-5",
     envKeys: ["GH_TOKEN", "GITHUB_TOKEN"],
     label: "GitHub Copilot",
+    modelFamilies: ["claude-", "gpt-"],
   },
   gemini: {
     defaultModel: "gemini-3.1-pro",
@@ -119,6 +146,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "gemini-3.1-pro",
     envKeys: ["GEMINI_API_KEY", "GOOGLE_AI_API_KEY"],
     label: "Google Gemini",
+    modelFamilies: ["gemini-"],
   },
   vertex: {
     defaultModel: "gemini-3.1-pro",
@@ -126,6 +154,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "gemini-3.1-pro",
     envKeys: ["GOOGLE_APPLICATION_CREDENTIALS"],
     label: "Google Vertex AI",
+    modelFamilies: ["gemini-"],
   },
   deepseek: {
     defaultModel: "deepseek-v4",
@@ -133,6 +162,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "deepseek-r1",
     envKeys: ["DEEPSEEK_API_KEY"],
     label: "DeepSeek",
+    modelFamilies: ["deepseek-"],
   },
   xai: {
     defaultModel: "grok-4.1-fast",
@@ -140,6 +170,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "grok-4",
     envKeys: ["XAI_API_KEY"],
     label: "xAI Grok",
+    modelFamilies: ["grok-"],
   },
   mistral: {
     defaultModel: "mistral-large-3",
@@ -147,6 +178,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "mistral-large-3",
     envKeys: ["MISTRAL_API_KEY"],
     label: "Mistral",
+    modelFamilies: ["mistral-", "codestral", "mixtral-"],
   },
   free: {
     defaultModel: "llama-3.3-70b-versatile",
@@ -154,6 +186,10 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-3.3-70b-versatile",
     envKeys: ["GROQ_API_KEY"],
     label: "Groq (free tier)",
+    // Alias for groq — same physical endpoint. Claim Groq's families
+    // so cross-provider hops route through this entry if the user
+    // selected the "free" alias explicitly.
+    modelFamilies: ["llama-", "mixtral-", "gemma-"],
   },
   together: {
     defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -161,6 +197,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
     envKeys: ["TOGETHER_API_KEY"],
     label: "Together AI",
+    modelFamilies: ["meta-llama/", "mistralai/", "qwen/"],
   },
   fireworks: {
     defaultModel: "accounts/fireworks/models/llama-v3p3-70b-instruct",
@@ -168,6 +205,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "accounts/fireworks/models/llama-v3p3-70b-instruct",
     envKeys: ["FIREWORKS_API_KEY"],
     label: "Fireworks AI",
+    modelFamilies: ["accounts/fireworks/", "llama-"],
   },
   perplexity: {
     defaultModel: "sonar",
@@ -175,6 +213,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "sonar-pro",
     envKeys: ["PERPLEXITY_API_KEY"],
     label: "Perplexity",
+    modelFamilies: ["sonar"],
   },
   huggingface: {
     defaultModel: "meta-llama/Meta-Llama-3.1-70B-Instruct",
@@ -183,6 +222,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY", "HUGGING_FACE_HUB_TOKEN"],
     label: "HuggingFace",
     baseUrl: "https://router.huggingface.co/v1",
+    modelFamilies: ["meta-llama/", "qwen/", "mistralai/"],
   },
   nvidia: {
     defaultModel: NVIDIA_DEFAULT,
@@ -191,6 +231,9 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
     label: "NVIDIA API",
     baseUrl: "https://integrate.api.nvidia.com/v1",
+    // NVIDIA API Catalog publishes models under <vendor>/<slug>:
+    // meta/llama-..., nvidia/llama-3.3-nemotron-..., mistralai/..., qwen/.
+    modelFamilies: ["meta/", "nvidia/", "mistralai/", "qwen/"],
   },
   azure: {
     defaultModel: OPENAI_DEFAULT,
@@ -198,6 +241,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: OPENAI_ORACLE,
     envKeys: ["AZURE_OPENAI_API_KEY"],
     label: "Azure OpenAI",
+    modelFamilies: ["gpt-", "o1-", "o3-"],
   },
   bedrock: {
     defaultModel: BEDROCK_SONNET,
@@ -205,6 +249,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: BEDROCK_OPUS,
     envKeys: ["AWS_ACCESS_KEY_ID"],
     label: "AWS Bedrock",
+    modelFamilies: ["claude-", "llama-", "mistral.", "amazon.titan", "cohere."],
   },
   sambanova: {
     defaultModel: "Meta-Llama-3.3-70B-Instruct",
@@ -212,6 +257,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "Meta-Llama-3.3-70B-Instruct",
     envKeys: ["SAMBANOVA_API_KEY"],
     label: "SambaNova",
+    modelFamilies: ["llama-", "deepseek-", "qwen"],
   },
   ollama: {
     defaultModel: "gemma4:e4b",
@@ -219,6 +265,16 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "gemma4:26b",
     envKeys: [],
     label: "Ollama (local)",
+    modelFamilies: [
+      "llama-",
+      "qwen",
+      "gemma",
+      "mistral-",
+      "deepseek-",
+      "nemotron",
+      "hermes",
+      "phi-",
+    ],
   },
   cerebras: {
     defaultModel: "llama-4-scout-17b-16e",
@@ -226,6 +282,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-4-scout-17b-16e",
     envKeys: ["CEREBRAS_API_KEY"],
     label: "Cerebras",
+    modelFamilies: ["llama-", "qwen", "deepseek-"],
   },
   // Groq named entry: registry.ts has its own `case "groq":` independent
   // of the `free` umbrella, so getProviderDefaults("groq") needs a real
@@ -237,6 +294,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-3.3-70b-versatile",
     envKeys: ["GROQ_API_KEY"],
     label: "Groq",
+    modelFamilies: ["llama-", "mixtral-", "gemma-"],
   },
   // OpenRouter cross-surface gap (Gap-1): users picking OpenRouter on iOS
   // pairing or desktop onboarding got silent registry drop. Now both the
@@ -251,6 +309,20 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["OPENROUTER_API_KEY"],
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",
+    // OpenRouter slugs are <vendor>/<model>; we match the vendor
+    // segment. "free" is the `:free` capacity-tier suffix.
+    modelFamilies: [
+      "meta-llama/",
+      "anthropic/",
+      "openai/",
+      "google/",
+      "deepseek/",
+      "qwen/",
+      "mistralai/",
+      "x-ai/",
+      "cohere/",
+      "free",
+    ],
   },
   // Free public tier (no signup, no API key). Backed by Pollinations.ai's
   // anonymous-tier OpenAI-compatible endpoint at text.pollinations.ai/openai.
@@ -270,6 +342,9 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "openai",
     envKeys: [],
     label: "Public free tier (no signup)",
+    // Wildcard alias for the Pollinations anonymous endpoint — claims
+    // no model by prefix; users hit this only by explicit selection.
+    modelFamilies: [],
   },
 } as const;
 

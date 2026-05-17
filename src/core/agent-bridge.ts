@@ -18,95 +18,29 @@ import { augmentQuery, parseToolCallsFromText } from "../providers/capability-au
 import { AccountPool } from "../providers/account-pool.js";
 import { SemanticCache, bigramEmbedding } from "../memory/semantic-cache.js";
 import { estimatePromptTokens, estimateCost } from "../telemetry/token-estimator.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 
 /**
  * SB-NEW-6 helper: does a given provider's adapter support the requested
- * model? Substring-match against the well-known model-family prefixes so we
- * don't have to hard-code every catalogue entry. Conservative: when in
- * doubt, return false so the adapter uses its own default rather than
- * pretending to support a foreign model.
+ * model? Substring-match against the well-known model-family prefixes so
+ * we don't have to hard-code every catalogue entry. Conservative: when
+ * in doubt, return false so the adapter uses its own default rather
+ * than pretending to support a foreign model.
+ *
+ * Vendor-bias purge (2026-05-17): the per-provider prefix table used to
+ * live here as `MODEL_FAMILY_PREFIXES` — a 2nd source of truth alongside
+ * `PROVIDER_DEFAULTS`. Folded into `ProviderDefault.modelFamilies` in
+ * `src/providers/model-defaults.ts` so each provider owns ALL its vendor
+ * knowledge (model ids + envKeys + baseUrl + prefixes) in one place.
+ * Gap-fix bonus: the old table missed entries for `nvidia`, `openai-
+ * compat`, `free`, `public` — cross-provider hops to those silently
+ * dropped the model id. The folded entries cover all 25 providers.
  */
-/**
- * Provider → model-name-prefix families. Used by `providerSupportsModel`
- * below to decide whether a foreign-provider model id can be served by
- * the named provider (e.g., does `openrouter` accept `anthropic/claude-
- * sonnet-4-7`? Yes, because `"anthropic/"` is in openrouter's family).
- *
- * Lifted to a module-level FROZEN const (was a per-call closure) so:
- *   - Tests can import the map directly and assert specific entries.
- *   - Other modules (cli-registry future, capability-equalizer) can
- *     consume the same source of truth without copy-paste.
- *
- * TECH-DEBT (vendor-agnostic audit 2026-05-16, CRIT): this map IS a
- * 2nd source of truth alongside `PROVIDER_DEFAULTS` — adding a new
- * provider means editing here AND model-defaults.ts. The right next
- * step is to fold `modelFamilies?: readonly string[]` into
- * `ProviderDefault` (src/providers/model-defaults.ts:43+) so each
- * provider owns its own prefix list. Defer-with-anchor: ~22 entries
- * to add to PROVIDER_DEFAULTS + this function then becomes a thin
- * `PROVIDER_DEFAULTS[provider]?.modelFamilies` lookup. ~50 LOC + 22
- * registry edits — separate session.
- *
- * Why each entry exists:
- *   - First-class provider adapters (anthropic, openai, codex, gemini,
- *     deepseek, xai, mistral, ollama): native model-name prefixes.
- *   - Cloud catalogues (together, fireworks, huggingface, openrouter):
- *     `<vendor>/<model>` slug-vendor segments.
- *   - Cloud aggregators (groq, sambanova, cerebras): re-host common
- *     model families behind their own auth — the vendor's prefix is
- *     what their API speaks.
- *   - Bedrock / Vertex: cloud-prefixed slugs (`amazon.titan`,
- *     `cohere.`, etc.) reflect AWS/GCP marketplace naming.
- *   - openrouter's "free" entry: matches the `:free` capacity suffix
- *     OpenRouter exposes on free-tier copies of models.
- */
-export const MODEL_FAMILY_PREFIXES: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  anthropic: ["claude-"],
-  "anthropic-cli": ["claude-"],
-  copilot: ["claude-", "gpt-"],
-  openai: ["gpt-", "o1-", "o3-"],
-  codex: ["codex"],
-  gemini: ["gemini-"],
-  vertex: ["gemini-"],
-  deepseek: ["deepseek-"],
-  xai: ["grok-"],
-  mistral: ["mistral-", "codestral", "mixtral-"],
-  ollama: ["llama-", "qwen", "gemma", "mistral-", "deepseek-", "nemotron", "hermes", "phi-"],
-  together: ["meta-llama/", "mistralai/", "qwen/"],
-  fireworks: ["accounts/fireworks/", "llama-"],
-  huggingface: ["meta-llama/", "qwen/", "mistralai/"],
-  groq: ["llama-", "mixtral-", "gemma-"],
-  perplexity: ["sonar"],
-  azure: ["gpt-", "o1-", "o3-"],
-  bedrock: ["claude-", "llama-", "mistral.", "amazon.titan", "cohere."],
-  sambanova: ["llama-", "deepseek-", "qwen"],
-  cerebras: ["llama-", "qwen", "deepseek-"],
-  // ProviderName "openrouter" (types.ts) is one of the 8 first-class
-  // providers. Without an entry here, any cross-provider hop landing
-  // on OpenRouter triggers the unknown-provider path and the user's
-  // chosen model is silently stripped (replaced with `undefined`),
-  // downgrading to the adapter's default. OpenRouter slugs are
-  // <vendor>/<model>; the vendor segment is what we match. "free"
-  // is the `:free` capacity-tier suffix.
-  openrouter: [
-    "meta-llama/",
-    "anthropic/",
-    "openai/",
-    "google/",
-    "deepseek/",
-    "qwen/",
-    "mistralai/",
-    "x-ai/",
-    "cohere/",
-    "free",
-  ],
-});
-
 function providerSupportsModel(provider: string, model: string | undefined): boolean {
   if (!model) return false;
   const lower = model.toLowerCase();
-  const prefixes = MODEL_FAMILY_PREFIXES[provider];
-  if (!prefixes) return false;
+  const prefixes = PROVIDER_DEFAULTS[provider]?.modelFamilies;
+  if (!prefixes || prefixes.length === 0) return false;
   return prefixes.some((p) => lower.startsWith(p) || lower.includes(p));
 }
 
