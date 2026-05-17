@@ -23,7 +23,7 @@
 import { readFile, stat, access } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
-import { resolve, join } from "node:path";
+import { resolve } from "node:path";
 
 const ROOT = resolve(process.cwd());
 const errors = [];
@@ -197,7 +197,12 @@ async function main() {
     /[\\/]secret-scanning\./,
     /[\\/]secret-detection\./,
     /[\\/]secret-guard\./,
-    /[\\/]secrets-redactor\./,
+    // The secret-redaction middleware/security module is `secret-redactor`
+    // (SINGULAR) — it lives at dist/{middleware,security}/secret-redactor.*.
+    // This entry was previously `secrets-redactor` (plural), which matched
+    // nothing, so /secret/i below caught the real module and BROKE every
+    // npm publish from v0.5.46 onward (the #100 release-pipeline outage).
+    /[\\/]secret-redactor\./,
   ];
   const secretPatterns = [
     /\.env(\..*)?$/,
