@@ -119,6 +119,16 @@ struct WorkView: View {
                         ) {
                             Label("Pipelines", systemImage: "hammer.fill")
                         }
+                        // 2026-05-17 — Episodes: narrative trajectory of
+                        // past tasks. Daemon handlers (episodes.list /
+                        // get / recall / patterns) shipped with no iOS
+                        // surface; this closes the user-facing half so
+                        // iOS users can browse the EpisodicMemory store.
+                        NavigationLink(destination: EpisodesView()
+                            .environmentObject(connectionManager)
+                        ) {
+                            Label("Episodes", systemImage: "book.pages.fill")
+                        }
                     } label: {
                         Image(systemName: "square.grid.2x2.fill")
                             .accessibilityLabel("Workshop menu")

@@ -56,6 +56,7 @@ import {
 import { registerCodexParityCommands } from "./slash-commands/handlers/codex-parity.js";
 import { registerTerminalCommands } from "./slash-commands/handlers/terminal.js";
 import { registerCrossSurfaceCommands } from "./slash-commands/handlers/cross-surface.js";
+import { registerV3EpisodesCommands } from "./slash-commands/handlers/v3-episodes.js";
 import { BlockBuffer, type Block } from "./terminal-blocks/block.js";
 import { Osc133Parser } from "./terminal-blocks/osc-133-parser.js";
 import { MarkdownStreamState } from "./markdown-stream.js";
@@ -1343,6 +1344,12 @@ export function WotannApp({
         registerCodexParityCommands(slashRouterRef.current);
         registerTerminalCommands(slashRouterRef.current);
         registerCrossSurfaceCommands(slashRouterRef.current);
+        // /episodes — read-through accessor reads `runtime.getEpisodicMemory()`
+        // freshly on every dispatch via the method call, so prop-stable
+        // runtime re-renders don't stale out the handler.
+        registerV3EpisodesCommands(slashRouterRef.current, {
+          getEpisodicMemory: () => runtime?.getEpisodicMemory() ?? null,
+        });
       }
       if (slashRouterRef.current.resolve(cmd) !== null) {
         // Build the context lazily so we don't pay the cost on every

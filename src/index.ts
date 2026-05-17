@@ -11332,6 +11332,145 @@ program
     },
   );
 
+// ── wotann episodes <subcommand> — Episodic Memory CLI ──
+//
+// Surfaces the daemon's `episodes.list / get / recall / patterns` RPCs.
+// EpisodicMemory was fully implemented but had ZERO user-facing surface
+// before this command. The CLI mirrors the TUI `/episodes` slash command
+// and the desktop EpisodesPanel / iOS EpisodesView, so every channel can
+// browse the same narrative trajectory.
+program
+  .command("episodes <subcommand> [args...]")
+  .description("Browse episodic memory (subcommands: list, get <id>, recall <keyword>, patterns)")
+  .option("--outcome <kind>", "Filter by outcome: success|failure|partial|abandoned|in-progress")
+  .option("--limit <n>", "Cap result count (list)", (v) => parseInt(v, 10))
+  .option("--hops <n>", "Recall depth (recall)", (v) => parseInt(v, 10))
+  .option("--min-occurrences <n>", "Pattern threshold (patterns)", (v) => parseInt(v, 10))
+  .option("--json", "Emit raw JSON instead of formatted text", false)
+  .action(
+    async (
+      subcommand: string,
+      args: readonly string[],
+      opts: {
+        outcome?: string;
+        limit?: number;
+        hops?: number;
+        minOccurrences?: number;
+        json?: boolean;
+      },
+    ) => {
+      const valid = ["list", "get", "recall", "patterns"] as const;
+      if (!(valid as readonly string[]).includes(subcommand)) {
+        console.error(`error: unknown subcommand "${subcommand}". Valid: ${valid.join(", ")}`);
+        process.exit(2);
+      }
+      const { ThinRPCClient } = await import("./cli/thin-client.js");
+      const client = new ThinRPCClient();
+      await client.connect();
+      try {
+        const {
+          listEpisodesViaRpc,
+          getEpisodeViaRpc,
+          recallEpisodesViaRpc,
+          patternsViaRpc,
+          formatEpisodeList,
+          formatEpisode,
+          formatPatterns,
+        } = await import("./cli/commands/episodes.js");
+        // The CLI options shape matches the TUI direct-handler options shape.
+        // Cast is safe — Commander already validated `--outcome` is a string.
+        const outcome = opts.outcome as
+          | "success"
+          | "failure"
+          | "partial"
+          | "abandoned"
+          | "in-progress"
+          | undefined;
+
+        if (subcommand === "list") {
+          const result = await listEpisodesViaRpc(client, {
+            ...(outcome !== undefined ? { outcome } : {}),
+            ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+          });
+          if (!result.ok) {
+            console.error(chalk.red(`episodes list failed: ${result.reason}`));
+            process.exit(1);
+          }
+          if (opts.json === true) {
+            console.log(JSON.stringify(result.data, null, 2));
+          } else {
+            console.log(formatEpisodeList(result.data));
+          }
+          return;
+        }
+
+        if (subcommand === "get") {
+          const id = args[0];
+          if (id === undefined || id.length === 0) {
+            console.error(chalk.red("error: episodes get <id> requires an id"));
+            process.exit(2);
+          }
+          const result = await getEpisodeViaRpc(client, { id });
+          if (!result.ok) {
+            console.error(chalk.red(`episodes get failed: ${result.reason}`));
+            process.exit(1);
+          }
+          if (result.data === null) {
+            console.error(chalk.dim(`(no episode with id ${id})`));
+            process.exit(1);
+          }
+          if (opts.json === true) {
+            console.log(JSON.stringify(result.data, null, 2));
+          } else {
+            console.log(formatEpisode(result.data));
+          }
+          return;
+        }
+
+        if (subcommand === "recall") {
+          const keyword = args[0];
+          if (keyword === undefined || keyword.length === 0) {
+            console.error(chalk.red("error: episodes recall <keyword> requires a keyword"));
+            process.exit(2);
+          }
+          const result = await recallEpisodesViaRpc(client, {
+            keyword,
+            ...(opts.hops !== undefined ? { hops: opts.hops } : {}),
+          });
+          if (!result.ok) {
+            console.error(chalk.red(`episodes recall failed: ${result.reason}`));
+            process.exit(1);
+          }
+          if (opts.json === true) {
+            console.log(JSON.stringify(result.data, null, 2));
+          } else {
+            const summaries = result.data.map((r) => r.episode);
+            console.log(`Multi-hop recall for "${keyword}":`);
+            console.log(formatEpisodeList(summaries));
+          }
+          return;
+        }
+
+        // patterns
+        const result = await patternsViaRpc(client, {
+          ...(outcome !== undefined ? { outcome } : {}),
+          ...(opts.minOccurrences !== undefined ? { minOccurrences: opts.minOccurrences } : {}),
+        });
+        if (!result.ok) {
+          console.error(chalk.red(`episodes patterns failed: ${result.reason}`));
+          process.exit(1);
+        }
+        if (opts.json === true) {
+          console.log(JSON.stringify(result.data, null, 2));
+        } else {
+          console.log(formatPatterns(result.data));
+        }
+      } finally {
+        client.disconnect();
+      }
+    },
+  );
+
 // QB #6: failures (no diff, gh missing, no findings) print honestly.
 program
   .command("review")

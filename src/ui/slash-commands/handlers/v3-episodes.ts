@@ -25,7 +25,7 @@
  *        wired into the v3 shell's slash router.
  */
 
-import type { SlashCommand, SlashContext, SlashHandler } from "../index.js";
+import type { SlashCommand, SlashContext, SlashHandler, SlashRouter } from "../index.js";
 import type { EpisodicMemory } from "../../../memory/episodic-memory.js";
 import {
   listEpisodesDirect,
@@ -141,4 +141,23 @@ export function buildV3EpisodesCommands(accessor: EpisodesAccessor): readonly Sl
       handler: buildEpisodesHandler(accessor),
     },
   ];
+}
+
+/**
+ * Register `/episodes` against the live router. Mirrors the
+ * `registerCodexParityCommands` / `registerTerminalCommands` /
+ * `registerCrossSurfaceCommands` shape so App.tsx's mount block reads
+ * symmetrically. The accessor is captured once at register time; because
+ * the accessor reads `runtime.getEpisodicMemory()` via a method (not a
+ * snapshot), it always returns the live EpisodicMemory instance for the
+ * runtime that owned it — so prop-stable `runtime` re-renders don't
+ * stale-out the handler.
+ *
+ * Bones shell wires `accessor.getEpisodicMemory` to return `null` so the
+ * handler surfaces "Episodic memory not wired" rather than crashing.
+ */
+export function registerV3EpisodesCommands(router: SlashRouter, accessor: EpisodesAccessor): void {
+  for (const cmd of buildV3EpisodesCommands(accessor)) {
+    router.register(cmd);
+  }
 }

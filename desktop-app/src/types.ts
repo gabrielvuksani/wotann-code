@@ -130,7 +130,13 @@ export type AppView =
   // intelligence.outlineCode and intelligence.extractActionItems RPCs.
   // Mounted in AppShell.tsx; reachable via setView()/command palette.
   | "code-outline"
-  | "action-items";
+  | "action-items"
+  // Episodes wire (2026-05-17) — surface over the daemon's
+  // episodes.list/get/recall/patterns RPCs. EpisodicMemory was fully
+  // implemented but had ZERO user-facing surface before this route.
+  // Mounted in AppShell.tsx; reachable via setView("episodes") from
+  // the command palette.
+  | "episodes";
 
 /** Legacy view aliases for backward compatibility during migration. */
 export type LegacyView = "arena" | "agents" | "pairing" | "playground" | "dispatch" | "tasks" | "connectors" | "remote" | "approvals" | "scheduled" | "plugins" | "projects" | "arbitrage" | "canvas";

@@ -86,6 +86,7 @@ function shortPath(path: string): string {
  * own chunks, which is the main lever for getting index.js under the
  * 500 kB budget. */
 const SettingsView = lazy(() => import("../settings/SettingsView").then((m) => ({ default: m.SettingsView })));
+const EpisodesPanel = lazy(() => import("../episodes/EpisodesPanel").then((m) => ({ default: m.EpisodesPanel })));
 const MemoryInspector = lazy(() => import("../memory/MemoryInspector").then((m) => ({ default: m.MemoryInspector })));
 const BlockMemoryPanel = lazy(() => import("../memory/BlockMemoryPanel").then((m) => ({ default: m.BlockMemoryPanel })));
 const OperationsPanel = lazy(() => import("../operations/OperationsPanel").then((m) => ({ default: m.OperationsPanel })));
@@ -404,6 +405,12 @@ function WorkspaceContent({
     case "code-outline":
       // Intelligence wiring round — calls intelligence.outlineCode RPC.
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><CodeOutlinePanel /></Suspense></ErrorBoundary>;
+    case "episodes":
+      // Episodes wire (2026-05-17) — surface over the daemon's
+      // episodes.list/get/recall/patterns RPCs. EpisodicMemory was fully
+      // implemented but had ZERO user-facing surface before this route.
+      // Reachable via setView("episodes") from the command palette.
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><EpisodesPanel /></Suspense></ErrorBoundary>;
     case "action-items":
       // Intelligence wiring round — calls intelligence.extractActionItems RPC.
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ActionItemsPanel /></Suspense></ErrorBoundary>;
