@@ -203,6 +203,17 @@ function AppV3Inner({
 
   const transcriptMessages = useMemo(() => toTranscriptMessages(messages), [messages]);
 
+  // CommandPalette keybinding — Ctrl-K opens, Ctrl-P also opens (Codex /
+  // Crush / Cursor muscle-memory). The overlay manager already handles
+  // Esc-to-close, so we only need the open binding here. This useInput
+  // lives in AppV3Inner because the overlay context isn't reachable
+  // from the outer AppV3's keyboard handler.
+  useInput((input, key) => {
+    if (key.ctrl && (input === "k" || input === "p")) {
+      overlay.open("palette");
+    }
+  });
+
   // Ready state (no transcript yet) — shows GradientBanner + ModeCycle +
   // ProviderStrip. Once the user submits, the transcript replaces the
   // ProviderStrip + ready hint.
