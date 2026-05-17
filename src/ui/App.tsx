@@ -15,7 +15,7 @@ import { StartupScreen } from "./components/StartupScreen.js";
 import { ChatView } from "./components/ChatView.js";
 import { PromptInput } from "./components/PromptInput.js";
 import { ThemeProvider } from "./theme/context.js";
-import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "./agent-tools.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
 import { UnifiedStatusBar } from "./components/UnifiedStatusBar.js";
 import { DiffViewer, type DiffHunk } from "./components/DiffViewer.js";
 import { AgentStatusPanel, type SubagentStatus } from "./components/AgentStatusPanel.js";
@@ -5328,7 +5328,7 @@ export function WotannApp({
               // after setActiveProvider() updated the session.
               provider: currentProvider,
               allowProviderFallback: false,
-              // Real agent tools — see src/ui/agent-tools.ts. Without
+              // Real agent tools — see src/tools/agent-tools.ts. Without
               // these the model can only chat; with them it can read
               // files, run bash, edit code, search the repo, etc.
               tools: AGENT_TOOL_DEFINITIONS,

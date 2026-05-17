@@ -1,20 +1,25 @@
 /**
- * TUI agent-loop tools — Bash / Read / Write / Edit / Grep / Glob.
+ * Agent-loop tools — Bash / Read / Write / Edit / Grep / Glob.
+ *
+ * UI-agnostic (pure Node — no React/Ink). Relocated from src/ui/ to
+ * src/tools/ so the runtime layer can own the agent loop and execute
+ * these for ALL surfaces, not just the TUI (MEGA-2 #43 layering
+ * prerequisite). Currently consumed by the TUI (App.tsx); runtime
+ * wiring follows in #43 steps 2–4.
  *
  * Pre-2026-05-03, the TUI's handleSubmit handled `tool_use` chunks by
  * appending a breadcrumb message and nothing else. The model would
  * emit a tool call (codex/gpt-5.5 in the user's screenshot showed
  * `<tool_call><name>Bash</name>…`) and receive ZERO result, leaving
  * the model unable to verify anything it tried to do. This module
- * closes the loop: real tool definitions on the wire, real executors
- * client-side, and a recursion handler that re-calls the model with
- * tool results until it stops requesting tools.
+ * closes the loop: real tool definitions on the wire, real executors,
+ * driven by whichever surface owns the loop.
  *
- * Why client-side execution (not runtime-side):
- *   The runtime intentionally yields tool_use chunks for hooks /
- *   safety / pattern detection but never runs the tools itself —
- *   that's the CLIENT's job (CLI agent driver, MCP host, TUI, etc.).
- *   This module is the TUI's executor.
+ * Execution boundary:
+ *   The runtime yields tool_use chunks for hooks / safety / pattern
+ *   detection but does not run the tools inside query() itself — the
+ *   loop owner (TUI today; runtime.runAgent() after #43) executes
+ *   them via executeAgentTool() and feeds results back.
  *
  * Safety:
  *   - Bash respects classifyBashCommand() ("dangerous" → blocked at
