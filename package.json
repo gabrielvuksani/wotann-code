@@ -78,7 +78,7 @@
     "shell-quote": "^1.8.3",
     "undici": "^8.3.0",
     "ws": "^8.18.0",
-    "yaml": "^2.9.0",
+    "yaml": "2.8.4",
     "zod": "^4.3.6"
   },
   "peerDependencies": {
