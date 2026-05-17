@@ -1517,6 +1517,11 @@ export {
   type FlattenOptions,
 } from "./providers/tool-format-flattener.js";
 export {
+  maybeFlattenToolsForModel,
+  flattenToolsUnconditionally,
+  shouldFlattenForTier,
+} from "./providers/tool-schema-flatten-adapter.js";
+export {
   getAmplifierConfigForModel,
   getAmplifierConfigForTier,
 } from "./intelligence/amplifier-config-selector.js";
