@@ -6,6 +6,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+393 commits since `v0.5.0` (2026-05-02 → 2026-05-17), released
+incrementally as `v0.5.1` … `v0.5.53`. The dominant themes: the
+**small-model amplifier** stack (a 4B local model gets exemplars,
+summarization, iterative revision, and verifier sampling at the same
+rate Opus gets), a **comprehensive Windows hardening pass**, the
+**secret-redactor** middleware (always-on `result.content` scrubbing),
+**TUI v3** (full revamp), the **MCP install malware pre-flight**, and a
+large **zombie-module resurrection** wave (dead-but-written modules wired
+into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor.
+
+### Added — Small-model amplifier
+
+- **Model-size classifier + amplifier profile** (`src/intelligence/`) —
+  classifies a model into a size tier and selects the right
+  scaffolding: a 4B local Gemma gets exemplar injection, mandatory-
+  retrieval RAG grounding, a Plan-and-Solve preamble, tool-schema
+  flattening, and an iterative-revision loop.
+- **Tool-schema flattener** wired across every adapter (Anthropic,
+  OpenAI-compat, Ollama, Codex) for full cross-adapter symmetry
+  (ForgeCode pattern; +5–15pp on tool-bench for small models).
+- **Verifier sampling bump** — `activeModelResolver` threads the live
+  model id onto every artifact so the verifier middleware raises the
+  sampling rate for small models via the amplifier profile.
+- **`wotann model-info <id>`** CLI + TUI `/model-info` — visible
+  small-model amplifier introspection.
+- **Per-task cost tracker** + spend-cap circuit breaker, exposed via
+  7 `task.cost.*` daemon RPC handlers (iOS + Desktop + TUI consume the
+  same tracker).
+- **OpenCode Zen anonymous adapter** — 4 more free models, no signup,
+  added to the zero-config public tier.
+
+### Added — Security
+
+- **Secret-redactor middleware** — extracted from the inline
+  `kairos-rpc` copy into a reusable module, wired into both the default
+  and instance pipelines at order 0.5. Always scrubs `result.content`
+  (so persisted memory + channel sinks never carry raw bearer / `sk-` /
+  `ghp_` tokens); user-input scrub stays opt-in.
+- **OSV.dev malware/CVE pre-flight** before any `wotann mcp add` /
+  `mcp import` writes a server to disk.
+- **Credential-broker** privileged secret-holder pattern,
+  **shell-escalation tiers** (Codex port), **auto-mode permission
+  ruleset** (kilocode pattern), and an **invisible-text sanitizer**
+  (Unicode tag-smuggling + bidi defense).
+- Pre-persist secret redaction in `MemoryStore.captureEvent`.
+
+### Added — TUI v3
+
+- **Full TUI revamp** — fixed banner duplication, typed-slash dispatch
+  panel, `/side` pane, `/statusline`, Kitty Graphics, onboarding tour,
+  v3 Command Palette (Ctrl-K / Ctrl-P), Model Tier badge in the status
+  bar, `/shell-version` and `/episodes` slash commands. v3 is now the
+  default.
+
+### Added — Intelligence & orchestration (zombie-module resurrection)
+
+- Wired previously-dead modules into real code paths: pattern-mapper +
+  extended-patterns + qlib; multi-agent society + owl debate;
+  dify/coze/langflow cluster; research-loops cluster; 5 GenericAgent
+  primitives; sop-crystallizer + elo-tournament; LearningCircuit deep-
+  research strategy library.
+- **SOP crystallizer** — auto-promotes successful trajectories to
+  skills/recipes; **isolated sub-recipe orchestrator** (Goose
+  composition port) with `final_output` JSON-schema validation.
+- **Blast-radius** symbol cross-file usage tracer + tree-sitter AST
+  code-graph builder, exposed via a CLI handler and `lib.ts` exports.
+- **MinerU** layout-aware PDF extractor auto-registered in the default
+  multimodal registry; 7 pure-Node markitdown extractors (`.epub`,
+  `.zip`, YouTube URL).
+- **Mem0-v3** single-pass ADD-only fact extraction + multi-signal
+  retrieval; two-phase memory consolidation pipeline (Codex port).
+- **Cross-surface EpisodicMemory** — CLI verb + TUI `/episodes` +
+  Desktop + iOS navigation.
+
+### Added — Surfaces & library
+
+- **`wotann mcp serve`** — run WOTANN as a stdio MCP server (5 tools)
+  so a spawned `claude` subprocess can call back into WOTANN.
+- Desktop: SkillsTab + Add Skill modal, LSPEditorPanel + ComposerPanel
+  modals, ExploitView wire, ModelTierBadge in the status bar.
+- iOS: SkillsBrowserView Add Skill flow, ModelAmplifierService Swift
+  binding, model-tier badge.
+- New CLI verbs: `wotann see`, `wotann computer-use`, `wotann persona`,
+  `wotann learning`, `wotann evolve`, `wotann shells`.
+- **Library Surface v2/v2.1/v3** — UI/TUI/computer-use helpers and
+  20+ KEEP-AS-LIBRARY modules barrel-exported through the public API.
+- **Windows named-pipe IPC** support in the KAIROS daemon; workspace
+  file watcher restored with a platform-aware backend.
+
+### Changed
+
+- **`PROVIDER_DEFAULTS` consolidation** — `MODEL_CONTEXT_MAP`,
+  `MODEL_PROFILES`, `MODEL_FAMILY_PREFIXES`, and `MODEL_PAIRS` now
+  derive from a single `PROVIDER_DEFAULTS` source of truth.
+- **Full runtime is now the CLI default**; thin mode is opt-in.
+- **provider-gates v2 + Phase 2** — 5 new helpers, warmup-semantic
+  flip, and 23+ gate sites migrated to the helpers.
+- `agent-tools` relocated out of `src/ui`; 7 tool dispatches migrated
+  to extracted runtime modules.
+
+### Fixed — Windows & CI
+
+- Comprehensive Windows audit closure: root-caused production path
+  bugs, atomic-write `EPERM`/`EBUSY` rename retry, `nullDevice` /
+  `urlOpener` / `whichBinary` / `homedir()` helpers replacing bare
+  `HOME` / `/tmp` / `/bin/sh` / `npm` hardcodes, removed
+  `typescript@^6` from runtime deps (was bloating install).
+- Closed 24+ Windows test failures + 38 main/cross-platform failures
+  with cross-platform path handling and `skipIf(win32)` on POSIX-shell
+  tests; CI Windows curated subset builds dist + spawns `tsx.cmd`.
+- Release pipeline: unbroke SEA build + Tauri `beforeBuildCommand`
+  path, `prepublishOnly` cleans dist, npm bumped to 11.5.1+ before
+  OIDC publish, secret-allowlist typo corrected, Tauri secrets gate.
+
+### Fixed
+
+- **`npx wotann` hang** — TTY guard on the no-args wizard launch;
+  `wotann init` / `onboard` wizards gated on TTY support.
+- Restored 7 wrongly-deleted RPC handlers (audit); iOS provider /
+  remote-control / daemon-health / voice surfaces repaired across
+  multiple passes.
+
 ## [0.5.0] - 2026-04-23
 
 The V9 execution release. Ships Tier 0 legal hygiene, the top-10
@@ -195,6 +317,7 @@ Initial public release.
 - Anti-distillation (fake tool injection + zero-width Unicode watermarks)
 - 3,723 unit tests via Vitest
 
-[Unreleased]: https://github.com/gabrielvuksani/wotann/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/gabrielvuksani/wotann/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.5.0
 [0.4.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.4.0
 [0.1.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.1.0

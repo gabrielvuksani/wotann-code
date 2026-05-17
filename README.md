@@ -247,15 +247,15 @@ See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.m
 
 |   |   |
 |---|---|
-| **Source** | 2 168 TypeScript files (1 178 src · 990 tests) |
-| **Middleware** | 43 PIPELINE layers (in `src/middleware/pipeline.ts`) |
+| **Source** | 2,316 TypeScript files (1,234 `src` · 1,082 `tests`) |
+| **Middleware** | 41 PIPELINE layers (in `src/middleware/pipeline.ts`) |
 | **Providers** | 25 entries in `PROVIDER_DEFAULTS` (7 distinct adapter backends + capability augmentation) |
 | **Channels** | 35 messaging-adapter modules |
 | **Surfaces** | 7 (CLI · TUI · Desktop · iOS · Watch · CarPlay · Channels) |
 | **Memory layers** | 8 (FTS5 · vector · graph-RAG · episodic · semantic · temporal · working · archival) |
 | **Intelligence modules** | 129 in `src/intelligence/` (auto-reviewer · verification-cascade · DAP · karpathy-principles · …) |
 | **Orchestration patterns** | 88 modules in `src/orchestration/` (coordinator · waves · PWR · Ralph · council · squads · canary · …) |
-| **Skills** | 308 markdown files in `skills/` (plus `.wotann/skills/` and BUILT_IN guards) |
+| **Skills** | 126 curated markdown skills in `skills/` (+182 vendored imports; 18 `BUILT_IN` code-embedded guards) |
 | **Hook events** | 22 (10 producer-wired · 12 advisory) with 23 BUILT_IN guards |
 
 ---
@@ -290,7 +290,7 @@ desktop-app/          Tauri 2 desktop (React + Rust) · ⌘K command palette
 ios/                  SwiftUI app (5 targets — main · Intents · Widgets · Watch · Share)
 docs/                 Architecture references (auth · surface parity · capability adaptation · build)
 design-brief/         Design system: tokens · brand identity · surface guidelines · reference shots
-skills/               101 markdown skills (progressive disclosure; +20 in `.wotann/skills/` and 21 BUILT_IN = 142 total)
+skills/               126 curated markdown skills (progressive disclosure; +182 vendored imports, 18 BUILT_IN)
 ```
 
 ---
@@ -379,6 +379,8 @@ The daemon enforces session-token auth on every RPC call. Local clients (CLI, de
 | [`soul.md`](soul.md) | Guiding principles — values, ethics, what the agent will/won't do |
 | [`docs/AUTH.md`](docs/AUTH.md) | Daemon RPC authentication convention |
 | [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.md) | How tool-calling / vision / thinking are synthesized on weaker models |
+| [`docs/SKILLS.md`](docs/SKILLS.md) | Skill system — frontmatter spec, tool-flow rules, activation, install |
+| [`docs/MCP.md`](docs/MCP.md) | MCP — install/import servers, run WOTANN as a server, scaffold one |
 | [`docs/SEA_BUILD_ENVIRONMENTAL_GATE.md`](docs/SEA_BUILD_ENVIRONMENTAL_GATE.md) | Single-executable (SEA) build environment requirements |
 | [`docs/SELF_HOSTED_RUNNER_SETUP.md`](docs/SELF_HOSTED_RUNNER_SETUP.md) | Self-hosted GitHub Actions runner for SEA + iOS jobs |
 | [`CHANGELOG.md`](CHANGELOG.md) | Version history |
