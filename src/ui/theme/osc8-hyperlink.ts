@@ -89,6 +89,12 @@ export function osc8Hyperlink(url: string, label: string): string {
  * the minimum viable defence against escape-sequence smuggling.
  */
 function stripEscapes(input: string): string {
+  // The entire point of this function is to strip ESC (0x1b) + BEL
+  // (0x07) from caller input before splicing into an OSC 8 escape
+  // sequence. The `no-control-regex` ESLint rule is a sensible
+  // default for other code but inapplicable here — the control bytes
+  // are exactly what we're matching, deliberately. Disable inline.
+  // eslint-disable-next-line no-control-regex
   return input.replace(/[\x1b\x07]/g, "");
 }
 
