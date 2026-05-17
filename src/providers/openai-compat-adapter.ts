@@ -14,6 +14,7 @@ import { anthropicToOpenAI } from "./format-translator.js";
 import { getModelContextConfig } from "../context/limits.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { toOpenAITools } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 import type { VisionInput } from "../vision/types.js";
 
@@ -233,8 +234,17 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
     // (Hermes `convert_tools_to_anthropic` sibling for OpenAI). Wraps as
     // `{ type: "function", function: { name, description, parameters } }`
     // with the JSON schema preserved verbatim. Rejects `$ref`-bearing schemas.
+    //
+    // Small-model amplifier: this adapter is the wire for Groq, NVIDIA,
+    // public-tier (Pollinations/LLM7/OVHcloud), OpenRouter, etc. —
+    // many small Llama/Qwen variants run here. maybeFlattenToolsForModel
+    // collapses nested schemas to dot-notation hints when the active
+    // model resolves to tiny/small. Big-model routes (gpt-5 etc) pass
+    // through verbatim (identity-preserving on the big-model happy path).
     const openAITools =
-      options.tools && options.tools.length > 0 ? toOpenAITools(options.tools) : undefined;
+      options.tools && options.tools.length > 0
+        ? toOpenAITools(maybeFlattenToolsForModel(options.tools, options.model))
+        : undefined;
 
     // OpenAI-compat reasoning_effort plumbing. gpt-5 + o-series accept
     // `reasoning_effort: "low" | "medium" | "high"` on the Chat Completions
