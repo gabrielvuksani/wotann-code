@@ -72,6 +72,9 @@ final class ModelAmplifierService: ObservableObject {
         /// tiny/small tiers in the daemon-side selector; medium/large
         /// receive false.
         let planAndSolve: Bool
+        /// Few-shot exemplar injection (Brown et al. 2020 / Touvron 2023).
+        /// Default-ON for tiny/small; off for medium/large/unknown.
+        let injectExemplars: Bool
     }
 
     /// Combined response from `model.size.classify` — both the
@@ -254,7 +257,8 @@ final class ModelAmplifierService: ObservableObject {
                 preCompletionChecklist: cfgObj["preCompletionChecklist"]?.boolValue ?? false,
                 reasoningBudgetMultiplier: multiplier,
                 mandatoryRetrieval: cfgObj["mandatoryRetrieval"]?.boolValue ?? false,
-                planAndSolve: cfgObj["planAndSolve"]?.boolValue ?? false
+                planAndSolve: cfgObj["planAndSolve"]?.boolValue ?? false,
+                injectExemplars: cfgObj["injectExemplars"]?.boolValue ?? false
             )
         }
         return ConfigResponse(ok: ok, modelId: modelId, config: config, error: error)

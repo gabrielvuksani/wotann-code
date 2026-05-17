@@ -122,6 +122,7 @@ struct ModelTierBadgeView: View {
             detailRow("Mandatory retrieval", config.mandatoryRetrieval ? "ON" : "off")
             detailRow("Mandatory planning", config.mandatoryPlanning ? "ON" : "off")
             detailRow("Plan-and-Solve", config.planAndSolve ? "ON" : "off")
+            detailRow("Inject exemplars", config.injectExemplars ? "ON" : "off")
             detailRow("Forced verification", config.forcedVerification ? "ON" : "off")
         }
     }
