@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,5 +87,42 @@ describe("TUI agent tools", () => {
       { workingDir: root, permissionMode: "auto-approve" },
     );
     expect(result).toMatch(/^\[Error\] NotebookRead/);
+  });
+
+  it("NotebookEdit replaces a cell's source and persists valid .ipynb", async () => {
+    const nb = {
+      nbformat: 4,
+      nbformat_minor: 5,
+      cells: [
+        { cell_type: "code", source: ["print('old')"] },
+        { cell_type: "markdown", source: ["# keep me\n"] },
+      ],
+    };
+    const p = join(root, "edit.ipynb");
+    writeFileSync(p, JSON.stringify(nb));
+
+    const result = await executeAgentTool(
+      "NotebookEdit",
+      { file_path: p, cell_index: 0, new_source: "print('new')" },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+
+    expect(result).not.toMatch(/^\[Error\]/);
+    // Round-trips as valid JSON with the edit applied + other cell intact.
+    const after = JSON.parse(readFileSync(p, "utf-8"));
+    expect(after.cells[0].source).toBe("print('new')");
+    expect(after.cells[1].cell_type).toBe("markdown");
+    expect(after.nbformat).toBe(4);
+  });
+
+  it("NotebookEdit fails closed on an out-of-range cell index", async () => {
+    const p = join(root, "oor.ipynb");
+    writeFileSync(p, JSON.stringify({ cells: [{ cell_type: "code", source: [""] }] }));
+    const result = await executeAgentTool(
+      "NotebookEdit",
+      { file_path: p, cell_index: 9, new_source: "x" },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+    expect(result).toMatch(/^\[Error\] NotebookEdit/);
   });
 });

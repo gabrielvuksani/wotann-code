@@ -191,6 +191,20 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
       required: ["plan"],
     },
   },
+  {
+    name: "NotebookEdit",
+    description:
+      "Replace the source of a single cell in a Jupyter notebook (.ipynb) by index. Other cells and notebook metadata are preserved.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_path: { type: "string", description: "Absolute path to the .ipynb file" },
+        cell_index: { type: "number", description: "0-based index of the cell to edit" },
+        new_source: { type: "string", description: "New source for the cell" },
+      },
+      required: ["file_path", "cell_index", "new_source"],
+    },
+  },
 ];
 
 /**
@@ -221,6 +235,8 @@ export async function executeAgentTool(
         return await execNotebookRead(toolInput, ctx);
       case "ExitPlanMode":
         return execExitPlanMode(toolInput);
+      case "NotebookEdit":
+        return await execNotebookEdit(toolInput, ctx);
       default:
         return `[Error] Unknown tool: ${toolName}`;
     }
@@ -343,6 +359,38 @@ function execExitPlanMode(input: Record<string, unknown>): string {
   // "[Error] Unknown tool" — the actual plan-mode gating is a runtime
   // concern, not this executor's.
   return `Plan acknowledged — ready to execute:\n${plan}`;
+}
+
+async function execNotebookEdit(
+  input: Record<string, unknown>,
+  ctx: AgentToolContext,
+): Promise<string> {
+  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  if (!filePath) return "[Error] NotebookEdit: file_path is required";
+  if (!existsSync(filePath)) return `[Error] NotebookEdit: file not found: ${filePath}`;
+  const idx = Number(input["cell_index"]);
+  if (!Number.isInteger(idx) || idx < 0) {
+    return "[Error] NotebookEdit: cell_index must be a non-negative integer";
+  }
+  const newSource = String(input["new_source"] ?? "");
+  let nb: { cells?: unknown[] } & Record<string, unknown>;
+  try {
+    nb = JSON.parse(await fs.readFile(filePath, "utf-8"));
+  } catch (e) {
+    return `[Error] NotebookEdit: not a valid .ipynb (JSON parse failed): ${
+      e instanceof Error ? e.message : String(e)
+    }`;
+  }
+  if (!nb || typeof nb !== "object" || !Array.isArray(nb.cells)) {
+    return `[Error] NotebookEdit: no \`cells\` array in ${filePath}`;
+  }
+  if (idx >= nb.cells.length) {
+    return `[Error] NotebookEdit: cell_index ${idx} out of range (notebook has ${nb.cells.length} cells)`;
+  }
+  const cell = nb.cells[idx] as Record<string, unknown>;
+  cell["source"] = newSource;
+  await fs.writeFile(filePath, `${JSON.stringify(nb, null, 1)}\n`, "utf-8");
+  return `Edited cell ${idx} (${String(cell["cell_type"] ?? "unknown")}) in ${filePath}`;
 }
 
 async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
