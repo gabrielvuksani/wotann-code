@@ -3515,6 +3515,55 @@ export class KairosRPCHandler {
       return { skills: matched, count: matched.length };
     });
 
+    // Skills install — bridge to src/skills/skill-installer.ts so iOS +
+    // Desktop + TUI can drive `wotann skills install <source>` from a
+    // button instead of forcing the user to drop to a shell. Closes the
+    // "FEATURE-ABSENT skill installation across all 4 surfaces" gap
+    // from the 2026-05-16 cross-surface parity audit.
+    //
+    // Params shape mirrors the installer's SkillInstallSource +
+    // SkillInstallOptions. Returns the structured SkillInstallResult
+    // verbatim — callers pattern-match on `success` + `errors[]`.
+    this.handlers.set("skills.install", async (params) => {
+      const p = params as Record<string, unknown>;
+      const kind = p["kind"] as string | undefined;
+      const url = p["url"] as string | undefined;
+      if (kind !== "git" && kind !== "local" && kind !== "https" && kind !== "registry") {
+        return {
+          success: false,
+          errors: [`kind must be one of git|local|https|registry; got ${String(kind)}`],
+        };
+      }
+      if (typeof url !== "string" || url.length === 0) {
+        return { success: false, errors: ["url is required (non-empty string)"] };
+      }
+      // Dynamic import keeps the cold-start path lean; installer pulls
+      // in node:fs/promises + childProcess + fetch wrappers. Types
+      // come from the same module — TS handles the runtime/type split
+      // even with dynamic import.
+      type InstallerModule = typeof import("../skills/skill-installer.js");
+      const mod: InstallerModule = await import("../skills/skill-installer.js");
+      const source: InstallerModule["SkillInstallSource" extends never
+        ? never
+        : never] extends never
+        ? Parameters<InstallerModule["installSkill"]>[0]
+        : never = {
+        kind,
+        url,
+        ...(typeof p["subdir"] === "string" ? { subdir: p["subdir"] as string } : {}),
+        ...(typeof p["version"] === "string" ? { version: p["version"] as string } : {}),
+      };
+      const target = p["target"] as string | undefined;
+      const options: Parameters<InstallerModule["installSkill"]>[1] = {
+        ...(target === "user" || target === "workspace" ? { target } : {}),
+        ...(typeof p["force"] === "boolean" ? { force: p["force"] as boolean } : {}),
+        ...(typeof p["verifyChecksum"] === "string"
+          ? { verifyChecksum: p["verifyChecksum"] as string }
+          : {}),
+      };
+      return mod.installSkill(source, options);
+    });
+
     // Skills list
     this.handlers.set("skills.list", async () => {
       if (!this.runtime) return { skills: [], count: 0 };
