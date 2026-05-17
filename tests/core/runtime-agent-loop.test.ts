@@ -1,0 +1,138 @@
+import { describe, it, expect } from "vitest";
+import { runAgent } from "../../src/core/runtime-agent-loop.js";
+import type { StreamChunk } from "../../src/providers/types.js";
+import type { WotannQueryOptions } from "../../src/core/types.js";
+
+/**
+ * Scripted fake query() — yields one pre-canned StreamChunk[] per
+ * iteration. Real async-generator behavior (no mocking framework):
+ * exercises runAgent's actual control flow.
+ */
+function fakeQuery(turns: StreamChunk[][]) {
+  let call = 0;
+  const seen: WotannQueryOptions[] = [];
+  async function* query(opts: WotannQueryOptions): AsyncGenerator<StreamChunk> {
+    seen.push(opts);
+    const turn = turns[call] ?? [{ type: "done", content: "" }];
+    call++;
+    for (const c of turn) yield c;
+  }
+  return { query, callCount: () => call, seen: () => seen };
+}
+
+describe("runtime-agent-loop runAgent", () => {
+  it("passes chunks through and stops after one iteration when no tool_use", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "text", content: "hello world" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    const out: StreamChunk[] = [];
+    for await (const ev of runAgent({
+      prompt: "hi",
+      context: [],
+      query: fq.query,
+      executeTool: async () => "unused",
+    })) {
+      out.push(ev);
+    }
+
+    expect(fq.callCount()).toBe(1);
+    expect(out.some((c) => c.type === "text" && c.content === "hello world")).toBe(true);
+  });
+
+  it("executes the requested tool and re-queries until no tool_use", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "text", content: "checking" },
+        {
+          type: "tool_use",
+          content: "",
+          toolName: "Bash",
+          toolCallId: "call_1",
+          toolInput: { command: "ls" },
+        },
+        { type: "done", content: "" },
+      ],
+      [
+        { type: "text", content: "done: file.txt" },
+        { type: "done", content: "" },
+      ],
+    ]);
+    const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
+
+    const out: StreamChunk[] = [];
+    for await (const ev of runAgent({
+      prompt: "list files",
+      context: [],
+      query: fq.query,
+      executeTool: async (name, input) => {
+        executed.push({ name, input });
+        return "file.txt";
+      },
+    })) {
+      out.push(ev);
+    }
+
+    expect(fq.callCount()).toBe(2);
+    expect(executed).toEqual([{ name: "Bash", input: { command: "ls" } }]);
+    expect(out.some((c) => c.type === "text" && c.content === "done: file.txt")).toBe(true);
+    // The second query() must see the grown context: assistant text +
+    // assistant tool-call + tool result (codex function_call round-trip).
+    const secondCtx = fq.seen()[1]?.context ?? [];
+    expect(secondCtx.some((m) => m.role === "tool" && m.toolCallId === "call_1")).toBe(true);
+    expect(
+      secondCtx.some((m) => m.role === "assistant" && m.toolCallId === "call_1"),
+    ).toBe(true);
+  });
+
+  it("stops at maxIterations even if the model keeps requesting tools", async () => {
+    // Every turn asks for a tool again — without the cap this loops forever.
+    const infiniteToolTurn: StreamChunk[] = [
+      { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c", toolInput: {} },
+      { type: "done", content: "" },
+    ];
+    const fq = fakeQuery(Array.from({ length: 50 }, () => infiniteToolTurn));
+
+    for await (const _ev of runAgent({
+      prompt: "loop",
+      context: [],
+      maxIterations: 3,
+      query: fq.query,
+      executeTool: async () => "again",
+    })) {
+      void _ev;
+    }
+
+    expect(fq.callCount()).toBe(3);
+  });
+
+  it("stops mid-loop when the AbortSignal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fq = fakeQuery([
+      [
+        { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c", toolInput: {} },
+        { type: "done", content: "" },
+      ],
+      [{ type: "text", content: "should not reach" }],
+    ]);
+
+    const out: StreamChunk[] = [];
+    for await (const ev of runAgent({
+      prompt: "x",
+      context: [],
+      signal: controller.signal,
+      query: fq.query,
+      executeTool: async () => "nope",
+    })) {
+      out.push(ev);
+    }
+
+    // First query() runs but the loop must not re-query after abort.
+    expect(fq.callCount()).toBe(1);
+    expect(out.some((c) => c.content === "should not reach")).toBe(false);
+  });
+});
