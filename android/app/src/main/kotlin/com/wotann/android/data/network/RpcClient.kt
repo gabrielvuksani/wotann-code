@@ -57,6 +57,13 @@ data class BridgeConfig(
     val derivedKeyBase64: String,    // ECDH-derived per-pair key (HKDF-SHA256, 32 bytes)
     val pairingId: String,           // Identifies this phone↔desktop pair
     val pinnedCertSha256: String?,   // Optional cert pin (sha256/<base64>)
+    // Session auth token minted by the daemon's pair.local handler
+    // (companion-server.ts:1953). Persisted alongside the pairing so a
+    // relaunched app stays authorized without re-pairing — mirrors iOS
+    // keychain token persistence (ConnectionManager.swift:355/368
+    // `storeAuthToken`). Nullable + defaulted so pre-token persisted
+    // configs and existing call sites keep deserializing/compiling.
+    val authToken: String? = null,
 )
 
 /**
@@ -85,6 +92,17 @@ data class RpcError(
  *     reconnect.
  */
 interface RpcClient {
+
+    /**
+     * Session auth token. `null` until a pairing handshake mints one
+     * (PairingHandshake sets it after a successful `pair.local`). Once
+     * set, the transport threads it into every non-bootstrap-exempt
+     * request so the desktop's CompanionServer accepts the session
+     * (companion-server.ts AUTH_EXEMPT_METHODS). `connect()` rehydrates
+     * it from a persisted [BridgeConfig.authToken] so a relaunched app
+     * stays paired. Mirrors iOS `RPCClient.swift:27`.
+     */
+    var authToken: String?
 
     /** Stream of connection states for the UI status bar. */
     fun observeConnectionState(): Flow<BridgeConnectionState>
@@ -126,6 +144,8 @@ interface RpcClient {
  * The real impl lives in OkHttpRpcClient.kt.
  */
 class StubRpcClient : RpcClient {
+    override var authToken: String? = null
+
     override fun observeConnectionState(): Flow<BridgeConnectionState> = flow {
         emit(BridgeConnectionState.Disconnected)
     }

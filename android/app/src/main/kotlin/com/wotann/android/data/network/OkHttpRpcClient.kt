@@ -107,7 +107,7 @@ class OkHttpRpcClient(
      * session. Volatile because it's read on the call coroutine and
      * written on the auth-handshake completion.
      */
-    @Volatile var authToken: String? = null
+    @Volatile override var authToken: String? = null
 
     // ── Public API ───────────────────────────────────────────────────
 
@@ -117,6 +117,12 @@ class OkHttpRpcClient(
     override suspend fun connect(config: BridgeConfig) {
         manualDisconnect = false
         currentConfig = config
+        // Rehydrate the session token from a persisted pairing so a
+        // relaunched app stays authorized without re-pairing (mirrors
+        // the iOS connect path). A tokenless bootstrap connect — used by
+        // PairingHandshake BEFORE pair.local mints the token — must NOT
+        // wipe an already-live token, so only adopt a non-null one.
+        config.authToken?.let { authToken = it }
         // Cancel any inflight reconnect attempts; we're starting fresh.
         reconnectJob?.cancel()
         reconnectJob = null

@@ -194,6 +194,13 @@ dependencies {
     // ── Test ───────────────────────────────────────────────────────
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // Real org.json on the JVM unit-test classpath. Production uses the
+    // android.jar org.json, but the default unit-test android.jar stubs
+    // every method to throw "not mocked", so a real impl is required to
+    // exercise the JSON-RPC wire contract off-device (PairingHandshake
+    // + its regression test). Same package — classpath order makes this
+    // win for `:app:test`.
+    testImplementation("org.json:json:20231013")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

@@ -61,6 +61,16 @@ interface KeychainManager {
      * detected tampering. Idempotent.
      */
     suspend fun clearBridgeConfig()
+
+    /**
+     * Return a stable, per-install device identifier, creating and
+     * persisting one on first call. The daemon keys its paired-device
+     * roster by this id (companion-server.ts `upsertDeviceSession`), so
+     * it MUST survive app restarts and re-pairs — otherwise every
+     * relaunch registers a "new" device and trips the maxDevices cap.
+     * Mirrors iOS `keychainManager.getDeviceId()`.
+     */
+    suspend fun getOrCreateDeviceId(): String
 }
 
 /**
@@ -122,6 +132,11 @@ class EncryptedKeychainManager(
         } else {
             editor.remove(KEY_PINNED_CERT)
         }
+        if (config.authToken != null) {
+            editor.putString(KEY_AUTH_TOKEN, config.authToken)
+        } else {
+            editor.remove(KEY_AUTH_TOKEN)
+        }
         val ok = editor.commit()
         if (!ok) {
             throw SecurityException("EncryptedSharedPreferences.commit returned false")
@@ -138,17 +153,38 @@ class EncryptedKeychainManager(
             derivedKeyBase64 = key,
             pairingId = pid,
             pinnedCertSha256 = prefs.getString(KEY_PINNED_CERT, null),
+            authToken = prefs.getString(KEY_AUTH_TOKEN, null),
         )
     }
 
     override suspend fun clearBridgeConfig() = withContext(Dispatchers.IO) {
+        // NOTE: KEY_DEVICE_ID is intentionally NOT cleared. The device
+        // identity must remain stable across unpair/re-pair so the
+        // daemon recognizes the same device rather than minting a new
+        // roster entry on every re-pair (companion-server.ts maxDevices).
         prefs.edit()
             .remove(KEY_WEBSOCKET_URL)
             .remove(KEY_DERIVED_KEY)
             .remove(KEY_PAIRING_ID)
             .remove(KEY_PINNED_CERT)
+            .remove(KEY_AUTH_TOKEN)
             .apply()
         Unit
+    }
+
+    override suspend fun getOrCreateDeviceId(): String = withContext(Dispatchers.IO) {
+        prefs.getString(KEY_DEVICE_ID, null)?.let { return@withContext it }
+        // First call on this install — mint a stable random id and
+        // persist it. java.util.UUID is sufficient: the daemon only
+        // needs a stable opaque identifier, not a hardware id (and
+        // hardware ids are privacy-sensitive + unavailable without
+        // extra permissions on modern Android).
+        val fresh = java.util.UUID.randomUUID().toString()
+        val ok = prefs.edit().putString(KEY_DEVICE_ID, fresh).commit()
+        if (!ok) {
+            throw SecurityException("EncryptedSharedPreferences.commit returned false persisting device id")
+        }
+        fresh
     }
 
     companion object {
@@ -157,6 +193,8 @@ class EncryptedKeychainManager(
         private const val KEY_DERIVED_KEY = "derived_key_b64"
         private const val KEY_PAIRING_ID = "pairing_id"
         private const val KEY_PINNED_CERT = "pinned_cert_sha256"
+        private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_DEVICE_ID = "device_id"
     }
 }
 
@@ -169,7 +207,10 @@ class EncryptedKeychainManager(
  */
 class StubKeychainManager : KeychainManager {
     private var stored: BridgeConfig? = null
+    private var deviceId: String? = null
     override suspend fun storeBridgeConfig(config: BridgeConfig) { stored = config }
     override suspend fun readBridgeConfig(): BridgeConfig? = stored
     override suspend fun clearBridgeConfig() { stored = null }
+    override suspend fun getOrCreateDeviceId(): String =
+        deviceId ?: java.util.UUID.randomUUID().toString().also { deviceId = it }
 }
