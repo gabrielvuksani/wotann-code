@@ -142,74 +142,66 @@ function filterUntrustedProjectConfig(
   return filtered;
 }
 
+/**
+ * Env-driven provider detection. Single iteration over PROVIDER_DEFAULTS
+ * is the source of truth — adding a provider happens by extending the
+ * registry's envKeys/baseUrl, not by editing this function. Two
+ * surfaces are NOT envKeys (they belong to special-case detection):
+ *
+ *   1. CLAUDE_CODE_OAUTH_TOKEN — OAuth subscription token, not an API
+ *      key. Triggers anthropic-enabled but the entry's `apiKey` still
+ *      comes from ANTHROPIC_API_KEY (may be undefined).
+ *   2. OLLAMA_HOST / OLLAMA_URL — base-URL pointers, not bearer tokens.
+ *      Trigger ollama-enabled with resolved host but no apiKey.
+ *
+ * Anything else — including the long-tail (mistral, deepseek, xai, etc.)
+ * — flows through the single Object.entries(PROVIDER_DEFAULTS) loop.
+ */
 export function loadConfigFromEnv(): Partial<WotannConfig> {
   const providers: Record<string, { enabled: boolean; apiKey?: string; baseUrl?: string }> = {};
 
-  if (process.env["ANTHROPIC_API_KEY"] || process.env["CLAUDE_CODE_OAUTH_TOKEN"]) {
+  // Single source of truth: iterate the registry, find the first env
+  // key with a non-empty value, and propagate the provider's canonical
+  // baseUrl when one is declared. First-key-wins matches the old
+  // hardcoded `?? ` fallback chain order (env keys are insertion-
+  // ordered in PROVIDER_DEFAULTS).
+  for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    for (const key of defaults.envKeys) {
+      const value = process.env[key];
+      if (value) {
+        const entry: { enabled: boolean; apiKey?: string; baseUrl?: string } = {
+          enabled: true,
+          apiKey: value,
+        };
+        if (defaults.baseUrl !== undefined) {
+          entry.baseUrl = defaults.baseUrl;
+        }
+        providers[name] = entry;
+        break;
+      }
+    }
+  }
+
+  // Special case 1: Anthropic subscription via CLAUDE_CODE_OAUTH_TOKEN.
+  // The OAuth token is NOT an API key (no /v1/messages access), so it
+  // doesn't belong in PROVIDER_DEFAULTS.anthropic.envKeys. It DOES
+  // enable the provider, however — preserve the prior contract that a
+  // bare CLAUDE_CODE_OAUTH_TOKEN yields { anthropic: { enabled: true } }.
+  // ANTHROPIC_API_KEY (when also present) is already picked up by the
+  // loop above; this branch only fires when the env-loop missed it.
+  if (!providers["anthropic"] && process.env["CLAUDE_CODE_OAUTH_TOKEN"]) {
     providers["anthropic"] = { enabled: true, apiKey: process.env["ANTHROPIC_API_KEY"] };
   }
-  if (process.env["OPENAI_API_KEY"]) {
-    providers["openai"] = { enabled: true, apiKey: process.env["OPENAI_API_KEY"] };
-  }
-  if (process.env["CODEX_API_KEY"]) {
-    providers["codex"] = { enabled: true, apiKey: process.env["CODEX_API_KEY"] };
-  }
-  if (process.env["GH_TOKEN"] || process.env["GITHUB_TOKEN"]) {
-    providers["copilot"] = {
-      enabled: true,
-      apiKey: process.env["GH_TOKEN"] ?? process.env["GITHUB_TOKEN"],
-    };
-  }
-  if (process.env["GEMINI_API_KEY"] || process.env["GOOGLE_AI_API_KEY"]) {
-    providers["gemini"] = {
-      enabled: true,
-      apiKey: process.env["GEMINI_API_KEY"] ?? process.env["GOOGLE_AI_API_KEY"],
-    };
-  }
-  if (process.env["OPENROUTER_API_KEY"]) {
-    providers["openrouter"] = {
-      enabled: true,
-      apiKey: process.env["OPENROUTER_API_KEY"],
-      baseUrl: "https://openrouter.ai/api/v1",
-    };
-  }
+
+  // Special case 2: Ollama is base-URL-driven, not bearer-token-driven.
+  // PROVIDER_DEFAULTS.ollama.envKeys is intentionally empty (the loop
+  // above can't detect it). OLLAMA_HOST / OLLAMA_URL surface ollama
+  // with the resolved host and no apiKey.
   if (process.env["OLLAMA_URL"] || process.env["OLLAMA_HOST"]) {
     providers["ollama"] = {
       enabled: true,
       baseUrl: resolveOllamaHost(),
     };
-  }
-  if (
-    process.env["HF_TOKEN"] ||
-    process.env["HUGGINGFACE_API_KEY"] ||
-    process.env["HUGGING_FACE_HUB_TOKEN"]
-  ) {
-    providers["huggingface"] = {
-      enabled: true,
-      apiKey:
-        process.env["HF_TOKEN"] ??
-        process.env["HUGGINGFACE_API_KEY"] ??
-        process.env["HUGGING_FACE_HUB_TOKEN"],
-      baseUrl: "https://router.huggingface.co/v1",
-    };
-  }
-  if (process.env["NVIDIA_API_KEY"] || process.env["NGC_API_KEY"]) {
-    providers["nvidia"] = {
-      enabled: true,
-      apiKey: process.env["NVIDIA_API_KEY"] ?? process.env["NGC_API_KEY"],
-      baseUrl: "https://integrate.api.nvidia.com/v1",
-    };
-  }
-
-  for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
-    if (providers[name]) continue;
-    for (const key of defaults.envKeys) {
-      const value = process.env[key];
-      if (value) {
-        providers[name] = { enabled: true, apiKey: value };
-        break;
-      }
-    }
   }
 
   return Object.keys(providers).length > 0 ? { providers } : {};

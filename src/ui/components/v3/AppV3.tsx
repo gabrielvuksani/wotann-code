@@ -41,7 +41,12 @@ import { Composer } from "./Composer.js";
 import { StatusBar } from "./StatusBar.js";
 import { Transcript, type TranscriptMessageV3, type TranscriptRole } from "./Transcript.js";
 import { WidthAwareLayout } from "./WidthAwareLayout.js";
-import { OverlayManager, useOverlayManager } from "./OverlayManager.js";
+import { OverlayManager, OverlayPaletteMount, useOverlayManager } from "./OverlayManager.js";
+import { createSlashRouter } from "../../slash-commands/index.js";
+import type { SlashCommand, SlashContext } from "../../slash-commands/index.js";
+import { TERMINAL_COMMANDS } from "../../slash-commands/handlers/terminal.js";
+import { CODEX_PARITY_COMMANDS } from "../../slash-commands/handlers/codex-parity.js";
+import { CROSS_SURFACE_COMMANDS } from "../../slash-commands/handlers/cross-surface.js";
 import { GradientBanner, type BannerState } from "./GradientBanner.js";
 import { ModeCycle, type AgentMode } from "./ModeCycle.js";
 import { ProviderStrip } from "./ProviderStrip.js";
@@ -142,6 +147,60 @@ function AppV3Inner({
   const { tone } = useThemeTone();
   const overlay = useOverlayManager();
 
+  // Slash command palette wiring — build the router once and feed its
+  // command list to the OverlayPaletteMount below. The router itself is
+  // the same instance the caller-side slash dispatcher uses; for the
+  // bones shell we register the bundled command bundles directly.
+  // Future commits can lift this to runtime-supplied registration so
+  // workspace skills + MCP-supplied commands show up too.
+  const slashRouter = useMemo(() => {
+    const router = createSlashRouter();
+    for (const cmd of TERMINAL_COMMANDS) router.register(cmd);
+    for (const cmd of CODEX_PARITY_COMMANDS) router.register(cmd);
+    for (const cmd of CROSS_SURFACE_COMMANDS) router.register(cmd);
+    return router;
+  }, []);
+  const paletteCommands: readonly SlashCommand[] = useMemo(() => slashRouter.list(), [slashRouter]);
+  // Minimal SlashContext for palette-triggered dispatch in the bones
+  // shell. The real wire is via promote: AppV3Inner's `runtime` prop
+  // already threads the live runtime; once the inner shell is promoted
+  // to be runtime-aware (planned), this stub will be replaced by the
+  // session-scoped context the legacy App.tsx builds. For now: every
+  // method is an honest no-op (logs to system message) so palette
+  // selection actually does SOMETHING visible to the user instead of
+  // silently swallowing the click.
+  const paletteSlashContext = useMemo<SlashContext>(
+    () => ({
+      sysMsg: (content: string) => {
+        // Echo to stderr so palette-driven actions are observable
+        // even before the runtime wire lands. The legacy in-TUI
+        // path will route to the transcript instead.
+        process.stderr.write(`[palette] ${content}\n`);
+      },
+      sessionId: undefined,
+      getLastAssistantMessage: () => undefined,
+      getLastEditedFile: () => undefined,
+      env: process.env,
+      setEnv: (key: string, value: string | undefined) => {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      },
+      setGoal: () => {
+        /* runtime-bound — bones shell no-op */
+      },
+      getGoal: () => undefined,
+      renameSession: () => false,
+      forkSession: () => undefined,
+      invokeReviewer: async () => {
+        /* runtime-bound — bones shell no-op */
+      },
+    }),
+    [],
+  );
+
   const transcriptMessages = useMemo(() => toTranscriptMessages(messages), [messages]);
 
   // Ready state (no transcript yet) — shows GradientBanner + ModeCycle +
@@ -221,6 +280,22 @@ function AppV3Inner({
           value={draftValue}
         />
       </Composer>
+
+      {/* CommandPalette overlay — auto-renders ONLY when overlay state is
+          "palette". The OverlayPaletteMount helper handles the conditional
+          mount + Esc-to-dismiss wiring via the overlay handle. Commands
+          come from the inner router; selection dispatches to that router
+          and closes the overlay. */}
+      <OverlayPaletteMount
+        commands={paletteCommands}
+        onSelect={(cmd) => {
+          // Dispatch through the router with the empty arg + minimal ctx;
+          // the slash handler decides what to do. Close the overlay after
+          // selection so muscle memory matches Codex/Crush.
+          void slashRouter.dispatch(cmd.id, "", paletteSlashContext);
+          overlay.close();
+        }}
+      />
 
       {/* Footer hints — Esc-prime / Ctrl-C-quit / overlay state, all on one
           row above the bottom statusline. Empty when idle. */}

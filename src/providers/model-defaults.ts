@@ -180,8 +180,9 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     defaultModel: "meta-llama/Meta-Llama-3.1-70B-Instruct",
     workerModel: "meta-llama/Meta-Llama-3.1-8B-Instruct",
     oracleModel: "meta-llama/Meta-Llama-3.1-70B-Instruct",
-    envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY"],
+    envKeys: ["HF_TOKEN", "HUGGINGFACE_API_KEY", "HUGGING_FACE_HUB_TOKEN"],
     label: "HuggingFace",
+    baseUrl: "https://router.huggingface.co/v1",
   },
   nvidia: {
     defaultModel: NVIDIA_DEFAULT,
@@ -189,6 +190,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: NVIDIA_ORACLE,
     envKeys: ["NVIDIA_API_KEY", "NGC_API_KEY"],
     label: "NVIDIA API",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
   },
   azure: {
     defaultModel: OPENAI_DEFAULT,
@@ -248,6 +250,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "anthropic/claude-sonnet-4.5",
     envKeys: ["OPENROUTER_API_KEY"],
     label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
   },
   // Free public tier (no signup, no API key). Backed by Pollinations.ai's
   // anonymous-tier OpenAI-compatible endpoint at text.pollinations.ai/openai.

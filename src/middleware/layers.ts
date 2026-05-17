@@ -10,6 +10,7 @@ import type { Middleware, MiddlewareContext, AgentResult } from "./types.js";
 import type { RiskLevel } from "../core/types.js";
 import { runSandboxedCommandSync } from "../sandbox/executor.js";
 import { getMaxDocumentedContext } from "../context/limits.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 import {
   createTrifectaGuard,
   type ApprovalHandler,
@@ -151,16 +152,25 @@ export const summarizationMiddleware: Middleware = {
 let cachedContextLimit: number | null = null;
 function getCachedContextLimit(): number {
   if (cachedContextLimit !== null) return cachedContextLimit;
-  // Synchronous probe of the providers we know how to detect.
+  // Provider detection drives off the single PROVIDER_DEFAULTS
+  // registry. Adding a provider with declared `envKeys` is enough
+  // for getMaxDocumentedContext() to factor it in here — no second
+  // source of truth in this file.
   const providers = new Set<string>();
-  if (process.env["ANTHROPIC_API_KEY"] || process.env["CLAUDE_CODE_OAUTH_TOKEN"])
-    providers.add("anthropic");
-  if (process.env["OPENAI_API_KEY"]) providers.add("openai");
-  if (process.env["GEMINI_API_KEY"] || process.env["GOOGLE_AI_API_KEY"]) providers.add("gemini");
-  if (process.env["OPENROUTER_API_KEY"]) providers.add("openrouter");
+  for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    for (const key of defaults.envKeys) {
+      if (process.env[key]) {
+        providers.add(name);
+        break;
+      }
+    }
+  }
+  // Two surfaces are NOT envKeys (matches loadConfigFromEnv's
+  // special cases): CLAUDE_CODE_OAUTH_TOKEN is an OAuth subscription
+  // token, not an API key, but it still enables anthropic; OLLAMA_HOST
+  // / OLLAMA_URL are base-URL pointers that enable ollama.
+  if (process.env["CLAUDE_CODE_OAUTH_TOKEN"]) providers.add("anthropic");
   if (process.env["OLLAMA_HOST"] || process.env["OLLAMA_URL"]) providers.add("ollama");
-  if (process.env["GH_TOKEN"] || process.env["GITHUB_TOKEN"]) providers.add("copilot");
-  if (process.env["CODEX_API_KEY"]) providers.add("codex");
   cachedContextLimit = getMaxDocumentedContext(providers);
   return cachedContextLimit;
 }
