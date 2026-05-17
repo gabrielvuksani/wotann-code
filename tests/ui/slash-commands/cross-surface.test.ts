@@ -51,16 +51,16 @@ afterEach(async () => {
 // ── Static shape ──────────────────────────────────────────────────────────
 
 describe("CROSS_SURFACE_COMMANDS shape", () => {
-  it("exports /see, /computer-use, /shell-version", () => {
+  it("exports /see, /computer-use, /shell-version, /model-info", () => {
     const ids = CROSS_SURFACE_COMMANDS.map((c) => c.id).sort();
-    expect(ids).toEqual(["/computer-use", "/see", "/shell-version"]);
+    expect(ids).toEqual(["/computer-use", "/model-info", "/see", "/shell-version"]);
   });
 
   it("registerCrossSurfaceCommands populates the supplied router", () => {
     const router = createSlashRouter();
     registerCrossSurfaceCommands(router);
     const ids = router.list().map((c) => c.id).sort();
-    expect(ids).toEqual(["/computer-use", "/see", "/shell-version"]);
+    expect(ids).toEqual(["/computer-use", "/model-info", "/see", "/shell-version"]);
   });
 
   it("/shell-version is also reachable via the /tui-version alias", () => {
@@ -69,6 +69,42 @@ describe("CROSS_SURFACE_COMMANDS shape", () => {
     const resolved = router.resolve("/tui-version");
     expect(resolved).not.toBeNull();
     expect(resolved?.id).toBe("/shell-version");
+  });
+
+  it("/model-info is also reachable via the /model-size alias", () => {
+    const router = createSlashRouter();
+    registerCrossSurfaceCommands(router);
+    const resolved = router.resolve("/model-size");
+    expect(resolved).not.toBeNull();
+    expect(resolved?.id).toBe("/model-info");
+  });
+});
+
+describe("/model-info", () => {
+  const handler = CROSS_SURFACE_COMMANDS.find((c) => c.id === "/model-info")!.handler;
+
+  it("returns usage when arg is empty", async () => {
+    const result = await handler(makeContext(), "");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.message).toMatch(/Usage: \/model-info/);
+  });
+
+  it("classifies a small model and returns tier + profile + config", async () => {
+    const result = await handler(makeContext(), "qwen2.5-coder:7b");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.message).toMatch(/Tier:\s+SMALL/);
+    expect(result.message).toMatch(/Params \(B\):\s*7/);
+    expect(result.message).toMatch(/mandatoryRetrieval\s+true/);
+  });
+
+  it("classifies large model and shows light-touch config", async () => {
+    const result = await handler(makeContext(), "claude-opus-4-7");
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("unreachable");
+    expect(result.message).toMatch(/Tier:\s+LARGE/);
+    expect(result.message).toMatch(/mandatoryRetrieval\s+false/);
   });
 });
 

@@ -292,10 +292,65 @@ const shellVersionHandler: SlashCommand = {
   },
 };
 
+// ── /model-info — surface model-size classifier + amplifier config ────────
+
+/**
+ * Mirrors `wotann model-info <id>` (7868896) inside the TUI. Argless
+ * form returns usage; with a model id it returns tier + amplifier
+ * profile + recommended AmplifierConfig. Pure local lookup — no
+ * daemon call.
+ */
+const modelInfoHandler: SlashCommand = {
+  id: "/model-info",
+  aliases: ["/model-size"],
+  description: "Show size tier + amplifier profile + recommended config for a model id",
+  category: "Diagnostics",
+  handler: async (_ctx, arg) => {
+    const modelId = arg.trim();
+    if (modelId.length === 0) {
+      return {
+        ok: true,
+        message:
+          "Usage: /model-info <modelId>\n" +
+          "Inspects size tier + amplifier profile + recommended config.\n" +
+          "Same surface as `wotann model-info <modelId>` from the shell.",
+      };
+    }
+    const [{ classifyModelSize, getAmplifierProfile }, { getAmplifierConfigForModel }] =
+      await Promise.all([
+        import("../../../providers/model-size-classifier.js"),
+        import("../../../intelligence/amplifier-config-selector.js"),
+      ]);
+    const classification = classifyModelSize(modelId);
+    const profile = getAmplifierProfile(modelId);
+    const config = getAmplifierConfigForModel(modelId);
+    const lines = [
+      `Model: ${modelId}`,
+      `Tier:  ${classification.tier.toUpperCase()}`,
+      `Reason: ${classification.reason}`,
+      `Params (B): ${classification.paramsB ?? "unknown"}`,
+      ``,
+      `Amplifier profile:`,
+      `  reasoningBudgetMultiplier  ${profile.reasoningBudgetMultiplier}x`,
+      `  verifierSamplingRate       ${profile.verifierSamplingRate}`,
+      `  toolRetryBudget            ${profile.toolRetryBudget}`,
+      `  contextFoldRatio           ${profile.contextFoldRatio}`,
+      `  eagerInputSanitize         ${profile.eagerInputSanitize}`,
+      `  toolOutputCharLimit        ${profile.toolOutputCharLimit} chars`,
+      ``,
+      `Recommended AmplifierConfig:`,
+      `  mandatoryRetrieval         ${config.mandatoryRetrieval}`,
+      `  reasoningBudgetMultiplier  ${config.reasoningBudgetMultiplier}x`,
+    ];
+    return { ok: true, message: lines.join("\n") };
+  },
+};
+
 export const CROSS_SURFACE_COMMANDS: readonly SlashCommand[] = [
   seeHandler,
   computerUseHandler,
   shellVersionHandler,
+  modelInfoHandler,
 ];
 
 export function registerCrossSurfaceCommands(router: SlashRouter): void {
