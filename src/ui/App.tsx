@@ -17,6 +17,7 @@ import { PromptInput } from "./components/PromptInput.js";
 import { ThemeProvider } from "./theme/context.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
 import { runAgent } from "../core/runtime-agent-loop.js";
+import { buildAgentToolContext } from "../core/agent-tool-context.js";
 import { UnifiedStatusBar } from "./components/UnifiedStatusBar.js";
 import { DiffViewer, type DiffHunk } from "./components/DiffViewer.js";
 import { AgentStatusPanel, type SubagentStatus } from "./components/AgentStatusPanel.js";
@@ -5299,15 +5300,19 @@ export function WotannApp({
             signal: abort.signal,
             query: (o) => runtime.query(o),
             executeTool: (name, input) =>
-              executeAgentTool(name, input, {
-                workingDir,
-                permissionMode: runtime?.getPermissionMode?.() as
-                  | "ask-always"
-                  | "smart"
-                  | "auto-approve"
-                  | "autonomous"
-                  | undefined,
-              }),
+              executeAgentTool(
+                name,
+                input,
+                buildAgentToolContext(runtime, {
+                  workingDir,
+                  permissionMode: runtime?.getPermissionMode?.() as
+                    | "ask-always"
+                    | "smart"
+                    | "auto-approve"
+                    | "autonomous"
+                    | undefined,
+                }),
+              ),
           })) {
             if (abort.signal.aborted) break;
             lastChunkAt = Date.now();

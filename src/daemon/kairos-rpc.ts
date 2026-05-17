@@ -24,6 +24,7 @@ import { writeFileAtomic } from "../utils/atomic-io.js";
 import { clipboardCopy } from "../utils/platform.js";
 import { runAgent } from "../core/runtime-agent-loop.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
+import { buildAgentToolContext } from "../core/agent-tool-context.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import type { WotannRuntime } from "../core/runtime.js";
@@ -4266,15 +4267,19 @@ export class KairosRPCHandler {
           tools: AGENT_TOOL_DEFINITIONS,
           query: (o) => rt.query(o),
           executeTool: (name, input) =>
-            executeAgentTool(name, input, {
-              workingDir: rt.getWorkingDir(),
-              permissionMode: rt.getPermissionMode() as
-                | "ask-always"
-                | "smart"
-                | "auto-approve"
-                | "autonomous"
-                | undefined,
-            }),
+            executeAgentTool(
+              name,
+              input,
+              buildAgentToolContext(rt, {
+                workingDir: rt.getWorkingDir(),
+                permissionMode: rt.getPermissionMode() as
+                  | "ask-always"
+                  | "smart"
+                  | "auto-approve"
+                  | "autonomous"
+                  | undefined,
+              }),
+            ),
         })) {
           if ("kind" in ev) continue; // loop-control events: no RPC payload
           if (ev.type === "text") result += ev.content ?? "";

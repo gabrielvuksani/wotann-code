@@ -45,6 +45,7 @@ import { hostname, networkInterfaces, platform as osPlatform } from "node:os";
 import { join as pathJoin } from "node:path";
 import { runAgent } from "../core/runtime-agent-loop.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
+import { buildAgentToolContext } from "../core/agent-tool-context.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
@@ -2234,15 +2235,19 @@ export class CompanionServer {
         tools: AGENT_TOOL_DEFINITIONS,
         query: (o) => rt.query(o),
         executeTool: (name, input) =>
-          executeAgentTool(name, input, {
-            workingDir: rt.getWorkingDir(),
-            permissionMode: rt.getPermissionMode() as
-              | "ask-always"
-              | "smart"
-              | "auto-approve"
-              | "autonomous"
-              | undefined,
-          }),
+          executeAgentTool(
+            name,
+            input,
+            buildAgentToolContext(rt, {
+              workingDir: rt.getWorkingDir(),
+              permissionMode: rt.getPermissionMode() as
+                | "ask-always"
+                | "smart"
+                | "auto-approve"
+                | "autonomous"
+                | undefined,
+            }),
+          ),
       })) {
         if ("kind" in ev) continue;
         const chunk = ev;
@@ -3344,15 +3349,19 @@ export class CompanionServer {
         tools: AGENT_TOOL_DEFINITIONS,
         query: (o) => rt.query(o),
         executeTool: (name, input) =>
-          executeAgentTool(name, input, {
-            workingDir: rt.getWorkingDir(),
-            permissionMode: rt.getPermissionMode() as
-              | "ask-always"
-              | "smart"
-              | "auto-approve"
-              | "autonomous"
-              | undefined,
-          }),
+          executeAgentTool(
+            name,
+            input,
+            buildAgentToolContext(rt, {
+              workingDir: rt.getWorkingDir(),
+              permissionMode: rt.getPermissionMode() as
+                | "ask-always"
+                | "smart"
+                | "auto-approve"
+                | "autonomous"
+                | undefined,
+            }),
+          ),
       })) {
         if ("kind" in ev) continue; // loop-control events: no RPC payload
         if (ev.type === "text") {
