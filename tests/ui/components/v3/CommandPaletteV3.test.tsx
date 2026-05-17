@@ -17,6 +17,10 @@ import { ThemeProvider } from "../../../../src/ui/theme/context.js";
 import { PALETTES } from "../../../../src/ui/themes.js";
 import { WidthAwareLayout } from "../../../../src/ui/components/v3/WidthAwareLayout.js";
 import { CommandPaletteV3 } from "../../../../src/ui/components/v3/CommandPaletteV3.js";
+import {
+  OverlayManager,
+  OverlayPaletteMount,
+} from "../../../../src/ui/components/v3/OverlayManager.js";
 import type { SlashCommand } from "../../../../src/ui/slash-commands/index.js";
 
 // Ink's stdin handler is async — state updates from `stdin.write`
@@ -255,5 +259,68 @@ describe("CommandPaletteV3", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("/help");
     expect(frame).toContain("/cost");
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────
+// OverlayPaletteMount — integration with the v3 OverlayManager state.
+//
+// The mount helper renders the palette ONLY when the overlay kind is
+// `"palette"`. These tests verify both branches without stdin (the
+// state is seeded via OverlayManager's `initialOverlay` prop) so they
+// stay deterministic under CI parallel load.
+// ─────────────────────────────────────────────────────────────────────
+
+describe("OverlayPaletteMount", () => {
+  it("renders the palette when the overlay state is `palette`", () => {
+    const commands = [makeCmd({ id: "/help" })];
+    const { lastFrame } = render(
+      <ThemeProvider palette={PALETTES.dark}>
+        <WidthAwareLayout overrideColumns={120}>
+          <OverlayManager initialOverlay="palette" closeOnEscape={false}>
+            <OverlayPaletteMount commands={commands} onSelect={() => {}} />
+          </OverlayManager>
+        </WidthAwareLayout>
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    expect(frame).toContain("Command Palette");
+    expect(frame).toContain("/help");
+  });
+
+  it("renders nothing when the overlay state is `none`", () => {
+    const commands = [makeCmd({ id: "/help" })];
+    const { lastFrame } = render(
+      <ThemeProvider palette={PALETTES.dark}>
+        <WidthAwareLayout overrideColumns={120}>
+          <OverlayManager initialOverlay="none">
+            <OverlayPaletteMount commands={commands} onSelect={() => {}} />
+          </OverlayManager>
+        </WidthAwareLayout>
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    // The palette must not paint — neither the header nor the only
+    // command id should appear in the frame.
+    expect(frame).not.toContain("Command Palette");
+    expect(frame).not.toContain("/help");
+  });
+
+  it("renders nothing when the overlay state is `help` (mutually-exclusive precedence)", () => {
+    const commands = [makeCmd({ id: "/help" })];
+    const { lastFrame } = render(
+      <ThemeProvider palette={PALETTES.dark}>
+        <WidthAwareLayout overrideColumns={120}>
+          <OverlayManager initialOverlay="help">
+            <OverlayPaletteMount commands={commands} onSelect={() => {}} />
+          </OverlayManager>
+        </WidthAwareLayout>
+      </ThemeProvider>,
+    );
+    const frame = lastFrame() ?? "";
+    // The mount helper guards on kind === "palette". When the manager
+    // is in `help` state, the palette stays unmounted — overlay
+    // exclusivity is preserved.
+    expect(frame).not.toContain("Command Palette");
   });
 });
