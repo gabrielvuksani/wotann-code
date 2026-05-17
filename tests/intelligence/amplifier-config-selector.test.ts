@@ -55,6 +55,72 @@ describe("getAmplifierConfigForModel — monotonicity invariant", () => {
   });
 });
 
+describe("getAmplifierConfigForModel — Plan-and-Solve preamble", () => {
+  it("tiny tier defaults planAndSolve=true (biggest reasoning lift)", () => {
+    const c = getAmplifierConfigForModel("gemma-2b");
+    expect(c.planAndSolve).toBe(true);
+  });
+
+  it("small tier defaults planAndSolve=true (still strong lift)", () => {
+    const c = getAmplifierConfigForModel("qwen2.5-coder:7b");
+    expect(c.planAndSolve).toBe(true);
+  });
+
+  it("medium tier defaults planAndSolve=false (already plans internally)", () => {
+    const c = getAmplifierConfigForModel("yi-9b-chat");
+    expect(c.planAndSolve).toBe(false);
+  });
+
+  it("large tier defaults planAndSolve=false (light touch)", () => {
+    const c = getAmplifierConfigForModel("claude-opus-4-7");
+    expect(c.planAndSolve).toBe(false);
+  });
+
+  it("unknown tier defaults planAndSolve=false (conservative)", () => {
+    const c = getAmplifierConfigForModel("custom-finetune-2026");
+    expect(c.planAndSolve).toBe(false);
+  });
+
+  it("monotonic: planAndSolve only on for tiny + small", () => {
+    expect(getAmplifierConfigForModel("gemma-2b").planAndSolve).toBe(true);
+    expect(getAmplifierConfigForModel("qwen-7b").planAndSolve).toBe(true);
+    expect(getAmplifierConfigForModel("qwen-14b").planAndSolve).toBe(false);
+    expect(getAmplifierConfigForModel("claude-opus-4-7").planAndSolve).toBe(false);
+  });
+});
+
+describe("IntelligenceAmplifier — Plan-and-Solve preamble", () => {
+  it("injects Plan-and-Solve text when planAndSolve=true", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const amp = IntelligenceAmplifier.forModel("gemma-2b");
+    const result = amp.amplify(
+      "Solve: if a train leaves at 3pm at 60mph and another at 5pm at 80mph, when do they meet?",
+    );
+    expect(result.amplified).toMatch(/understand the problem and devise a plan/i);
+    expect(result.amplified).toMatch(/step by step/i);
+  });
+
+  it("omits Plan-and-Solve text when planAndSolve=false (large tier)", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const amp = IntelligenceAmplifier.forModel("claude-opus-4-7");
+    const result = amp.amplify(
+      "Solve: if a train leaves at 3pm at 60mph and another at 5pm at 80mph, when do they meet?",
+    );
+    expect(result.amplified).not.toMatch(/understand the problem and devise a plan/i);
+  });
+
+  it("overrides flip planAndSolve on for a large model when caller asks", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const amp = IntelligenceAmplifier.forModel("claude-opus-4-7", { planAndSolve: true });
+    // Must be ≥50 chars so classifyComplexity doesn't classify as
+    // trivial (which short-circuits the preamble entirely).
+    const result = amp.amplify(
+      "Refactor the authentication system across multiple files to use the new OAuth provider",
+    );
+    expect(result.amplified).toMatch(/understand the problem and devise a plan/i);
+  });
+});
+
 describe("getAmplifierConfigForModel — overrides", () => {
   it("caller overrides win over tier defaults", () => {
     const c = getAmplifierConfigForModel("gemma-2b", { mandatoryRetrieval: false });

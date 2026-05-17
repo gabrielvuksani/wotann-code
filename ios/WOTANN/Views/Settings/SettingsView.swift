@@ -24,12 +24,20 @@ struct SettingsView: View {
     @State private var remoteEndpointDraft = ""
     @State private var remoteEndpointMessage: String?
     @State private var remoteEndpointBusy = false
+    // Cross-surface parity (HIGH): the small-model amplifier badge that
+    // already exists on the TUI status bar (src/ui/components/v3/ModelTierBadge.tsx)
+    // is mounted into the active iOS Settings tab here so users see the
+    // same "running on a 4B model — t" / "running on a 70B model — L"
+    // signal across surfaces. Reads AppState.currentModel as the active-
+    // model source; falls back gracefully when no model is selected yet.
+    @State private var modelAmplifierService: ModelAmplifierService?
 
     var body: some View {
         NavigationStack {
             List {
                 connectionSection
                 remoteAccessSection
+                modelIntelligenceSection
                 toolsSection
                 healthInsightsSection
                 fileSharingSection
@@ -312,6 +320,66 @@ struct SettingsView: View {
                 HapticService.shared.trigger(.error)
             }
             remoteEndpointBusy = false
+        }
+    }
+
+    // MARK: - Model Intelligence (small-model amplifier badge + profile)
+
+    private var modelIntelligenceSection: some View {
+        Section {
+            if appState.currentModel.isEmpty {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    Image(systemName: "questionmark.circle")
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                        .frame(width: WTheme.IconSize.md)
+                    Text("No model selected yet — pick one in Providers")
+                        .font(WTheme.Typography.subheadline)
+                        .foregroundColor(WTheme.Colors.textSecondary)
+                }
+            } else if let service = modelAmplifierService {
+                if #available(iOS 16.0, *) {
+                    ModelTierBadgeView(
+                        service: service,
+                        modelId: appState.currentModel
+                    )
+                } else {
+                    Text("Model tier badge requires iOS 16+")
+                        .font(WTheme.Typography.caption)
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                }
+            } else {
+                HStack(spacing: WTheme.Spacing.sm) {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                    Text("Loading amplifier profile…")
+                        .font(WTheme.Typography.caption)
+                        .foregroundColor(WTheme.Colors.textTertiary)
+                }
+                .task {
+                    if modelAmplifierService == nil {
+                        modelAmplifierService = ModelAmplifierService(
+                            rpc: connectionManager.rpcClient
+                        )
+                    }
+                }
+            }
+        } header: {
+            Text("Model Intelligence")
+                .font(.wotannScaled(size: 12, weight: .semibold))
+                .tracking(WTheme.Tracking.wide)
+                .textCase(.uppercase)
+        } footer: {
+            Text("Shows the current model's size tier and the active small-model amplifier configuration. Tap the badge to inspect the full profile.")
+                .font(WTheme.Typography.caption2)
+                .foregroundColor(WTheme.Colors.textTertiary)
+        }
+        .listRowBackground(WTheme.Colors.surface)
+        .onAppear {
+            if modelAmplifierService == nil && !appState.currentModel.isEmpty {
+                modelAmplifierService = ModelAmplifierService(
+                    rpc: connectionManager.rpcClient
+                )
+            }
         }
     }
 

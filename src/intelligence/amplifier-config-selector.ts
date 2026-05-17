@@ -38,6 +38,11 @@ import type { AmplifierConfig } from "./amplifier.js";
 
 // ── Per-tier configs ──────────────────────────────────────────────────────
 
+// Plan-and-Solve preamble (planAndSolve): ON for tiny + small per
+// Wang et al. 2023 — biggest lift on under-instructed models. OFF for
+// medium / large / unknown because those tiers already plan-then-act
+// internally and the extra preamble is duplicate context.
+
 const TINY_CONFIG: AmplifierConfig = Object.freeze({
   mandatoryPlanning: true,
   progressiveReasoning: true,
@@ -47,6 +52,7 @@ const TINY_CONFIG: AmplifierConfig = Object.freeze({
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.5,
   mandatoryRetrieval: true,
+  planAndSolve: true,
 });
 
 const SMALL_CONFIG: AmplifierConfig = Object.freeze({
@@ -58,6 +64,7 @@ const SMALL_CONFIG: AmplifierConfig = Object.freeze({
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.25,
   mandatoryRetrieval: true,
+  planAndSolve: true,
 });
 
 const MEDIUM_CONFIG: AmplifierConfig = Object.freeze({
@@ -69,6 +76,7 @@ const MEDIUM_CONFIG: AmplifierConfig = Object.freeze({
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
+  planAndSolve: false,
 });
 
 const LARGE_CONFIG: AmplifierConfig = Object.freeze({
@@ -80,6 +88,7 @@ const LARGE_CONFIG: AmplifierConfig = Object.freeze({
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
+  planAndSolve: false,
 });
 
 const UNKNOWN_CONFIG: AmplifierConfig = Object.freeze({
@@ -91,6 +100,7 @@ const UNKNOWN_CONFIG: AmplifierConfig = Object.freeze({
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
+  planAndSolve: false,
 });
 
 const TIER_TO_CONFIG: Readonly<Record<ModelSizeTier, AmplifierConfig>> = Object.freeze({

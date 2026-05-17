@@ -68,6 +68,25 @@ export interface AmplifierConfig {
    * the active model via src/providers/model-size-classifier.ts).
    */
   readonly mandatoryRetrieval: boolean;
+  /**
+   * Plan-and-Solve preamble — open-ended "understand the problem,
+   * devise a plan, solve step by step" injection from Wang et al.
+   * 2023 (arXiv:2305.04091).
+   *
+   * Distinct from `mandatoryPlanning`, which forces a STRUCTURED plan
+   * (list files, list changes, what could go wrong) — useful for
+   * coding tasks but heavy for pure-text reasoning. PS is lighter and
+   * works on math, logic, classification, and natural-language tasks
+   * where there's no file to list.
+   *
+   * Evidence base: Plan-and-Solve paper (PaLM-2) reports +6.6pp on
+   * GSM8K, +5.2pp on AQuA over plain CoT — biggest lift on smaller /
+   * less-instructed models. Strongest for tiny/small tiers; medium
+   * and large models already do plan-execute internally.
+   *
+   * Default false. Recommended ON for tiny/small.
+   */
+  readonly planAndSolve: boolean;
 }
 
 const DEFAULT_CONFIG: AmplifierConfig = {
@@ -79,6 +98,7 @@ const DEFAULT_CONFIG: AmplifierConfig = {
   preCompletionChecklist: true,
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
+  planAndSolve: false,
 };
 
 export interface AmplifiedPrompt {
@@ -354,6 +374,20 @@ function buildAmplificationPreamble(
       "2. Read any referenced or adjacent files in full.",
       "3. Note 1-2 sentences summarising what you found.",
       "Skip retrieval ONLY when the task is fully self-contained.",
+      "",
+    );
+  }
+
+  // Plan-and-Solve preamble (arXiv:2305.04091). Open-ended structural
+  // nudge that works on math/reasoning tasks where mandatoryPlanning's
+  // file-shaped questions don't apply. Lights up first because PS
+  // frames the WHOLE response; mandatoryPlanning then specialises the
+  // plan once we're inside a coding task.
+  if (config.planAndSolve) {
+    sections.push(
+      "Let's first understand the problem and devise a plan to solve it.",
+      "Then carry out the plan and solve the problem step by step.",
+      "Pay attention to intermediate values and double-check each step.",
       "",
     );
   }

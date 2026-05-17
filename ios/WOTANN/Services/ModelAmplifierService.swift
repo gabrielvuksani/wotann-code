@@ -56,7 +56,9 @@ final class ModelAmplifierService: ObservableObject {
     }
 
     /// Recommended `AmplifierConfig` for a given model id. Pairs with
-    /// the TypeScript `getAmplifierConfigForModel` selector.
+    /// the TypeScript `getAmplifierConfigForModel` selector. Mirrors
+    /// the `AmplifierConfig` interface in src/intelligence/amplifier.ts
+    /// — keep field-for-field synchrony when extending.
     struct AmplifierConfig: Codable, Hashable, Sendable {
         let mandatoryPlanning: Bool
         let progressiveReasoning: Bool
@@ -66,6 +68,10 @@ final class ModelAmplifierService: ObservableObject {
         let preCompletionChecklist: Bool
         let reasoningBudgetMultiplier: Double
         let mandatoryRetrieval: Bool
+        /// Plan-and-Solve preamble (arXiv:2305.04091). Default-ON for
+        /// tiny/small tiers in the daemon-side selector; medium/large
+        /// receive false.
+        let planAndSolve: Bool
     }
 
     /// Combined response from `model.size.classify` — both the
@@ -247,7 +253,8 @@ final class ModelAmplifierService: ObservableObject {
                 toolCallCorrection: cfgObj["toolCallCorrection"]?.boolValue ?? false,
                 preCompletionChecklist: cfgObj["preCompletionChecklist"]?.boolValue ?? false,
                 reasoningBudgetMultiplier: multiplier,
-                mandatoryRetrieval: cfgObj["mandatoryRetrieval"]?.boolValue ?? false
+                mandatoryRetrieval: cfgObj["mandatoryRetrieval"]?.boolValue ?? false,
+                planAndSolve: cfgObj["planAndSolve"]?.boolValue ?? false
             )
         }
         return ConfigResponse(ok: ok, modelId: modelId, config: config, error: error)
