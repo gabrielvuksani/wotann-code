@@ -169,4 +169,41 @@ describe("runtime-agent-loop runAgent", () => {
     // Passthrough StreamChunks must still flow (they have `type`, not `kind`).
     expect(events.some((e) => e.type === "text" && e.content === "final")).toBe(true);
   });
+
+  it("emits a tool_result control event after each tool execution", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c1", toolInput: { cmd: "ls" } },
+        { type: "done", content: "" },
+      ],
+      [
+        { type: "text", content: "ok" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    const events: Array<Record<string, unknown>> = [];
+    for await (const ev of runAgent({
+      prompt: "x",
+      context: [],
+      query: fq.query,
+      executeTool: async () => "RESULT-XYZ",
+    })) {
+      events.push(ev as unknown as Record<string, unknown>);
+    }
+
+    const results = events.filter((e) => e.kind === "tool_result");
+    expect(results.length).toBe(1);
+    expect(results[0]).toMatchObject({
+      kind: "tool_result",
+      toolCallId: "c1",
+      toolName: "Bash",
+      result: "RESULT-XYZ",
+    });
+    // tool_result must be emitted AFTER the originating tool_use chunk.
+    const useIdx = events.findIndex((e) => e.type === "tool_use");
+    const resIdx = events.findIndex((e) => e.kind === "tool_result");
+    expect(useIdx).toBeGreaterThanOrEqual(0);
+    expect(resIdx).toBeGreaterThan(useIdx);
+  });
 });

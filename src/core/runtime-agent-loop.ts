@@ -24,7 +24,19 @@ export interface IterationStartEvent {
   readonly kind: "iteration_start";
   readonly iteration: number;
 }
-export type RunAgentControlEvent = IterationStartEvent;
+/**
+ * Emitted after each tool finishes. The result is NOT in the
+ * StreamChunk stream (it goes into the model's context), so a UI
+ * consumer needs this to draw the post-execution breadcrumb
+ * (App.tsx:5490 `↳ tool → preview`).
+ */
+export interface ToolResultEvent {
+  readonly kind: "tool_result";
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly result: string;
+}
+export type RunAgentControlEvent = IterationStartEvent | ToolResultEvent;
 export type AgentEvent = StreamChunk | RunAgentControlEvent;
 
 export interface RunAgentOptions {
@@ -101,6 +113,12 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
     ];
     for (const call of pending) {
       const result = await opts.executeTool(call.toolName, call.toolInput);
+      yield {
+        kind: "tool_result",
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+        result,
+      };
       context = [
         ...context,
         {
