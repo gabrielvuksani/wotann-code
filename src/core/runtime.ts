@@ -5337,6 +5337,25 @@ export class WotannRuntime {
       if (!streamCompleted) {
         streamCheckpointStore.markInterrupted(streamCheckpoint.id, streamInterruptedReason);
       }
+      // Episode finalization. Without this, every WOTANN query leaked
+      // a permanently "in-progress" episode in the EpisodicMemory store
+      // because `completeEpisode` was only called via the daemon RPC
+      // handler (episodes.complete), never from the runtime lifecycle.
+      // We finalize HERE so both the success path (streamCompleted=true,
+      // outcome="success") and the abort path (caller stopped consuming
+      // the generator OR an unhandled throw, outcome="abandoned") leave
+      // a closed episode on disk. The error path (streamCompleted=true
+      // but with recorded "error" events) still counts as "success" at
+      // the episode level — callers that need a finer-grained outcome
+      // call `episodes.complete` explicitly via the daemon RPC.
+      if (this.currentEpisodeId) {
+        try {
+          this.episodicMemory.completeEpisode(streamCompleted ? "success" : "abandoned");
+        } catch {
+          /* honest fallback: a persist failure must never derail the turn */
+        }
+        this.currentEpisodeId = undefined;
+      }
     }
   }
 
