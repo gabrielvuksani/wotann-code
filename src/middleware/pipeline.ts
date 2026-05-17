@@ -80,6 +80,7 @@ import {
   createSanitizeToolInputsMiddleware,
 } from "./sanitize-tool-inputs.js";
 import { ModelCallLimitMiddleware, createModelCallLimitMiddleware } from "./model-call-limit.js";
+import { createToolResultSummarizerMiddleware } from "./tool-result-summarizer.js";
 import { AuditTrail } from "../telemetry/audit-trail.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -366,6 +367,7 @@ const PIPELINE: readonly Middleware[] = [
   }), // 5.7. V9 T10.P0.4: Trifecta Guard (untrusted-input + private-data + external-comm = approval-required)
   toolErrorMiddleware, // 6. Error standardization
   createOutputTruncationMiddleware(defaultOutputTruncationInstance), // 6.5. Output truncation
+  createToolResultSummarizerMiddleware(), // 6.6. Tool Result Summarizer (no-op without activeModelResolver — runtime injects via createPipelineWithInstances)
   createLLMErrorHandlingMiddleware(defaultLLMErrorHandlingInstance), // 6.7. Lane 2: canonical provider errors
   summarizationMiddleware, // 7. Token management
   memoryMiddleware, // 8. Memory extraction
@@ -496,14 +498,20 @@ export function createDefaultPipeline(opts?: {
   // verifier needs a per-resolver instance because the engine.judge
   // call reads modelId off the artifact.
   const resolver = opts.activeModelResolver;
-  const layers: readonly Middleware[] = PIPELINE.map((m) =>
-    m.name === "verifier"
-      ? createVerifierMiddleware({
-          engine: defaultVerifierEngine,
-          activeModelResolver: resolver,
-        })
-      : m,
-  );
+  const layers: readonly Middleware[] = PIPELINE.map((m) => {
+    if (m.name === "verifier") {
+      return createVerifierMiddleware({
+        engine: defaultVerifierEngine,
+        activeModelResolver: resolver,
+      });
+    }
+    if (m.name === "tool-result-summarizer") {
+      // Rebuild with the resolver so the small-model amplifier fires.
+      // The default constructor passes a no-op (no resolver = passthrough).
+      return createToolResultSummarizerMiddleware(undefined, { activeModelResolver: resolver });
+    }
+    return m;
+  });
   return new MiddlewarePipeline(layers);
 }
 
@@ -596,6 +604,10 @@ export function createPipelineWithInstances(
     createGuardrailProviderMiddleware(guardrailProvider),
     toolErrorMiddleware,
     createOutputTruncationMiddleware(outputTruncation),
+    createToolResultSummarizerMiddleware(
+      undefined,
+      opts?.activeModelResolver ? { activeModelResolver: opts.activeModelResolver } : undefined,
+    ),
     createLLMErrorHandlingMiddleware(llmErrorHandling),
     summarizationMiddleware,
     memoryMiddleware,

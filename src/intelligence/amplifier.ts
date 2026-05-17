@@ -1,4 +1,5 @@
 import { getAmplifierConfigForModel } from "./amplifier-config-selector.js";
+import { buildExemplarBlock } from "./exemplar-injector.js";
 
 /**
  * Intelligence Amplifier — makes ANY model more powerful and accurate.
@@ -87,6 +88,21 @@ export interface AmplifierConfig {
    * Default false. Recommended ON for tiny/small.
    */
   readonly planAndSolve: boolean;
+  /**
+   * Few-shot exemplar injection — prepend 1-2 in-context exemplars
+   * matching the inferred task type (coding-edit, planning, bug-fix,
+   * etc.) before the planning preamble.
+   *
+   * Evidence base: Brown et al. 2020 (arXiv:2005.14165) + Touvron 2023
+   * (LLaMA paper) report 1-3 in-context exemplars lift 4B-13B model
+   * accuracy 10-20pp on structured tasks. Medium+ tiers learned the
+   * patterns from RLHF and gain little from exemplars (often regress
+   * from context dilution), so default OFF.
+   *
+   * Default false. Recommended ON for tiny/small (see
+   * amplifier-config-selector.ts).
+   */
+  readonly injectExemplars: boolean;
 }
 
 const DEFAULT_CONFIG: AmplifierConfig = {
@@ -99,6 +115,7 @@ const DEFAULT_CONFIG: AmplifierConfig = {
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
   planAndSolve: false,
+  injectExemplars: false,
 };
 
 export interface AmplifiedPrompt {
@@ -161,7 +178,7 @@ export class IntelligenceAmplifier {
   amplify(prompt: string, context?: AmplifyContext): AmplifiedPrompt {
     const complexity = classifyComplexity(prompt, context);
     const budget = computeReasoningBudget(complexity, this.config);
-    const preamble = buildAmplificationPreamble(complexity, budget, this.config, context);
+    const preamble = buildAmplificationPreamble(complexity, budget, this.config, context, prompt);
 
     return {
       original: prompt,
@@ -359,10 +376,22 @@ function buildAmplificationPreamble(
   budget: ReasoningBudget,
   config: AmplifierConfig,
   context?: AmplifyContext,
+  prompt?: string,
 ): string {
   if (complexity === "trivial") return "";
 
   const sections: string[] = [];
+
+  // Few-shot exemplar injection — Brown et al. 2020 / Touvron 2023.
+  // Lights up first so the exemplars frame the entire downstream
+  // preamble. Skipped for trivial complexity (caught above) — those
+  // tasks don't need pattern demonstration.
+  if (config.injectExemplars && prompt !== undefined) {
+    const block = buildExemplarBlock(prompt);
+    if (block.length > 0) {
+      sections.push(block, "");
+    }
+  }
 
   // Mandatory retrieval — for small models, force a memory/RAG pull
   // BEFORE planning so the plan is grounded in actual prior context

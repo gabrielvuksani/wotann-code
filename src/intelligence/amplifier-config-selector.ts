@@ -42,6 +42,12 @@ import type { AmplifierConfig } from "./amplifier.js";
 // Wang et al. 2023 — biggest lift on under-instructed models. OFF for
 // medium / large / unknown because those tiers already plan-then-act
 // internally and the extra preamble is duplicate context.
+//
+// Few-shot exemplar injection (injectExemplars): ON for tiny + small
+// per Brown et al. 2020 / Touvron 2023 — 1-3 in-context exemplars lift
+// 4B-13B accuracy 10-20pp on structured tasks. OFF for medium / large /
+// unknown because RLHF already encoded the patterns and exemplars
+// regress accuracy via context dilution.
 
 const TINY_CONFIG: AmplifierConfig = Object.freeze({
   mandatoryPlanning: true,
@@ -53,6 +59,7 @@ const TINY_CONFIG: AmplifierConfig = Object.freeze({
   reasoningBudgetMultiplier: 1.5,
   mandatoryRetrieval: true,
   planAndSolve: true,
+  injectExemplars: true,
 });
 
 const SMALL_CONFIG: AmplifierConfig = Object.freeze({
@@ -65,6 +72,7 @@ const SMALL_CONFIG: AmplifierConfig = Object.freeze({
   reasoningBudgetMultiplier: 1.25,
   mandatoryRetrieval: true,
   planAndSolve: true,
+  injectExemplars: true,
 });
 
 const MEDIUM_CONFIG: AmplifierConfig = Object.freeze({
@@ -77,6 +85,7 @@ const MEDIUM_CONFIG: AmplifierConfig = Object.freeze({
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
   planAndSolve: false,
+  injectExemplars: false,
 });
 
 const LARGE_CONFIG: AmplifierConfig = Object.freeze({
@@ -89,6 +98,7 @@ const LARGE_CONFIG: AmplifierConfig = Object.freeze({
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
   planAndSolve: false,
+  injectExemplars: false,
 });
 
 const UNKNOWN_CONFIG: AmplifierConfig = Object.freeze({
@@ -101,6 +111,7 @@ const UNKNOWN_CONFIG: AmplifierConfig = Object.freeze({
   reasoningBudgetMultiplier: 1.0,
   mandatoryRetrieval: false,
   planAndSolve: false,
+  injectExemplars: false,
 });
 
 const TIER_TO_CONFIG: Readonly<Record<ModelSizeTier, AmplifierConfig>> = Object.freeze({

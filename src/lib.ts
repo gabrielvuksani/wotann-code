@@ -1525,6 +1525,25 @@ export {
   getAmplifierConfigForModel,
   getAmplifierConfigForTier,
 } from "./intelligence/amplifier-config-selector.js";
+// Re-name to disambiguate from accuracy-boost.classifyTaskType which
+// has a different (Anthropic-tier-classification) shape — the exemplar
+// classifier picks coding-edit/planning/refactor/etc. tags.
+export {
+  classifyTaskType as classifyExemplarTaskType,
+  pickExemplars,
+  injectExemplars,
+  buildExemplarBlock,
+  DEFAULT_EXEMPLAR_INJECTOR_CONFIG,
+  type ExemplarInjectorConfig,
+} from "./intelligence/exemplar-injector.js";
+export {
+  EXEMPLAR_TAGS,
+  getExemplarsForTag,
+  isKnownTag,
+  totalExemplarCount,
+  type Exemplar,
+  type ExemplarTag,
+} from "./intelligence/exemplar-library.js";
 export {
   createVerifierScorer,
   type VerifierScorerOptions,
