@@ -25,6 +25,12 @@ import { clipboardCopy } from "../utils/platform.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import type { WotannRuntime } from "../core/runtime.js";
+import type {
+  Episode,
+  EpisodeEvent,
+  EpisodeSummary,
+  CrossEpisodePattern,
+} from "../memory/episodic-memory.js";
 import type { KairosDaemon } from "./kairos.js";
 import type { QueryExecutor } from "../desktop/prompt-enhancer.js";
 import type { EnhancementStyle } from "../desktop/types.js";
@@ -539,6 +545,106 @@ function serializeLiveActivityStep(step: LiveActivityExpandedStep): Record<strin
     sessionId: step.sessionId,
     compact,
     expanded,
+  };
+}
+
+// ── Episode serialization (JSON-safe, ISO timestamps) ──
+//
+// EpisodicMemory uses epoch milliseconds for timestamps. The wire protocol
+// returns ISO strings for cross-surface consumers (iOS expects ISO via
+// `JSONDecoder.dateDecodingStrategy = .iso8601` — see RPCClient.swift).
+// No Buffer / Date objects on the wire — only plain JSON primitives.
+
+const EPISODE_OUTCOMES: ReadonlySet<string> = new Set([
+  "success",
+  "failure",
+  "partial",
+  "abandoned",
+  "in-progress",
+]);
+
+const EPISODE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "start",
+  "plan",
+  "edit",
+  "test",
+  "error",
+  "fix",
+  "verify",
+  "complete",
+  "abandon",
+  "decision",
+  "discovery",
+]);
+
+function isEpisodeOutcome(x: unknown): x is Episode["outcome"] {
+  return typeof x === "string" && EPISODE_OUTCOMES.has(x);
+}
+
+function isEpisodeEventType(x: unknown): x is EpisodeEvent["type"] {
+  return typeof x === "string" && EPISODE_EVENT_TYPES.has(x);
+}
+
+function epochToIso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+function serializeEpisodeSummary(s: EpisodeSummary): Record<string, unknown> {
+  return {
+    id: s.id,
+    title: s.title,
+    outcome: s.outcome,
+    startedAt: epochToIso(s.startedAt),
+    durationMs: s.duration,
+    eventCount: s.eventCount,
+    cost: s.cost,
+    tags: [...s.tags],
+  };
+}
+
+function serializeEpisodeEvent(e: EpisodeEvent): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    timestamp: epochToIso(e.timestamp),
+    type: e.type,
+    description: e.description,
+  };
+  if (e.file !== undefined) out["file"] = e.file;
+  if (e.tokensUsed !== undefined) out["tokensUsed"] = e.tokensUsed;
+  if (e.cost !== undefined) out["cost"] = e.cost;
+  if (e.metadata !== undefined) out["metadata"] = e.metadata;
+  return out;
+}
+
+function serializeEpisode(ep: Episode): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: ep.id,
+    title: ep.title,
+    taskDescription: ep.taskDescription,
+    startedAt: epochToIso(ep.startedAt),
+    outcome: ep.outcome,
+    events: ep.events.map(serializeEpisodeEvent),
+    filesModified: [...ep.filesModified],
+    totalTokensUsed: ep.totalTokensUsed,
+    totalCost: ep.totalCost,
+    provider: ep.provider,
+    model: ep.model,
+    strategies: [...ep.strategies],
+    errorsEncountered: [...ep.errorsEncountered],
+    lessonsLearned: [...ep.lessonsLearned],
+    tags: [...ep.tags],
+  };
+  if (ep.completedAt !== undefined) {
+    out["completedAt"] = epochToIso(ep.completedAt);
+  }
+  return out;
+}
+
+function serializeCrossEpisodePattern(p: CrossEpisodePattern): Record<string, unknown> {
+  return {
+    pattern: p.pattern,
+    episodeIds: [...p.episodeIds],
+    occurrences: p.occurrences,
+    confidence: p.confidence,
   };
 }
 
@@ -7036,6 +7142,7 @@ export class KairosRPCHandler {
     this.registerDeliveryHandlers();
     this.registerCursorHandlers();
     this.registerLiveActivityHandlers();
+    this.registerEpisodesHandlers();
 
     // V9 wire-compat aliases. iOS code (per MASTER_PLAN_V9 spec) refers to
     // these RPC methods using the dotted spec names; the canonical handlers
@@ -7345,6 +7452,214 @@ export class KairosRPCHandler {
         more: false,
         closed: false,
       };
+    });
+  }
+
+  // ── Episodic Memory RPCs ─────────────────────────────────
+  //
+  // Exposes the runtime-owned `EpisodicMemory` (src/memory/episodic-memory.ts)
+  // through JSON-RPC so every surface (CLI, TUI, Desktop, iOS) can read the
+  // narrative trajectory of past tasks. Memory entry #12240 confirmed this
+  // feature was fully implemented but had ZERO user-facing surface — these
+  // handlers close that gap.
+  //
+  // Method surface:
+  //   - episodes.list        — recent episode summaries (filterable by outcome)
+  //   - episodes.get         — full Episode for a given id
+  //   - episodes.recall      — multi-hop recall via shared tags (LoCoMo R8)
+  //   - episodes.patterns    — recurring strategies/errors/lessons across episodes
+  //   - episodes.start       — begin recording a new episode
+  //   - episodes.recordEvent — append an event to the in-progress episode
+  //   - episodes.complete    — finalize the in-progress episode and persist
+  //
+  // Quality bars:
+  //   QB#1  immutability — return shapes are plain JSON-safe records (Date →
+  //         ISO string, no Buffer / non-serializable values). Underlying
+  //         EpisodeEvent[] is already `readonly`.
+  //   QB#6  honest stubs — when no runtime is attached, handlers throw
+  //         `runtime_unavailable` rather than silently returning empty.
+  //   QB#19 zombie-free — every method advertised here is exercised by
+  //         tests/daemon/episodes-rpc.test.ts AND consumed by a real surface
+  //         (CLI `wotann episodes`, TUI `/episodes`, Desktop EpisodesPanel,
+  //         iOS EpisodesView).
+  private registerEpisodesHandlers(): void {
+    const requireRuntime = (): WotannRuntime => {
+      if (!this.runtime) {
+        throw Object.assign(new Error("runtime_unavailable"), { code: -32004 });
+      }
+      return this.runtime;
+    };
+
+    this.handlers.set("episodes.list", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const limitParam = params["limit"];
+      const limit =
+        typeof limitParam === "number" && Number.isFinite(limitParam) && limitParam > 0
+          ? Math.min(limitParam, 500)
+          : 20;
+      const outcomeParam = params["outcome"];
+      const outcome = isEpisodeOutcome(outcomeParam) ? outcomeParam : undefined;
+      const summaries = ep.search({
+        outcome,
+        maxResults: limit,
+      });
+      return { episodes: summaries.map(serializeEpisodeSummary) };
+    });
+
+    this.handlers.set("episodes.get", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const id = params["id"];
+      if (typeof id !== "string" || id.length === 0) {
+        throw Object.assign(new Error("id (non-empty string) required"), { code: -32602 });
+      }
+      const full = ep.recall(id);
+      return { episode: full ? serializeEpisode(full) : null };
+    });
+
+    this.handlers.set("episodes.recall", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const keyword = params["keyword"];
+      if (typeof keyword !== "string" || keyword.length === 0) {
+        throw Object.assign(new Error("keyword (non-empty string) required"), { code: -32602 });
+      }
+      const hopsParam = params["hops"];
+      const hops =
+        typeof hopsParam === "number" && Number.isFinite(hopsParam) && hopsParam >= 0
+          ? Math.min(Math.floor(hopsParam), 5)
+          : 2;
+      const results = ep.multiHopRecall(keyword.toLowerCase().trim(), hops);
+      return {
+        episodes: results.map((r) => ({
+          episode: serializeEpisodeSummary(r.episode),
+          hop: r.hop,
+          sharedTags: [...r.sharedTags],
+        })),
+      };
+    });
+
+    this.handlers.set("episodes.patterns", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const minOccurrencesParam = params["minOccurrences"];
+      const minOccurrences =
+        typeof minOccurrencesParam === "number" &&
+        Number.isFinite(minOccurrencesParam) &&
+        minOccurrencesParam >= 1
+          ? Math.floor(minOccurrencesParam)
+          : 2;
+      const outcomeParam = params["outcome"];
+      // outcome filter narrows the source pool — fetch summaries first,
+      // extract tag set, then drive findPatterns with those tags.
+      let tags: readonly string[] | undefined;
+      if (isEpisodeOutcome(outcomeParam)) {
+        const summaries = ep.search({ outcome: outcomeParam, maxResults: 500 });
+        const tagSet = new Set<string>();
+        for (const s of summaries) {
+          for (const tag of s.tags) tagSet.add(tag);
+        }
+        tags = [...tagSet];
+        if (tags.length === 0) return { patterns: [] };
+      }
+      const patterns = ep.findPatterns(tags, minOccurrences);
+      return { patterns: patterns.map(serializeCrossEpisodePattern) };
+    });
+
+    this.handlers.set("episodes.start", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const title = params["title"];
+      const taskDescription = params["taskDescription"];
+      if (typeof title !== "string" || title.length === 0) {
+        throw Object.assign(new Error("title (non-empty string) required"), { code: -32602 });
+      }
+      if (typeof taskDescription !== "string" || taskDescription.length === 0) {
+        throw Object.assign(new Error("taskDescription (non-empty string) required"), {
+          code: -32602,
+        });
+      }
+      // EpisodicMemory.startEpisode signature is (taskDescription, provider, model).
+      // The title is derived from taskDescription truncated to 80 chars — to honor
+      // the caller's explicit title param, we synthesize a description that
+      // begins with the title and folds the task body.
+      const description =
+        title === taskDescription ? taskDescription : `${title}\n\n${taskDescription}`;
+      const provider = "unknown";
+      const model = "unknown";
+      const id = ep.startEpisode(description, provider, model);
+      return { id };
+    });
+
+    this.handlers.set("episodes.recordEvent", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const episodeId = params["episodeId"];
+      const type = params["type"];
+      const description = params["description"];
+      if (typeof episodeId !== "string" || episodeId.length === 0) {
+        throw Object.assign(new Error("episodeId (non-empty string) required"), { code: -32602 });
+      }
+      if (!isEpisodeEventType(type)) {
+        throw Object.assign(new Error(`invalid event type: ${String(type)}`), { code: -32602 });
+      }
+      if (typeof description !== "string" || description.length === 0) {
+        throw Object.assign(new Error("description (non-empty string) required"), { code: -32602 });
+      }
+      // The current in-progress episode is the only one accepting events.
+      // If the caller passed an id that doesn't match the live episode, we
+      // surface an honest failure rather than silently dropping the event.
+      const current = ep.getCurrentEpisode();
+      if (!current || current.id !== episodeId) {
+        throw Object.assign(
+          new Error(
+            current
+              ? `episodeId mismatch: live episode is ${current.id}`
+              : "no in-progress episode",
+          ),
+          { code: -32004 },
+        );
+      }
+      const file = params["file"];
+      const tokensUsed = params["tokensUsed"];
+      const cost = params["cost"];
+      const meta: {
+        file?: string;
+        tokensUsed?: number;
+        cost?: number;
+      } = {};
+      if (typeof file === "string" && file.length > 0) meta.file = file;
+      if (typeof tokensUsed === "number" && Number.isFinite(tokensUsed)) {
+        meta.tokensUsed = tokensUsed;
+      }
+      if (typeof cost === "number" && Number.isFinite(cost)) meta.cost = cost;
+      ep.recordEvent(type, description, meta);
+      return { ok: true };
+    });
+
+    this.handlers.set("episodes.complete", async (params) => {
+      const rt = requireRuntime();
+      const ep = rt.getEpisodicMemory();
+      const id = params["id"];
+      const outcome = params["outcome"];
+      if (typeof id !== "string" || id.length === 0) {
+        throw Object.assign(new Error("id (non-empty string) required"), { code: -32602 });
+      }
+      if (!isEpisodeOutcome(outcome)) {
+        throw Object.assign(new Error(`invalid outcome: ${String(outcome)}`), { code: -32602 });
+      }
+      const current = ep.getCurrentEpisode();
+      if (!current || current.id !== id) {
+        throw Object.assign(
+          new Error(
+            current ? `id mismatch: live episode is ${current.id}` : "no in-progress episode",
+          ),
+          { code: -32004 },
+        );
+      }
+      const completed = ep.completeEpisode(outcome);
+      return { episode: completed ? serializeEpisode(completed) : null };
     });
   }
 
