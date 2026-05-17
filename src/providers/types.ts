@@ -104,6 +104,19 @@ export interface UnifiedQueryOptions {
    */
   readonly media?: readonly import("../vision/types.js").VisionInput[];
   /**
+   * Round 64 — adapter-layer mirror of `WotannQueryOptions.images`. Raw
+   * base64 image strings (or data URLs) attached at the CLI surface. The
+   * runtime normalises `images` into `media` via `vision/ingest.fromBuffer`
+   * before reaching the adapter, so adapters SHOULD prefer `media` for
+   * wire encoding. This field is retained additively so any future adapter
+   * (e.g. an Ollama-only fast path) can read raw base64 without
+   * re-encoding through `VisionInput`. Existing adapters compile unchanged
+   * because the field is optional.
+   *
+   * QB #1 (immutability): readonly. QB #3 (honest default): undefined.
+   */
+  readonly images?: readonly string[];
+  /**
    * When true, non-vision adapters degrade to OCR-text injection of any
    * `media` instead of erroring. Default false to keep failures loud
    * (QB #3 honest stub). Runtime sets this `true` for surfaces where the

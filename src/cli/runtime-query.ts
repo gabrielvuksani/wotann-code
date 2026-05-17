@@ -22,6 +22,16 @@ type RuntimeQueryLike = Pick<WotannRuntime, "query" | "getStatus">;
  * Execute a query through WotannRuntime and return aggregated output, errors,
  * token usage, and cost delta for that call. This keeps CLI surfaces on the
  * same harness path as the TUI instead of dropping down to AgentBridge.
+ *
+ * Round 64 — `options.images` (raw base64-encoded PNG/JPEG/WebP/GIF strings,
+ * with or without `data:image/...;base64,` prefix) flows transparently:
+ * `WotannQueryOptions` carries the field, the runtime converts each entry
+ * into a `VisionInput` via `vision/ingest.fromBuffer`, and vision-capable
+ * adapters encode them into their provider's native image wire format
+ * (Anthropic image blocks, OpenAI `input_image`, Gemini `inlineData`,
+ * Ollama `images:[]`). Malformed entries surface as `error` chunks via
+ * `handlers.onError`; the rest of the turn proceeds without them so a
+ * single bad paste never poisons the whole call (QB #6 honest fallback).
  */
 export async function runRuntimeQuery(
   runtime: RuntimeQueryLike,

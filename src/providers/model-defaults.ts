@@ -284,6 +284,33 @@ export function getProviderDefaults(provider: string | null | undefined): Provid
 }
 
 /**
+ * Return the canonical "first" provider key from PROVIDER_DEFAULTS.
+ *
+ * Used by call-sites that need a vendor-neutral fallback when nothing is
+ * configured. The first entry in PROVIDER_DEFAULTS is the canonical
+ * priority (insertion order is preserved by Record iteration). Existed
+ * historically as inline `Object.keys(PROVIDER_DEFAULTS)[0] ?? "ollama"`
+ * patterns scattered across 4+ files; the literal "ollama" / "anthropic"
+ * fallback was flagged in the vendor-agnostic audit as a dead-but-still-
+ * vendor-biased branch. Centralizing here means there's exactly one
+ * "what's the canonical first provider" decision in the codebase.
+ *
+ * Safety: PROVIDER_DEFAULTS is declared `as const` with 20+ entries at
+ * module load, so `Object.keys(PROVIDER_DEFAULTS).length === 0` is
+ * unreachable. We assert non-empty rather than carry a string literal
+ * fallback that would silently mask a future code-level bug.
+ */
+export function firstProviderKey(): string {
+  const keys = Object.keys(PROVIDER_DEFAULTS);
+  if (keys.length === 0) {
+    throw new Error(
+      "PROVIDER_DEFAULTS is empty — invariant violated: at least one provider must be registered at module load",
+    );
+  }
+  return keys[0]!;
+}
+
+/**
  * Reverse lookup: given a set of env vars present, which provider should we
  * default to? Returns null when nothing is configured. Order follows the
  * defined key order in PROVIDER_DEFAULTS (iteration order of a Record

@@ -181,6 +181,33 @@ export interface WotannQueryOptions {
    * Honest default (QB #3): undefined → adapters operate text-only.
    */
   readonly media?: readonly import("../vision/types.js").VisionInput[];
+  /**
+   * Round 64 — CLI surface image-attach. Raw base64-encoded image payloads
+   * (PNG, JPEG, WebP, or GIF). Accepts either a bare base64 string OR a
+   * `data:image/<mime>;base64,...` data URL — the runtime strips the prefix
+   * before decoding. Bridges the gap audited in
+   * `wotann-deferred-queue-2026-05-17`: the daemon `chat.send` RPC already
+   * accepted `images:[]`, but `WotannQueryOptions` (and therefore the entire
+   * CLI / TUI / programmatic surface) had no field for raw base64 attachments.
+   *
+   * Each entry is validated via `validateBase64Image` (magic-byte sniff +
+   * 20 MB cap). Invalid entries surface as a structured `vision_*` error
+   * chunk; the rest of the query proceeds without them so a single
+   * malformed paste never poisons the whole turn (QB #6 honest fallback).
+   *
+   * Internally the runtime converts each valid entry into a `VisionInput`
+   * via `vision/ingest.fromBuffer` and concatenates onto `media` (preserving
+   * caller-supplied `media` ordering first, then appended images). Vision-
+   * capable adapters consume `media`; non-vision adapters degrade per the
+   * `fallbackOnNonVision` toggle.
+   *
+   * QB #1 (immutability): `readonly string[]` so callers can't mutate.
+   * QB #7 (per-call state): no module-global cache — the runtime decodes
+   * each call independently.
+   *
+   * Honest default (QB #3): undefined → no attachments.
+   */
+  readonly images?: readonly string[];
 }
 
 // ── Tool Types ──────────────────────────────────────────────

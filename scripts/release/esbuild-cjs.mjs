@@ -211,6 +211,21 @@ const wrapTlaPlugin = {
 const BANNER_JS = [
   "#!/usr/bin/env node",
   "// WOTANN CJS bundle for Node SEA",
+  // Node version preflight — emitted BEFORE the bundle body so legacy
+  // Node hosts (Node 18 / 20) see a friendly error instead of a cryptic
+  // SyntaxError when one of the bundled modules uses Node-22+ syntax.
+  // Pure ES5 (var, function-decl, string concat) so it parses on
+  // every Node version that ships JavaScript.
+  "// Node version preflight (runs before any require())",
+  "(function () {",
+  "  var parts = process.versions.node.split('.');",
+  "  var major = parseInt(parts[0], 10);",
+  "  var minor = parseInt(parts[1], 10);",
+  "  if (major < 22 || (major === 22 && minor < 13)) {",
+  "    process.stderr.write('WOTANN requires Node.js 22.13.0 or newer (got ' + process.version + ').\\n  Upgrade: https://nodejs.org/en/download (or run \\'winget install OpenJS.NodeJS.LTS\\' on Windows).\\n');",
+  "    process.exit(1);",
+  "  }",
+  "})();",
   'const __wotann_import_meta = { get url() { return require("node:url").pathToFileURL(__filename).href; } };',
 ].join("\n");
 

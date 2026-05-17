@@ -6,7 +6,11 @@
  */
 
 import type { ProviderName } from "../core/types.js";
-import { PROVIDER_DEFAULTS, getProviderDefaults } from "../providers/model-defaults.js";
+import {
+  PROVIDER_DEFAULTS,
+  getProviderDefaults,
+  firstProviderKey,
+} from "../providers/model-defaults.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -207,16 +211,14 @@ export class ProviderArbitrageEngine {
       // QB#6 honest fallback: when no provider in the capability table
       // meets the minimum tier, fall back to whichever provider the
       // session/runtime would pick by default — not a hardcoded vendor.
-      // We use the FIRST entry in PROVIDER_DEFAULTS (insertion order is
-      // the canonical priority list) and pull its `defaultModel`. This
-      // avoids "default to Anthropic" leaking into a multi-provider
-      // build where the user has only configured Gemini or Ollama.
-      const firstProviderName = Object.keys(PROVIDER_DEFAULTS)[0];
-      const firstDefaults = firstProviderName
-        ? getProviderDefaults(firstProviderName)
-        : getProviderDefaults("ollama");
+      // `firstProviderKey()` asserts PROVIDER_DEFAULTS non-empty and
+      // returns the canonical-priority first entry; the prior
+      // `?? "ollama"` literal fallback was a dead branch that still
+      // pinned a vendor name in source. Cleaned 2026-05-17.
+      const firstProviderName = firstProviderKey();
+      const firstDefaults = getProviderDefaults(firstProviderName);
       return {
-        provider: (firstProviderName ?? "ollama") as ProviderName,
+        provider: firstProviderName as ProviderName,
         model: firstDefaults.defaultModel,
         estimatedCostPer1kTokens: 0,
         qualityScore: 0.7,

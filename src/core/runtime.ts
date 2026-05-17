@@ -3725,6 +3725,73 @@ export class WotannRuntime {
       const reasoningEffortHint =
         (options as { readonly reasoningEffort?: ReasoningEffort }).reasoningEffort ??
         this.thinkingEffort;
+
+      // Round 64 — CLI image-attach thread-through. Convert any base64
+      // strings in `options.images` into `VisionInput[]` via the vision
+      // ingest pipeline (magic-byte sniff + 20 MB cap + dedupe). Concat
+      // onto any pre-existing `options.media` so callers that already
+      // supplied a `VisionInput[]` keep their ordering. Failures surface
+      // as text breadcrumbs in `imageDecodeBreadcrumbs` to preserve QB#6
+      // (honest fallback): one malformed paste must not kill the turn.
+      // QB#1 (immutability): build a fresh array, never mutate
+      // `options.media`. QB#7 (per-call state): the converted list is
+      // local — no module-level cache.
+      const imageDecodeBreadcrumbs: string[] = [];
+      let mergedMedia: readonly import("../vision/types.js").VisionInput[] | undefined =
+        options.media;
+      if (Array.isArray(options.images) && options.images.length > 0) {
+        const { fromBuffer } = await import("../vision/ingest.js");
+        const { validateBase64Image } = await import("../daemon/kairos-rpc.js");
+        const ingested: import("../vision/types.js").VisionInput[] = [];
+        for (let i = 0; i < options.images.length; i += 1) {
+          const raw = options.images[i];
+          if (typeof raw !== "string" || raw.length === 0) {
+            imageDecodeBreadcrumbs.push(`[image #${i + 1}: empty or non-string payload — skipped]`);
+            continue;
+          }
+          const validation = validateBase64Image(raw);
+          if (!validation.ok) {
+            imageDecodeBreadcrumbs.push(
+              `[image #${i + 1}: ${validation.error ?? "validation failed"} — skipped]`,
+            );
+            continue;
+          }
+          const stripped = raw.includes(",") ? (raw.split(",", 2)[1] ?? raw) : raw;
+          let buffer: Buffer;
+          try {
+            buffer = Buffer.from(stripped, "base64");
+          } catch (err) {
+            imageDecodeBreadcrumbs.push(
+              `[image #${i + 1}: base64 decode threw ${err instanceof Error ? err.message : String(err)} — skipped]`,
+            );
+            continue;
+          }
+          const result = fromBuffer(buffer);
+          if (!result.ok) {
+            imageDecodeBreadcrumbs.push(
+              `[image #${i + 1}: ${result.error}${result.detail ? ` (${result.detail})` : ""} — skipped]`,
+            );
+            continue;
+          }
+          ingested.push(result.input);
+        }
+        if (ingested.length > 0) {
+          mergedMedia =
+            options.media && options.media.length > 0 ? [...options.media, ...ingested] : ingested;
+        }
+      }
+      // Honest fallback: surface decode failures to the caller as an
+      // `error` chunk so a malformed paste never silently drops. Done
+      // before the bridge call so the user sees the failure even if
+      // subsequent provider routing also errors.
+      if (imageDecodeBreadcrumbs.length > 0) {
+        yield {
+          type: "error" as const,
+          content: `Image attach: ${imageDecodeBreadcrumbs.length} of ${options.images?.length ?? 0} attachments skipped — ${imageDecodeBreadcrumbs.join(" ")}`,
+          provider: attributedProvider,
+        };
+      }
+
       const queryOptions: WotannQueryOptions = {
         ...options,
         ...(arbitrageModel ? { model: arbitrageModel } : {}),
@@ -3740,6 +3807,13 @@ export class WotannRuntime {
         tools: effectiveTools,
         reasoningEffort: reasoningEffortHint,
         ...(turboQuantOllamaParams ? { ollamaParams: turboQuantOllamaParams } : {}),
+        // Round 64 — pass merged media (raw `images` already ingested
+        // above into VisionInput[]). Conditional spread so absent media
+        // doesn't surface as a noisy `media: undefined`. The raw
+        // `images` field is intentionally dropped here: the adapter
+        // layer should read only one canonical surface (`media`).
+        ...(mergedMedia !== undefined && mergedMedia.length > 0 ? { media: mergedMedia } : {}),
+        images: undefined,
       };
 
       // ── Step 7.1: Response cache fast-path ──

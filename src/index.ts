@@ -5,27 +5,16 @@
  * Routes to TUI (interactive), commands (init, providers, doctor, daemon, memory, etc.), or non-interactive mode.
  */
 
-// ── Node version preflight ─────────────────────────────────
-// MED-3: package.json declares engines.node >=22.13.0 and install.ps1
-// enforces >=22. On older Node, ESM imports below that use Node-22+
-// syntax/APIs would surface as cryptic SyntaxErrors. Run this check
-// BEFORE any heavy imports so the user sees an actionable message.
-//
-// This block intentionally uses ES2015-safe syntax only (no optional
-// chaining, no top-level await, no class fields) so a Node 18 host can
-// parse and execute it before crashing on the rest of the bundle.
-(function preflightNodeVersion(): void {
-  const parts = process.versions.node.split(".");
-  const major = parseInt(parts[0] ?? "0", 10);
-  const minor = parseInt(parts[1] ?? "0", 10);
-  if (major < 22 || (major === 22 && minor < 13)) {
-    process.stderr.write(
-      `WOTANN requires Node.js 22.13.0 or newer (got ${process.version}).\n` +
-        `  Upgrade: https://nodejs.org/en/download (or run 'winget install OpenJS.NodeJS.LTS' on Windows).\n`,
-    );
-    process.exit(1);
-  }
-})();
+// Node version preflight is emitted by the esbuild banner for SEA bundles
+// (scripts/release/esbuild-cjs.mjs) and enforced via package.json
+// `engines.node` for ESM installs. Keeping it OUT of src/index.ts is
+// required: the SEA TLA-wrap plugin walks for top-level imports — any
+// non-import statement before the first import sets lastImportLine=-1
+// and wraps the entire file body (incl. imports) in an async IIFE,
+// which makes esbuild reject the ESM imports inside an arrow body.
+// Reproduces as the CI failure on release run 25982777110 (sha
+// fc4c307b) where all three SEA platform builds failed with
+// `Unexpected "{"` at the first import. Do not re-add a preflight here.
 
 import { Command } from "commander";
 // Heavy modules deferred to command handlers for sub-250ms first paint.

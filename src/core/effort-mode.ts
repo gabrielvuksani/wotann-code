@@ -21,7 +21,7 @@
  * to pick the highest-tier available worker/oracle for each mode.
  */
 
-import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { PROVIDER_DEFAULTS, firstProviderKey } from "../providers/model-defaults.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -78,8 +78,11 @@ const CLOUD_TURBO_ORDER: readonly string[] = [
   "deepseek",
 ];
 
-/** First entry in PROVIDER_DEFAULTS is the canonical fallback. */
-const FALLBACK_PROVIDER_KEY: string = Object.keys(PROVIDER_DEFAULTS)[0] ?? "anthropic";
+/** First entry in PROVIDER_DEFAULTS is the canonical fallback.
+ *  Lazily evaluated via `firstProviderKey()` so we never carry a
+ *  vendor-biased literal (`?? "anthropic"`) in source. The helper
+ *  asserts PROVIDER_DEFAULTS non-empty at runtime. */
+const FALLBACK_PROVIDER_KEY: string = firstProviderKey();
 
 function pickProviderModel(
   preferenceOrder: readonly string[],

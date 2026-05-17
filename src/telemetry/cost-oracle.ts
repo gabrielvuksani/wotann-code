@@ -6,7 +6,11 @@
  */
 
 import type { ProviderName } from "../core/types.js";
-import { PROVIDER_DEFAULTS, getProviderDefaults } from "../providers/model-defaults.js";
+import {
+  PROVIDER_DEFAULTS,
+  getProviderDefaults,
+  firstProviderKey,
+} from "../providers/model-defaults.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -229,9 +233,11 @@ export class CostOracle {
     // Autonomous runs use the active provider's default (worker-tier)
     // model. When no hint is supplied we walk the canonical order in
     // PROVIDER_DEFAULTS — the first entry is the system's preferred
-    // provider, NOT a hardcoded vendor pick.
-    const resolvedProvider: ProviderName =
-      options?.provider ?? ((Object.keys(PROVIDER_DEFAULTS)[0] ?? "ollama") as ProviderName);
+    // provider, NOT a hardcoded vendor pick. The `firstProviderKey()`
+    // helper asserts non-empty so we never carry a vendor-biased
+    // literal fallback (was `?? "ollama"` pre-2026-05-17 cleanup).
+    const resolvedProvider: ProviderName = (options?.provider ??
+      firstProviderKey()) as ProviderName;
     const defaults = getProviderDefaults(resolvedProvider);
     const resolvedModel = options?.model ?? defaults.defaultModel;
 
