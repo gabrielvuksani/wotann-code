@@ -332,14 +332,229 @@ function scoreElement(el: ScreenElement): number {
  * Generate Set-of-Mark annotation data.
  *
  * A full SoM implementation overlays numbered labels on the screenshot
- * using an image manipulation library (sharp/canvas). For now, returns
- * the raw screenshot; the accompanying text index from generateElementIndex
- * serves as the "mark" reference for models.
+ * using an image manipulation library (sharp). At adapt() time we don't
+ * have an async opportunity, so the synchronous path returns the raw
+ * screenshot — call `renderPixelLabels()` directly from an async wire
+ * (the perception engine) to draw the boxes once the elements are known.
  *
- * TODO: Integrate sharp or node-canvas for pixel-level label overlays.
+ * The accompanying text index from generateElementIndex serves as the
+ * "mark" reference for models even when the labels haven't been baked
+ * into the image — small-vision models match on the index list.
  */
 function generateSetOfMark(screenshot: Buffer | null): Buffer | undefined {
   return screenshot ?? undefined;
+}
+
+// ── Pixel Label Overlay (sharp wire) ─────────────────────
+
+/**
+ * One labeled bounding box for `renderPixelLabels`.
+ */
+export interface PixelLabel {
+  readonly box: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly text: string;
+  /** Optional rgba fill for the label background. Default: yellow translucent. */
+  readonly fill?: string;
+  /** Optional rgba color for the box stroke. Default: red opaque. */
+  readonly stroke?: string;
+}
+
+export interface RenderPixelLabelsResult {
+  readonly ok: true;
+  readonly bytes: Buffer;
+  readonly width: number;
+  readonly height: number;
+  /** True when sharp drew labels, false when fallback returned input unchanged. */
+  readonly labeled: boolean;
+  readonly skippedReason?: string;
+}
+
+interface SharpInstanceLike {
+  metadata(): Promise<{
+    readonly width?: number;
+    readonly height?: number;
+    readonly format?: string;
+  }>;
+  composite(
+    layers: ReadonlyArray<{ readonly input: Buffer; readonly top: number; readonly left: number }>,
+  ): SharpInstanceLike;
+  png(): SharpInstanceLike;
+  toBuffer(opts: { readonly resolveWithObject: true }): Promise<{
+    readonly data: Buffer;
+    readonly info: { readonly width: number; readonly height: number };
+  }>;
+}
+type SharpFactory = (input: Buffer) => SharpInstanceLike;
+interface SharpModuleLike {
+  readonly default?: SharpFactory;
+}
+
+let _sharpProbe: Promise<(SharpFactory & SharpModuleLike) | null> | null = null;
+
+/**
+ * Dynamic-import probe for sharp. Cached so we only pay the resolution
+ * cost once per process. Per QB#7 the cache is module-scoped here
+ * (matching `src/vision/resize.ts`); test helper resets it.
+ */
+function probeSharp(): Promise<(SharpFactory & SharpModuleLike) | null> {
+  if (_sharpProbe === null) {
+    _sharpProbe = (import("sharp" as string) as Promise<unknown>)
+      .then((mod) => mod as SharpFactory & SharpModuleLike)
+      .catch(() => null);
+  }
+  return _sharpProbe;
+}
+
+/** Reset the cached sharp probe — testing only. */
+export function resetSharpProbeForPerceptionTesting(): void {
+  _sharpProbe = null;
+}
+
+/**
+ * Whether sharp is available in the current runtime. UIs can use this
+ * to render "pixel labels: enabled/disabled" hints. Mirrors
+ * `isSharpAvailable()` in `src/vision/resize.ts`.
+ */
+export async function isPixelLabelRendererAvailable(): Promise<boolean> {
+  return (await probeSharp()) !== null;
+}
+
+/**
+ * Draw labeled bounding boxes onto a screenshot Buffer for VLM grounding
+ * feedback. Composites a per-label SVG layer on top of the source PNG.
+ *
+ * Honest fallback (QB#6): when sharp isn't installed OR the source is
+ * empty OR the labels array is empty, returns the original buffer
+ * unchanged with `labeled: false` + a `skippedReason` hint. NEVER
+ * silently pretends to have drawn labels.
+ *
+ * QB#1 immutability: the input buffer is never mutated; a fresh Buffer
+ * is returned on success.
+ */
+export async function renderPixelLabels(
+  source: Buffer,
+  labels: readonly PixelLabel[],
+): Promise<RenderPixelLabelsResult> {
+  if (source.length === 0) {
+    return {
+      ok: true,
+      bytes: source,
+      width: 0,
+      height: 0,
+      labeled: false,
+      skippedReason: "input buffer empty — nothing to label",
+    };
+  }
+  if (labels.length === 0) {
+    // Return the source unchanged; honest stub — we DID NOT draw labels.
+    // Caller may still want the original bytes back.
+    return {
+      ok: true,
+      bytes: source,
+      width: 0,
+      height: 0,
+      labeled: false,
+      skippedReason: "no labels provided — returning source unchanged",
+    };
+  }
+
+  const sharpModule = await probeSharp();
+  if (!sharpModule) {
+    return {
+      ok: true,
+      bytes: source,
+      width: 0,
+      height: 0,
+      labeled: false,
+      skippedReason:
+        "sharp is not installed — run `npm i sharp` to enable pixel label overlays. " +
+        "Until then, models will see the unlabeled screenshot + the text index list.",
+    };
+  }
+
+  const sharp = sharpModule.default ?? sharpModule;
+  const img = sharp(source);
+  const meta = await img.metadata();
+  const width = meta.width ?? 0;
+  const height = meta.height ?? 0;
+  if (width === 0 || height === 0) {
+    return {
+      ok: true,
+      bytes: source,
+      width,
+      height,
+      labeled: false,
+      skippedReason: "sharp reported zero-dim metadata — source likely not an image",
+    };
+  }
+
+  const svg = buildLabelOverlaySvg(width, height, labels);
+  const overlayBuffer = Buffer.from(svg, "utf8");
+
+  const out = await img
+    .composite([{ input: overlayBuffer, top: 0, left: 0 }])
+    .png()
+    .toBuffer({ resolveWithObject: true });
+
+  return {
+    ok: true,
+    bytes: out.data,
+    width: out.info.width,
+    height: out.info.height,
+    labeled: true,
+  };
+}
+
+/**
+ * Build an SVG layer that draws one rect + label per PixelLabel. Sharp
+ * composites the SVG onto the source PNG. SVG is the right tool here:
+ * sharp renders it via librsvg, so we get crisp text + box strokes
+ * without bundling a font.
+ *
+ * Defensive escaping: label text goes through XML-escape so a label of
+ * `<script>` doesn't break the SVG.
+ */
+function buildLabelOverlaySvg(
+  width: number,
+  height: number,
+  labels: readonly PixelLabel[],
+): string {
+  const rects = labels
+    .map((label, i) => {
+      const stroke = label.stroke ?? "rgb(220,40,40)";
+      const fill = label.fill ?? "rgba(255,220,40,0.78)";
+      const x = Math.max(0, Math.floor(label.box.x));
+      const y = Math.max(0, Math.floor(label.box.y));
+      const w = Math.max(1, Math.floor(label.box.width));
+      const h = Math.max(1, Math.floor(label.box.height));
+      const txtW = Math.max(20, label.text.length * 8 + 8);
+      const txtH = 18;
+      const txtX = x;
+      const txtY = Math.max(0, y - txtH);
+      const safeText = escapeXml(label.text);
+      const id = String(i);
+      return [
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${stroke}" stroke-width="2" data-label-id="${id}"/>`,
+        `<rect x="${txtX}" y="${txtY}" width="${txtW}" height="${txtH}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`,
+        `<text x="${txtX + 4}" y="${txtY + 13}" font-family="Helvetica,Arial,sans-serif" font-size="12" fill="rgb(20,20,20)">${safeText}</text>`,
+      ].join("");
+    })
+    .join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${rects}</svg>`;
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 // ── Page Summary Header (page-comprehension wire) ───────
