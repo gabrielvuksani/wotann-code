@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { executeAgentTool } from "../../src/ui/agent-tools.js";
+import { executeAgentTool } from "../../src/tools/agent-tools.js";
 
 describe("TUI agent tools", () => {
   let root: string;
