@@ -61,6 +61,19 @@ export interface AgentToolContext {
   readonly workingDir: string;
   /** Honoured by Bash — when "ask-always" we skip exec and surface the request. */
   readonly permissionMode?: "ask-always" | "smart" | "auto-approve" | "autonomous";
+  /**
+   * Optional web-search backend. When a loop owner (TUI / daemon /
+   * companion) wires it, the WebSearch tool is live; otherwise the
+   * tool fails closed with an honest "not available" (QB#3) — never
+   * a stub. Returns a formatted result string.
+   */
+  readonly webSearch?: (query: string) => Promise<string>;
+  /**
+   * Optional sub-agent runner for the Task tool. Wired by loop owners
+   * that have a runtime; absent contexts fail the tool closed.
+   * Returns the sub-agent's text output.
+   */
+  readonly spawnTask?: (prompt: string) => Promise<string>;
 }
 
 export interface ToolSchema {
@@ -205,6 +218,26 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
       required: ["file_path", "cell_index", "new_source"],
     },
   },
+  {
+    name: "WebSearch",
+    description:
+      "Search the web for current information. Returns title/url/snippet results for the query.",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", description: "The search query" } },
+      required: ["query"],
+    },
+  },
+  {
+    name: "Task",
+    description:
+      "Delegate a self-contained sub-task to a fresh sub-agent and return its result. Use for focused work that benefits from an isolated context.",
+    inputSchema: {
+      type: "object",
+      properties: { prompt: { type: "string", description: "The sub-task prompt" } },
+      required: ["prompt"],
+    },
+  },
 ];
 
 /**
@@ -237,6 +270,10 @@ export async function executeAgentTool(
         return execExitPlanMode(toolInput);
       case "NotebookEdit":
         return await execNotebookEdit(toolInput, ctx);
+      case "WebSearch":
+        return await execWebSearch(toolInput, ctx);
+      case "Task":
+        return await execTask(toolInput, ctx);
       default:
         return `[Error] Unknown tool: ${toolName}`;
     }
@@ -391,6 +428,37 @@ async function execNotebookEdit(
   cell["source"] = newSource;
   await fs.writeFile(filePath, `${JSON.stringify(nb, null, 1)}\n`, "utf-8");
   return `Edited cell ${idx} (${String(cell["cell_type"] ?? "unknown")}) in ${filePath}`;
+}
+
+async function execWebSearch(
+  input: Record<string, unknown>,
+  ctx: AgentToolContext,
+): Promise<string> {
+  const query = String(input["query"] ?? "").trim();
+  if (!query) return "[Error] WebSearch: query is required";
+  if (!ctx.webSearch) {
+    return "[Error] WebSearch: not available — no search backend is wired in this context (configure a search API key, e.g. BRAVE_API_KEY/TAVILY_API_KEY)";
+  }
+  try {
+    const out = await ctx.webSearch(query);
+    return out.trim() ? out : `[Error] WebSearch: no results for "${query}"`;
+  } catch (e) {
+    return `[Error] WebSearch failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+async function execTask(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+  const prompt = String(input["prompt"] ?? "").trim();
+  if (!prompt) return "[Error] Task: prompt is required";
+  if (!ctx.spawnTask) {
+    return "[Error] Task: not available — no sub-agent runner is wired in this context";
+  }
+  try {
+    const out = await ctx.spawnTask(prompt);
+    return out.trim() ? out : "[Error] Task: sub-agent produced no output";
+  } catch (e) {
+    return `[Error] Task failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {

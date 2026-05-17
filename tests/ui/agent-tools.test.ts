@@ -125,4 +125,50 @@ describe("TUI agent tools", () => {
     );
     expect(result).toMatch(/^\[Error\] NotebookEdit/);
   });
+
+  it("WebSearch returns results when a search backend is injected", async () => {
+    const result = await executeAgentTool(
+      "WebSearch",
+      { query: "wotann agent harness" },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        webSearch: async (q: string) => `hit-for:${q}`,
+      },
+    );
+    expect(result).not.toMatch(/^\[Error\]/);
+    expect(result).toContain("hit-for:wotann agent harness");
+  });
+
+  it("WebSearch fails closed (honest) when no backend is wired", async () => {
+    const result = await executeAgentTool(
+      "WebSearch",
+      { query: "x" },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+    expect(result).toMatch(/^\[Error\] WebSearch/);
+  });
+
+  it("Task delegates to the injected sub-agent runner", async () => {
+    const result = await executeAgentTool(
+      "Task",
+      { prompt: "summarize foo" },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        spawnTask: async (p: string) => `subagent-did:${p}`,
+      },
+    );
+    expect(result).not.toMatch(/^\[Error\]/);
+    expect(result).toContain("subagent-did:summarize foo");
+  });
+
+  it("Task fails closed (honest) when no sub-agent runner is wired", async () => {
+    const result = await executeAgentTool(
+      "Task",
+      { prompt: "x" },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+    expect(result).toMatch(/^\[Error\] Task/);
+  });
 });
