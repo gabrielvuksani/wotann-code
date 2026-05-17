@@ -3148,7 +3148,17 @@ export class WotannRuntime {
       }
 
       // ── Step 5: Intelligence amplification ──
-      const amplified = this.amplifier.amplify(options.prompt, {
+      // Small-model wire: rebuild the amplifier per-turn against the
+      // ACTIVE model so a 4B Gemma gets mandatoryRetrieval + 1.5x
+      // reasoning multiplier automatically; claude-opus-4-7 gets the
+      // light-touch tier config. Falls back to the default amplifier
+      // when no session model is set (early turns / no-runtime tests).
+      const activeAmpModel = this.session?.model;
+      const turnAmplifier =
+        typeof activeAmpModel === "string" && activeAmpModel.length > 0
+          ? IntelligenceAmplifier.forModel(activeAmpModel)
+          : this.amplifier;
+      const amplified = turnAmplifier.amplify(options.prompt, {
         workingDir: this.config.workingDir,
         recentErrors: this.recentErrors,
         strictTypes: true,
