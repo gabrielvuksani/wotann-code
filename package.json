@@ -1,6 +1,6 @@
 {
   "name": "wotann",
-  "version": "0.5.53",
+  "version": "0.5.54",
   "description": "WOTANN — The All-Father of AI Agent Harnesses",
   "type": "module",
   "main": "dist/index.js",
