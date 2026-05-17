@@ -38,6 +38,10 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
   const [drawerContent, setDrawerContent] = useState<string | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const searchTokenRef = useRef(0);
+  // Cross-surface parity: closes the "skills.install FEATURE-ABSENT on
+  // all 4 surfaces" gap from the 2026-05-16 audit. The daemon RPC
+  // handler shipped in d88b341c; this modal is the Desktop UI doorway.
+  const [installModalOpen, setInstallModalOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -107,25 +111,40 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
     <div style={{ height: "100%", display: "flex", flexDirection: "row", overflow: "hidden" }}>
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <div style={{ padding: "16px 24px 0 24px" }}>
-          <div style={{ position: "relative" }}>
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search skills by name, tag, or description..."
-              aria-label="Search skills"
+          <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
+            <div style={{ position: "relative", flex: 1 }}>
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search skills by name, tag, or description..."
+                aria-label="Search skills"
+                style={{
+                  width: "100%", minHeight: 44, padding: "0 14px", borderRadius: 10,
+                  background: PALETTE.surface, border: `1px solid ${PALETTE.divider}`,
+                  color: PALETTE.textPrimary, fontSize: 13, outline: "none",
+                }}
+              />
+              {searching && (
+                <span aria-hidden="true" style={{
+                  position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)",
+                  fontSize: 11, color: PALETTE.textTertiary,
+                }}>searching...</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setInstallModalOpen(true)}
+              aria-label="Install a new skill"
               style={{
-                width: "100%", minHeight: 44, padding: "0 14px", borderRadius: 10,
-                background: PALETTE.surface, border: `1px solid ${PALETTE.divider}`,
-                color: PALETTE.textPrimary, fontSize: 13, outline: "none",
+                minHeight: 44, padding: "0 16px", borderRadius: 10, cursor: "pointer",
+                background: PALETTE.accent, color: "#fff",
+                border: `1px solid ${PALETTE.accent}`,
+                fontSize: 13, fontWeight: 600, whiteSpace: "nowrap",
               }}
-            />
-            {searching && (
-              <span aria-hidden="true" style={{
-                position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)",
-                fontSize: 11, color: PALETTE.textTertiary,
-              }}>searching...</span>
-            )}
+            >
+              + Add Skill
+            </button>
           </div>
         </div>
         {error !== null && (
@@ -158,6 +177,222 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
       {openName !== null && (
         <Drawer name={openName} content={drawerContent} loading={drawerLoading} onClose={close} />
       )}
+      {installModalOpen && (
+        <InstallSkillModal
+          onClose={() => setInstallModalOpen(false)}
+          onInstalled={() => {
+            setInstallModalOpen(false);
+            void load();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Install modal ────────────────────────────────────────────────────────
+//
+// Minimal one-form modal that maps Desktop input to the `skills.install`
+// daemon RPC shape (SkillInstallSource + SkillInstallOptions from
+// src/skills/skill-installer.ts). On success the parent SkillsTab calls
+// load() so the new skill appears in the grid immediately.
+function InstallSkillModal({
+  onClose,
+  onInstalled,
+}: {
+  readonly onClose: () => void;
+  readonly onInstalled: () => void;
+}) {
+  const [kind, setKind] = useState<"git" | "local" | "https">("git");
+  const [url, setUrl] = useState("");
+  const [target, setTarget] = useState<"user" | "workspace">("user");
+  const [force, setForce] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const submit = useCallback(async () => {
+    const trimmed = url.trim();
+    if (trimmed.length === 0) {
+      setErrorMsg("URL or path required");
+      return;
+    }
+    setInstalling(true);
+    setErrorMsg(null);
+    try {
+      const result = await safeInvoke<{
+        readonly success: boolean;
+        readonly errors?: readonly string[];
+        readonly installedPath?: string;
+      }>("skills.install", {
+        kind,
+        url: trimmed,
+        target,
+        force,
+      });
+      if (result?.success) {
+        onInstalled();
+      } else {
+        const errs = result?.errors ?? ["skills.install RPC returned non-success"];
+        setErrorMsg(errs.join("; "));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstalling(false);
+    }
+  }, [kind, url, target, force, onInstalled]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Install Skill"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      style={{
+        position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        zIndex: 1000,
+      }}
+    >
+      <div
+        style={{
+          background: PALETTE.surface, color: PALETTE.textPrimary,
+          border: `1px solid ${PALETTE.divider}`, borderRadius: 12,
+          padding: 24, minWidth: 420, maxWidth: 560, width: "90%",
+          display: "flex", flexDirection: "column", gap: 16,
+        }}
+      >
+        <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Install Skill</h2>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <label htmlFor="skill-install-kind" style={{ fontSize: 12, color: PALETTE.textSecondary }}>
+            Source
+          </label>
+          <div style={{ display: "flex", gap: 8 }}>
+            {(["git", "https", "local"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKind(k)}
+                aria-pressed={kind === k}
+                style={{
+                  flex: 1, padding: "8px 12px", borderRadius: 8, cursor: "pointer",
+                  background: kind === k ? PALETTE.accent : PALETTE.surface2,
+                  color: kind === k ? "#fff" : PALETTE.textPrimary,
+                  border: `1px solid ${kind === k ? PALETTE.accent : PALETTE.divider}`,
+                  fontSize: 12, fontWeight: 600,
+                }}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <label htmlFor="skill-install-url" style={{ fontSize: 12, color: PALETTE.textSecondary }}>
+            {kind === "local" ? "Filesystem path" : kind === "git" ? "Git repository URL" : "HTTPS archive URL"}
+          </label>
+          <input
+            id="skill-install-url"
+            type="text"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder={
+              kind === "git" ? "https://github.com/user/skill-repo.git"
+              : kind === "https" ? "https://example.com/skill.tar.gz"
+              : "/path/to/skill-dir"
+            }
+            disabled={installing}
+            autoFocus
+            style={{
+              width: "100%", minHeight: 38, padding: "0 12px", borderRadius: 8,
+              background: PALETTE.surface2, border: `1px solid ${PALETTE.divider}`,
+              color: PALETTE.textPrimary, fontSize: 13, outline: "none",
+            }}
+          />
+        </div>
+        <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
+            <label htmlFor="skill-install-target" style={{ fontSize: 12, color: PALETTE.textSecondary }}>
+              Target
+            </label>
+            <div style={{ display: "flex", gap: 8 }}>
+              {(["user", "workspace"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTarget(t)}
+                  aria-pressed={target === t}
+                  style={{
+                    flex: 1, padding: "8px 12px", borderRadius: 8, cursor: "pointer",
+                    background: target === t ? PALETTE.accent : PALETTE.surface2,
+                    color: target === t ? "#fff" : PALETTE.textPrimary,
+                    border: `1px solid ${target === t ? PALETTE.accent : PALETTE.divider}`,
+                    fontSize: 12, fontWeight: 600,
+                  }}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label
+            style={{
+              display: "flex", alignItems: "center", gap: 6, fontSize: 12,
+              color: PALETTE.textSecondary, cursor: "pointer", marginTop: 22,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={force}
+              onChange={(e) => setForce(e.target.checked)}
+              disabled={installing}
+            />
+            <span>Force (overwrite existing)</span>
+          </label>
+        </div>
+        {errorMsg !== null && (
+          <div
+            role="alert"
+            style={{
+              padding: 10, background: "rgba(255,69,58,0.08)",
+              border: "1px solid rgba(255,69,58,0.3)", borderRadius: 8,
+              color: PALETTE.danger, fontSize: 12,
+            }}
+          >
+            {errorMsg}
+          </div>
+        )}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={installing}
+            style={{
+              padding: "10px 16px", borderRadius: 8, cursor: "pointer",
+              background: PALETTE.surface2, color: PALETTE.textPrimary,
+              border: `1px solid ${PALETTE.divider}`, fontSize: 13, fontWeight: 500,
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void submit()}
+            disabled={installing || url.trim().length === 0}
+            style={{
+              padding: "10px 20px", borderRadius: 8,
+              cursor: installing || url.trim().length === 0 ? "not-allowed" : "pointer",
+              opacity: installing || url.trim().length === 0 ? 0.6 : 1,
+              background: PALETTE.accent, color: "#fff",
+              border: `1px solid ${PALETTE.accent}`, fontSize: 13, fontWeight: 600,
+            }}
+          >
+            {installing ? "Installing…" : "Install"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
