@@ -84,6 +84,37 @@ export interface ProviderDefault {
    * cross-provider hop will route via explicit `defaultModel` instead.
    */
   readonly modelFamilies: readonly string[];
+  /**
+   * Per-model harness profile, keyed on the bare model id (no provider
+   * prefix). Optional because most providers don't have empirical harness
+   * data for specific models — they fall through to DEFAULT_PROFILE_DATA
+   * in `getModelProfile()`. Folded in from MODEL_PROFILES at
+   * `src/intelligence/forgecode-techniques.ts` so each provider's adapter
+   * owns its own per-model quirks alongside envKeys, baseUrl, defaultModel,
+   * and modelFamilies (QB#19 — second source of truth eliminated). The
+   * lookup-key context (provider + model) is NOT duplicated in the value;
+   * `getModelProfile()` hydrates those fields on return.
+   */
+  readonly modelHarnessProfiles?: Readonly<Record<string, ModelHarnessProfileData>>;
+}
+
+/**
+ * Empirical harness profile for a specific (provider, model) combination.
+ * Drives how WOTANN drives that model: prompt style, tool-call format,
+ * thinking style, etc. Values come from real model testing — they don't
+ * compress to tier-level defaults. Storage is keyed by bare model id in
+ * the enclosing provider's `modelHarnessProfiles` map; the provider + model
+ * fields visible on the public `ModelHarnessProfile` shape are hydrated
+ * at lookup time by `getModelProfile()`.
+ */
+export interface ModelHarnessProfileData {
+  readonly promptStyle: "xml" | "markdown" | "json";
+  readonly toolCallFormat: "native" | "xml-injected" | "json-injected";
+  readonly thinkingStyle: "native-extended" | "cot-prompt" | "none";
+  readonly maxToolCallsPerTurn: number;
+  readonly preferredTemperature: number;
+  readonly knownWeaknesses: readonly string[];
+  readonly strengthAdjustments: readonly string[];
 }
 
 /**
@@ -97,6 +128,26 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["ANTHROPIC_API_KEY"],
     label: "Anthropic",
     modelFamilies: ["claude-"],
+    modelHarnessProfiles: {
+      [ANTHROPIC_OPUS]: {
+        promptStyle: "xml",
+        toolCallFormat: "native",
+        thinkingStyle: "native-extended",
+        maxToolCallsPerTurn: 20,
+        preferredTemperature: 0.7,
+        knownWeaknesses: ["over-verbose responses", "scope creep"],
+        strengthAdjustments: ["excellent at multi-step reasoning", "strong code review"],
+      },
+      [ANTHROPIC_SONNET]: {
+        promptStyle: "xml",
+        toolCallFormat: "native",
+        thinkingStyle: "native-extended",
+        maxToolCallsPerTurn: 15,
+        preferredTemperature: 0.5,
+        knownWeaknesses: ["may skip verification steps"],
+        strengthAdjustments: ["fast iteration", "good at targeted edits"],
+      },
+    },
   },
   "anthropic-cli": {
     defaultModel: ANTHROPIC_SONNET,
@@ -114,6 +165,26 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     label: "OpenAI",
     baseUrl: "https://api.openai.com/v1",
     modelFamilies: ["gpt-", "o1-", "o3-"],
+    modelHarnessProfiles: {
+      [OPENAI_ORACLE]: {
+        promptStyle: "markdown",
+        toolCallFormat: "native",
+        thinkingStyle: "cot-prompt",
+        maxToolCallsPerTurn: 10,
+        preferredTemperature: 0.6,
+        knownWeaknesses: ["nested schema confusion", "path separator issues on unix"],
+        strengthAdjustments: ["strong at structured output", "reliable JSON generation"],
+      },
+      "codex-cli": {
+        promptStyle: "markdown",
+        toolCallFormat: "json-injected",
+        thinkingStyle: "none",
+        maxToolCallsPerTurn: 8,
+        preferredTemperature: 0.3,
+        knownWeaknesses: ["limited context window", "minimal reasoning"],
+        strengthAdjustments: ["extremely fast", "code-first approach"],
+      },
+    },
   },
   "openai-compat": {
     defaultModel: OPENAI_DEFAULT,
@@ -147,6 +218,17 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     envKeys: ["GEMINI_API_KEY", "GOOGLE_AI_API_KEY"],
     label: "Google Gemini",
     modelFamilies: ["gemini-"],
+    modelHarnessProfiles: {
+      "gemini-3.1-pro": {
+        promptStyle: "json",
+        toolCallFormat: "native",
+        thinkingStyle: "native-extended",
+        maxToolCallsPerTurn: 12,
+        preferredTemperature: 0.5,
+        knownWeaknesses: ["inconsistent tool argument names"],
+        strengthAdjustments: ["strong multi-modal", "large context window"],
+      },
+    },
   },
   vertex: {
     defaultModel: "gemini-3.1-pro",
