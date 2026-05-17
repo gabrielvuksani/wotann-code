@@ -50,6 +50,13 @@ import { SOPPanel } from "./components/sop/SOPPanel";
 // (the command palette, status bar pills, diagnostics menus) fire the
 // event to bring the sheet up. Closes QB#19 and the H1 audit finding.
 import { VerifierPanel } from "./components/verifier/VerifierPanel";
+// Audit-B parity gaps closure (2026-05-17) — LSPEditorPanel and ComposerPanel
+// were shipped by parallel write agent W4 but had no mount point. iOS already
+// calls lsp.symbols/hover/completion/definition and composer.plan/apply
+// against the daemon; Desktop now matches. Same `wotann:open-X` modal
+// pattern as VerifierPanel above.
+import { LSPEditorPanel } from "./components/lsp/LSPEditorPanel";
+import { ComposerPanel } from "./components/composer/ComposerPanel";
 // V9 Wave 2-M — daemon→window event bridge. `createEventBridge()` was
 // shipped in Wave 0 but never started. Mounting it once at App root
 // converts daemon notifications (creations.updated, computer.session,
@@ -137,6 +144,10 @@ export function App() {
   // to bring the sheet up. Closing the modal does not affect the
   // daemon's verifier state — that's owned by the engine + RPC.
   const [verifierOpen, setVerifierOpen] = useState(false);
+  // Audit-B parity closure — LSPEditorPanel + ComposerPanel modals
+  // driven by `wotann:open-lsp` / `wotann:open-composer` events.
+  const [lspOpen, setLspOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
 
   // Round 63 turn-27 — top-of-window error banner for structured stream
   // errors (auth-expired, rate-limited, codex-failed, etc.) surfaced via
@@ -223,6 +234,25 @@ export function App() {
     }
     window.addEventListener("wotann:open-patron", onOpen);
     return () => window.removeEventListener("wotann:open-patron", onOpen);
+  }, []);
+
+  // Audit-B parity closure (2026-05-17) — LSPEditorPanel + ComposerPanel
+  // open-trigger subscribers. Producers (command palette, sidebar entries,
+  // status-bar pills) fire `wotann:open-lsp` or `wotann:open-composer` to
+  // surface the panel as a modal sheet.
+  useEffect(() => {
+    function onLsp() {
+      setLspOpen(true);
+    }
+    function onComposer() {
+      setComposerOpen(true);
+    }
+    window.addEventListener("wotann:open-lsp", onLsp);
+    window.addEventListener("wotann:open-composer", onComposer);
+    return () => {
+      window.removeEventListener("wotann:open-lsp", onLsp);
+      window.removeEventListener("wotann:open-composer", onComposer);
+    };
   }, []);
 
   // V9 T5.2 — CursorTrailOverlay subscriber. Anywhere the desktop app
@@ -952,6 +982,86 @@ export function App() {
             }}
           >
             <VerifierPanel />
+          </div>
+        </div>
+      )}
+
+      {/* Audit-B parity gap closure — LSPEditorPanel modal. */}
+      {lspOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="LSP Editor"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLspOpen(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setLspOpen(false);
+          }}
+          tabIndex={-1}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(7, 9, 15, 0.78)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: 32,
+          }}
+        >
+          <div
+            style={{
+              width: "min(960px, 100%)",
+              maxHeight: "min(820px, 100%)",
+              overflow: "auto",
+              background: "var(--surface-1)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 12,
+            }}
+          >
+            <LSPEditorPanel />
+          </div>
+        </div>
+      )}
+
+      {/* Audit-B parity gap closure — ComposerPanel modal. */}
+      {composerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Composer"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setComposerOpen(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setComposerOpen(false);
+          }}
+          tabIndex={-1}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(7, 9, 15, 0.78)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: 32,
+          }}
+        >
+          <div
+            style={{
+              width: "min(820px, 100%)",
+              maxHeight: "min(820px, 100%)",
+              overflow: "auto",
+              background: "var(--surface-1)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 12,
+            }}
+          >
+            <ComposerPanel />
           </div>
         </div>
       )}
