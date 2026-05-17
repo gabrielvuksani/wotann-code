@@ -142,6 +142,25 @@ export interface ModelHarnessProfile {
   readonly strengthAdjustments: readonly string[];
 }
 
+// TECH-DEBT (vendor-agnostic audit 2026-05-16, CRIT category):
+// MODEL_PROFILES is a hand-maintained lookup keyed on `provider/model`
+// strings — a 2nd source of truth alongside the provider registry.
+// Adding a new model requires editing this map + PROVIDER_DEFAULTS
+// independently, which drifts.
+//
+// Refactor target (~200 LOC across 4 consumers — defer to a dedicated
+// session): expose `getModelHarnessProfile(modelId)` on each
+// ProviderAdapter so the profile lives next to the model knowledge
+// (adapter authors know their own model's quirks best). This file
+// becomes a thin selector that walks the adapter list. Consumers in
+// src/core/runtime.ts + src/sandbox/executor.ts + src/lib.ts then
+// just call the registry, never knowing specific model names.
+//
+// Why each entry exists as-is for now: the values are EMPIRICAL
+// observations from real model testing — claude-opus-4-7 is verbose,
+// codex-cli has limited context, gemini-3.1-pro has tool-arg
+// inconsistency. These don't compress to tier-level defaults. Keep
+// the data, move its OWNERSHIP into the adapter layer.
 const MODEL_PROFILES: ReadonlyMap<string, ModelHarnessProfile> = new Map([
   [
     "anthropic/claude-opus-4-7",
