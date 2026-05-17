@@ -879,6 +879,59 @@ program
     console.log(lines.join("\n"));
   });
 
+// ── wotann model-info (small-model amplifier introspection) ──────
+// Surfaces what the harness knows about a given model id: size tier,
+// param-count heuristic, amplifier profile, recommended AmplifierConfig.
+// Pure local lookup — no daemon round-trip. Useful before pulling a
+// model from Ollama so users know how much scaffolding the harness
+// will apply.
+program
+  .command("model-info <modelId>")
+  .description("Show size tier + amplifier profile + recommended config for a model id")
+  .option("--json", "Emit JSON instead of human-readable lines")
+  .action(async (modelId: string, opts: { json?: boolean }) => {
+    const { classifyModelSize, getAmplifierProfile } =
+      await import("./providers/model-size-classifier.js");
+    const { getAmplifierConfigForModel } =
+      await import("./intelligence/amplifier-config-selector.js");
+    const classification = classifyModelSize(modelId);
+    const profile = getAmplifierProfile(modelId);
+    const config = getAmplifierConfigForModel(modelId);
+
+    if (opts.json === true) {
+      console.log(JSON.stringify({ classification, profile, config }, null, 2));
+      return;
+    }
+
+    const lines = [
+      `Model: ${modelId}`,
+      `Tier:  ${classification.tier.toUpperCase()}`,
+      `Reason: ${classification.reason}`,
+      classification.paramsB !== null
+        ? `Params (B): ${classification.paramsB}`
+        : `Params (B): unknown`,
+      "",
+      "Amplifier profile (verifier-engine, reasoning-sandwich, output-truncation):",
+      `  reasoningBudgetMultiplier  ${profile.reasoningBudgetMultiplier}x`,
+      `  verifierSamplingRate       ${profile.verifierSamplingRate}`,
+      `  toolRetryBudget            ${profile.toolRetryBudget}`,
+      `  contextFoldRatio           ${profile.contextFoldRatio}`,
+      `  eagerInputSanitize         ${profile.eagerInputSanitize}`,
+      `  toolOutputCharLimit        ${profile.toolOutputCharLimit} chars`,
+      "",
+      "Recommended AmplifierConfig (intelligence/amplifier.ts):",
+      `  mandatoryPlanning          ${config.mandatoryPlanning}`,
+      `  mandatoryRetrieval         ${config.mandatoryRetrieval}`,
+      `  progressiveReasoning       ${config.progressiveReasoning}`,
+      `  forcedVerification         ${config.forcedVerification}`,
+      `  semanticDiscovery          ${config.semanticDiscovery}`,
+      `  toolCallCorrection         ${config.toolCallCorrection}`,
+      `  preCompletionChecklist     ${config.preCompletionChecklist}`,
+      `  reasoningBudgetMultiplier  ${config.reasoningBudgetMultiplier}x`,
+    ];
+    console.log(lines.join("\n"));
+  });
+
 // ── wotann trust (workspace trust ledger — SB-N1) ────────────
 // Without this CLI surface, users silently lose CLAUDE.md / AGENTS.md /
 // .cursorrules loading on every untrusted-workspace prompt.
