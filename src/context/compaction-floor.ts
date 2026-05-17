@@ -48,7 +48,11 @@ export const MINIMUM_AUTO_COMPACTION_TOKENS = 500_000;
 /** The mandatory entries every floor table must carry. */
 interface ProviderFloorTable {
   readonly "claude-opus-4-7": number;
+  // Sonnet 4-6 (pre-V4) kept for back-compat with callers that still
+  // ship the old slug; 4-7 (current) is the canonical key per
+  // PROVIDER_DEFAULTS. Both map to the same floor.
   readonly "claude-sonnet-4-6": number;
+  readonly "claude-sonnet-4-7": number;
   readonly "claude-haiku-4-5": number;
   readonly default: number;
   readonly [provider: string]: number;
@@ -67,6 +71,9 @@ interface ProviderFloorTable {
 export const PROVIDER_COMPACTION_FLOORS: ProviderFloorTable = Object.freeze({
   // V4 / 1M-context Claude models — 500K floor.
   "claude-opus-4-7": MINIMUM_AUTO_COMPACTION_TOKENS,
+  // Canonical Sonnet 4 series — both slugs accepted; 4-7 is current,
+  // 4-6 is the pre-V4 alias still emitted by older clients.
+  "claude-sonnet-4-7": MINIMUM_AUTO_COMPACTION_TOKENS,
   "claude-sonnet-4-6": MINIMUM_AUTO_COMPACTION_TOKENS,
   // V3.5-class (200K context) — proportionally lower floor.
   "claude-haiku-4-5": 200_000,
