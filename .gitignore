@@ -489,3 +489,5 @@ docs/TAURI_RUST_*.md
 
 # Archived files
 *.archived.md
+.filter-replacements
+.filter-repo-msg-callback.py

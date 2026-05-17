@@ -43,13 +43,23 @@ export type { OSKeyLabelProps } from "./OSKeyLabel.js";
 export { WidthAwareLayout, useTerminalWidth } from "./WidthAwareLayout.js";
 export type { WidthAwareLayoutProps, TerminalWidthState } from "./WidthAwareLayout.js";
 
-export { OverlayManager, useOverlayManager } from "./OverlayManager.js";
+export { OverlayManager, useOverlayManager, OverlayPaletteMount } from "./OverlayManager.js";
 export type {
   OverlayManagerProps,
   OverlayState,
   OverlayKind,
   OverlayManagerHandle,
+  OverlayPaletteMountProps,
 } from "./OverlayManager.js";
+
+// ── v3 modal command palette (Ctrl+P / explicit-open overlay) ────────
+// CommandPaletteV3 closes the zombie OverlayKind="palette" hint — the
+// kind was declared by OverlayManager but no component was mounted.
+// The mount helper above (`OverlayPaletteMount`) is the recommended
+// integration point; the bare component is exported for tests + shells
+// that want to compose their own overlay slot.
+export { CommandPaletteV3 } from "./CommandPaletteV3.js";
+export type { CommandPaletteV3Props } from "./CommandPaletteV3.js";
 
 // ── v3 chrome contract (2026-05-16 redesign — Aurora + Night-Drive) ──
 export { GradientBanner } from "./GradientBanner.js";

@@ -38,6 +38,8 @@
 
 import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { useInput } from "ink";
+import { CommandPaletteV3 } from "./CommandPaletteV3.js";
+import type { SlashCommand } from "../../slash-commands/index.js";
 
 /**
  * Overlay kinds supported by the v3 minimal start. Extension is a
@@ -154,4 +156,67 @@ export function OverlayManager({
  */
 export function useOverlayManager(): OverlayManagerHandle {
   return useContext(OverlayContext);
+}
+
+// ── Palette mount helper ────────────────────────────────────────────
+//
+// The manager intentionally does NOT render the overlays itself — it
+// owns state, not paint. But the v3 OverlayKind ladder declared
+// `"palette"` before any component existed to render it, leaving the
+// kind as a zombie footer hint. This helper closes that gap WITHOUT
+// breaking the "manager owns state, not paint" contract: callers opt
+// in by mounting `<OverlayPaletteMount commands={...} />` next to
+// their other overlay slots. The helper reads the overlay state from
+// context, renders nothing when the kind is not `"palette"`, and
+// dispatches `onSelect` to the caller-supplied callback.
+//
+// Why a thin component instead of inlining the conditional in every
+// shell: AppV3 today only paints a footer hint. v3-promoted shells,
+// the iOS embedder, the desktop bridge, and the Tauri shell all want
+// the SAME palette mount pattern. Pinning it to one component keeps
+// the wire consistent — change the palette mount once here and every
+// surface picks it up.
+
+export interface OverlayPaletteMountProps {
+  /**
+   * Slash-router commands to surface in the palette. Typically the
+   * output of `slashRouter.list()` from the shell's mount point.
+   */
+  readonly commands: readonly SlashCommand[];
+  /**
+   * Called when the user picks a command via Enter. The shell is
+   * responsible for executing the handler with a proper SlashContext
+   * — the mount helper deliberately does not own that wiring.
+   */
+  readonly onSelect: (command: SlashCommand) => void;
+  /**
+   * Optional max-visible override forwarded to the palette.
+   */
+  readonly maxVisible?: number;
+}
+
+/**
+ * Render the v3 CommandPalette overlay when the active overlay kind
+ * is `"palette"`. Returns `null` otherwise so the parent layout
+ * doesn't reserve a row for the missing overlay.
+ *
+ * Dismissal is wired through the overlay handle's `close()` — the
+ * palette's Esc keystroke routes back to the manager, which clears
+ * the overlay state, which unmounts the palette on the next render.
+ */
+export function OverlayPaletteMount({
+  commands,
+  onSelect,
+  maxVisible,
+}: OverlayPaletteMountProps): React.ReactElement | null {
+  const overlay = useOverlayManager();
+  if (overlay.state.kind !== "palette") return null;
+  return (
+    <CommandPaletteV3
+      commands={commands}
+      onSelect={onSelect}
+      onClose={overlay.close}
+      maxVisible={maxVisible}
+    />
+  );
 }
