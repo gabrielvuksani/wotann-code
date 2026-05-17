@@ -167,6 +167,30 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
       required: ["pattern"],
     },
   },
+  {
+    name: "NotebookRead",
+    description:
+      "Read a Jupyter notebook (.ipynb). Returns each cell's type and source. Truncated like Read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_path: { type: "string", description: "Absolute path to the .ipynb file" },
+      },
+      required: ["file_path"],
+    },
+  },
+  {
+    name: "ExitPlanMode",
+    description:
+      "Signal that research/planning is complete and present the concrete plan. Call when you are ready to act.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        plan: { type: "string", description: "The concrete step-by-step plan" },
+      },
+      required: ["plan"],
+    },
+  },
 ];
 
 /**
@@ -193,6 +217,10 @@ export async function executeAgentTool(
         return await execGrep(toolInput, ctx);
       case "Glob":
         return await execGlob(toolInput, ctx);
+      case "NotebookRead":
+        return await execNotebookRead(toolInput, ctx);
+      case "ExitPlanMode":
+        return execExitPlanMode(toolInput);
       default:
         return `[Error] Unknown tool: ${toolName}`;
     }
@@ -267,6 +295,54 @@ async function execRead(input: Record<string, unknown>, ctx: AgentToolContext): 
   const truncated = lines.length > offset - 1 + limit;
   const numbered = slice.map((line, i) => `${String(offset + i).padStart(6)}\t${line}`).join("\n");
   return truncated ? `${numbered}\n[…${lines.length - (offset - 1 + limit)} more lines]` : numbered;
+}
+
+async function execNotebookRead(
+  input: Record<string, unknown>,
+  ctx: AgentToolContext,
+): Promise<string> {
+  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  if (!filePath) return "[Error] NotebookRead: file_path is required";
+  if (!existsSync(filePath)) return `[Error] NotebookRead: file not found: ${filePath}`;
+  let nb: unknown;
+  try {
+    nb = JSON.parse(await fs.readFile(filePath, "utf-8"));
+  } catch (e) {
+    return `[Error] NotebookRead: not a valid .ipynb (JSON parse failed): ${
+      e instanceof Error ? e.message : String(e)
+    }`;
+  }
+  const cells =
+    nb && typeof nb === "object" && Array.isArray((nb as { cells?: unknown }).cells)
+      ? ((nb as { cells: unknown[] }).cells as Array<Record<string, unknown>>)
+      : null;
+  if (!cells) return `[Error] NotebookRead: no \`cells\` array in ${filePath}`;
+  if (cells.length === 0) return `[Error] NotebookRead: notebook has no cells: ${filePath}`;
+  const rendered = cells
+    .map((c, i) => {
+      const src = Array.isArray(c["source"])
+        ? (c["source"] as unknown[]).join("")
+        : String(c["source"] ?? "");
+      return `[cell ${i} · ${String(c["cell_type"] ?? "unknown")}]\n${src}`;
+    })
+    .join("\n\n");
+  const lines = rendered.split("\n");
+  if (lines.length > READ_LINE_LIMIT) {
+    return `${lines.slice(0, READ_LINE_LIMIT).join("\n")}\n[…${
+      lines.length - READ_LINE_LIMIT
+    } more lines]`;
+  }
+  return rendered;
+}
+
+function execExitPlanMode(input: Record<string, unknown>): string {
+  const plan = String(input["plan"] ?? "").trim();
+  if (!plan) return "[Error] ExitPlanMode: plan is required";
+  // Control tool: surface the plan so the loop owner can gate execution.
+  // The model gets a real, non-empty acknowledgement (QB#3) instead of
+  // "[Error] Unknown tool" — the actual plan-mode gating is a runtime
+  // concern, not this executor's.
+  return `Plan acknowledged — ready to execute:\n${plan}`;
 }
 
 async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {

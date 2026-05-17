@@ -46,4 +46,46 @@ describe("TUI agent tools", () => {
     expect(result).toContain("node-fallback");
     expect(result).not.toContain("README.md");
   });
+
+  it("ExitPlanMode acknowledges the plan (control tool, never [Error])", async () => {
+    const result = await executeAgentTool(
+      "ExitPlanMode",
+      { plan: "1. read the file\n2. edit it" },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+
+    expect(result).not.toMatch(/^\[Error\]/);
+    expect(result).toContain("read the file");
+  });
+
+  it("NotebookRead extracts cell sources from a .ipynb", async () => {
+    const nb = {
+      cells: [
+        { cell_type: "markdown", source: ["# Title\n"] },
+        { cell_type: "code", source: ["print('hi')\n", "x = 1"] },
+      ],
+    };
+    writeFileSync(join(root, "n.ipynb"), JSON.stringify(nb));
+
+    const result = await executeAgentTool(
+      "NotebookRead",
+      { file_path: join(root, "n.ipynb") },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+
+    expect(result).not.toMatch(/^\[Error\]/);
+    expect(result).toContain("# Title");
+    expect(result).toContain("print('hi')");
+    expect(result).toContain("x = 1");
+  });
+
+  it("NotebookRead fails closed (string, not throw) on a non-notebook file", async () => {
+    writeFileSync(join(root, "bad.ipynb"), "not json at all");
+    const result = await executeAgentTool(
+      "NotebookRead",
+      { file_path: join(root, "bad.ipynb") },
+      { workingDir: root, permissionMode: "auto-approve" },
+    );
+    expect(result).toMatch(/^\[Error\] NotebookRead/);
+  });
 });
