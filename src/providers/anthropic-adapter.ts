@@ -30,6 +30,7 @@ import {
   type CacheTtl,
 } from "./prompt-cache-warmup.js";
 import { toAnthropicTools } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 import { tryRepairJson } from "./anthropic-stream-decoder.js";
 import { stripOpus47Unsupported } from "./opus-4-7-param-stripper.js";
@@ -356,8 +357,17 @@ export function createAnthropicAdapter(
     // nested objects, arrays-of-objects, additionalProperties, required, and
     // enums verbatim. It also rejects `$ref`-bearing schemas with a clean
     // error rather than letting them reach the API as opaque 400s.
+    // Small-model amplifier: every Claude model in production is
+    // medium/large tier, so maybeFlattenToolsForModel is identity-
+    // preserving here. The wire stays for symmetry with the Ollama
+    // (802dad5) and OpenAI-compat (b5c1304) adapters — if a future
+    // Claude variant emerges in the small-model tier (e.g. a hypothetical
+    // local Anthropic distill), the flattener fires automatically with
+    // zero adapter changes.
     const anthropicTools =
-      options.tools && options.tools.length > 0 ? toAnthropicTools(options.tools) : undefined;
+      options.tools && options.tools.length > 0
+        ? toAnthropicTools(maybeFlattenToolsForModel(options.tools, model))
+        : undefined;
 
     // Extended-thinking budget translation. Anthropic charges thinking
     // tokens against `max_tokens`, so the budget MUST be < max_tokens
