@@ -32,12 +32,7 @@ describe("classifyTaskType — tag inference", () => {
     expect(classifyTaskType("There's a bug in the list renderer.")).toBe("bug-fix");
   });
 
-  // TODO(exemplar-classifier): three classifier tests skipped pending
-  // classifier regex tightening — "crashes" needs `\bcrash(es|ing|ed)?\b`
-  // and explanation/summarization must run BEFORE bug-fix so "Why does
-  // this fail?" maps to explanation, not bug-fix. Tracked as follow-up
-  // to the exemplar-injector agent. 17 of 20 classifier tests pass.
-  it.skip("flags bug-fix on 'crash'", () => {
+  it("flags bug-fix on 'crash'", () => {
     expect(classifyTaskType("App crashes when items is null")).toBe("bug-fix");
   });
 
@@ -65,7 +60,7 @@ describe("classifyTaskType — tag inference", () => {
     expect(classifyTaskType("Explain how Object.freeze works.")).toBe("explanation");
   });
 
-  it.skip("flags explanation on leading 'Why'", () => {
+  it("flags explanation on leading 'Why'", () => {
     expect(classifyTaskType("Why does the typecheck fail here?")).toBe("explanation");
   });
 
@@ -73,7 +68,7 @@ describe("classifyTaskType — tag inference", () => {
     expect(classifyTaskType("Summarize this diff in one sentence.")).toBe("summarization");
   });
 
-  it.skip("flags summarization on 'TL;DR'", () => {
+  it("flags summarization on 'TL;DR'", () => {
     expect(classifyTaskType("TL;DR the error log please.")).toBe("summarization");
   });
 
