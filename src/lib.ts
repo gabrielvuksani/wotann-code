@@ -3194,6 +3194,16 @@ export {
 // bare-URL hint on terminals that don't recognise OSC 8.
 export { osc8Hyperlink, supportsOsc8 } from "./ui/theme/osc8-hyperlink.js";
 
+// Secondary verifier model selector (Aider editor_model pattern).
+// Pick a cheaper/faster model from the same provider for the verifier
+// loop — pair with `createJudgeAdapter({verifierModel})` to route the
+// verifier away from the main task's expensive model.
+export { pickVerifierModel } from "./verification/verifier-model-selector.js";
+export type {
+  VerifierModelSelection,
+  VerifierSelectorConfig,
+} from "./verification/verifier-model-selector.js";
+
 // Terminal slash commands — /tui, /terminal-setup.
 export {
   TERMINAL_COMMANDS,

@@ -28,12 +28,29 @@ import { sanitizeJudgeInput } from "./judge-input-sanitizer.js";
  * @param adapter — any of WOTANN's 22 ProviderAdapters
  * @param model — optional model id; falls back to the adapter's default
  * @param maxTokens — hard cap on judge response length (default 800)
+ * @param verifierModel — optional Aider-`editor_model`-pattern override
+ *   that points the verifier at a CHEAPER/FASTER model from the SAME
+ *   provider adapter (e.g., main=opus-4-7 verify=haiku-4-5). When set,
+ *   this wins over `model`. Pair with `pickVerifierModel()` from
+ *   `verifier-model-selector.ts` to resolve the right downgrade target
+ *   for the active main model.
  */
 export function createJudgeAdapter(
   adapter: ProviderAdapter,
-  options?: { readonly model?: string; readonly maxTokens?: number },
+  options?: {
+    readonly model?: string;
+    readonly maxTokens?: number;
+    readonly verifierModel?: string;
+  },
 ): JudgeAdapter {
-  const providerLabel = `${adapter.name}${options?.model ? ":" + options.model : ""}`;
+  // Verifier-model override wins over the explicit model. Resolved
+  // once at factory time so the providerLabel stays stable for the
+  // call site that records costs / observability.
+  const effectiveModel = options?.verifierModel ?? options?.model;
+  const labelSuffix = effectiveModel ? ":" + effectiveModel : "";
+  const labelMode =
+    options?.verifierModel && options.verifierModel !== options.model ? "·verify" : "";
+  const providerLabel = `${adapter.name}${labelSuffix}${labelMode}`;
   const maxTokens = options?.maxTokens ?? 800;
 
   async function query(prompt: string, opts?: { readonly timeoutMs?: number }): Promise<string> {
@@ -62,7 +79,7 @@ export function createJudgeAdapter(
 
     const queryOptions: UnifiedQueryOptions = {
       prompt: safePrompt,
-      ...(options?.model ? { model: options.model } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       maxTokens,
       // Cost-tracker attribution. Verifier spend groups under this flow.
       flow: LLMFlow.CRITIC_REVIEW,
