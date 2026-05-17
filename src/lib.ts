@@ -100,6 +100,24 @@ export {
   detectContradiction as detectMemoryContradiction,
   type MultiTurnEntry,
 } from "./memory/pluggable-provider.js";
+// KG-augmented retrieval wire (sprint-2 resurrection — Blitzy port).
+// Exported here so external consumers can request a per-store KG
+// builder without poking at `src/intelligence/kg-builder.ts` directly.
+export { KgStore, getKgStore, type KnowledgeQueryResult } from "./memory/kg-store.js";
+export {
+  KGBuilder,
+  KG_EDGE_RELATIONS,
+  KG_NODE_TYPES,
+  extractFromSourceRegex,
+  type BuildOptions as KGBuildOptions,
+  type BuildSummary as KGBuildSummary,
+  type CodeSymbolKind,
+  type ExtractedSymbol,
+  type ExtractedImport,
+  type ExtractedCall,
+  type ExtractedTypeRef,
+  type FileExtraction,
+} from "./intelligence/kg-builder.js";
 
 // ── Channels ─────────────────────────────────────────────
 export { ChannelGateway, type ChannelMessage, type ChannelType } from "./channels/gateway.js";
@@ -1979,7 +1997,21 @@ export {
 } from "./tools/image-gen-router.js";
 
 // ── Phase D — Video Processor ──────────────────────────
-// S2-9: VideoProcessor removed — never invoked during any query.
+// Resurrected from sprint-2 deletion. Re-exported so the iOS Composer
+// can call the runtime's `extractFramesSafe` / `transcribeAudioSafe`
+// methods without instantiating a getter-only zombie on Runtime (QB#19).
+export {
+  VideoProcessor,
+  VideoProcessorError,
+  type VideoMetadata,
+  type FrameInfo,
+  type FrameAnalysis,
+  type TranscriptionSegment,
+  // Disambiguated name — `TranscriptionResult` is already exported from
+  // `./voice/voice-pipeline.js`. Both surface the same shape; the
+  // video-processor variant carries timestamped segments + language.
+  type TranscriptionResult as VideoTranscriptionResult,
+} from "./intelligence/video-processor.js";
 
 // ── Phase D — Auto-Reviewer ────────────────────────────
 export {
@@ -2074,7 +2106,20 @@ export {
   type AutoArchiveConfig,
 } from "./hooks/auto-archive.js";
 
-// S2-9: RDAgent removed — instantiated but never invoked anywhere.
+// RD-Agent — resurrected sprint-2 deletion. Used by harness-evolver.ts
+// as the research-candidate filter for AmplifierConfig mutator seeds
+// (QB#19 live caller in `src/learning/harness-evolver.ts`).
+export {
+  RDAgent,
+  runResearchCandidate,
+  type RDExperiment,
+  type RDConfig,
+  type RDReport,
+  type EvaluationCriterion,
+  type ResearchCandidate,
+  type ResearchCandidateInput,
+  type ResearchCandidateResult,
+} from "./intelligence/rd-agent.js";
 
 // ── Phase DX20 — Rate Limit Resume ─────────────────────
 export {

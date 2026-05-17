@@ -23,6 +23,7 @@
  */
 
 import type { AmplifierConfig } from "../intelligence/amplifier.js";
+import { runResearchCandidate, type ResearchCandidate } from "../intelligence/rd-agent.js";
 import { optimize, type Candidate, type OptimizerConfig } from "./gepa-optimizer.js";
 import type {
   AmplifierEvaluator,
@@ -100,8 +101,37 @@ export async function evolveAmplifierConfig(
   // 2. Seed population: baseline + initial perturbations from the
   //    caller's mutator. We ask for populationSize-1 perturbations so
   //    the baseline always survives as gen-0 elite.
+  //
+  //    The seed candidates are first run through the RD-Agent
+  //    research-candidate adapter — a cheap keep/discard pass that
+  //    filters obviously-bad mutator variants before they enter the
+  //    GEPA loop. This is the live wire for `src/intelligence/rd-agent.ts`
+  //    (QB#19: rd-agent has a non-test caller).
   const seedVariants = await input.mutator(input.baselineConfig, Math.max(0, populationSize - 1));
-  const initialPopulation: readonly AmplifierConfig[] = [input.baselineConfig, ...seedVariants];
+  const seedScores = await Promise.all(seedVariants.map((v) => scoreConfig(v)));
+  const seedCandidates: readonly ResearchCandidate[] = seedVariants.map((v, idx) => ({
+    hypothesis: `seed-${idx}:${hashConfig(v)}`,
+    metrics: { fitness: seedScores[idx] ?? 0, lift: (seedScores[idx] ?? 0) - baselineScore },
+  }));
+  const rdReport = await runResearchCandidate({
+    objective: `evolve(${input.modelId}/${input.tier})`,
+    candidates: seedCandidates,
+  });
+  // Keep the variants the RD loop marked "keep". When everything was
+  // discarded we keep the original seedVariants so GEPA still has a
+  // population to work with — honest fallback per QB#6.
+  const keptIndices = new Set(
+    rdReport.kept.map((e) => {
+      const m = /^seed-(\d+):/.exec(e.hypothesis);
+      return m ? parseInt(m[1]!, 10) : -1;
+    }),
+  );
+  const filteredSeedVariants: readonly AmplifierConfig[] =
+    keptIndices.size > 0 ? seedVariants.filter((_, idx) => keptIndices.has(idx)) : seedVariants;
+  const initialPopulation: readonly AmplifierConfig[] = [
+    input.baselineConfig,
+    ...filteredSeedVariants,
+  ];
 
   // 3. Build GEPA config. Note: we wrap input.mutator so GEPA sees the
   //    standard (parent, count) signature. The evaluator is wrapped to

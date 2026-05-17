@@ -3,7 +3,8 @@
  *
  * WHAT: The transport-layer client that talks to the desktop WOTANN
  *   engine over WebSocket. Wraps OkHttp's WebSocket API with a
- *   structured request/response + subscription model.
+ *   JSON-RPC envelope (request id + method + params, response result +
+ *   error, plus method-less events for streaming).
  *
  * WHY: V9 §FT.3.3 mandates that the Android app talks to the
  *   desktop bridge over a stable, encrypted WebSocket. OkHttp's
@@ -14,17 +15,19 @@
  *   implementations. Should NEVER be referenced directly from a
  *   Composable.
  *
- * HOW: Currently a skeleton with connect/disconnect/send/subscribe
- *   stubs. The 12-week implementation will:
- *     - Wire up OkHttp WebSocketListener
- *     - Implement an RPC envelope (id, method, params, result, error)
- *     - Multiplex multiple in-flight calls over the single socket
- *     - Handle reconnection with exponential backoff
- *     - Push events into per-subscription Flow<…>s
- *     - Support cert pinning for the desktop's self-signed cert
+ * HOW:
+ *   - Public `interface RpcClient` defines the surface that the rest
+ *     of the app depends on. Interfaces stay tight; the concrete class
+ *     `OkHttpRpcClient` carries the full OkHttp wiring.
+ *   - Concrete impl lives in OkHttpRpcClient.kt (sibling file).
+ *   - `StubRpcClient` is retained for tests / DI fallback. Production
+ *     code wires through `OkHttpRpcClient`.
  *
- * Honest stub: every method throws NotImplementedError. The signature
- *   is stable; the body will be filled in by the impl phase.
+ *   Wire shape (mirrors ios/WOTANN/Networking/RPCClient.swift):
+ *     request:  { "jsonrpc": "2.0", "id": <int>, "method": <str>, "params": <obj> }
+ *     response: { "jsonrpc": "2.0", "id": <int>, "result": <any> }
+ *               { "jsonrpc": "2.0", "id": <int>, "error": { code, message, data? } }
+ *     event:    { "jsonrpc": "2.0", "method": <str>, "params": <any> }   // no id
  */
 package com.wotann.android.data.network
 
@@ -32,7 +35,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Connection state for the bridge.
+ * Connection state for the bridge. Mirrors the iOS WebSocketClient.State
+ * enum so cross-surface UI strings can stay aligned.
  */
 enum class BridgeConnectionState {
     Disconnected,   // Not connected; not trying
@@ -44,48 +48,63 @@ enum class BridgeConnectionState {
 
 /**
  * Configuration for the bridge connection. Loaded from the pairing
- * token at app start.
+ * token at app start. `derivedKeyBase64` is the AEAD key for the
+ * post-pairing encrypted channel (HKDF-derived from the ECDH shared
+ * secret).
  */
 data class BridgeConfig(
     val websocketUrl: String,        // wss://desktop:port/bridge
-    val derivedKeyBase64: String,    // ECDH-derived per-pair key
+    val derivedKeyBase64: String,    // ECDH-derived per-pair key (HKDF-SHA256, 32 bytes)
     val pairingId: String,           // Identifies this phone↔desktop pair
-    val pinnedCertSha256: String?,   // Optional cert pin
+    val pinnedCertSha256: String?,   // Optional cert pin (sha256/<base64>)
 )
 
 /**
- * Generic RPC error surfaced to callers.
+ * Generic RPC error surfaced to callers. Matches the JSON-RPC 2.0
+ * `error` object shape:  { code, message, data? }.
  */
 data class RpcError(
     val code: Int,
     val message: String,
     val data: String?,
-)
+) : RuntimeException(message)
 
 /**
- * RPC client interface. Implementation lives in the same package
- * as a private class (OkHttpRpcClient) to keep the public surface
- * tight.
+ * Public RPC client interface. Implementations live in the same
+ * package (`OkHttpRpcClient` for production, `StubRpcClient` for
+ * tests / DI fallback).
  *
- * TODO (V9 FT.3.3 implementation phase):
- *   - OkHttpRpcClient concrete class
- *   - WebSocketListener that decodes the RPC envelope
- *   - Reconnect logic with exp backoff (start 1s, cap 60s)
- *   - Cert pinning hook
- *   - Per-call timeout
- *   - Backpressure on subscriptions
+ * Design notes:
+ *   - `call` is suspend and returns the raw JSON `result` string so
+ *     callers can decode with their own typed Moshi adapter. Mirrors
+ *     the iOS `RPCClient.send(method:params:)` shape.
+ *   - `subscribe` returns a Flow of raw JSON event payload strings.
+ *     The Flow completes when the subscription ends (either side).
+ *   - `connect` is idempotent — calling it twice with the same config
+ *     is a no-op. Calling with a different config triggers a
+ *     reconnect.
  */
 interface RpcClient {
 
     /** Stream of connection states for the UI status bar. */
     fun observeConnectionState(): Flow<BridgeConnectionState>
 
-    /** Open the connection. Returns once Connected, throws on Failed. */
+    /**
+     * Open the connection. Returns once Connected or Failed. The
+     * underlying connection then maintains itself with exponential
+     * backoff reconnects.
+     *
+     * @throws RpcError on permanent failure (cert pinning mismatch,
+     *   pairing token rejected). Transient network failures surface
+     *   as state transitions, not exceptions.
+     */
     suspend fun connect(config: BridgeConfig)
 
     /**
-     * Send a one-shot request and await the response. Throws on
-     * timeout or RPC error.
+     * Send a one-shot request and await the response. Throws
+     * [RpcError] on RPC-layer error and [java.io.IOException]
+     * (typically [java.net.SocketTimeoutException]) on transport
+     * failure.
      */
     suspend fun call(method: String, paramsJson: String): String
 
@@ -100,8 +119,11 @@ interface RpcClient {
 }
 
 /**
- * Skeleton implementation. Every method throws NotImplementedError
- * so callers see a clean error rather than a silent hang.
+ * Honest stub used by tests / DI when no real bridge is available.
+ * Every call throws so production code wiring through this in error
+ * surfaces a clear "no bridge" failure rather than silently hanging.
+ *
+ * The real impl lives in OkHttpRpcClient.kt.
  */
 class StubRpcClient : RpcClient {
     override fun observeConnectionState(): Flow<BridgeConnectionState> = flow {
@@ -109,20 +131,26 @@ class StubRpcClient : RpcClient {
     }
 
     override suspend fun connect(config: BridgeConfig) {
-        throw NotImplementedError(
-            "RpcClient.connect — V9 FT.3.3 scaffold; implementation pending in 12-week build.",
+        throw RpcError(
+            code = -32000,
+            message = "RpcClient is the test stub. Wire OkHttpRpcClient in AppModule.",
+            data = null,
         )
     }
 
     override suspend fun call(method: String, paramsJson: String): String {
-        throw NotImplementedError(
-            "RpcClient.call($method) — V9 FT.3.3 scaffold; implementation pending.",
+        throw RpcError(
+            code = -32000,
+            message = "RpcClient is the test stub. method=$method",
+            data = null,
         )
     }
 
     override fun subscribe(method: String, paramsJson: String): Flow<String> = flow {
-        throw NotImplementedError(
-            "RpcClient.subscribe($method) — V9 FT.3.3 scaffold; implementation pending.",
+        throw RpcError(
+            code = -32000,
+            message = "RpcClient is the test stub. method=$method",
+            data = null,
         )
     }
 
