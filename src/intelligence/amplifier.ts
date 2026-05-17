@@ -1,3 +1,5 @@
+import { getAmplifierConfigForModel } from "./amplifier-config-selector.js";
+
 /**
  * Intelligence Amplifier — makes ANY model more powerful and accurate.
  *
@@ -101,6 +103,35 @@ export class IntelligenceAmplifier {
 
   constructor(config?: Partial<AmplifierConfig>) {
     this.config = { ...DEFAULT_CONFIG, ...config };
+  }
+
+  /**
+   * Build an amplifier with tier-appropriate defaults for the active
+   * model id. Reads `getAmplifierConfigForModel(modelId)` to pick a
+   * tier-specific base (tiny → mandatoryRetrieval + 1.5× multiplier;
+   * large → light touch), then layers caller overrides on top.
+   *
+   * Wraps the existing constructor — DEFAULT_CONFIG is no longer the
+   * base when this path is taken; the tier config is. Callers that
+   * want the old behaviour pass `forModelId: undefined`.
+   *
+   *   const amp = IntelligenceAmplifier.forModel("qwen2.5-coder:7b");
+   *   amp.amplify(prompt);
+   *
+   * Closes the small-model amplifier wire end-to-end so callers don't
+   * need a two-step (`getAmplifierConfigForModel` → `new
+   * IntelligenceAmplifier(config)`) lookup at every site.
+   */
+  static forModel(
+    modelId: string,
+    overrides: Partial<AmplifierConfig> = {},
+  ): IntelligenceAmplifier {
+    // Sync static import via the selector — pure function, cheap call.
+    // The selector lives in src/intelligence/ (sibling module), so
+    // there's no providers/ dependency leak; amplifier.ts stays
+    // importable without dragging in the providers tree at module init.
+    const config = getAmplifierConfigForModel(modelId, overrides);
+    return new IntelligenceAmplifier(config);
   }
 
   /**

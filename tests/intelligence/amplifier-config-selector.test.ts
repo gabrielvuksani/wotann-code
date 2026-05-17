@@ -101,3 +101,34 @@ describe("integration with IntelligenceAmplifier", () => {
     expect(result.amplified).toContain("BEFORE writing any code");
   });
 });
+
+describe("IntelligenceAmplifier.forModel — one-call factory", () => {
+  it("collapses the two-step lookup into a single call", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const amp = IntelligenceAmplifier.forModel("qwen2.5-coder:7b");
+    const result = amp.amplify(
+      "Refactor the authentication system across multiple files to use the new OAuth provider",
+    );
+    // Small-tier preamble fires mandatoryRetrieval before planning.
+    expect(result.amplified).toMatch(/BEFORE planning or coding, retrieve relevant context/);
+  });
+
+  it("honours caller overrides over tier defaults", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    // claude-opus-4-7 is large-tier (mandatoryRetrieval: false by
+    // default) — override flips it on.
+    const amp = IntelligenceAmplifier.forModel("claude-opus-4-7", {
+      mandatoryRetrieval: true,
+    });
+    const result = amp.amplify(
+      "Refactor the authentication system across multiple files to use the new OAuth provider",
+    );
+    expect(result.amplified).toMatch(/BEFORE planning or coding, retrieve relevant context/);
+  });
+
+  it("produces a plain IntelligenceAmplifier instance", async () => {
+    const { IntelligenceAmplifier } = await import("../../src/intelligence/amplifier.js");
+    const amp = IntelligenceAmplifier.forModel("gemma-2b");
+    expect(amp).toBeInstanceOf(IntelligenceAmplifier);
+  });
+});
