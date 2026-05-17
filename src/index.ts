@@ -224,7 +224,7 @@ program
               {
                 prompt,
                 model: options.model,
-                provider: options.provider as "anthropic" | undefined,
+                provider: options.provider as ProviderName | undefined,
               },
               {
                 onText: (chunk) => process.stdout.write(chunk.content),
@@ -1634,7 +1634,7 @@ program
         for await (const chunk of infra.bridge.query({
           prompt,
           model: options.model,
-          provider: options.provider as "anthropic" | undefined,
+          provider: options.provider as ProviderName | undefined,
         })) {
           if (chunk.type === "text") process.stdout.write(chunk.content);
           else if (chunk.type === "error") console.error(chalk.red(chunk.content));
@@ -1662,7 +1662,7 @@ program
           {
             prompt,
             model: options.model,
-            provider: options.provider as "anthropic" | undefined,
+            provider: options.provider as ProviderName | undefined,
           },
           {
             onText: (chunk) => {
@@ -5464,7 +5464,7 @@ program
             const query = await runRuntimeQuery(runtime, {
               prompt: p,
               model: options.model,
-              provider: options.provider as "anthropic" | undefined,
+              provider: options.provider as ProviderName | undefined,
             });
             executor.updateContextUsage(runtime.getContextBudget().usagePercent);
             return {
@@ -5725,7 +5725,7 @@ program
               const query = await runRuntimeQuery(runtime, {
                 prompt: p,
                 model: options.model,
-                provider: options.provider as "anthropic" | undefined,
+                provider: options.provider as ProviderName | undefined,
               });
               return {
                 output: query.output || query.errors.join("\n"),
@@ -5825,7 +5825,7 @@ program
             const query = await runRuntimeQuery(runtime, {
               prompt: workerPrompt,
               model: options.model,
-              provider: options.provider as "anthropic" | undefined,
+              provider: options.provider as ProviderName | undefined,
             });
             return {
               artifact: query.output || query.errors.join("\n") || "",
@@ -6177,7 +6177,7 @@ program
             return {
               output: query.output || query.errors.join("\n"),
               tokensUsed: query.tokensUsed,
-              provider: query.provider as "anthropic" | undefined,
+              provider: query.provider as ProviderName | undefined,
             };
           },
           prompt,

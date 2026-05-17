@@ -26,8 +26,6 @@ import type { AmplifierConfig } from "../intelligence/amplifier.js";
 import { optimize, type Candidate, type OptimizerConfig } from "./gepa-optimizer.js";
 import type {
   AmplifierEvaluator,
-  AmplifierMutator,
-  AmplifierSmokeChecker,
   HarnessEvolverInput,
   HarnessEvolverResult,
   TraceSample,
