@@ -21,6 +21,7 @@ import { TTSEngine } from "./tts-engine.js";
 import { VibeVoiceBackend } from "./vibevoice-backend.js";
 import type { STTTranscription } from "./stt-detector.js";
 import type { TTSResult } from "./tts-engine.js";
+import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -235,8 +236,11 @@ function createWhisperCloudProvider(): STTProvider {
       return !!process.env["OPENAI_API_KEY"];
     },
     async transcribe(audioPath: string): Promise<TranscriptionResult> {
-      const apiKey = process.env["OPENAI_API_KEY"];
-      if (!apiKey) {
+      // Route through the provider-agnostic adapter — base URL and key
+      // resolution live in src/providers/openai-audio-adapter.ts, so
+      // pointing this site at a compatible audio gateway is a one-line
+      // PROVIDER_DEFAULTS bump rather than a five-file edit.
+      if (!process.env["OPENAI_API_KEY"]) {
         return {
           text: "[OPENAI_API_KEY not set]",
           language: "en",
@@ -248,37 +252,17 @@ function createWhisperCloudProvider(): STTProvider {
       try {
         const { readFileSync } = await import("node:fs");
         const audioData = readFileSync(audioPath);
-        const formData = new FormData();
-        formData.append("file", new Blob([audioData], { type: "audio/wav" }), "audio.wav");
-        formData.append("model", "whisper-1");
-        formData.append("response_format", "verbose_json");
-
-        const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${apiKey}` },
-          body: formData,
+        const adapter = createOpenAIAudioAdapter();
+        const result = await adapter.transcribe({
+          audio: audioData,
+          model: "whisper-1",
+          mimeType: "audio/wav",
         });
-
-        if (!response.ok) {
-          return {
-            text: `[Whisper API error: ${response.status}]`,
-            language: "en",
-            confidence: 0,
-            durationMs: 0,
-            segments: [],
-          };
-        }
-
-        const data = (await response.json()) as {
-          text?: string;
-          language?: string;
-          duration?: number;
-        };
         return {
-          text: data.text ?? "",
-          language: data.language ?? "en",
+          text: result.text,
+          language: result.language ?? "en",
           confidence: 0.95,
-          durationMs: Math.round((data.duration ?? 0) * 1000),
+          durationMs: result.durationMs ?? 0,
           segments: [],
         };
       } catch (error) {

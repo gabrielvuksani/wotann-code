@@ -20,6 +20,7 @@ import { execFileSync, execFile } from "node:child_process";
 import { existsSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
+import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -583,26 +584,18 @@ export class TTSEngine {
       const voice = utterance.voice && utterance.voice !== "default" ? utterance.voice : "alloy";
       const speed = utterance.rate ?? this.config.rate;
 
-      const response = await fetch("https://api.openai.com/v1/audio/speech", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: this.config.openaiModel,
-          input: utterance.text,
-          voice,
-          speed,
-          response_format: "mp3",
-        }),
+      // Route through the provider-agnostic adapter — base URL resolved
+      // through PROVIDER_DEFAULTS, no hardcoded api.openai.com here.
+      const adapter = createOpenAIAudioAdapter({ apiKey });
+      const audioBytes = await adapter.synthesize({
+        model: this.config.openaiModel,
+        text: utterance.text,
+        voice,
+        speed,
+        format: "mp3",
       });
-
-      if (!response.ok) return false;
-
-      const audioBuffer = await response.arrayBuffer();
       const outputPath = join(tmpdir(), `wotann-tts-${Date.now()}.mp3`);
-      writeFileSync(outputPath, Buffer.from(audioBuffer));
+      writeFileSync(outputPath, Buffer.from(audioBytes));
 
       playAudioFile(outputPath);
       return true;

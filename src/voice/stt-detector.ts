@@ -20,6 +20,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
+import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -480,35 +481,25 @@ export class STTDetector {
 
     try {
       const audioData = readFileSync(audioPath);
-      const formData = new FormData();
-      formData.append("file", new Blob([audioData], { type: "audio/wav" }), "audio.wav");
-      formData.append("model", "whisper-1");
-      formData.append("language", this.config.language.split("-")[0] ?? "en");
-      formData.append("response_format", "verbose_json");
-
-      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: formData,
+      // Route through the provider-agnostic adapter so the OpenAI host
+      // is resolved through PROVIDER_DEFAULTS; this site no longer pins
+      // api.openai.com inline. Honest-error semantics preserved — the
+      // adapter throws on non-OK status, we surface it as
+      // emptyTranscription with the upstream detail.
+      const adapter = createOpenAIAudioAdapter({ apiKey });
+      const result = await adapter.transcribe({
+        audio: audioData,
+        model: "whisper-1",
+        language: this.config.language.split("-")[0] ?? "en",
+        mimeType: "audio/wav",
       });
-
-      if (!response.ok) {
-        return emptyTranscription(`Whisper API error: ${response.status}`, "whisper-cloud");
-      }
-
-      const data = (await response.json()) as {
-        text?: string;
-        language?: string;
-        duration?: number;
-      };
-
       return {
-        text: data.text ?? "",
+        text: result.text,
         confidence: 0.95,
-        language: data.language ?? this.config.language,
+        language: result.language ?? this.config.language,
         isFinal: true,
         alternatives: [],
-        durationMs: Math.round((data.duration ?? 0) * 1000),
+        durationMs: result.durationMs ?? 0,
         provider: "whisper-cloud",
       };
     } catch (error) {

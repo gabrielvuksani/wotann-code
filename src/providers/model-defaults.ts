@@ -56,6 +56,14 @@ export interface ProviderDefault {
   readonly envKeys: readonly string[];
   /** One-line display label for UI attribution. */
   readonly label: string;
+  /** Canonical base URL for the provider's REST API. Adapters that hit the
+   *  provider directly (e.g. the OpenAI audio adapter for STT/TTS) read this
+   *  rather than hardcoding the host inline, so user-pointable proxies
+   *  (Azure-style frontends, internal gateways) can override in one place.
+   *  Only set on providers that have a single canonical REST host — providers
+   *  like `bedrock` or `vertex` that compute the host per-region leave it
+   *  undefined and continue using their bespoke adapters. */
+  readonly baseUrl?: string;
 }
 
 /**
@@ -82,6 +90,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: OPENAI_ORACLE,
     envKeys: ["OPENAI_API_KEY"],
     label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
   },
   "openai-compat": {
     defaultModel: OPENAI_DEFAULT,

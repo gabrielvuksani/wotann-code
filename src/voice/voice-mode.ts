@@ -29,6 +29,7 @@ import { execFileSync, execFile } from "node:child_process";
 import { writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
+import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
 
 export type STTProvider = "openai-whisper-api" | "whisper" | "deepgram" | "system";
 export type TTSProvider = "openai-tts" | "elevenlabs" | "piper" | "system";
@@ -178,40 +179,22 @@ export class VoiceMode {
 
     try {
       const audioData = readFileSync(input);
-      const formData = new FormData();
-      formData.append("file", new Blob([audioData], { type: "audio/wav" }), "audio.wav");
-      formData.append("model", "whisper-1");
-      formData.append("language", this.config.language);
-      formData.append("response_format", "verbose_json");
-
-      const response = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: formData,
+      // Use the provider-agnostic audio adapter so the OpenAI host is
+      // resolved through PROVIDER_DEFAULTS rather than hardcoded here.
+      const adapter = createOpenAIAudioAdapter({ apiKey });
+      const result = await adapter.transcribe({
+        audio: audioData,
+        model: "whisper-1",
+        language: this.config.language,
+        mimeType: "audio/wav",
       });
-
-      if (!response.ok) {
-        return {
-          text: `[Whisper API error: ${response.status}]`,
-          confidence: 0,
-          language: this.config.language,
-          duration: 0,
-        };
-      }
-
-      const data = (await response.json()) as {
-        text?: string;
-        language?: string;
-        duration?: number;
-      };
-
       return {
-        text: data.text ?? "",
+        text: result.text,
         confidence: 0.95, // Whisper API is highly accurate
-        language: data.language ?? this.config.language,
-        duration: data.duration ?? 0,
+        language: result.language ?? this.config.language,
+        // The adapter exposes durationMs (already ×1000). The legacy
+        // VoiceMode contract returns `duration` in seconds.
+        duration: result.durationMs !== undefined ? result.durationMs / 1000 : 0,
       };
     } catch (error) {
       return {
@@ -448,26 +431,19 @@ export class VoiceMode {
       const model = this.config.openaiTTSModel ?? "tts-1";
       const speed = options.speed ?? this.config.ttsSpeed ?? 1.0;
 
-      const response = await fetch("https://api.openai.com/v1/audio/speech", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          input: options.text,
-          voice,
-          speed,
-          response_format: "mp3",
-        }),
+      // Route through the adapter — host comes from PROVIDER_DEFAULTS,
+      // and any non-OK upstream surface throws (no silent false-returns
+      // disguised as success, QB#6).
+      const adapter = createOpenAIAudioAdapter({ apiKey });
+      const audioBytes = await adapter.synthesize({
+        model,
+        text: options.text,
+        voice,
+        speed,
+        format: "mp3",
       });
-
-      if (!response.ok) return false;
-
-      const audioBuffer = await response.arrayBuffer();
       const tempMp3 = join(tmpdir(), `wotann-tts-${Date.now()}.mp3`);
-      writeFileSync(tempMp3, Buffer.from(audioBuffer));
+      writeFileSync(tempMp3, Buffer.from(audioBytes));
 
       // Play the audio (cross-platform — H-28).
       playAudioFile(tempMp3);
