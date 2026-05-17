@@ -719,18 +719,26 @@ export function getOllamaKVCacheConfig(modelContextLength: number): {
 }
 
 /**
- * Legacy-named helper that reports whether Anthropic 1M long-context routing is
- * actually active in the current WOTANN session.
+ * Reports whether any 1M+ long-context model is reachable given the
+ * currently-available providers. Registry-driven: scans
+ * `MODEL_CONTEXT_MAP` for entries with
+ * `documentedMaxContextTokens >= 1_000_000` whose provider is in the
+ * caller-supplied set. As of 2026-05, only Anthropic ships
+ * 1M-capable production models, but the check is no longer
+ * Anthropic-locked: a future Gemini-1M or Codex-1M will register in
+ * `MODEL_CONTEXT_MAP` and automatically qualify.
+ *
+ * Exported under two names for back-compat:
+ *   - `isOpus1MAvailable` — original name, retained so existing
+ *     callers don't churn.
+ *   - `is1MContextAvailable` — vendor-neutral alias for new code.
  */
-export function isOpus1MAvailable(
+export function is1MContextAvailable(
   providers: ReadonlySet<string>,
   options: ContextResolutionOptions = {},
 ): OpusAvailability {
   const configs = MODEL_CONTEXT_MAP.filter(
-    (entry) =>
-      entry.provider === "anthropic" &&
-      entry.documentedMaxContextTokens >= 1_000_000 &&
-      providers.has(entry.provider),
+    (entry) => entry.documentedMaxContextTokens >= 1_000_000 && providers.has(entry.provider),
   ).map((entry) => getModelContextConfig(entry.model, entry.provider, options));
 
   const best = configs.reduce<ModelContextConfig | null>(
@@ -742,10 +750,7 @@ export function isOpus1MAvailable(
   );
 
   const documentedBest = MODEL_CONTEXT_MAP.filter(
-    (entry) =>
-      entry.provider === "anthropic" &&
-      entry.documentedMaxContextTokens >= 1_000_000 &&
-      providers.has(entry.provider),
+    (entry) => entry.documentedMaxContextTokens >= 1_000_000 && providers.has(entry.provider),
   ).reduce<ModelContextConfig | null>(
     (currentBest, current) =>
       !currentBest || current.documentedMaxContextTokens > currentBest.documentedMaxContextTokens
@@ -765,3 +770,13 @@ export function isOpus1MAvailable(
       (documentedBest?.documentedMaxContextTokens ?? 0) >= 1_000_000,
   };
 }
+
+/**
+ * Back-compat alias for `is1MContextAvailable`. The original name embedded
+ * the Anthropic "Opus" trademark in the function id even though the check
+ * was always whether ANY 1M+ context model is routable — see audit
+ * 2026-05-16 vendor-agnostic finding. Existing callers (src/index.ts,
+ * tests/) keep working through this alias; new code should prefer
+ * `is1MContextAvailable`.
+ */
+export const isOpus1MAvailable = is1MContextAvailable;

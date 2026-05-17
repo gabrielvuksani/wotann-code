@@ -70,13 +70,20 @@ describe("Provider Auth Integration", () => {
       expect(combined).toBe(1_000_000);
     });
 
-    it("Opus 1M available check", () => {
+    it("1M context available check (vendor-neutral)", () => {
       const withAnthropic = isOpus1MAvailable(new Set(["anthropic"]));
       expect(withAnthropic.available).toBe(true); // 1M is GA — always available
       expect(withAnthropic.requiresExplicitEnablement).toBe(false);
 
-      const withoutAnthropic = isOpus1MAvailable(new Set(["openai", "gemini"]));
-      expect(withoutAnthropic.available).toBe(false); // Not Anthropic
+      // Round 64 (2026-05-16): the check is now vendor-neutral
+      // (alias for is1MContextAvailable). OpenAI's GPT-5 and
+      // Gemini's 1M models both qualify — the audit-driven un-bias.
+      const openaiGemini = isOpus1MAvailable(new Set(["openai", "gemini"]));
+      expect(openaiGemini.available).toBe(true);
+
+      // No 1M-context providers at all → false. Copilot caps at 128K.
+      const noProviders = isOpus1MAvailable(new Set(["copilot"]));
+      expect(noProviders.available).toBe(false);
     });
   });
 });

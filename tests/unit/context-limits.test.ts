@@ -114,9 +114,14 @@ describe("Context Limits Registry", () => {
       expect(result.maxTokens).toBe(1_000_000);
     });
 
-    it("returns false when only Ollama is available", () => {
+    it("returns true when only Ollama is available (llama4-maverick has 1M context)", () => {
+      // Round 64 (2026-05-16): is1MContextAvailable (alias:
+      // isOpus1MAvailable) is now vendor-neutral. The Ollama
+      // registry includes llama4-maverick with documented 1M
+      // context, so an Ollama-only environment qualifies.
       const result = isOpus1MAvailable(new Set(["ollama"]));
-      expect(result.available).toBe(false);
+      expect(result.available).toBe(true);
+      expect(result.provider).toBe("ollama");
     });
 
     it("returns false when no providers available", () => {
