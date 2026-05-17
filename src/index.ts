@@ -744,6 +744,26 @@ program
     await runProviders();
   });
 
+// ── wotann models ────────────────────────────────────────────
+
+program
+  .command("models")
+  .description("List available models across active providers")
+  .action(async () => {
+    const { runModels } = await import("./cli/commands.js");
+    await runModels();
+  });
+
+// ── wotann upgrade ───────────────────────────────────────────
+
+program
+  .command("upgrade")
+  .description("Show how to upgrade WOTANN to the latest version")
+  .action(async () => {
+    const { runUpgrade } = await import("./cli/commands.js");
+    await runUpgrade();
+  });
+
 // ── wotann context ───────────────────────────────────────────
 
 program

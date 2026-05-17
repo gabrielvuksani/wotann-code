@@ -538,3 +538,51 @@ export async function runMagicGit(options: MagicGitOptions): Promise<void> {
 
   console.log(chalk.red(`  Unknown magic-git verb: ${options.verb}`));
 }
+
+// ── wotann models ────────────────────────────────────────────
+//
+// MEGA-3 #105. Distinct from `providers` (which shows auth status with
+// only the first 3 models per provider): `models` lists EVERY model
+// across all active providers. Reuses the same discovery pipeline.
+
+export async function runModels(): Promise<void> {
+  console.log(chalk.bold("\nWOTANN Available Models\n"));
+  const providers = await discoverProviders();
+  const statuses = formatFullStatus(providers);
+  const active = statuses.filter((s) => s.available);
+  if (active.length === 0) {
+    console.log(chalk.dim("  No active providers. Run `wotann login <provider>` first.\n"));
+    return;
+  }
+  let total = 0;
+  for (const status of active) {
+    console.log(`  ${chalk.bold(status.label)}`);
+    if (status.models.length === 0) {
+      console.log(chalk.dim("    (model list unavailable)"));
+    } else {
+      for (const m of status.models) console.log(`    ${chalk.dim("·")} ${m}`);
+      total += status.models.length;
+    }
+  }
+  console.log(chalk.dim(`\n  ${total} models across ${active.length} active provider(s)\n`));
+}
+
+// ── wotann upgrade ───────────────────────────────────────────
+//
+// MEGA-3 #105. Informational by design: in-place self-update of a
+// running binary is risky and intentionally NOT automated — re-running
+// the installer is the safe path. This surfaces how, since no command
+// previously did.
+
+export async function runUpgrade(): Promise<void> {
+  console.log(chalk.bold("\nUpgrade WOTANN\n"));
+  console.log(`  Current:  run ${chalk.cyan("wotann --version")}`);
+  console.log(`  npm:      ${chalk.cyan("npm install -g wotann@latest")}`);
+  console.log(`  script:   ${chalk.cyan("curl -fsSL https://wotann.com/install.sh | sh")}`);
+  console.log(
+    chalk.dim(
+      "\n  In-place self-update is intentionally not automated — re-running\n" +
+        "  the installer is safer than mutating a live binary.\n",
+    ),
+  );
+}
