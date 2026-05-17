@@ -25,6 +25,9 @@ import { clipboardCopy } from "../utils/platform.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import type { WotannRuntime } from "../core/runtime.js";
+import type { Mem0Store, Mem0V3Fact } from "../memory/mem0-store.js";
+import { Mem0Retriever } from "../memory/mem0-retriever.js";
+import { Mem0Extractor, type Mem0LlmExtractor } from "../memory/mem0-extractor.js";
 import type {
   Episode,
   EpisodeEvent,
@@ -1338,6 +1341,13 @@ export class KairosRPCHandler {
   private runtime: WotannRuntime | null = null;
   private runtimeReady: Promise<void> | null = null;
   private daemon: KairosDaemon | null = null;
+  /**
+   * Optional Mem0 v3 fact store + LLM extractor. Wired via setMem0Store /
+   * setMem0LlmExtractor. The RPC handlers throw `mem0_store_unavailable`
+   * (code -32004) when the store is not set — honest failure, QB#6.
+   */
+  private mem0Store: Mem0Store | null = null;
+  private mem0LlmExtractor: Mem0LlmExtractor | null = null;
 
   // State for iOS surface handlers (node registry, ECDH keys, frame buffer).
   private readonly nodeRegistry = new Map<string, NodeRegistryEntry>();
@@ -1545,6 +1555,11 @@ export class KairosRPCHandler {
     // them explicitly here so they are available even if future builtin blocks
     // are reorganized before the legacy end-of-method registration site.
     this.registerIOSSurfaceHandlers();
+    // Mem0 v3 RPC surface — `mem0.extract`, `mem0.retrieve`, `mem0.facts.list`.
+    // Handlers throw `mem0_store_unavailable` when the store/extractor are
+    // not yet wired, mirroring the `runtime_unavailable` pattern. Wire is
+    // optional — surfaces that don't use Mem0 v3 simply never call setMem0Store.
+    this.registerMem0Handlers();
     // registerSurfaceHandlers() also runs from setRuntime() — re-running here
     // is idempotent (handlers Map.set is replace-on-collision) and lets the
     // runtime-independent handlers (ingest.capabilities, hooks.list with null
@@ -1788,6 +1803,23 @@ export class KairosRPCHandler {
    */
   getLiveActivity(): LiveActivityManager {
     return this.liveActivity;
+  }
+
+  /**
+   * Attach a Mem0 v3 fact store. Optional — wires `mem0.*` RPC methods
+   * to a backing SQLite + FTS5 corpus. Caller owns the store lifecycle
+   * (construct + close). Re-calls replace the prior reference.
+   */
+  setMem0Store(store: Mem0Store): void {
+    this.mem0Store = store;
+  }
+
+  /**
+   * Attach the Mem0 v3 LLM extractor closure. Used by `mem0.extract`.
+   * Optional — surfaces that only need retrieval can skip this.
+   */
+  setMem0LlmExtractor(llm: Mem0LlmExtractor): void {
+    this.mem0LlmExtractor = llm;
   }
 
   /**
@@ -7482,6 +7514,120 @@ export class KairosRPCHandler {
   //         tests/daemon/episodes-rpc.test.ts AND consumed by a real surface
   //         (CLI `wotann episodes`, TUI `/episodes`, Desktop EpisodesPanel,
   //         iOS EpisodesView).
+  // ── Mem0 v3 RPC surface ────────────────────────────────────
+  //
+  // `mem0.extract`     — single-pass ADD-only fact extraction from a turn
+  // `mem0.retrieve`    — multi-signal rank (cosine + bm25 + entity + recency)
+  // `mem0.facts.list`  — paginated listing of the stored fact corpus
+  //
+  // Quality bars:
+  //   QB#1  immutability — all returned payloads are plain JSON-safe
+  //         records; underlying Mem0V3Fact is `readonly` and frozen.
+  //   QB#6  honest stubs — when no Mem0Store / Mem0LlmExtractor is
+  //         attached, handlers throw `mem0_store_unavailable` /
+  //         `mem0_llm_unavailable` (code -32004) rather than silently
+  //         returning empty.
+  //   QB#7  per-instance state — store + extractor live on the handler;
+  //         construct one handler per daemon.
+  //   QB#19 zombie-free — every method advertised here is exercised by
+  //         tests/daemon/mem0-rpc.test.ts.
+  private registerMem0Handlers(): void {
+    const requireStore = (): Mem0Store => {
+      if (!this.mem0Store) {
+        throw Object.assign(new Error("mem0_store_unavailable"), { code: -32004 });
+      }
+      return this.mem0Store;
+    };
+    const requireLlm = (): Mem0LlmExtractor => {
+      if (!this.mem0LlmExtractor) {
+        throw Object.assign(new Error("mem0_llm_unavailable"), { code: -32004 });
+      }
+      return this.mem0LlmExtractor;
+    };
+    const serializeFact = (f: Mem0V3Fact) => ({
+      id: f.id,
+      text: f.text,
+      sourceTurn: f.sourceTurn,
+      embedding: f.embedding ? Array.from(f.embedding) : null,
+      bm25: f.bm25 ?? null,
+      entities: Array.from(f.entities ?? []),
+      timestamp: f.timestamp,
+    });
+
+    this.handlers.set("mem0.extract", async (params) => {
+      const store = requireStore();
+      const llm = requireLlm();
+      const userMessage = params["userMessage"];
+      const assistantMessage = params["assistantMessage"];
+      if (typeof userMessage !== "string" || typeof assistantMessage !== "string") {
+        throw Object.assign(new Error("userMessage and assistantMessage (strings) required"), {
+          code: -32602,
+        });
+      }
+      const sourceTurnParam = params["sourceTurn"];
+      const sourceTurn =
+        typeof sourceTurnParam === "number" && Number.isFinite(sourceTurnParam)
+          ? sourceTurnParam
+          : 0;
+      const persistParam = params["persist"];
+      const persist = persistParam !== false;
+
+      const extractor = new Mem0Extractor({ llm });
+      const result = await extractor.extract({
+        userMessage,
+        assistantMessage,
+        sourceTurn,
+        currentFacts: store.list(64),
+      });
+      if (!result.ok) return { ok: false, error: result.error, facts: [] };
+      const facts = result.facts;
+      if (persist && facts.length > 0) {
+        store.insertMany(facts);
+      }
+      return { ok: true, facts: facts.map(serializeFact) };
+    });
+
+    this.handlers.set("mem0.retrieve", async (params) => {
+      const store = requireStore();
+      const query = params["query"];
+      if (typeof query !== "string" || query.length === 0) {
+        throw Object.assign(new Error("query (non-empty string) required"), {
+          code: -32602,
+        });
+      }
+      const kParam = params["k"];
+      const k =
+        typeof kParam === "number" && Number.isFinite(kParam) && kParam > 0
+          ? Math.min(Math.floor(kParam), 200)
+          : 10;
+      const retriever = new Mem0Retriever();
+      // FTS5 narrow → multi-signal rerank. Mem0 v3's win is the ranking
+      // function, not the candidate-pool generator; FTS is the cheap
+      // recall layer that keeps the pool small.
+      const candidates = store.searchFts(query, Math.max(k * 5, 50));
+      const pool = candidates.length > 0 ? candidates : store.list(500);
+      const ranked = retriever.retrieve({ query, facts: pool, k });
+      return {
+        results: ranked.map((r) => ({
+          fact: serializeFact(r.fact),
+          score: r.score,
+          components: { ...r.components },
+        })),
+      };
+    });
+
+    this.handlers.set("mem0.facts.list", async (params) => {
+      const store = requireStore();
+      const limitParam = params["limit"];
+      const limit =
+        typeof limitParam === "number" && Number.isFinite(limitParam) && limitParam > 0
+          ? Math.min(Math.floor(limitParam), 1000)
+          : 50;
+      const facts = store.list(limit);
+      return { facts: facts.map(serializeFact), count: store.count() };
+    });
+  }
+
   private registerEpisodesHandlers(): void {
     const requireRuntime = (): WotannRuntime => {
       if (!this.runtime) {
