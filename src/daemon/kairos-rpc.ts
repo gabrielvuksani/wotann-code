@@ -22,6 +22,8 @@ import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { clipboardCopy } from "../utils/platform.js";
+import { runAgent } from "../core/runtime-agent-loop.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import type { WotannRuntime } from "../core/runtime.js";
@@ -4248,16 +4250,36 @@ export class KairosRPCHandler {
       const provider = params.provider as string | undefined;
       const model = params.model as string | undefined;
 
+      // #43: route RPC chat through runAgent so non-TUI surfaces
+      // (iOS / Android / any RPC client) are AGENTIC — the model can
+      // run Bash/Read/Write/Edit/Grep/Glob and iterate on results —
+      // instead of the prior one-shot completion. Tools execute in the
+      // runtime's canonical workspace root with its permission mode.
+      const rt = this.runtime;
       let result = "";
       try {
-        for await (const chunk of this.runtime.query({
+        for await (const ev of runAgent({
           prompt,
+          context: [],
           model: model || undefined,
           provider: provider ? (provider as never) : undefined,
+          tools: AGENT_TOOL_DEFINITIONS,
+          query: (o) => rt.query(o),
+          executeTool: (name, input) =>
+            executeAgentTool(name, input, {
+              workingDir: rt.getWorkingDir(),
+              permissionMode: rt.getPermissionMode() as
+                | "ask-always"
+                | "smart"
+                | "auto-approve"
+                | "autonomous"
+                | undefined,
+            }),
         })) {
-          if (chunk.type === "text") result += chunk.content ?? "";
-          if (chunk.type === "error") {
-            return { ok: false, error: chunk.content || "Query error" };
+          if ("kind" in ev) continue; // loop-control events: no RPC payload
+          if (ev.type === "text") result += ev.content ?? "";
+          if (ev.type === "error") {
+            return { ok: false, error: ev.content || "Query error" };
           }
         }
       } catch (err) {
