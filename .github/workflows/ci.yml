@@ -154,6 +154,11 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Rebuild native modules (better-sqlite3)
         run: npm rebuild better-sqlite3
+      # Round 64 (2026-05-16): CLI spawn tests need dist/index.js so the
+      # tsx Unix-shim fallback isn't hit on Windows (Unix shim isn't
+      # executable by spawnSync without shell:true → status null → -1).
+      - name: Build (CLI tests need dist/index.js)
+        run: npm run build
       - name: Test (curated Windows-relevant suites)
         run: npx vitest run tests/utils tests/sandbox tests/daemon tests/cli --reporter=default
         env:

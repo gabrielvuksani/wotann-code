@@ -15,11 +15,23 @@ import { resolve } from "node:path";
 const NODE_BIN = process.execPath;
 const DIST_ENTRY = resolve(__dirname, "..", "..", "dist", "index.js");
 const SRC_ENTRY = resolve(__dirname, "..", "..", "src", "index.ts");
-const TSX_BIN = resolve(__dirname, "..", "..", "node_modules", ".bin", "tsx");
+const IS_WINDOWS = process.platform === "win32";
+// On Windows, npm installs both `tsx` (Unix shim) and `tsx.cmd` (cmd wrapper).
+// spawnSync without `shell: true` requires the .cmd suffix to execute.
+const TSX_BIN = resolve(
+  __dirname,
+  "..",
+  "..",
+  "node_modules",
+  ".bin",
+  IS_WINDOWS ? "tsx.cmd" : "tsx",
+);
 
-function pickInvocation(): { bin: string; args: string[] } {
-  if (existsSync(DIST_ENTRY)) return { bin: NODE_BIN, args: [DIST_ENTRY] };
-  return { bin: TSX_BIN, args: [SRC_ENTRY] };
+function pickInvocation(): { bin: string; args: string[]; shell: boolean } {
+  if (existsSync(DIST_ENTRY)) return { bin: NODE_BIN, args: [DIST_ENTRY], shell: false };
+  // shell:true on Windows lets cmd resolve `.cmd` shims robustly even when
+  // the file probe above misses an unusual layout.
+  return { bin: TSX_BIN, args: [SRC_ENTRY], shell: IS_WINDOWS };
 }
 
 function run(extraArgs: readonly string[]): { stdout: string; status: number } {
@@ -27,11 +39,22 @@ function run(extraArgs: readonly string[]): { stdout: string; status: number } {
     PATH: process.env["PATH"] ?? "",
     HOME: process.env["HOME"] ?? "/tmp",
   };
-  const { bin, args } = pickInvocation();
+  // Windows: APPDATA + SYSTEMROOT are required for many node internals
+  // (npm cache, OS calls). Without them, spawned node can fail before
+  // CLI dispatch and return status null.
+  if (IS_WINDOWS) {
+    if (process.env["APPDATA"]) cleanEnv["APPDATA"] = process.env["APPDATA"];
+    if (process.env["LOCALAPPDATA"]) cleanEnv["LOCALAPPDATA"] = process.env["LOCALAPPDATA"];
+    if (process.env["SYSTEMROOT"]) cleanEnv["SYSTEMROOT"] = process.env["SYSTEMROOT"];
+    if (process.env["USERPROFILE"]) cleanEnv["USERPROFILE"] = process.env["USERPROFILE"];
+    if (process.env["TEMP"]) cleanEnv["TEMP"] = process.env["TEMP"];
+  }
+  const { bin, args, shell } = pickInvocation();
   const r = spawnSync(bin, [...args, "model-info", ...extraArgs], {
     env: cleanEnv,
     encoding: "utf-8",
     timeout: 30_000,
+    shell,
   });
   return { stdout: r.stdout, status: r.status ?? -1 };
 }

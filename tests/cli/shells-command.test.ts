@@ -20,7 +20,17 @@ import { resolve } from "node:path";
 const NODE_BIN = process.execPath;
 const DIST_ENTRY = resolve(__dirname, "..", "..", "dist", "index.js");
 const SRC_ENTRY = resolve(__dirname, "..", "..", "src", "index.ts");
-const TSX_BIN = resolve(__dirname, "..", "..", "node_modules", ".bin", "tsx");
+const IS_WINDOWS = process.platform === "win32";
+// On Windows, the tsx shim that spawnSync can actually exec is `tsx.cmd`.
+// Without it spawnSync returns status null and the test asserts -1 vs 0.
+const TSX_BIN = resolve(
+  __dirname,
+  "..",
+  "..",
+  "node_modules",
+  ".bin",
+  IS_WINDOWS ? "tsx.cmd" : "tsx",
+);
 
 /**
  * Pick the cheapest valid invocation:
@@ -30,14 +40,16 @@ const TSX_BIN = resolve(__dirname, "..", "..", "node_modules", ".bin", "tsx");
  *      when CI hasn't built the dist tree. tsx transpiles on the fly,
  *      ~600ms cold-cache, but it doesn't require the build artefact.
  *
- * Either way the test exercises the same `wotann shells` verb wired in
- * src/index.ts — only the loader differs.
+ * Windows note: tsx ships TWO shims (`tsx` Unix + `tsx.cmd` Windows);
+ * we pick the right one above. shell:true on Windows further hardens
+ * against unusual node_modules layouts where the .cmd is reachable via
+ * cmd's PATHEXT resolution but not via raw spawn.
  */
-function pickInvocation(): { bin: string; args: string[] } {
+function pickInvocation(): { bin: string; args: string[]; shell: boolean } {
   if (existsSync(DIST_ENTRY)) {
-    return { bin: NODE_BIN, args: [DIST_ENTRY, "shells"] };
+    return { bin: NODE_BIN, args: [DIST_ENTRY, "shells"], shell: false };
   }
-  return { bin: TSX_BIN, args: [SRC_ENTRY, "shells"] };
+  return { bin: TSX_BIN, args: [SRC_ENTRY, "shells"], shell: IS_WINDOWS };
 }
 
 function runShells(env: Record<string, string | undefined>): {
@@ -51,14 +63,24 @@ function runShells(env: Record<string, string | undefined>): {
     PATH: process.env["PATH"] ?? "",
     HOME: process.env["HOME"] ?? "/tmp",
   };
+  // Windows needs APPDATA/SYSTEMROOT/etc. for node + tsx internals to
+  // boot at all. Strip them and the child segfaults before our CLI runs.
+  if (IS_WINDOWS) {
+    if (process.env["APPDATA"]) cleanEnv["APPDATA"] = process.env["APPDATA"];
+    if (process.env["LOCALAPPDATA"]) cleanEnv["LOCALAPPDATA"] = process.env["LOCALAPPDATA"];
+    if (process.env["SYSTEMROOT"]) cleanEnv["SYSTEMROOT"] = process.env["SYSTEMROOT"];
+    if (process.env["USERPROFILE"]) cleanEnv["USERPROFILE"] = process.env["USERPROFILE"];
+    if (process.env["TEMP"]) cleanEnv["TEMP"] = process.env["TEMP"];
+  }
   for (const [k, v] of Object.entries(env)) {
     if (v !== undefined) cleanEnv[k] = v;
   }
-  const { bin, args } = pickInvocation();
+  const { bin, args, shell } = pickInvocation();
   const r = spawnSync(bin, args, {
     env: cleanEnv,
     encoding: "utf-8",
     timeout: 30_000,
+    shell,
   });
   return {
     stdout: r.stdout,
