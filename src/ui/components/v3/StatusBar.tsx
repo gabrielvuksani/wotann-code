@@ -34,6 +34,7 @@ import type { CapabilityProfile } from "../../capability-tier.js";
 import { glyphsForTier } from "../../theme/tokens-v3.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
 import { CapabilityTierIndicator } from "./CapabilityTierIndicator.js";
+import { ModelTierBadge } from "./ModelTierBadge.js";
 
 export interface StatusBarProps {
   readonly model: string;
@@ -196,8 +197,17 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
   // Tier indicator — always rendered on the right edge so the user
   // can see at a glance which capability tier was selected.
   const tierIndicator = <CapabilityTierIndicator profile={profile} />;
+  // Model-size tier badge — shows the active model's size tier
+  // ([t/s/m/L/?]) next to the terminal capability tier indicator. Tells
+  // users when the small-model amplifier stack will fire (tiny/small)
+  // and when it won't (medium/large). Always rendered on widths >=
+  // tight so the badge doesn't overflow narrow terminals.
+  const modelTier = <ModelTierBadge modelId={model} />;
 
   if (tier === "tight") {
+    // Tight tier (<60 cols): drop the model-tier badge so the row
+    // stays single-line. capabilityTier stays because the glyph shifts
+    // are essential at this width.
     return (
       <Box justifyContent="space-between" width="100%">
         {gaugeCluster}
@@ -224,6 +234,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
           <Text color={severityFromCost(costUsd, tone)} bold={costUsd >= 1}>
             ${costUsd.toFixed(costUsd >= 10 ? 2 : 3)}
           </Text>
+          {modelTier}
           {tierIndicator}
         </Box>
       </Box>
@@ -247,6 +258,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
           <Text color={severityFromCost(costUsd, tone)} bold={costUsd >= 1}>
             ${costUsd.toFixed(costUsd >= 10 ? 2 : 3)}
           </Text>
+          {modelTier}
           {tierIndicator}
         </Box>
       </Box>
@@ -286,6 +298,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
             </Text>
           </>
         )}
+        {modelTier}
         {tierIndicator}
       </Box>
     </Box>
