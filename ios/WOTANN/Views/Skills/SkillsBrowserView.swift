@@ -13,6 +13,12 @@ struct SkillsBrowserView: View {
     @State private var isInvoking = false
     @State private var invokeResult: String?
     @State private var loadError: String?
+    // Cross-surface parity: the skills.install daemon RPC handler
+    // shipped in d88b341c; Desktop's Add Skill modal shipped in
+    // 3cd1f9ee. This is the iOS doorway — modal sheet that maps
+    // user input to the same RPC params shape (SkillInstallSource +
+    // SkillInstallOptions).
+    @State private var showInstallSheet = false
 
     var filteredSkills: [SkillItem] {
         if searchQuery.isEmpty { return skills }
@@ -92,6 +98,17 @@ struct SkillsBrowserView: View {
             }
             .navigationTitle("Skills")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showInstallSheet = true
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .accessibilityLabel("Install a new skill")
+                    }
+                    .disabled(!connectionManager.isPaired)
+                }
+            }
             .onAppear { loadSkills() }
             .refreshable { loadSkills() }
             .sheet(item: $selectedSkill) { skill in
@@ -104,6 +121,16 @@ struct SkillsBrowserView: View {
                         invokeSkill(skill, prompt: prompt)
                     }
                 )
+            }
+            .sheet(isPresented: $showInstallSheet) {
+                InstallSkillSheet(
+                    onInstalled: {
+                        showInstallSheet = false
+                        loadSkills()
+                    },
+                    onCancel: { showInstallSheet = false }
+                )
+                .environmentObject(connectionManager)
             }
         }
     }
@@ -327,4 +354,168 @@ struct SkillDetailSheet: View {
 #Preview {
     SkillsBrowserView()
         .preferredColorScheme(.dark)
+}
+
+// MARK: - InstallSkillSheet
+//
+// iOS side of the cross-surface skills.install feature. The daemon
+// RPC handler shipped in d88b341c; Desktop's modal shipped in
+// 3cd1f9ee with the same params shape. This sheet maps user input
+// to SkillInstallSource + SkillInstallOptions verbatim:
+//   kind: git | https | local
+//   url: text (placeholder reflects chosen kind)
+//   target: user | workspace
+//   force: bool
+//
+// On success the parent SkillsBrowserView refreshes via loadSkills()
+// so the new skill appears in the list immediately.
+
+private enum InstallSourceKind: String, CaseIterable, Identifiable {
+    case git, https, local
+    var id: String { rawValue }
+    var label: String { rawValue }
+    var placeholder: String {
+        switch self {
+        case .git: return "https://github.com/user/skill-repo.git"
+        case .https: return "https://example.com/skill.tar.gz"
+        case .local: return "/path/to/skill-dir"
+        }
+    }
+    var fieldLabel: String {
+        switch self {
+        case .git: return "Git repository URL"
+        case .https: return "HTTPS archive URL"
+        case .local: return "Filesystem path"
+        }
+    }
+}
+
+private enum InstallTarget: String, CaseIterable, Identifiable {
+    case user, workspace
+    var id: String { rawValue }
+}
+
+struct InstallSkillSheet: View {
+    @EnvironmentObject var connectionManager: ConnectionManager
+    @Environment(\.dismiss) private var dismiss
+    let onInstalled: () -> Void
+    let onCancel: () -> Void
+
+    @State private var kind: InstallSourceKind = .git
+    @State private var urlText: String = ""
+    @State private var target: InstallTarget = .user
+    @State private var force: Bool = false
+    @State private var installing: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Source") {
+                    Picker("Kind", selection: $kind) {
+                        ForEach(InstallSourceKind.allCases) { k in
+                            Text(k.label).tag(k)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section(kind.fieldLabel) {
+                    TextField(kind.placeholder, text: $urlText, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(kind == .local ? .default : .URL)
+                        .disabled(installing)
+                        .font(WTheme.Typography.code)
+                }
+
+                Section("Target") {
+                    Picker("Target", selection: $target) {
+                        ForEach(InstallTarget.allCases) { t in
+                            Text(t.rawValue.capitalized).tag(t)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Toggle("Force (overwrite existing)", isOn: $force)
+                        .disabled(installing)
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(WTheme.Typography.subheadline)
+                            .foregroundColor(WTheme.Colors.error)
+                    }
+                }
+            }
+            .navigationTitle("Install Skill")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { onCancel() }
+                        .disabled(installing)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if installing {
+                        ProgressView()
+                            .tint(WTheme.Colors.primary)
+                    } else {
+                        Button("Install") {
+                            performInstall()
+                        }
+                        .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private func performInstall() {
+        let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "URL or path required"
+            return
+        }
+        installing = true
+        errorMessage = nil
+        Task {
+            do {
+                let response = try await connectionManager.rpcClient.send(
+                    "skills.install",
+                    params: [
+                        "kind": .string(kind.rawValue),
+                        "url": .string(trimmed),
+                        "target": .string(target.rawValue),
+                        "force": .bool(force),
+                    ]
+                )
+                let obj = response.result?.objectValue
+                let success = obj?["success"]?.boolValue ?? false
+                if success {
+                    await MainActor.run {
+                        installing = false
+                        onInstalled()
+                    }
+                } else {
+                    let errors = obj?["errors"]?.arrayValue?
+                        .compactMap { $0.stringValue }
+                        .joined(separator: "; ")
+                    await MainActor.run {
+                        installing = false
+                        errorMessage = errors?.isEmpty == false
+                            ? errors
+                            : "skills.install RPC returned non-success"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    installing = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
 }
