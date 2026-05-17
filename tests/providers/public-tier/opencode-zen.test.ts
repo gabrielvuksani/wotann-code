@@ -68,7 +68,15 @@ describe("isAnonymouslyAccessibleModel", () => {
     expect(isAnonymouslyAccessibleModel("future-model-free")).toBe(true);
   });
 
-  it("accepts 'big-p' (free flagship)", () => {
+  it("accepts 'qwen3.6-plus-free' (verified working 2026-05-16)", () => {
+    expect(isAnonymouslyAccessibleModel("qwen3.6-plus-free")).toBe(true);
+  });
+
+  it("still accepts legacy 'big-p' alias for backward compat (server may resurrect)", () => {
+    // The `isAnonymouslyAccessibleModel` predicate keeps `big-p` in its
+    // allow-list even though the model returns 4xx today — the server-side
+    // routing may bring it back, and the cost of allowing a probe is a
+    // cleanly-handled fallthrough on this side of the chain.
     expect(isAnonymouslyAccessibleModel("big-p")).toBe(true);
   });
 

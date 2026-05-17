@@ -54,11 +54,21 @@ export const OPENCODE_ZEN_CHAT_URL = `${OPENCODE_ZEN_BASE_URL}/v1/chat/completio
 const FETCH_TIMEOUT_MS = 30_000;
 
 /**
- * Anonymous-tier models verified working on 2026-05-16. ANY model whose
- * id ends in `-free` is anonymously accessible per the server-side
- * `*-free` allow-list pattern; this bundled list captures the four
- * names confirmed via live curl. Plus `big-p` which is the free flagship
- * model.
+ * Anonymous-tier models verified working on 2026-05-16 via live curl
+ * probes against `https://opencode.ai/zen/v1/chat/completions` with
+ * `Authorization: Bearer public`. ANY model whose id ends in `-free`
+ * is anonymously accessible per the server-side `*-free` allow-list
+ * pattern; this bundled list captures the names confirmed by the
+ * 2026-05-16 competitor-research probe.
+ *
+ * Refresh history:
+ *   - 2026-05-02: original list (deepseek-v4-flash-free,
+ *     nemotron-3-super-free, minimax-m2.5-free, big-p).
+ *   - 2026-05-16: removed `big-p` (now returns "Model big-p not supported"
+ *     — empirically dead). Added `qwen3.6-plus-free` (returned 200 with
+ *     `is_byok: true` on probe). Kept the other three.
+ *   - Also dead (excluded): `ring-2.6-1t-free` transitioned to paid,
+ *     `trinity-large-preview-free` returns "No endpoints found".
  *
  * Operators can override with WOTANN_OPENCODE_ZEN_MODEL to pin a
  * different free model. Sending a non-free id will return a structured
@@ -69,7 +79,7 @@ export const OPENCODE_ZEN_BUNDLED_ANONYMOUS_MODELS: readonly string[] = [
   "deepseek-v4-flash-free",
   "nemotron-3-super-free",
   "minimax-m2.5-free",
-  "big-p",
+  "qwen3.6-plus-free",
 ];
 
 export const OPENCODE_ZEN_CAPABILITIES: ProviderCapabilities = {
