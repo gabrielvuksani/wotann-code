@@ -75,14 +75,10 @@ describe("CommandPaletteV3", () => {
     expect(frame).toContain("/cost");
   });
 
-  // SKIP: Ink stdin keyboard-event timing in vitest is brittle — the
-  // 30ms tick after `stdin.write("zz")` isn't reliably long enough for
-  // every dispatch path to land in the rendered frame. The same write
-  // works interactively in a real terminal. Re-enable after switching
-  // to a deterministic input pump or after Ink 3.x ships its
-  // documented test harness. The non-keyboard tests cover render +
-  // selection + empty-state via callback paths.
-  it.skip("fuzzy filters commands as the user types", async () => {
+  it("fuzzy filters commands as the user types", async () => {
+    // Uses waitForFrame (the deterministic input pump pattern already
+    // proven by the Arrow Down test below) instead of a fixed
+    // tick(30) — the same fix that re-enabled this test class.
     const commands = [
       makeCmd({ id: "/zzcopy", description: "uniq A" }),
       makeCmd({ id: "/help", description: "uniq B" }),
@@ -93,15 +89,16 @@ describe("CommandPaletteV3", () => {
       ),
     );
     stdin.write("zz");
-    await tick(30);
+    await waitForFrame(
+      lastFrame,
+      (f) => f.includes("/zzcopy") && !f.includes("/help"),
+    );
     const frame = lastFrame() ?? "";
     expect(frame).toContain("/zzcopy");
     expect(frame).not.toContain("/help");
   });
 
-  // SKIP: same Ink stdin keyboard-timing brittleness — see comment
-  // above the fuzzy-filter skip.
-  it.skip("shows the honest empty-state line when nothing matches", async () => {
+  it("shows the honest empty-state line when nothing matches", async () => {
     const commands = [makeCmd({ id: "/alpha" })];
     const { stdin, lastFrame } = render(
       withProviders(
@@ -109,7 +106,7 @@ describe("CommandPaletteV3", () => {
       ),
     );
     stdin.write("zzzzzz");
-    await tick(30);
+    await waitForFrame(lastFrame, (f) => f.includes("No matching commands"));
     const frame = lastFrame() ?? "";
     expect(frame).toContain("No matching commands");
   });
@@ -240,9 +237,7 @@ describe("CommandPaletteV3", () => {
     tightRender.unmount();
   });
 
-  // SKIP: same Ink stdin keyboard-timing brittleness — see comment
-  // above the fuzzy-filter skip.
-  it.skip("backspace shrinks the query and re-expands the visible set", async () => {
+  it("backspace shrinks the query and re-expands the visible set", async () => {
     const commands = [makeCmd({ id: "/help" }), makeCmd({ id: "/cost" })];
     const { stdin, lastFrame } = render(
       withProviders(
@@ -250,12 +245,19 @@ describe("CommandPaletteV3", () => {
       ),
     );
     stdin.write("help");
-    await tick(30);
+    await waitForFrame(lastFrame, (f) => !f.includes("/cost"));
     expect(lastFrame() ?? "").not.toContain("/cost");
     // Backspace 4 times — query is now empty, both commands should
-    // be visible again.
-    stdin.write("");
-    await tick(30);
+    // be visible again. waitForFrame replaces the original tick(30) so
+    // backspace handling can land deterministically under CI parallel load.
+    stdin.write("\u0008");
+    stdin.write("\u0008");
+    stdin.write("\u0008");
+    stdin.write("\u0008");
+    await waitForFrame(
+      lastFrame,
+      (f) => f.includes("/help") && f.includes("/cost"),
+    );
     const frame = lastFrame() ?? "";
     expect(frame).toContain("/help");
     expect(frame).toContain("/cost");
