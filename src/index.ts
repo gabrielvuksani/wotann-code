@@ -12985,7 +12985,7 @@ providersCmd
 const toolsCmd = program.commands.find((c) => c.name() === "tools") ?? program.command("tools");
 toolsCmd
   .command("markitdown <file>")
-  .description("Convert a file (pdf/docx/xlsx/pptx/image/audio/text) to markdown")
+  .description("Convert a file (pdf/docx/xlsx/pptx/epub/zip/image/audio/text) to markdown")
   .option("--max-chars <n>", "Soft cap on extracted text length", "100000")
   .option(
     "--audio-provider <name>",
@@ -13045,6 +13045,45 @@ toolsCmd
       );
       process.stdout.write(`  ${chalk.dim(capability.converter)}\n`);
       if (capability.notes) process.stdout.write(`  ${chalk.dim(capability.notes)}\n`);
+    }
+  });
+
+// ── wotann tools youtube <url> ─────────────────────────────────
+// URL-path companion to `tools markitdown` for YouTube watch pages.
+// Pulls page metadata + the first available transcript track, formats
+// as markdown. Honest error when the page has no captions track (most
+// short videos) or the network call fails.
+toolsCmd
+  .command("youtube <url>")
+  .description("Fetch a YouTube video's metadata + transcript as markdown")
+  .option("--json", "Emit result as JSON", false)
+  .action(async (url: string, opts: { json?: boolean }) => {
+    const { convertYoutubeUrlToMarkdown, isYoutubeUrl } =
+      await import("./intelligence/extractors/markitdown-youtube.js");
+    if (!isYoutubeUrl(url)) {
+      process.stderr.write(
+        chalk.red(`not a YouTube watch URL: ${url}\n`) +
+          chalk.dim(
+            "supported: youtu.be/<id>, youtube.com/watch?v=<id>, youtube.com/shorts/<id>\n",
+          ),
+      );
+      process.exit(1);
+    }
+    const result = await convertYoutubeUrlToMarkdown(url, {});
+    if (opts.json) {
+      process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+      process.exit(result.ok ? 0 : 1);
+    }
+    if (!result.ok) {
+      process.stderr.write(chalk.red(`youtube extract failed: ${result.error}\n`));
+      process.exit(1);
+    }
+    process.stdout.write(result.markdown);
+    if (!result.markdown.endsWith("\n")) process.stdout.write("\n");
+    if (!result.hasTranscript) {
+      process.stderr.write(
+        chalk.yellow("\nnote: no captions track was available on this video — metadata only.\n"),
+      );
     }
   });
 

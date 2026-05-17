@@ -43,6 +43,9 @@ describe("classifyForTest (extension routing)", () => {
     ["report.docx", "docx"],
     ["data.xlsx", "xlsx"],
     ["deck.pptx", "pptx"],
+    ["book.epub", "epub"],
+    ["BOOK.EPUB", "epub"],
+    ["archive.zip", "zip"],
     ["photo.png", "image"],
     ["scan.jpg", "image"],
     ["scan.JPEG", "image"],
@@ -131,9 +134,13 @@ describe("getMarkitdownCapabilities", () => {
 
       expect(report.supportedExtensions).toContain(".pdf");
       expect(report.supportedExtensions).toContain(".pptx");
+      expect(report.supportedExtensions).toContain(".epub");
+      expect(report.supportedExtensions).toContain(".zip");
       expect(byKind.get("pdf")?.status).toBe("available");
       expect(byKind.get("docx")?.status).toBe("available");
       expect(byKind.get("xlsx")?.status).toBe("available");
+      expect(byKind.get("epub")?.status).toBe("available");
+      expect(byKind.get("zip")?.status).toBe("available");
       expect(byKind.get("text")?.status).toBe("available");
       expect(byKind.get("audio")?.status).toBe("requires_key");
       expect(byKind.get("audio")?.missing).toContain("DEEPGRAM_API_KEY");
@@ -177,6 +184,36 @@ describe("convertToMarkdown — text round-trip", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.markdown).toContain("raw");
+    }
+  });
+});
+
+describe("convertToMarkdown — epub honest error path", () => {
+  it("returns ok:false with explicit error when .epub is not a valid zip", async () => {
+    const file = join(workDir, "broken.epub");
+    writeFileSync(file, "not a real epub buffer", "utf-8");
+    const result = await convertToMarkdown(file);
+    // Either the zip central-dir read fails, or the container.xml is
+    // missing — both yield ok:false with kind:"epub".
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.kind).toBe("epub");
+      expect(typeof result.error).toBe("string");
+      expect(result.error.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("convertToMarkdown — zip honest error path", () => {
+  it("returns ok:false with explicit error when .zip is not a valid archive", async () => {
+    const file = join(workDir, "broken.zip");
+    writeFileSync(file, "definitely not a zip", "utf-8");
+    const result = await convertToMarkdown(file);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.kind).toBe("zip");
+      expect(typeof result.error).toBe("string");
+      expect(result.error.length).toBeGreaterThan(0);
     }
   });
 });

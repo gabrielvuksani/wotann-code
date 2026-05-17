@@ -33,6 +33,8 @@ export type MarkitdownKind =
   | "image"
   | "audio"
   | "pptx"
+  | "epub"
+  | "zip"
   | "text"
   | "unsupported"
   | "missing-tooling";
@@ -89,6 +91,8 @@ const EXT_KIND: Readonly<Record<string, MarkitdownKind>> = (() => {
   for (const e of [".docx"]) m[e] = "docx";
   for (const e of [".xlsx"]) m[e] = "xlsx";
   for (const e of [".pptx"]) m[e] = "pptx";
+  for (const e of [".epub"]) m[e] = "epub";
+  for (const e of [".zip"]) m[e] = "zip";
   for (const e of [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"]) m[e] = "image";
   for (const e of [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]) m[e] = "audio";
   for (const e of [".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".json"]) m[e] = "text";
@@ -126,6 +130,20 @@ const FORMAT_CAPABILITIES: ReadonlyArray<
     local: true,
     converter: "python:markitdown",
     requires: ["python3", "markitdown Python package"],
+  },
+  {
+    kind: "epub",
+    label: "EPub book",
+    extensions: [".epub"],
+    local: true,
+    converter: "WOTANN markitdown-epub (pure Node)",
+  },
+  {
+    kind: "zip",
+    label: "ZIP archive",
+    extensions: [".zip"],
+    local: true,
+    converter: "WOTANN markitdown-zip (recursive, pure Node)",
   },
   {
     kind: "image",
@@ -358,6 +376,47 @@ async function pptxToMarkdown(filePath: string): Promise<MarkitdownResult> {
   };
 }
 
+async function epubToMarkdown(filePath: string): Promise<MarkitdownResult> {
+  try {
+    const { convertEpubToMarkdown } = await import("../intelligence/extractors/markitdown-epub.js");
+    const r = await convertEpubToMarkdown(filePath);
+    if (!r.ok) return fail("epub", r.error);
+    return {
+      ok: true,
+      kind: "epub",
+      markdown: r.markdown,
+      metadata: {
+        chapterCount: r.chapterCount,
+        ...(r.metadata.title ? { title: r.metadata.title } : {}),
+        ...(r.metadata.authors.length > 0 ? { authors: r.metadata.authors.join(", ") } : {}),
+        ...(r.metadata.publisher ? { publisher: r.metadata.publisher } : {}),
+      },
+    };
+  } catch (err) {
+    return fail("epub", errMsg(err));
+  }
+}
+
+async function zipToMarkdown(filePath: string): Promise<MarkitdownResult> {
+  try {
+    const { convertZipToMarkdown } = await import("../intelligence/extractors/markitdown-zip.js");
+    const r = await convertZipToMarkdown(filePath);
+    if (!r.ok) return fail("zip", r.error);
+    return {
+      ok: true,
+      kind: "zip",
+      markdown: r.markdown,
+      metadata: {
+        entryCount: r.entries.length,
+        successCount: r.entries.filter((e) => e.ok).length,
+        failureCount: r.entries.filter((e) => !e.ok).length,
+      },
+    };
+  } catch (err) {
+    return fail("zip", errMsg(err));
+  }
+}
+
 async function commandSucceeds(command: string, args: readonly string[]): Promise<boolean> {
   const result = await execFileNoThrow(command, [...args]);
   return result.exitCode === 0;
@@ -379,6 +438,8 @@ async function capabilityStatusFor(
     case "pdf":
     case "docx":
     case "xlsx":
+    case "epub":
+    case "zip":
     case "text":
       return { ...capability, status: "available" };
     case "pptx": {
@@ -504,6 +565,10 @@ export async function convertToMarkdown(
       return await audioToMarkdown(filePath, audioProvider);
     case "pptx":
       return await pptxToMarkdown(filePath);
+    case "epub":
+      return await epubToMarkdown(filePath);
+    case "zip":
+      return await zipToMarkdown(filePath);
     case "text":
       return textToMarkdown(filePath, maxChars);
     default:
