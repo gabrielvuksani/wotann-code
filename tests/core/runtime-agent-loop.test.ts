@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { runAgent } from "../../src/core/runtime-agent-loop.js";
+import { runAgent, type AgentEvent } from "../../src/core/runtime-agent-loop.js";
 import type { StreamChunk } from "../../src/providers/types.js";
 import type { WotannQueryOptions } from "../../src/core/types.js";
 
@@ -29,7 +29,7 @@ describe("runtime-agent-loop runAgent", () => {
       ],
     ]);
 
-    const out: StreamChunk[] = [];
+    const out: AgentEvent[] = [];
     for await (const ev of runAgent({
       prompt: "hi",
       context: [],
@@ -40,7 +40,9 @@ describe("runtime-agent-loop runAgent", () => {
     }
 
     expect(fq.callCount()).toBe(1);
-    expect(out.some((c) => c.type === "text" && c.content === "hello world")).toBe(true);
+    expect(
+      out.some((c) => "type" in c && c.type === "text" && c.content === "hello world"),
+    ).toBe(true);
   });
 
   it("executes the requested tool and re-queries until no tool_use", async () => {
@@ -63,7 +65,7 @@ describe("runtime-agent-loop runAgent", () => {
     ]);
     const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
 
-    const out: StreamChunk[] = [];
+    const out: AgentEvent[] = [];
     for await (const ev of runAgent({
       prompt: "list files",
       context: [],
@@ -78,7 +80,9 @@ describe("runtime-agent-loop runAgent", () => {
 
     expect(fq.callCount()).toBe(2);
     expect(executed).toEqual([{ name: "Bash", input: { command: "ls" } }]);
-    expect(out.some((c) => c.type === "text" && c.content === "done: file.txt")).toBe(true);
+    expect(
+      out.some((c) => "type" in c && c.type === "text" && c.content === "done: file.txt"),
+    ).toBe(true);
     // The second query() must see the grown context: assistant text +
     // assistant tool-call + tool result (codex function_call round-trip).
     const secondCtx = fq.seen()[1]?.context ?? [];
@@ -120,7 +124,7 @@ describe("runtime-agent-loop runAgent", () => {
       [{ type: "text", content: "should not reach" }],
     ]);
 
-    const out: StreamChunk[] = [];
+    const out: AgentEvent[] = [];
     for await (const ev of runAgent({
       prompt: "x",
       context: [],
@@ -133,6 +137,36 @@ describe("runtime-agent-loop runAgent", () => {
 
     // First query() runs but the loop must not re-query after abort.
     expect(fq.callCount()).toBe(1);
-    expect(out.some((c) => c.content === "should not reach")).toBe(false);
+    expect(out.some((c) => "content" in c && c.content === "should not reach")).toBe(false);
+  });
+
+  it("emits an iteration_start control event before each model turn", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c", toolInput: {} },
+        { type: "done", content: "" },
+      ],
+      [
+        { type: "text", content: "final" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    const events: Array<Record<string, unknown>> = [];
+    for await (const ev of runAgent({
+      prompt: "x",
+      context: [],
+      query: fq.query,
+      executeTool: async () => "r",
+    })) {
+      events.push(ev as unknown as Record<string, unknown>);
+    }
+
+    const starts = events.filter((e) => e.kind === "iteration_start");
+    expect(starts.length).toBe(2);
+    expect(starts[0]).toMatchObject({ kind: "iteration_start", iteration: 1 });
+    expect(starts[1]).toMatchObject({ kind: "iteration_start", iteration: 2 });
+    // Passthrough StreamChunks must still flow (they have `type`, not `kind`).
+    expect(events.some((e) => e.type === "text" && e.content === "final")).toBe(true);
   });
 });

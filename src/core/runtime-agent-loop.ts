@@ -12,6 +12,21 @@
 import type { AgentMessage, ProviderName, ToolDefinition, WotannQueryOptions } from "./types.js";
 import type { StreamChunk } from "../providers/types.js";
 
+/**
+ * Structured loop-control events interleaved with the model's
+ * StreamChunks. Discriminated by `kind` (StreamChunk uses `type`),
+ * so consumers narrow with `"kind" in ev`. These let a UI consumer
+ * (App.tsx, step 3) reset per-iteration streaming state, draw tool
+ * breadcrumbs, and feed its watchdog — parity with the old inline
+ * loop without re-implementing the control flow.
+ */
+export interface IterationStartEvent {
+  readonly kind: "iteration_start";
+  readonly iteration: number;
+}
+export type RunAgentControlEvent = IterationStartEvent;
+export type AgentEvent = StreamChunk | RunAgentControlEvent;
+
 export interface RunAgentOptions {
   readonly prompt: string;
   readonly context: readonly AgentMessage[];
@@ -24,13 +39,14 @@ export interface RunAgentOptions {
   readonly executeTool: (name: string, input: Record<string, unknown>) => Promise<string>;
 }
 
-export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<StreamChunk> {
+export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEvent> {
   const maxIterations = opts.maxIterations ?? 8;
   let context: readonly AgentMessage[] = opts.context;
   let iteration = 0;
 
   while (iteration < maxIterations) {
     iteration++;
+    yield { kind: "iteration_start", iteration };
     let fullContent = "";
     let model: string | undefined;
     let provider: ProviderName | undefined;
