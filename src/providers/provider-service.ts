@@ -20,7 +20,6 @@ import { readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { execFileSync } from "node:child_process";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { withRetries, defaultRetryPolicy, type RetryPolicy } from "./retry-strategies.js";
@@ -28,7 +27,6 @@ import { CircuitBreaker, withBreaker } from "./circuit-breaker.js";
 import { secureStoreSet, secureStoreGet, secureStoreDelete } from "../auth/secure-store.js";
 import { resolveOllamaHost } from "./ollama-host.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
-import { claudeBinary } from "../utils/platform.js";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -522,39 +520,25 @@ const anthropicSpec: ProviderSpec = {
   id: "anthropic",
   name: "Anthropic",
   tier: "frontier",
-  envKeys: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
-  supportedMethods: ["apiKey", "oauth", "subscription", "cli"],
+  envKeys: ["ANTHROPIC_API_KEY"],
+  supportedMethods: ["apiKey"],
   docsUrl: "https://console.anthropic.com/settings/keys",
   fallbackModels: ANTHROPIC_FALLBACK,
   async detectCredential(ctx) {
-    // 1. API key from env (highest priority)
+    // API key ONLY. The former raw-CLAUDE_CODE_OAUTH_TOKEN env tier,
+    // stored "Claude Max" OAuth tier, and Claude-CLI-presence tier
+    // were removed (2026-05-18). Per the May-2026 research: Anthropic
+    // fingerprint-blocks raw subscription OAuth tokens in third-party
+    // tools and prohibits them in its ToS. The ONLY sanctioned
+    // subscription path is the official Claude Agent SDK bridge — a
+    // SEPARATE, explicit opt-in (`wotann login anthropic` →
+    // ~/.wotann/bridge-opt-in.json; see src/claude/bridge.ts +
+    // hardening/feature-flag.ts), NOT raw-token resolution here. This
+    // registry resolves pay-as-you-go API keys only; absence of a key
+    // yields null and the subscription bridge (if opted in) carries
+    // the request out of band.
     const env = pickEnv(["ANTHROPIC_API_KEY"], ctx.env);
     if (env) return { method: "apiKey", label: "API Key", token: env.value, source: "env" };
-    // 2. Claude Code OAuth token
-    const oauth = pickEnv(["CLAUDE_CODE_OAUTH_TOKEN"], ctx.env);
-    if (oauth)
-      return { method: "oauth", label: "Claude Code OAuth", token: oauth.value, source: "env" };
-    // 3. Saved credential (via Sign in with Claude Max)
-    const saved = ctx.storedCredentials["anthropic"];
-    if (saved)
-      return {
-        method: saved.method,
-        label: saved.label ?? "Claude Max",
-        token: saved.token,
-        source: saved._storedAt === "keychain" ? "keychain" : "stored-file",
-        expiresAt: saved.expiresAt,
-      };
-    // Legacy oauth-file path removed per V9 T0.1 (WOTANN no longer writes
-    // its own copy of the Claude subscription token). Detection falls
-    // through to Claude CLI presence.
-    // 4. Claude CLI detection (last resort — no token, just presence)
-    try {
-      // HIGH-1 audit fix: bare "claude" ENOENTs on Windows (claude.cmd shim).
-      execFileSync(claudeBinary(), ["--version"], { stdio: "pipe", timeout: 2000 });
-      return { method: "cli", label: "Claude CLI", source: "cli" };
-    } catch {
-      /* claude CLI not installed */
-    }
     return null;
   },
   async listModels(credential) {
