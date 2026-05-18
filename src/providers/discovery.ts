@@ -371,11 +371,24 @@ export async function discoverProviders(
     });
   }
 
-  // CHATGPT CODEX: JWT from ~/.codex/auth.json or CODEX_API_KEY env var
-  const codexKey = process.env["CODEX_API_KEY"];
+  // CHATGPT CODEX — EXPLICIT opt-in only (user directive 2026-05-18).
+  // The Codex CLI owns ~/.codex/auth.json; reading it unconditionally
+  // silently registered a ChatGPT-subscription provider for anyone
+  // who'd ever run the Codex CLI (zero WOTANN intent — the cesspool).
+  // OpenAI sanctions subscription OAuth in third-party tools ONLY for
+  // explicit, personal use, so we consult that file ONLY when the
+  // user explicitly opted in via `wotann login codex` (which writes
+  // the ~/.wotann/codex.optin.json marker) or set CODEX_API_KEY.
+  // `|| undefined` so an empty `CODEX_API_KEY=` (real env scenario)
+  // is treated as ABSENT — otherwise `"" ?? readCodexAuth(...)` would
+  // short-circuit on the empty string and never consult the explicit
+  // opt-in / auth-file path. Matches how the rest of discovery treats
+  // empty env vars as unset.
+  const codexKey = process.env["CODEX_API_KEY"] || undefined;
   const codexHome = process.env["CODEX_HOME"] ?? join(homedir(), ".codex");
   const codexAuthPath = process.env["CODEX_AUTH_JSON_PATH"] ?? join(codexHome, "auth.json");
-  const codexAuth = codexKey ?? readCodexAuth(codexAuthPath);
+  const codexOptedIn = existsSync(resolveWotannHomeSubdir("codex.optin.json"));
+  const codexAuth = codexKey ?? (codexOptedIn ? readCodexAuth(codexAuthPath) : null);
   if (codexAuth) {
     // Codex multi-model gap fix: prior implementation hardcoded a
     // 2-of-6 subset of what a paid ChatGPT subscriber actually has

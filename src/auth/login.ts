@@ -196,10 +196,26 @@ async function loginCodex(): Promise<LoginResult> {
       stdio: "inherit",
       timeout: 180_000,
     });
+    // Record EXPLICIT opt-in. discoverProviders() consults the Codex
+    // CLI's own ~/.codex/auth.json ONLY when this marker exists — so a
+    // stray auth.json from unrelated Codex-CLI use never silently
+    // registers a ChatGPT-subscription provider (user directive
+    // 2026-05-18). Using the official OpenAI OAuth login like this is
+    // sanctioned for personal development use.
+    const wotannHome = resolveWotannHome();
+    if (!existsSync(wotannHome)) mkdirSync(wotannHome, { recursive: true });
+    writeFileAtomic(
+      resolveWotannHomeSubdir("codex.optin.json"),
+      JSON.stringify({ optedInAt: new Date().toISOString(), via: "wotann login codex" }, null, 2),
+      { mode: 0o600 },
+    );
     return {
       provider: "codex",
       success: true,
-      message: "Authenticated via Codex CLI. Tokens saved by the CLI to ~/.codex/auth.json.",
+      message:
+        "Authenticated via Codex CLI (personal use). Tokens stay in the CLI's " +
+        "~/.codex/auth.json; WOTANN recorded your explicit opt-in at " +
+        "~/.wotann/codex.optin.json.",
       method: "cli-delegation",
     };
   } catch {
