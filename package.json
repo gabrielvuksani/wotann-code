@@ -11,8 +11,13 @@
     ".": "./dist/index.js",
     "./lib": "./dist/lib.js"
   },
+  "imports": {
+    "#wotann-jsx/jsx-runtime": "./jsx-shim/jsx-runtime.js",
+    "#wotann-jsx/jsx-dev-runtime": "./jsx-shim/jsx-dev-runtime.js"
+  },
   "files": [
     "dist/",
+    "jsx-shim/",
     "skills/",
     "install.sh",
     "NOTICE"
