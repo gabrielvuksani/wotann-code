@@ -156,15 +156,23 @@ class JceECDHManager(
                 throw SecurityException("Derived ECDH shared secret is weak or empty")
             }
 
-            // HKDF-SHA256 expansion to two 32-byte AEAD keys with
-            // distinct `info` contexts. Salt matches iOS "wotann-v1"
-            // (ios/WOTANN/Security/ECDHManager.swift:48).
-            val sendKey = hkdf(sharedSecret, SALT, "wotann-android-send".toByteArray(), 32)
-            val receiveKey = hkdf(sharedSecret, SALT, "wotann-android-receive".toByteArray(), 32)
+            // Cross-surface contract: HKDF-SHA256(salt="wotann-v1",
+            // info=EMPTY, len=32) → a SINGLE symmetric key used
+            // bidirectionally. This MUST match, byte-for-byte:
+            //   • daemon  src/daemon/kairos-rpc.ts:9870 (security.keyExchange)
+            //   • desktop src/desktop/companion-server.ts:2512
+            //   • iOS     ios/WOTANN/Security/ECDHManager.swift:88-92
+            // Previously this derived TWO keys with non-empty directional
+            // info ("wotann-android-send"/"-receive"); the daemon/iOS use
+            // info=∅, so Android's keys never matched → keyFingerprint
+            // mismatch → silent plaintext fallback (encrypted-framing
+            // interop dead). The daemon uses one derivedKey for both
+            // encrypt and decrypt, so sendKey == receiveKey here too.
+            val key = hkdf(sharedSecret, SALT, ByteArray(0), 32)
 
             DerivedKeys(
-                sendKey = sendKey,
-                receiveKey = receiveKey,
+                sendKey = key,
+                receiveKey = key,
                 pairingId = pairingIdProvider(),
             )
         }
@@ -175,7 +183,10 @@ class JceECDHManager(
      * HKDF-Extract + Expand. Matches CryptoKit's
      * `hkdfDerivedSymmetricKey(using: SHA256.self, salt: ..., info: ..., outputByteCount: ...)`.
      */
-    private fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
+    // `internal` (not private) so ECDHManagerTest can pin a known-answer
+    // cross-implementation vector against the Node daemon's HKDF output.
+    // Not public API — module-visible only.
+    internal fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         // Extract: PRK = HMAC-SHA256(salt, IKM)
         val prkMac = Mac.getInstance("HmacSHA256")
         prkMac.init(SecretKeySpec(salt, "HmacSHA256"))

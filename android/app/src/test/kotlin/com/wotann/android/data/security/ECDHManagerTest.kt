@@ -6,10 +6,12 @@
  *   - generateEphemeralKeypair returns a 65-byte uncompressed point
  *   - The first byte is 0x04 (uncompressed indicator)
  *   - Two peers running deriveKeys against each other arrive at
- *     bit-identical send/receive secrets (modulo direction labels)
+ *     bit-identical secrets, and sendKey == receiveKey (the daemon
+ *     uses ONE empty-info key bidirectionally — see #8)
+ *   - Android's HKDF is byte-identical to the Node daemon's
+ *     (cross-implementation known-answer vector — guards #8 interop)
  *   - Calling deriveKeys without first generating throws
  *   - Malformed peer keys throw SecurityException
- *   - HKDF-SHA256 expansion produces stable bytes (RFC 5869 known vector)
  */
 package com.wotann.android.data.security
 
@@ -38,14 +40,20 @@ class ECDHManagerTest {
     }
 
     /**
-     * Two parties running the same protocol must arrive at the
-     * same shared secret. The send/receive labels are swapped on
-     * the other side (their "send" is our "receive"), but the
-     * HKDF input (the shared secret + salt + info bytes) is the
-     * same. This test checks the bidirectional symmetry.
+     * Two parties running the same protocol arrive at the same
+     * shared secret, and — per the cross-surface contract (#8) —
+     * deriveKeys yields ONE empty-info key used bidirectionally:
+     * sendKey == receiveKey. PairingHandshake sends base64(sendKey)
+     * and the daemon (kairos-rpc.ts security.keyExchange) derives
+     * HKDF-SHA256(salt="wotann-v1", info=∅, 32) as a single
+     * derivedKey, comparing keyFingerprint. The pre-fix code used
+     * directional non-empty info ("wotann-android-send/-receive"),
+     * so sendKey != receiveKey AND neither matched the daemon →
+     * silent plaintext fallback. The sendKey==receiveKey assertion
+     * below is the regression guard: it FAILS on the old code.
      */
     @Test
-    fun `two peers derive matching shared bytes`() = runBlocking {
+    fun `two peers derive matching single bidirectional key`() = runBlocking {
         val alice = JceECDHManager(pairingIdProvider = { "PAIR-FIXED" })
         val bob = JceECDHManager(pairingIdProvider = { "PAIR-FIXED" })
 
@@ -55,16 +63,45 @@ class ECDHManagerTest {
         val aliceDerived = alice.deriveKeys(bobPub)
         val bobDerived = bob.deriveKeys(alicePub)
 
-        // Alice's `send` key uses info=send; Bob also computes
-        // info=send for HER send. Since HKDF over the same shared
-        // secret + salt + info is deterministic, Alice.send ==
-        // Bob.send. (Direction is enforced by the AEAD nonce
-        // schedule at a higher layer.)
+        // Both peers compute the same HKDF over the same shared
+        // secret + salt + (empty) info → identical key bytes.
         assertArrayEquals(aliceDerived.sendKey, bobDerived.sendKey)
         assertArrayEquals(aliceDerived.receiveKey, bobDerived.receiveKey)
-        // And the pairingId comes from the provider, so deterministic
-        // tests can pin the value.
+        // #8 contract: single empty-info key, used both directions.
+        // (Old directional-info code derived send != receive → FAILS.)
+        assertArrayEquals(aliceDerived.sendKey, aliceDerived.receiveKey)
         assertEquals("PAIR-FIXED", aliceDerived.pairingId)
+    }
+
+    /**
+     * Cross-implementation known-answer vector. The Node daemon
+     * (src/daemon/kairos-rpc.ts:9870) derives the session key as
+     * `hkdfSync("sha256", ikm, Buffer.from("wotann-v1"), Buffer.alloc(0), 32)`.
+     * For a fixed IKM, Android's HKDF MUST produce byte-identical
+     * output — otherwise encrypted-framing interop is broken (#8).
+     * EXPECT was generated from the authoritative Node implementation:
+     *   ikm    = sha256("wotann-ecdh-test-vector")
+     *   key    = HKDF-SHA256(salt="wotann-v1", info=∅, len=32)
+     */
+    @Test
+    fun `Android HKDF matches the Node daemon byte-for-byte`() {
+        fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+        fun unhex(s: String) =
+            ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+
+        val ikm = unhex(
+            "58b06dd161d7456371119858e5a6bfa9e4029492284720866a8107cc3556da11",
+        )
+        val expect =
+            "f4d0aca2a730f2a4e2b5d0db641a289b916b7344a109d668cf5fc0d9054c7ed1"
+
+        val out = JceECDHManager().hkdf(
+            ikm,
+            "wotann-v1".toByteArray(Charsets.UTF_8),
+            ByteArray(0),
+            32,
+        )
+        assertEquals(expect, hex(out))
     }
 
     /**
