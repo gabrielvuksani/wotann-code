@@ -23,7 +23,7 @@
  */
 
 import React from "react";
-import { render } from "ink";
+import { mountInteractiveInk } from "../ui/mount-interactive-ink.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -193,25 +193,35 @@ export async function runOnboardingWizard(opts: RunWizardOptions = {}): Promise<
     });
   const modelLabel = opts.modelLabel ?? "(provider not yet selected)";
 
-  await new Promise<void>((resolve) => {
-    const instance = render(
-      React.createElement(OnboardingApp, {
-        hardware,
-        availability,
-        runner,
-        modelLabel,
-        migration,
-        onComplete: () => {
-          // Defer resolve until Ink finishes its exit cycle.
-          setImmediate(() => {
-            instance.unmount();
-            resolve();
-          });
-        },
-      }),
-    );
-    instance.waitUntilExit().then(() => resolve());
-  });
+  // Guarded mount (the gate that fixes "npx wotann just hangs"): a
+  // first-run user with no providers reaches THIS wizard before the
+  // AppV3 mount, so an unguarded Ink render here was the actual hang.
+  // mountInteractiveInk repairs the viewport, resolves a raw-mode
+  // stdin, and — when there is no usable terminal — refuses cleanly
+  // so we SKIP the interactive wizard instead of looping forever.
+  let inkInstance: Awaited<ReturnType<typeof mountInteractiveInk>>["instance"] = null;
+  const mounted = await mountInteractiveInk(
+    React.createElement(OnboardingApp, {
+      hardware,
+      availability,
+      runner,
+      modelLabel,
+      migration,
+      onComplete: () => {
+        // Defer unmount until Ink finishes its exit cycle; the awaited
+        // waitUntilExit() below resolves once it does.
+        setImmediate(() => inkInstance?.unmount());
+      },
+    }),
+  );
+  inkInstance = mounted.instance;
+  if (mounted.refused || inkInstance === null) {
+    // No raw-mode-capable terminal — skip the wizard rather than hang.
+    // The caller falls through; the guarded AppV3 mount prints the
+    // same actionable guidance and exits cleanly.
+    return;
+  }
+  await inkInstance.waitUntilExit();
 }
 
 // ── Non-interactive auto-pick (CI / non-TTY) ────────────────

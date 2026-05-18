@@ -248,7 +248,7 @@ program
         // else fall through to full runtime
       }
 
-      const [{ render }, ReactModule] = await Promise.all([import("ink"), import("react")]);
+      const ReactModule = await import("react");
       const { bootstrapInteractiveSession } = await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
@@ -321,42 +321,16 @@ program
         enterAltBuffer();
       }
 
-      // Guarantee a renderable viewport BEFORE Ink mounts. Ink sizes
-      // its Yoga root box from `stdout.columns` directly; under npx
-      // wrappers / pipes / CI / size-less PTYs that is `undefined`,
-      // collapsing the root to width 0 — every glyph wraps to its own
-      // line and the whole TUI is unreadable. This repairs the stream
-      // only when the geometry is invalid (a real TTY is left
-      // untouched). Applies to all three shells below.
-      const { ensureRenderableViewport } = await import("./ui/viewport-guard.js");
-      ensureRenderableViewport(process.stdout);
-      ensureRenderableViewport(process.stderr);
-
-      // Resolve a raw-mode-capable input stream BEFORE mounting Ink.
-      // Ink's useInput() requires stdin.setRawMode; under `npx wotann`,
-      // piped stdin, and some shells it's absent → Ink throws "Raw mode
-      // is not supported on the current process.stdin" and the app
-      // error-render-loops forever (the reported "npx wotann just
-      // hangs"). Fall back to the controlling terminal (/dev/tty); if
-      // there is none, refuse cleanly with guidance instead of mounting
-      // Ink to a void and hanging.
-      const { resolveInteractiveStdin } = await import("./ui/raw-mode-guard.js");
-      const inputStdin = resolveInteractiveStdin();
-      if (inputStdin === null) {
-        process.stderr.write(
-          "[wotann] No raw-mode-capable terminal available for the interactive TUI.\n" +
-            "  stdin is piped or the launcher degraded the TTY (some `npx`\n" +
-            "  wrappers do this). Options:\n" +
-            "    • run `wotann` directly in a terminal (not piped)\n" +
-            "    • `npm i -g wotann` then run `wotann`\n" +
-            '    • non-interactive: `wotann -p "your prompt"`\n',
-        );
-        return;
-      }
-
-      // Mount the single V3 shell (lazy-imported to keep cold start lean).
+      // Mount the single V3 shell through the ONE guarded gate every
+      // interactive Ink mount must use: viewport repair (Ink reads
+      // stdout.columns directly — undefined under npx collapses the
+      // root box to width 0), raw-mode-capable stdin resolution
+      // (process.stdin → /dev/tty → none), and refuse-cleanly-with-
+      // guidance instead of mounting Ink into the error-render-loop
+      // hang ("npx wotann just hangs"). See ui/mount-interactive-ink.ts.
       const { AppV3 } = await import("./ui/components/v3/index.js");
-      render(
+      const { mountInteractiveInk } = await import("./ui/mount-interactive-ink.js");
+      const { refused } = await mountInteractiveInk(
         React.createElement(AppV3, {
           version: VERSION,
           providers: interactive.providers,
@@ -364,8 +338,8 @@ program
           initialProvider: interactive.initialProvider,
           runtime: interactive.runtime,
         }),
-        { stdin: inputStdin },
       );
+      if (refused) return;
     },
   );
 
@@ -1962,7 +1936,7 @@ program
 
     console.log(chalk.green("  Session context restored. Continue where you left off.\n"));
 
-    const [{ render }, ReactModule] = await Promise.all([import("ink"), import("react")]);
+    const ReactModule = await import("react");
     const React = ReactModule.default;
 
     // Same fullscreen-mode hook as `wotann start` — env var only here
@@ -1973,17 +1947,13 @@ program
       enterAltBuffer();
     }
 
-    // Same viewport guard as the start path — without it Ink's root
-    // box collapses to width 0 under a size-less stdout.
-    const { ensureRenderableViewport } = await import("./ui/viewport-guard.js");
-    ensureRenderableViewport(process.stdout);
-    ensureRenderableViewport(process.stderr);
-
     // Single V3 shell — initialMessages seeds the transcript so the
     // resumed session continues where it left off (AppV3 wires it via
-    // useState([...initialMessages])).
+    // useState([...initialMessages])). Same guarded gate as the start
+    // path: viewport repair + raw-mode stdin + refuse-instead-of-hang.
     const { AppV3 } = await import("./ui/components/v3/index.js");
-    render(
+    const { mountInteractiveInk } = await import("./ui/mount-interactive-ink.js");
+    const { refused } = await mountInteractiveInk(
       React.createElement(AppV3, {
         version: VERSION,
         providers: interactive.providers,
@@ -1993,6 +1963,7 @@ program
         runtime: interactive.runtime,
       }),
     );
+    if (refused) return;
   });
 
 // ── wotann rewind ───────────────────────────────────────────

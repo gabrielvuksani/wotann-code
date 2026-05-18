@@ -1,0 +1,90 @@
+/**
+ * mount-interactive-ink — the ONE guarded gate every interactive Ink
+ * mount must pass through.
+ *
+ * "npx wotann just hangs" root cause: the raw-mode guard was wired into
+ * only ONE of four interactive Ink `render()` sites (bare AppV3 at
+ * index.ts:359). A first-run user with no providers reaches
+ * `runOnboardingWizard()` FIRST — which mounted Ink with no guard —
+ * so Ink's internal ctrl-c `useInput` called `process.stdin.setRawMode`
+ * on a degraded `npx`/pipe stdin, threw "Raw mode is not supported on
+ * the current process.stdin", and the reconciler re-mounted → threw
+ * again → infinite error-render-loop → the process never exits.
+ *
+ * Centralizing here means: (1) viewport repair (Ink reads
+ * `stdout.columns` directly — undefined under npx collapses the root
+ * box to width 0), (2) raw-mode-capable stdin resolution (real stdin →
+ * `/dev/tty` → none), (3) refuse CLEANLY with actionable guidance
+ * instead of mounting Ink into a hang, then (4) Ink render with the
+ * resolved stream. Every interactive mount routes through this so the
+ * bug class cannot silently regress when a new mount is added.
+ */
+
+import type { ReactElement } from "react";
+import type { Instance } from "ink";
+import { ensureRenderableViewport } from "./viewport-guard.js";
+import { resolveInteractiveStdin } from "./raw-mode-guard.js";
+
+/** Actionable guidance when there is no raw-mode-capable terminal. */
+export const DEFAULT_REFUSAL_MESSAGE =
+  "[wotann] No raw-mode-capable terminal available for the interactive TUI.\n" +
+  "  stdin is piped or the launcher degraded the TTY (some `npx`\n" +
+  "  wrappers do this). Options:\n" +
+  "    • run `wotann` directly in a terminal (not piped)\n" +
+  "    • `npm i -g wotann` then run `wotann`\n" +
+  '    • non-interactive: `wotann -p "your prompt"`\n';
+
+type InkRender = (el: ReactElement, opts?: { stdin?: NodeJS.ReadStream }) => Instance;
+
+export interface MountInteractiveOptions {
+  /** Override stdin resolution (tests / platforms). */
+  readonly resolveStdin?: () => NodeJS.ReadStream | null;
+  /** Override Ink's `render` (tests). Default: dynamic `import("ink")`. */
+  readonly inkRender?: InkRender;
+  /** Override the pre-mount viewport repair (tests). */
+  readonly ensureViewport?: (stream: unknown) => unknown;
+  /** Sink for the refusal guidance. Default: `process.stderr`. */
+  readonly stderr?: { write(s: string): unknown };
+  /** Replace the default refusal guidance text. */
+  readonly refusalMessage?: string;
+}
+
+export interface MountInteractiveResult {
+  /**
+   * The live Ink instance, or `null` when we refused to mount because
+   * no raw-mode-capable terminal is available. Callers that need the
+   * instance (e.g. `waitUntilExit()`) MUST handle `null` by skipping
+   * the interactive flow — never mount Ink anyway (that is the hang).
+   */
+  readonly instance: Instance | null;
+  /** True iff we declined to mount (degraded stdin); guidance was written. */
+  readonly refused: boolean;
+}
+
+/**
+ * Guard + mount an interactive Ink element. Never throws for the
+ * degraded-terminal case — it returns `{ instance: null, refused: true }`
+ * after writing actionable guidance, so the caller exits cleanly
+ * instead of hanging.
+ */
+export async function mountInteractiveInk(
+  element: ReactElement,
+  opts: MountInteractiveOptions = {},
+): Promise<MountInteractiveResult> {
+  const ensureViewport = opts.ensureViewport ?? ensureRenderableViewport;
+  // Ink reads geometry off BOTH streams; repair before anything reads them.
+  ensureViewport(process.stdout);
+  ensureViewport(process.stderr);
+
+  const resolve = opts.resolveStdin ?? resolveInteractiveStdin;
+  const inputStdin = resolve();
+  if (inputStdin === null) {
+    const sink = opts.stderr ?? process.stderr;
+    sink.write(opts.refusalMessage ?? DEFAULT_REFUSAL_MESSAGE);
+    return { instance: null, refused: true };
+  }
+
+  const inkRender: InkRender = opts.inkRender ?? (await import("ink")).render;
+  const instance = inkRender(element, { stdin: inputStdin });
+  return { instance, refused: false };
+}

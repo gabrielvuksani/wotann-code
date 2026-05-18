@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { mountInteractiveInk } from "../ui/mount-interactive-ink.js";
 import { resolveDaemonSocketPath, isNamedPipe } from "../daemon/transport/socket-path.js";
 
 // POSIX: ~/.wotann/kairos.sock (matches kairos-ipc.ts server default).
@@ -275,7 +276,7 @@ export class ThinRPCClient {
  * pull in React.
  */
 export async function runThinTUI(options: ThinClientOptions = {}): Promise<void> {
-  const [{ default: React }, { render, Box, Text, useApp, useInput }, { default: TextInput }] =
+  const [{ default: React }, { Box, Text, useApp, useInput }, { default: TextInput }] =
     await Promise.all([
       import("react"),
       import("ink"),
@@ -393,7 +394,13 @@ export async function runThinTUI(options: ThinClientOptions = {}): Promise<void>
     );
   };
 
-  render(React.createElement(ThinApp));
+  // Same guarded gate as every other interactive Ink mount: the thin
+  // TUI also calls useInput(), so an unguarded render here would
+  // raw-mode-loop and hang under npx/piped stdin. On refusal we return
+  // normally so launchOrFallback reports "handled" (guidance already
+  // printed) instead of re-mounting the full runtime into the same hang.
+  const { refused } = await mountInteractiveInk(React.createElement(ThinApp));
+  if (refused) return;
 }
 
 /**

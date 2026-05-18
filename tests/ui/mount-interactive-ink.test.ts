@@ -1,0 +1,104 @@
+/**
+ * mount-interactive-ink — the single guarded gate EVERY interactive Ink
+ * mount must pass through.
+ *
+ * Root cause of "npx wotann just hangs": only the bare-AppV3 mount
+ * (index.ts:359) was raw-mode-guarded. A first-run user with no
+ * providers hits `runOnboardingWizard()` FIRST, which called Ink
+ * `render()` with NO stdin guard → Ink's internal ctrl-c `useInput`
+ * tried `process.stdin.setRawMode` on a degraded npx/pipe stdin →
+ * "Raw mode is not supported" → error-render-loop → hang forever.
+ *
+ * The fix is to centralize: viewport guard + raw-mode resolution +
+ * refuse-cleanly-instead-of-hang, then Ink render — and route ALL
+ * interactive mounts (bare, resume, onboarding wizard, thin-client)
+ * through this one helper so the bug class cannot regress.
+ */
+
+import { describe, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import { mountInteractiveInk } from "../../src/ui/mount-interactive-ink.js";
+
+const ELEMENT = { type: "fake", props: {}, key: null } as unknown as ReactElement;
+
+function fakeRawStream(): NodeJS.ReadStream {
+  return { isTTY: true, setRawMode: () => undefined } as unknown as NodeJS.ReadStream;
+}
+
+describe("mountInteractiveInk", () => {
+  it("refuses WITHOUT calling Ink render when no raw-capable stdin (no hang)", async () => {
+    const inkRender = vi.fn();
+    const writes: string[] = [];
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: inkRender as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+    });
+
+    expect(inkRender).not.toHaveBeenCalled();
+    expect(result.refused).toBe(true);
+    expect(result.instance).toBeNull();
+    expect(writes.join("")).toMatch(/raw-mode-capable terminal/i);
+  });
+
+  it("renders with the resolved raw-capable stdin and returns the Ink instance", async () => {
+    const stream = fakeRawStream();
+    const sentinel = { unmount: () => undefined } as never;
+    const calls: Array<{ el: unknown; opts: unknown }> = [];
+    const inkRender = (el: unknown, opts: unknown) => {
+      calls.push({ el, opts });
+      return sentinel;
+    };
+    const writes: string[] = [];
+
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => stream,
+      inkRender: inkRender as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.el).toBe(ELEMENT);
+    expect(calls[0]?.opts).toEqual({ stdin: stream });
+    expect(result.refused).toBe(false);
+    expect(result.instance).toBe(sentinel);
+    expect(writes.join("")).toBe("");
+  });
+
+  it("writes a custom refusal message when one is provided", async () => {
+    const writes: string[] = [];
+    await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: vi.fn() as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+      refusalMessage: "CUSTOM-REFUSAL\n",
+    });
+    expect(writes.join("")).toBe("CUSTOM-REFUSAL\n");
+  });
+
+  it("ensures a renderable viewport for stdout AND stderr BEFORE resolving stdin", async () => {
+    const order: string[] = [];
+    const seen: unknown[] = [];
+    await mountInteractiveInk(ELEMENT, {
+      ensureViewport: (stream: unknown) => {
+        order.push("viewport");
+        seen.push(stream);
+      },
+      resolveStdin: () => {
+        order.push("resolve");
+        return fakeRawStream();
+      },
+      inkRender: (() => ({ unmount: () => undefined })) as never,
+      stderr: { write: () => undefined },
+    });
+
+    expect(seen).toContain(process.stdout);
+    expect(seen).toContain(process.stderr);
+    // Every viewport repair must happen before stdin is resolved.
+    expect(order.indexOf("resolve")).toBe(order.length - 1);
+    expect(order.filter((s) => s === "viewport").length).toBeGreaterThanOrEqual(2);
+  });
+});
