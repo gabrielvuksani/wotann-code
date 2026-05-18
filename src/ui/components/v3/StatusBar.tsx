@@ -27,7 +27,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { ProviderName } from "../../../core/types.js";
-import { rune, type Tone } from "../../theme/tokens.js";
+import { glyph, type Tone } from "../../theme/tokens.js";
 import { useThemeTone } from "../../theme/context.js";
 import { Pill, type StatusVariant } from "../primitives/index.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
@@ -161,17 +161,15 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
   const compactModel = model.replace("claude-", "").replace("gpt-", "");
   const hasToolActivity = reads > 0 || edits > 0 || bashCalls > 0;
 
-  // Streaming mark — bold success-coloured glyph on streaming, brand
-  // rune at rest. The composer border ALSO flips, so this stacks the
-  // signal without needing an animation loop.
+  // Streaming mark — bold success dot while streaming, a calm muted
+  // idle dot at rest (was a bold Norse rune; removed for a clean,
+  // competitor-grade status bar consistent with the composer).
   const streamingMark = isStreaming ? (
     <Text color={tone.success} bold>
       {glyphs.statusActive}
     </Text>
   ) : (
-    <Text color={tone.rune} bold>
-      {profile.tier === "C" ? "*" : rune.ask}
-    </Text>
+    <Text color={tone.muted}>{profile.tier === "C" ? "·" : glyph.statusIdle}</Text>
   );
 
   // Gauge cluster — the only thing every tier renders.
