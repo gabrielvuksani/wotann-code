@@ -248,40 +248,16 @@ program
         // else fall through to full runtime
       }
 
-      const [{ render }, ReactModule, { WotannApp }] = await Promise.all([
-        import("ink"),
-        import("react"),
-        import("./ui/App.js"),
-      ]);
-      const {
-        bootstrapInteractiveSession,
-        resolveTuiV2Variant,
-        resolveTuiV3Variant,
-        resolveTuiLegacyOptOut,
-      } = await import("./ui/bootstrap.js");
+      const [{ render }, ReactModule] = await Promise.all([import("ink"), import("react")]);
+      const { bootstrapInteractiveSession } = await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
-      // V3 ("capability-tier") is now the DEFAULT TUI surface.
-      //
-      // Escape hatches (opt-out, win over the default):
-      //   - WOTANN_TUI_LEGACY=1 env / --tui-legacy flag → mount the
-      //     pre-v3 <WotannApp />. Useful for regression triage or for
-      //     users with terminals that misbehave in the new shell.
-      //   - WOTANN_TUI_V3=0/off/false / --no-tui-v3 → opt out of v3
-      //     specifically. Falls through to v2 if WOTANN_TUI_V2 is set,
-      //     otherwise to legacy.
-      //
-      // Opt-in (kept for back-compat with launch scripts from soak):
-      //   - WOTANN_TUI_V3=composer-frame / --tui-v3 → matches the
-      //     default; explicit form keeps existing launch scripts green.
-      //   - WOTANN_TUI_V2=composer / --tui-v2 → mounts v2 ONLY when
-      //     the legacy opt-out is set AND v3 is disabled.
-      //
-      // Lazy imports keep the v2/v3 bundles out of the cold-start path
-      // when the user has explicitly opted into legacy.
-      const tuiLegacy = resolveTuiLegacyOptOut();
-      const tuiV3 = tuiLegacy === null ? resolveTuiV3Variant() : null;
-      const tuiV2 = tuiLegacy === null && tuiV3 === null ? resolveTuiV2Variant() : null;
+      // V3 ("capability-tier") is the SINGLE TUI surface. The legacy
+      // <WotannApp /> and the v2 <AppV2 /> shells were retired — V3 was
+      // already the default and the others added no unique surface
+      // (every shell is just chrome over the SAME shared slash-command
+      // + runtime engine). The env/flag escape hatches and the three
+      // tui-variant resolvers went with them.
 
       // Auto-launch onboarding wizard on first-run when no providers are
       // detected. The TUI also shows an inline banner (App.tsx
@@ -356,42 +332,17 @@ program
       ensureRenderableViewport(process.stdout);
       ensureRenderableViewport(process.stderr);
 
-      // Mount precedence: v3 → v2 → legacy. The v3/v2 branches lazy-
-      // import their bundles only when selected so the legacy cold-
-      // start path stays unchanged when neither flag is set.
-      if (tuiV3 === "composer-frame") {
-        const { AppV3 } = await import("./ui/components/v3/index.js");
-        render(
-          React.createElement(AppV3, {
-            version: VERSION,
-            providers: interactive.providers,
-            initialModel: interactive.initialModel,
-            initialProvider: interactive.initialProvider,
-            runtime: interactive.runtime,
-          }),
-        );
-      } else if (tuiV2 === "composer") {
-        const { AppV2 } = await import("./ui/components/v2/index.js");
-        render(
-          React.createElement(AppV2, {
-            version: VERSION,
-            providers: interactive.providers,
-            initialModel: interactive.initialModel,
-            initialProvider: interactive.initialProvider,
-            runtime: interactive.runtime,
-          }),
-        );
-      } else {
-        render(
-          React.createElement(WotannApp, {
-            version: VERSION,
-            providers: interactive.providers,
-            initialModel: interactive.initialModel,
-            initialProvider: interactive.initialProvider,
-            runtime: interactive.runtime,
-          }),
-        );
-      }
+      // Mount the single V3 shell (lazy-imported to keep cold start lean).
+      const { AppV3 } = await import("./ui/components/v3/index.js");
+      render(
+        React.createElement(AppV3, {
+          version: VERSION,
+          providers: interactive.providers,
+          initialModel: interactive.initialModel,
+          initialProvider: interactive.initialProvider,
+          runtime: interactive.runtime,
+        }),
+      );
     },
   );
 
@@ -878,25 +829,17 @@ program
 // CI / launch-script preflights).
 program
   .command("shells")
-  .description("Show which TUI shell (v3/v2/legacy) would mount + how to switch")
-  .action(async () => {
-    const { resolveTuiLegacyOptOut, resolveTuiV3Variant, resolveTuiV2Variant } =
-      await import("./ui/bootstrap.js");
-    const legacy = resolveTuiLegacyOptOut();
-    const v3 = legacy === null ? resolveTuiV3Variant() : null;
-    const v2 = legacy === null && v3 === null ? resolveTuiV2Variant() : null;
-    const active = legacy !== null ? "legacy" : v3 !== null ? "v3" : v2 !== null ? "v2" : "legacy";
-    const lines = [
-      `Active TUI shell on this invocation: ${active.toUpperCase()}`,
-      "",
-      "Mount precedence (top wins):",
-      `  1. legacy opt-out — WOTANN_TUI_LEGACY=1 or --tui-legacy  ${legacy !== null ? "← ACTIVE" : ""}`,
-      `  2. v3 (default)   — implicit, or WOTANN_TUI_V3=composer-frame, or --tui-v3  ${v3 !== null ? "← ACTIVE" : ""}`,
-      `  3. v2 (opt-in)    — WOTANN_TUI_V2=composer or --tui-v2  ${v2 !== null ? "← ACTIVE" : ""}`,
-      "",
-      "Disable v3 explicitly: WOTANN_TUI_V3=0 (or off / false / no), or --no-tui-v3",
-    ];
-    console.log(lines.join("\n"));
+  .description("Show the active TUI shell")
+  .action(() => {
+    console.log(
+      [
+        "Active TUI shell: V3 — the single, canonical shell.",
+        "",
+        "The legacy (<WotannApp />) and v2 (<AppV2 />) shells were",
+        "retired; V3 is the only surface. The WOTANN_TUI_* env vars",
+        "and --tui-* flags are no longer used.",
+      ].join("\n"),
+    );
   });
 
 // ── wotann model-info (small-model amplifier introspection) ──────
@@ -1996,11 +1939,7 @@ program
 
     console.log(chalk.green("  Session context restored. Continue where you left off.\n"));
 
-    const [{ render }, ReactModule, { WotannApp }] = await Promise.all([
-      import("ink"),
-      import("react"),
-      import("./ui/App.js"),
-    ]);
+    const [{ render }, ReactModule] = await Promise.all([import("ink"), import("react")]);
     const React = ReactModule.default;
 
     // Same fullscreen-mode hook as `wotann start` — env var only here
@@ -2011,8 +1950,18 @@ program
       enterAltBuffer();
     }
 
+    // Same viewport guard as the start path — without it Ink's root
+    // box collapses to width 0 under a size-less stdout.
+    const { ensureRenderableViewport } = await import("./ui/viewport-guard.js");
+    ensureRenderableViewport(process.stdout);
+    ensureRenderableViewport(process.stderr);
+
+    // Single V3 shell — initialMessages seeds the transcript so the
+    // resumed session continues where it left off (AppV3 wires it via
+    // useState([...initialMessages])).
+    const { AppV3 } = await import("./ui/components/v3/index.js");
     render(
-      React.createElement(WotannApp, {
+      React.createElement(AppV3, {
         version: VERSION,
         providers: interactive.providers,
         initialModel: session.model,

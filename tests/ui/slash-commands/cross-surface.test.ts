@@ -111,13 +111,15 @@ describe("/model-info", () => {
 describe("/shell-version", () => {
   const handler = CROSS_SURFACE_COMMANDS.find((c) => c.id === "/shell-version")!.handler;
 
-  it("returns a structured message naming the active shell", async () => {
+  it("reports V3 as the single canonical shell (legacy/v2 retired)", async () => {
     const result = await handler(makeContext(), "");
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("unreachable");
-    expect(result.message).toMatch(/Active TUI shell: (V3|V2|LEGACY)/);
-    expect(result.message).toMatch(/Source:/);
-    expect(result.message).toMatch(/Switch/);
+    expect(result.message).toMatch(/Active TUI shell: V3/);
+    expect(result.message).toMatch(/single, canonical shell/);
+    expect(result.message).toMatch(/retired/);
+    // No more multi-shell resolver output — nothing to switch.
+    expect(result.message).not.toMatch(/Source:|Switch to/);
   });
 });
 

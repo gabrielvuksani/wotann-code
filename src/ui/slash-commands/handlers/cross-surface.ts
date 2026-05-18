@@ -23,11 +23,6 @@
 
 import type { SlashCommand, SlashRouter } from "../index.js";
 import { fromPath } from "../../../vision/ingest.js";
-import {
-  resolveTuiLegacyOptOut,
-  resolveTuiV3Variant,
-  resolveTuiV2Variant,
-} from "../../bootstrap.js";
 
 // ── /see — vision ingest probe ─────────────────────────────────────────────
 
@@ -233,63 +228,21 @@ const computerUseHandler: SlashCommand = {
 // ── /shell-version — introspect active TUI shell + opt-out hint ───────────
 
 /**
- * Report the active TUI shell variant + how to switch. Pure introspection
- * over the same resolvers `src/index.ts` uses at mount time — keeps the
- * surfaced answer truthful even when the user runs `/shell-version`
- * inside a shell they didn't expect to mount.
+ * Report the active TUI shell. WOTANN has a SINGLE shell (V3); the
+ * legacy/v2 shells and their resolvers were retired, so this is now a
+ * static truthful answer rather than runtime introspection.
  */
-function resolveActiveShell(): {
-  shell: "v3" | "v2" | "legacy";
-  source: string;
-} {
-  const legacy = resolveTuiLegacyOptOut();
-  if (legacy !== null) {
-    return {
-      shell: "legacy",
-      source:
-        process.env["WOTANN_TUI_LEGACY"] !== undefined
-          ? "env WOTANN_TUI_LEGACY"
-          : "CLI flag --tui-legacy",
-    };
-  }
-  const v3 = resolveTuiV3Variant();
-  if (v3 !== null) {
-    const envSet = process.env["WOTANN_TUI_V3"] !== undefined;
-    return {
-      shell: "v3",
-      source: envSet ? "env WOTANN_TUI_V3 (or default)" : "default",
-    };
-  }
-  const v2 = resolveTuiV2Variant();
-  if (v2 !== null) {
-    return {
-      shell: "v2",
-      source:
-        process.env["WOTANN_TUI_V2"] !== undefined ? "env WOTANN_TUI_V2" : "CLI flag --tui-v2",
-    };
-  }
-  return { shell: "legacy", source: "fallback (no shell resolver matched)" };
-}
-
 const shellVersionHandler: SlashCommand = {
   id: "/shell-version",
   aliases: ["/tui-version"],
-  description: "Show active TUI shell + how to switch",
+  description: "Show the active TUI shell",
   category: "Diagnostics",
-  handler: () => {
-    const { shell, source } = resolveActiveShell();
-    const switchHints =
-      shell === "v3"
-        ? "Switch to legacy: `WOTANN_TUI_LEGACY=1 wotann` or relaunch with `--tui-legacy`.\nSwitch to v2: `WOTANN_TUI_V3=0 WOTANN_TUI_V2=composer wotann`."
-        : shell === "v2"
-          ? "Switch to v3 (default): unset WOTANN_TUI_V2 and relaunch — v3 mounts automatically.\nSwitch to legacy: `WOTANN_TUI_LEGACY=1 wotann`."
-          : "Switch to v3 (default): unset WOTANN_TUI_LEGACY and relaunch.\nKeep legacy: stay on the current setup; no action needed.";
-    return {
-      ok: true,
-      message:
-        `Active TUI shell: ${shell.toUpperCase()}\n` + `Source: ${source}\n` + `\n` + switchHints,
-    };
-  },
+  handler: () => ({
+    ok: true,
+    message:
+      "Active TUI shell: V3 — the single, canonical shell.\n" +
+      "The legacy and v2 shells were retired; there is nothing to switch.",
+  }),
 };
 
 // ── /model-info — surface model-size classifier + amplifier config ────────

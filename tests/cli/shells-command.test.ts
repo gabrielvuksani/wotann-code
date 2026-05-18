@@ -1,15 +1,14 @@
 /**
  * Tests for `wotann shells` CLI verb.
  *
- * The verb is a pure introspection wrapper around the same resolvers
- * `/shell-version` uses inside the TUI. The output shape MUST stay
- * stable across releases so launch-script preflights (and any docs
- * pointing at it) keep working.
+ * WOTANN now has a SINGLE TUI shell (V3). The verb prints a static
+ * single-shell answer; the legacy/v2 shells, the WOTANN_TUI_* env
+ * vars / --tui-* flags, and the resolveTui* resolvers were retired.
+ * The verb (and `/shell-version`) MUST keep working and MUST ignore
+ * the old env vars (no accidental resurrection of shell switching).
  *
- * We test the verb by spawning the actual node binary with controlled
- * env so the resolvers see what we want. Spawning is the only way to
- * exercise the env-var path end-to-end — importing the verb directly
- * would hit `process.env` snapshots from this test process.
+ * We still spawn the actual binary with controlled env to prove the
+ * old env vars have zero effect end-to-end.
  */
 
 import { describe, it, expect } from "vitest";
@@ -90,35 +89,24 @@ function runShells(env: Record<string, string | undefined>): {
 }
 
 describe("wotann shells", () => {
-  it("reports V3 as the default when no shell env is set", () => {
+  it("reports V3 as the single canonical shell", () => {
     const { stdout, status } = runShells({});
     expect(status).toBe(0);
-    expect(stdout).toMatch(/Active TUI shell on this invocation: V3/);
-    // The v3 line should be the one marked ACTIVE.
-    expect(stdout).toMatch(/v3 \(default\).*← ACTIVE/);
+    expect(stdout).toMatch(/Active TUI shell: V3/);
+    expect(stdout).toMatch(/single, canonical shell/);
   });
 
-  it("reports LEGACY when WOTANN_TUI_LEGACY=1", () => {
-    const { stdout, status } = runShells({ WOTANN_TUI_LEGACY: "1" });
-    expect(status).toBe(0);
-    expect(stdout).toMatch(/Active TUI shell on this invocation: LEGACY/);
-    expect(stdout).toMatch(/legacy opt-out.*← ACTIVE/);
-  });
-
-  it("reports V2 when WOTANN_TUI_V3=0 + WOTANN_TUI_V2=composer", () => {
+  it("ignores the retired WOTANN_TUI_* env vars (no shell switching)", () => {
+    // All the old switching env vars set at once — output MUST still
+    // be the single V3 answer (resolvers/legacy/v2 are gone).
     const { stdout, status } = runShells({
+      WOTANN_TUI_LEGACY: "1",
       WOTANN_TUI_V3: "0",
       WOTANN_TUI_V2: "composer",
     });
     expect(status).toBe(0);
-    expect(stdout).toMatch(/Active TUI shell on this invocation: V2/);
-    expect(stdout).toMatch(/v2 \(opt-in\).*← ACTIVE/);
-  });
-
-  it("falls back to legacy when v3 disabled and v2 not opted in", () => {
-    const { stdout, status } = runShells({ WOTANN_TUI_V3: "off" });
-    expect(status).toBe(0);
-    // No resolver matched → falls back to legacy per the priority list.
-    expect(stdout).toMatch(/Active TUI shell on this invocation: LEGACY/);
+    expect(stdout).toMatch(/Active TUI shell: V3/);
+    expect(stdout).not.toMatch(/LEGACY|← ACTIVE|opt-in/);
+    expect(stdout).toMatch(/retired/);
   });
 });
