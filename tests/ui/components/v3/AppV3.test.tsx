@@ -1,19 +1,20 @@
 /**
  * AppV3 — chrome-contract integration tests (2026-05-16 redesign).
  *
- * The chrome contract: every screen reserves a 2-row top banner
- * (GradientBanner + ModeCycle) and a 1-row bottom statusline. The
- * body region fills the gap — ProviderStrip + ready hint when idle,
- * Transcript when active.
+ * The chrome contract (minimal redesign — Claude Code / Codex /
+ * OpenCode parity): the GradientBanner + ModeCycle stepper are the
+ * WELCOME screen ONLY. During an active transcript the top is clean
+ * (no banner, no stepper) — model · mode · context live in the single
+ * bottom statusline. This keeps the work surface content-first.
  *
  * What we verify:
  *   1. Fresh session paints the Aurora gradient, the WOTANN identity,
  *      the mode-cycle ask-position, the ready hint, and the provider strip.
- *   2. A session with messages drops the ready body and renders the
- *      transcript (gradient + mode-cycle still pinned at top).
+ *   2. A session with messages drops the ready body AND the welcome
+ *      banner/stepper, rendering a clean transcript surface.
  *   3. Empty providers list switches the banner state to `onboarding`
  *      (tagline morphs) — the wotann-init affordance is no longer a
- *      separate banner block, it's embedded in the chrome.
+ *      separate banner block, it's embedded in the welcome chrome.
  *
  * Profile + columns pinned via overrides so the layout is deterministic.
  */
@@ -116,8 +117,12 @@ describe("AppV3 — session with messages", () => {
     // Transcript present — user and assistant messages both rendered.
     expect(frame).toContain("hello wotann");
     expect(frame).toContain("hello back");
-    // Chrome stays pinned — gradient + identity still there.
-    expect(frame).toContain("WOTANN");
+    // Minimal contract: with messages the welcome chrome is GONE —
+    // no gradient-banner ramp (▇ is banner-exclusive; █ alone is the
+    // composer cursor so it's not a valid signal), and the ready hint
+    // is hidden. Clean, content-first conversation surface.
+    expect(frame).not.toContain("▇");
+    expect(frame).not.toContain("Ready. Type to begin");
   });
 });
 
