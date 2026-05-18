@@ -21,7 +21,17 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
-  plugins: [react()],
+  // Pin jsxImportSource to React explicitly. desktop-app has no
+  // tsconfig.json of its own, so @vitejs/plugin-react/esbuild walks UP
+  // and picks the ROOT tsconfig.json — whose jsxImportSource is
+  // "#wotann-jsx" (a Node raw-tsc ESM↔CJS interop shim resolved via
+  // the ROOT package.json "imports" map, invisible to this app's
+  // Vite/Rollup graph). Without this pin the desktop GUI build fails
+  // with `Rollup failed to resolve "#wotann-jsx/jsx-runtime"`, which
+  // gates the entire "WOTANN Release v2" workflow → npm publish is
+  // skipped. Vite/Rollup resolve React's own jsx-runtime natively, so
+  // the shim is neither needed nor wanted here.
+  plugins: [react({ jsxImportSource: "react" })],
   clearScreen: false,
   build: {
     // External `.map` files — Tauri's webview loads them on demand when
