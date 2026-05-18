@@ -119,6 +119,13 @@ export interface Theme {
 export interface PersistedUIState {
   readonly theme?: string;
   readonly panel?: string;
+  /** First-run OnboardingTour completed OR skipped — never nag again. */
+  readonly onboarded?: boolean;
+  /** Provider the user picked in the tour's auth step (drives the
+   *  post-tour "set THIS key / `wotann login THIS`" hint). */
+  readonly onboardedProvider?: string;
+  /** Vim keymap preference captured in the tour's theme+keymap step. */
+  readonly vimKeymap?: boolean;
 }
 
 /** Canonical palette identifiers. */

@@ -56,6 +56,10 @@ import { StatusBar } from "./StatusBar.js";
 import { Transcript, type TranscriptMessageV3, type TranscriptRole } from "./Transcript.js";
 import { WidthAwareLayout } from "./WidthAwareLayout.js";
 import { OverlayManager, OverlayPaletteMount, useOverlayManager } from "./OverlayManager.js";
+import { OnboardingTour, type OnboardingResult } from "./OnboardingTour.js";
+import { shouldShowOnboardingTour } from "./onboarding-gate.js";
+import { buildOnboardingAuthChoices } from "../../../providers/onboarding-auth-choices.js";
+import { trustWorkspace } from "../../../utils/trusted-workspaces.js";
 import {
   createSlashRouter,
   type SlashCommand,
@@ -143,6 +147,29 @@ function useThemeManager(): ThemeManager {
  * providers wrap once at the AppV3 root and the inner component is free
  * to call `useOverlayManager` + `useThemeTone`.
  */
+/**
+ * Welcome-screen affordance when no provider is configured and the
+ * tour was skipped / already completed. Replaces the old orphaned
+ * empty `providers ` label with the competitor-standard auth handoff.
+ * Choices are registry-derived (the subscription/auto-detect surface
+ * is structurally excluded — user directive 2026-05-18).
+ */
+function NoProviderHint(): React.ReactElement {
+  const { tone } = useThemeTone();
+  const choices = useMemo(() => buildOnboardingAuthChoices().slice(0, 4), []);
+  return (
+    <Box flexDirection="column">
+      <Text color={tone.muted}>No provider configured — authenticate the standard way:</Text>
+      {choices.map((c) => (
+        <Text key={c.id} color={tone.muted}>
+          {"  • "}
+          {c.label}: {c.hint}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
 function AppV3Inner({
   providers,
   initialModel,
@@ -160,6 +187,10 @@ function AppV3Inner({
   setBannerVariant,
   slashRouter,
   slashContext,
+  themeManager,
+  tourResolved,
+  setTourResolved,
+  persistedOnboarded,
 }: {
   readonly providers: readonly ProviderStatus[];
   readonly initialModel: string;
@@ -177,6 +208,10 @@ function AppV3Inner({
   readonly setBannerVariant: React.Dispatch<React.SetStateAction<number>>;
   readonly slashRouter: SlashRouter;
   readonly slashContext: SlashContext;
+  readonly themeManager: ThemeManager;
+  readonly tourResolved: boolean;
+  readonly setTourResolved: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly persistedOnboarded: boolean;
 }): React.ReactElement {
   const { tone } = useThemeTone();
   const overlay = useOverlayManager();
@@ -341,6 +376,47 @@ function AppV3Inner({
     [paletteCommands, draftValue],
   );
 
+  // ── First-run OnboardingTour wiring ───────────────────────────────
+  // The 551-LOC tour was a zombie; the banner promised "first time?
+  // let's get you set up / ESC skip" but nothing mounted. This makes
+  // the promise real. Auth choices are provider-agnostic (registry-
+  // derived, subscription/auto-detect surface structurally excluded —
+  // user directive 2026-05-18). Theme list comes from the same
+  // ThemeManager that persists the choice.
+  const tourAuthChoices = useMemo(() => buildOnboardingAuthChoices(), []);
+  const tourThemeChoices = useMemo(
+    () => themeManager.getThemeNames().map((name) => ({ id: name, label: name })),
+    [themeManager],
+  );
+  const showTour = shouldShowOnboardingTour({
+    providerCount: providers.length,
+    hasTranscript: transcriptMessages.length > 0,
+    sessionResolved: tourResolved,
+    persistedOnboarded,
+  });
+  const finishTour = useCallback(
+    (result: OnboardingResult): void => {
+      if (result.themeId) themeManager.setTheme(result.themeId);
+      if (result.trustedDir) trustWorkspace(process.cwd());
+      // Durably persist EVERY captured value (QB#6 — no silent drop):
+      // onboarded flag (never nag again), chosen provider (drives the
+      // post-tour auth hint), vim keymap preference.
+      themeManager.persist({
+        onboarded: true,
+        onboardedProvider: result.authProviderId ?? undefined,
+        vimKeymap: result.vimKeymap,
+      });
+      setTourResolved(true);
+    },
+    [themeManager, setTourResolved],
+  );
+  const skipTour = useCallback((): void => {
+    // ESC skip is still a resolution — competitor-standard: don't
+    // re-prompt every launch. Persist `onboarded` so it stays skipped.
+    themeManager.persist({ onboarded: true });
+    setTourResolved(true);
+  }, [themeManager, setTourResolved]);
+
   return (
     <Box flexDirection="column">
       {/* Minimal chrome — the gradient banner + mode-cycle stepper are
@@ -352,14 +428,30 @@ function AppV3Inner({
         <Box flexDirection="column">
           <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
           <ModeCycle profile={profile} currentMode={currentMode} />
-          <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
-            <Text color={tone.muted}>
-              Ready. Type to begin, / for commands, @ to reference files.
-            </Text>
+          {showTour ? (
             <Box marginTop={1}>
-              <ProviderStrip providers={providers} profile={profile} />
+              <OnboardingTour
+                profile={profile}
+                authChoices={tourAuthChoices}
+                themeChoices={tourThemeChoices}
+                onComplete={finishTour}
+                onDismiss={skipTour}
+              />
             </Box>
-          </Box>
+          ) : (
+            <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
+              <Text color={tone.muted}>
+                Ready. Type to begin, / for commands, @ to reference files.
+              </Text>
+              <Box marginTop={1}>
+                {providers.length === 0 ? (
+                  <NoProviderHint />
+                ) : (
+                  <ProviderStrip providers={providers} profile={profile} />
+                )}
+              </Box>
+            </Box>
+          )}
         </Box>
       ) : (
         <Box flexDirection="column" marginTop={1} marginBottom={1}>
@@ -501,6 +593,15 @@ export function AppV3({
   // Lives at the AppV3 root so the variant survives any inner state
   // changes (transcript updates, draft typing).
   const [bannerVariant, setBannerVariant] = useState(0);
+  // First-run OnboardingTour session gate. `persistedOnboarded` is read
+  // once (a prior session completed/skipped it → never nag again);
+  // `tourResolved` collapses it the moment the user finishes/skips THIS
+  // session so it doesn't flash back on the next render.
+  const [tourResolved, setTourResolved] = useState(false);
+  const persistedOnboarded = useMemo(
+    () => themeManager.readPersistedState().onboarded === true,
+    [themeManager],
+  );
 
   // Capability profile — detect ONCE at mount. The tier is a property
   // of the host terminal, not the running session, so re-detecting
@@ -647,6 +748,10 @@ export function AppV3({
             setBannerVariant={setBannerVariant}
             slashRouter={slashRouter}
             slashContext={slashContextRef.current}
+            themeManager={themeManager}
+            tourResolved={tourResolved}
+            setTourResolved={setTourResolved}
+            persistedOnboarded={persistedOnboarded}
           />
         </OverlayManager>
       </WidthAwareLayout>
