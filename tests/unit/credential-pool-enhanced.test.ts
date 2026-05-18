@@ -1,5 +1,5 @@
 /**
- * Extended CredentialPool tests — covers peer-tool-auth-sidecar lifecycle.
+ * Extended CredentialPool tests — exhaustion, rotation, and lease lifecycle.
  *
  * Ports Hermes's `mark_exhausted_and_rotate`, `acquire_lease`/`release_lease`,
  * typed `CredentialPoolExhausted` error, region affinity, and a guarantee
