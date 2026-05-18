@@ -1,23 +1,29 @@
 /**
  * Regression test for the "`npx wotann` hangs and nothing happens"
- * failure surfaced 2026-05-15.
+ * failure (first surfaced 2026-05-15, root-caused deeper 2026-05-18).
  *
- * Cause: src/index.ts no-args boot path auto-launched the Ink
- * onboarding wizard when no providers were detected, without
- * checking that stdin/stdout were real TTYs. In any caller context
- * where the wizard mounted to a non-TTY (`npx` exec wrappers in
- * certain shells, CI runners, piped stdin), `useInput()` blocked
- * forever waiting for keypresses that could never arrive.
+ * Original cause: src/index.ts's no-args boot path auto-launched the
+ * Ink onboarding wizard when no providers were detected, without
+ * checking that stdin was raw-mode capable. Under `npx` exec wrappers,
+ * piped stdin, and CI, `useInput()` blocked / error-render-looped
+ * forever. The first fix gated the wizard on a `skipWizard` predicate
+ * that included `!isInteractiveTTY`.
  *
- * Fix: gate the wizard launch on
- *   `isInteractiveTTY = stdin.isTTY && stdout.isTTY`
- * matching the existing guard at the `wotann init` path.
+ * Current design (2026-05-18): that predicate is GONE. First-run
+ * onboarding is now the in-TUI OnboardingTour (mounted by AppV3), and
+ * EVERY interactive Ink mount in the no-args path goes through the
+ * ONE centralized raw-mode guard `mountInteractiveInk`, which repairs
+ * the viewport, resolves a raw-capable stdin (process.stdin →
+ * /dev/tty → none), and REFUSES cleanly with guidance instead of
+ * mounting Ink into the hang. That is a strictly stronger guarantee
+ * than the old source-level `skipWizard` check — the hang is now
+ * structurally impossible, not merely gated.
  *
- * This test verifies the guard via SOURCE inspection rather than
- * spawning a subprocess (which would require a PTY harness to
- * reproduce the non-TTY case faithfully). Source inspection is the
- * lighter-weight equivalent that catches the regression: if a
- * future refactor removes the guard, this test fails immediately.
+ * This test verifies the guard via SOURCE inspection (the
+ * lighter-weight equivalent of a PTY harness): if a future refactor
+ * removes the centralized guard, or reintroduces an unguarded
+ * auto-launched wizard, the regression returns and these assertions
+ * fail immediately.
  */
 
 import { describe, it, expect } from "vitest";
@@ -28,43 +34,45 @@ import { dirname } from "node:path";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
+const INDEX_SRC = readFileSync(join(PROJECT_ROOT, "src/index.ts"), "utf-8");
 
 describe("npx wotann TTY guard (regression — no-args wizard hang)", () => {
-  it("the no-args boot path gates the wizard on isInteractiveTTY", () => {
-    const indexSrc = readFileSync(join(PROJECT_ROOT, "src/index.ts"), "utf-8");
-    // The exact guard variable name + composition that lives in src/index.ts.
-    expect(indexSrc).toContain("isInteractiveTTY");
-    expect(indexSrc).toMatch(/process\.stdin\.isTTY/);
-    expect(indexSrc).toMatch(/process\.stdout\.isTTY/);
+  it("still derives an isInteractiveTTY signal from stdin/stdout", () => {
+    expect(INDEX_SRC).toContain("isInteractiveTTY");
+    expect(INDEX_SRC).toMatch(/process\.stdin\.isTTY/);
+    expect(INDEX_SRC).toMatch(/process\.stdout\.isTTY/);
   });
 
-  it("the skipWizard predicate includes the !isInteractiveTTY clause", () => {
-    const indexSrc = readFileSync(join(PROJECT_ROOT, "src/index.ts"), "utf-8");
-    // Match the multi-line skipWizard composition. The guard MUST be in
-    // the skipWizard predicate; if a refactor moves it elsewhere, the
-    // assertion catches the drift.
-    const skipWizardMatch = indexSrc.match(
-      /const\s+skipWizard\s*=[\s\S]{0,400}!isInteractiveTTY/m,
-    );
-    expect(skipWizardMatch).not.toBeNull();
+  it("mounts the no-args TUI through the centralized raw-mode guard (the anti-hang mechanism)", () => {
+    // mountInteractiveInk is the single gate every interactive Ink
+    // mount must pass: viewport repair + raw-capable stdin resolution
+    // + refuse-cleanly-instead-of-hang. Its presence in the no-args
+    // boot path is what makes the original hang impossible.
+    expect(INDEX_SRC).toContain("mountInteractiveInk");
   });
 
-  it("surfaces a plain-text fallback message when non-TTY + no providers", () => {
-    const indexSrc = readFileSync(join(PROJECT_ROOT, "src/index.ts"), "utf-8");
-    // The non-TTY fallback prints a helpful message to stderr so the
-    // user knows WHY the wizard didn't run. The exact wording allowed
-    // to drift — the assertion just confirms a "stdin is not a TTY"
-    // hint exists in the file.
-    expect(indexSrc).toMatch(/stdin is not a TTY/i);
-    expect(indexSrc).toMatch(/Run `wotann init`/);
+  it("no longer auto-launches the CLI onboarding wizard from the no-args boot (the old hang vector is gone)", () => {
+    // The obsolete `skipWizard` predicate AND the unconditional
+    // "no providers → launch the Ink wizard" auto-launch were removed
+    // when onboarding moved in-TUI. If either pattern returns, an
+    // unguarded wizard could hang again.
+    expect(INDEX_SRC).not.toMatch(/const\s+skipWizard\s*=/);
+    expect(INDEX_SRC).not.toContain("launching onboarding wizard");
   });
 
-  it("the wotann init path also has the TTY guard (parity check)", () => {
-    const indexSrc = readFileSync(join(PROJECT_ROOT, "src/index.ts"), "utf-8");
-    // Both invocation paths (no-args TUI and `wotann init`) gate the
-    // wizard on isInteractiveTTY. Verify there are AT LEAST two
-    // occurrences of the guard so the parity holds.
-    const occurrences = indexSrc.match(/isInteractiveTTY/g);
+  it("still surfaces a plain-text fallback message when non-TTY + no providers", () => {
+    // Non-TTY callers (piped / CI) can't run an interactive tour — the
+    // raw-mode guard refuses cleanly, and this hint tells them how to
+    // authenticate the standardized way.
+    expect(INDEX_SRC).toMatch(/stdin is not a TTY/i);
+    expect(INDEX_SRC).toMatch(/Run `wotann init`/);
+  });
+
+  it("the wotann init path still gates its own wizard on isInteractiveTTY (parity)", () => {
+    // Both the no-args boot and `wotann init` reason about
+    // isInteractiveTTY; ensure the guard wasn't collapsed to a single
+    // site. (>=2 occurrences across the two action handlers.)
+    const occurrences = INDEX_SRC.match(/isInteractiveTTY/g);
     expect(occurrences).not.toBeNull();
     expect((occurrences ?? []).length).toBeGreaterThanOrEqual(2);
   });
