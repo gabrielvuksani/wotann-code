@@ -332,6 +332,28 @@ program
       ensureRenderableViewport(process.stdout);
       ensureRenderableViewport(process.stderr);
 
+      // Resolve a raw-mode-capable input stream BEFORE mounting Ink.
+      // Ink's useInput() requires stdin.setRawMode; under `npx wotann`,
+      // piped stdin, and some shells it's absent → Ink throws "Raw mode
+      // is not supported on the current process.stdin" and the app
+      // error-render-loops forever (the reported "npx wotann just
+      // hangs"). Fall back to the controlling terminal (/dev/tty); if
+      // there is none, refuse cleanly with guidance instead of mounting
+      // Ink to a void and hanging.
+      const { resolveInteractiveStdin } = await import("./ui/raw-mode-guard.js");
+      const inputStdin = resolveInteractiveStdin();
+      if (inputStdin === null) {
+        process.stderr.write(
+          "[wotann] No raw-mode-capable terminal available for the interactive TUI.\n" +
+            "  stdin is piped or the launcher degraded the TTY (some `npx`\n" +
+            "  wrappers do this). Options:\n" +
+            "    • run `wotann` directly in a terminal (not piped)\n" +
+            "    • `npm i -g wotann` then run `wotann`\n" +
+            '    • non-interactive: `wotann -p "your prompt"`\n',
+        );
+        return;
+      }
+
       // Mount the single V3 shell (lazy-imported to keep cold start lean).
       const { AppV3 } = await import("./ui/components/v3/index.js");
       render(
@@ -342,6 +364,7 @@ program
           initialProvider: interactive.initialProvider,
           runtime: interactive.runtime,
         }),
+        { stdin: inputStdin },
       );
     },
   );
