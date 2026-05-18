@@ -136,9 +136,22 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
     }
   });
 
-  it("preserves first-class anthropic detection (CLAUDE_CODE_OAUTH_TOKEN path)", () => {
+  // Behavior change (2026-05-18 user directive, security-reviewed):
+  // a bare CLAUDE_CODE_OAUTH_TOKEN no longer silently enables
+  // anthropic. That on-device subscription auto-recognition — and its
+  // latent { enabled:true, apiKey:undefined } broken provider — was
+  // removed. Anthropic is enabled ONLY by its explicit registry
+  // envKey (ANTHROPIC_API_KEY) or an explicit `wotann login`.
+  it("does NOT enable anthropic from a bare CLAUDE_CODE_OAUTH_TOKEN", () => {
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oat01-test");
     const config = loadConfigFromEnv();
+    expect(config.providers?.["anthropic"]).toBeUndefined();
+  });
+
+  it("enables anthropic ONLY via the explicit ANTHROPIC_API_KEY registry envKey", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-explicit");
+    const config = loadConfigFromEnv();
     expect(config.providers?.["anthropic"]?.enabled).toBe(true);
+    expect(config.providers?.["anthropic"]?.apiKey).toBe("sk-ant-explicit");
   });
 });
