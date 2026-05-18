@@ -17,7 +17,7 @@
 
 import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
-import { glyph, rune } from "../theme/tokens.js";
+import { glyph } from "../theme/tokens.js";
 import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Pill, Spinner } from "./primitives/index.js";
@@ -154,7 +154,7 @@ export function PromptInput({
   onAbort,
   disabled = false,
   isStreaming = false,
-  placeholder = "Message WOTANN... (/ for commands)",
+  placeholder = "Ask anything",
   history = [],
   mode = "default",
   value: controlledValue,
@@ -383,13 +383,15 @@ export function PromptInput({
     }
   });
 
-  // Border tone reflects state — streaming green, slash command warning,
-  // default brand cyan. Pulled from tokens so theme cycling stays coherent.
+  // Border tone reflects state — streaming green, slash-command warning,
+  // idle = subtle border that recedes until you act (calm, competitor-
+  // grade; was loud brand cyan). Pulled from tokens so theme cycling
+  // stays coherent.
   const borderTone = isStreaming
     ? tone.success
     : value.startsWith("/")
       ? tone.warning
-      : tone.primary;
+      : tone.border;
 
   return (
     <Box flexDirection="column">
@@ -434,24 +436,15 @@ export function PromptInput({
       {/* Input box — during streaming, render BOTH a status row + the
           live input so users can queue a next-turn message via the
           open-swe check_message_queue port. */}
-      <Box borderStyle="round" borderColor={borderTone} paddingX={1} flexDirection="column">
+      <Box borderStyle="round" borderColor={borderTone} paddingX={2} flexDirection="column">
         {isStreaming && <StreamingStatusRow tone={tone} />}
         <Box>
           {mode === "default" ? (
-            <Box gap={1}>
-              <Text color={tone.rune} bold>
-                {rune.ask}
-              </Text>
-              <Text color={borderTone} bold>
-                {">"}
-              </Text>
-            </Box>
+            <Text color={tone.primary}>{glyph.prompt}</Text>
           ) : (
             <Box gap={1}>
               <Pill tone={tone} label={mode} variant="info" />
-              <Text color={borderTone} bold>
-                {">"}
-              </Text>
+              <Text color={tone.primary}>{glyph.prompt}</Text>
             </Box>
           )}
           <Text> </Text>

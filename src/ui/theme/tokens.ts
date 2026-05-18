@@ -155,6 +155,8 @@ export const glyph = Object.freeze({
   progressEmpty: "░", // ░
   /** Cursor — text input. */
   cursorBlock: "█", // █
+  /** Composer prompt — modern chevron (starship/pure/fish standard). */
+  prompt: "❯", // ❯
   /** Streaming dot — animated cursor. */
   streamingTail: "▌", // ▌
   /**
