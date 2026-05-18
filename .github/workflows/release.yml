@@ -708,8 +708,14 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────
   npm-publish:
     name: npm publish
+    # Decoupled from macos-gui-dmg (2026-05-18): the npm package is the
+    # self-contained CJS bundle built IN THIS JOB (npm ci -> npm run
+    # build -> prepublish-check -> npm publish); it never consumes the
+    # GUI DMG artifact. Gating CLI publish on the macOS Tauri DMG (which
+    # also requires Apple signing - infra-blocked in CI without certs)
+    # stranded every CLI fix at 0.5.57. The npm CLI now ships whenever
+    # the three CLI builds pass, independent of GUI/Tauri/signing.
     needs:
-      - macos-gui-dmg
       - macos-cli-tarball
       - linux-cli-tarball
       - windows-cli-exe
