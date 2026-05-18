@@ -345,6 +345,17 @@ program
         enterAltBuffer();
       }
 
+      // Guarantee a renderable viewport BEFORE Ink mounts. Ink sizes
+      // its Yoga root box from `stdout.columns` directly; under npx
+      // wrappers / pipes / CI / size-less PTYs that is `undefined`,
+      // collapsing the root to width 0 — every glyph wraps to its own
+      // line and the whole TUI is unreadable. This repairs the stream
+      // only when the geometry is invalid (a real TTY is left
+      // untouched). Applies to all three shells below.
+      const { ensureRenderableViewport } = await import("./ui/viewport-guard.js");
+      ensureRenderableViewport(process.stdout);
+      ensureRenderableViewport(process.stderr);
+
       // Mount precedence: v3 → v2 → legacy. The v3/v2 branches lazy-
       // import their bundles only when selected so the legacy cold-
       // start path stays unchanged when neither flag is set.
