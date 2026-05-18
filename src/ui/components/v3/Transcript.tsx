@@ -18,10 +18,10 @@
 
 import React from "react";
 import { Box, Text } from "ink";
-import { rune } from "../../theme/tokens.js";
+import { glyph } from "../../theme/tokens.js";
 import { useThemeTone } from "../../theme/context.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
-import { glyphsForTier, spacingForWidth } from "../../theme/tokens-v3.js";
+import { spacingForWidth } from "../../theme/tokens-v3.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
 import { parseSlashResultMessage, SystemMessageCard } from "./SystemMessageCard.js";
 
@@ -56,16 +56,21 @@ interface RoleStyle {
   readonly label: string;
 }
 
+// Minimal role markers — Claude Code / Codex parity. User gets a
+// single subtle ❯ (same glyph as the composer prompt); the assistant
+// is PURE content (no badge, no label, no gutter) — the biggest
+// declutter; system/tool get a dim · marker. No per-message gutter
+// bar, no Norse runes, nothing bold.
 const ROLE_STYLES_AB: Readonly<Record<TranscriptRole, RoleStyle>> = {
-  user: { gutterTone: "rune", badge: rune.ask, label: "user" },
-  assistant: { gutterTone: "rune", badge: rune.relay, label: "wotann" },
+  user: { gutterTone: "primary", badge: glyph.prompt, label: "" },
+  assistant: { gutterTone: "muted", badge: "", label: "" },
   system: { gutterTone: "warning", badge: "·", label: "system" },
   tool: { gutterTone: "muted", badge: "·", label: "tool" },
 };
 
 const ROLE_STYLES_C: Readonly<Record<TranscriptRole, RoleStyle>> = {
-  user: { gutterTone: "primary", badge: ">", label: "you" },
-  assistant: { gutterTone: "primary", badge: "<", label: "wotann" },
+  user: { gutterTone: "primary", badge: ">", label: "" },
+  assistant: { gutterTone: "muted", badge: "", label: "" },
   system: { gutterTone: "warning", badge: "*", label: "system" },
   tool: { gutterTone: "muted", badge: "*", label: "tool" },
 };
@@ -92,7 +97,6 @@ function renderAttachment(attachment: TranscriptAttachmentV3, profile: Capabilit
 export function Transcript({ messages, profile }: TranscriptProps): React.ReactElement {
   const { tone } = useThemeTone();
   const { breakpoint } = useTerminalWidth();
-  const glyphs = glyphsForTier(profile.tier);
   const spacing = spacingForWidth(breakpoint);
   const styles = profile.tier === "C" ? ROLE_STYLES_C : ROLE_STYLES_AB;
 
@@ -116,38 +120,31 @@ export function Transcript({ messages, profile }: TranscriptProps): React.ReactE
         const lines = msg.content.length === 0 ? [""] : msg.content.split("\n");
         const attachmentLines = (msg.attachments ?? []).map((a) => renderAttachment(a, profile));
 
+        const hasHeader = style.badge !== "" || style.label !== "" || timeString !== null;
         return (
-          <Box key={msg.id} flexDirection="row" marginBottom={1}>
-            {/* Left gutter — single `▎` (Tier A/B) or `|` (Tier C). */}
-            <Box flexDirection="column" marginRight={1}>
-              <Text color={gutterColor} bold>
-                {glyphs.gutterAccent}
-              </Text>
-            </Box>
-            {/* Body — role header + content lines + attachment placeholders. */}
-            <Box flexDirection="column" flexGrow={1}>
+          <Box key={msg.id} flexDirection="column" marginBottom={1}>
+            {/* Minimal header — only when there's a marker/label/time.
+                Assistant rows render as PURE content (no header row),
+                Claude-Code-style. No gutter bar, no bold. */}
+            {hasHeader && (
               <Box justifyContent="space-between">
                 <Box gap={1}>
-                  <Text color={gutterColor} bold>
-                    {style.badge}
-                  </Text>
-                  <Text color={gutterColor} bold>
-                    {style.label}
-                  </Text>
+                  {style.badge !== "" && <Text color={gutterColor}>{style.badge}</Text>}
+                  {style.label !== "" && <Text color={gutterColor}>{style.label}</Text>}
                 </Box>
                 {timeString !== null && <Text color={tone.muted}>{timeString}</Text>}
               </Box>
-              {lines.map((line, i) => (
-                <Text key={`msg-${msg.id}-line-${i}`} color={tone.text}>
-                  {line.length === 0 ? " " : line}
-                </Text>
-              ))}
-              {attachmentLines.map((line, i) => (
-                <Text key={`msg-${msg.id}-att-${i}`} color={tone.muted} italic>
-                  {line}
-                </Text>
-              ))}
-            </Box>
+            )}
+            {lines.map((line, i) => (
+              <Text key={`msg-${msg.id}-line-${i}`} color={tone.text}>
+                {line.length === 0 ? " " : line}
+              </Text>
+            ))}
+            {attachmentLines.map((line, i) => (
+              <Text key={`msg-${msg.id}-att-${i}`} color={tone.muted} italic>
+                {line}
+              </Text>
+            ))}
           </Box>
         );
       })}
