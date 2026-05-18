@@ -145,14 +145,17 @@ function filterUntrustedProjectConfig(
 /**
  * Env-driven provider detection. Single iteration over PROVIDER_DEFAULTS
  * is the source of truth — adding a provider happens by extending the
- * registry's envKeys/baseUrl, not by editing this function. Two
- * surfaces are NOT envKeys (they belong to special-case detection):
+ * registry's envKeys/baseUrl, not by editing this function. ONE surface
+ * is NOT an envKey (it belongs to special-case detection):
  *
- *   1. CLAUDE_CODE_OAUTH_TOKEN — OAuth subscription token, not an API
- *      key. Triggers anthropic-enabled but the entry's `apiKey` still
- *      comes from ANTHROPIC_API_KEY (may be undefined).
- *   2. OLLAMA_HOST / OLLAMA_URL — base-URL pointers, not bearer tokens.
- *      Trigger ollama-enabled with resolved host but no apiKey.
+ *   - OLLAMA_HOST / OLLAMA_URL — base-URL pointers, not bearer tokens.
+ *     Trigger ollama-enabled with resolved host but no apiKey.
+ *
+ * (Removed 2026-05-18) The CLAUDE_CODE_OAUTH_TOKEN special case — a bare
+ * peer-tool OAuth token used to enable anthropic with zero explicit
+ * intent (and a broken apiKey:undefined entry). Per the no-on-device-
+ * subscription-auto-recognition directive, anthropic is enabled ONLY by
+ * its registry envKey (explicit ANTHROPIC_API_KEY) or explicit login.
  *
  * Anything else — including the long-tail (mistral, deepseek, xai, etc.)
  * — flows through the single Object.entries(PROVIDER_DEFAULTS) loop.
@@ -182,18 +185,16 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
     }
   }
 
-  // Special case 1: Anthropic subscription via CLAUDE_CODE_OAUTH_TOKEN.
-  // The OAuth token is NOT an API key (no /v1/messages access), so it
-  // doesn't belong in PROVIDER_DEFAULTS.anthropic.envKeys. It DOES
-  // enable the provider, however — preserve the prior contract that a
-  // bare CLAUDE_CODE_OAUTH_TOKEN yields { anthropic: { enabled: true } }.
-  // ANTHROPIC_API_KEY (when also present) is already picked up by the
-  // loop above; this branch only fires when the env-loop missed it.
-  if (!providers["anthropic"] && process.env["CLAUDE_CODE_OAUTH_TOKEN"]) {
-    providers["anthropic"] = { enabled: true, apiKey: process.env["ANTHROPIC_API_KEY"] };
-  }
+  // (Removed) Anthropic-via-bare-CLAUDE_CODE_OAUTH_TOKEN special case.
+  // User directive 2026-05-18: no on-device subscription / peer-token
+  // auto-recognition. A peer tool's OAuth token left in the env is
+  // zero explicit intent — and the old branch also produced a broken
+  // { enabled:true, apiKey:undefined } provider when ANTHROPIC_API_KEY
+  // was absent. Anthropic now enables ONLY via its registry envKey
+  // (explicit ANTHROPIC_API_KEY, handled by the loop above) or an
+  // explicit `wotann login`.
 
-  // Special case 2: Ollama is base-URL-driven, not bearer-token-driven.
+  // Special case: Ollama is base-URL-driven, not bearer-token-driven.
   // PROVIDER_DEFAULTS.ollama.envKeys is intentionally empty (the loop
   // above can't detect it). OLLAMA_HOST / OLLAMA_URL surface ollama
   // with the resolved host and no apiKey.

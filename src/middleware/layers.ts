@@ -149,13 +149,18 @@ export const summarizationMiddleware: Middleware = {
  * when no providers are detected (matches getMaxDocumentedContext's
  * contract).
  */
-let cachedContextLimit: number | null = null;
-function getCachedContextLimit(): number {
-  if (cachedContextLimit !== null) return cachedContextLimit;
-  // Provider detection drives off the single PROVIDER_DEFAULTS
-  // registry. Adding a provider with declared `envKeys` is enough
-  // for getMaxDocumentedContext() to factor it in here — no second
-  // source of truth in this file.
+/**
+ * Env→provider-name detection for documented-context sizing. Pure +
+ * exported so the "no silent CLAUDE_CODE_OAUTH_TOKEN → anthropic"
+ * contract is unit-testable. Provider detection drives off the single
+ * PROVIDER_DEFAULTS registry — a declared `envKey` being present is
+ * enough; no second source of truth in this file. Anthropic enters
+ * ONLY via its registry envKey (explicit ANTHROPIC_API_KEY); a bare
+ * peer-tool CLAUDE_CODE_OAUTH_TOKEN no longer counts (user directive
+ * 2026-05-18: no on-device subscription auto-recognition). Ollama
+ * stays base-URL-driven. Returns a fresh Set each call (QB#7).
+ */
+export function detectEnvProviderNamesForContext(): Set<string> {
   const providers = new Set<string>();
   for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
     for (const key of defaults.envKeys) {
@@ -165,13 +170,14 @@ function getCachedContextLimit(): number {
       }
     }
   }
-  // Two surfaces are NOT envKeys (matches loadConfigFromEnv's
-  // special cases): CLAUDE_CODE_OAUTH_TOKEN is an OAuth subscription
-  // token, not an API key, but it still enables anthropic; OLLAMA_HOST
-  // / OLLAMA_URL are base-URL pointers that enable ollama.
-  if (process.env["CLAUDE_CODE_OAUTH_TOKEN"]) providers.add("anthropic");
   if (process.env["OLLAMA_HOST"] || process.env["OLLAMA_URL"]) providers.add("ollama");
-  cachedContextLimit = getMaxDocumentedContext(providers);
+  return providers;
+}
+
+let cachedContextLimit: number | null = null;
+function getCachedContextLimit(): number {
+  if (cachedContextLimit !== null) return cachedContextLimit;
+  cachedContextLimit = getMaxDocumentedContext(detectEnvProviderNamesForContext());
   return cachedContextLimit;
 }
 
