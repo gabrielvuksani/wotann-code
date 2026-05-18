@@ -317,43 +317,34 @@ export function isClaudeCliAvailable(): boolean {
 // ── Main Discovery ──────────────────────────────────────────
 
 export interface DiscoveryOptions {
-  /** Override Claude CLI detection (for testing). Defaults to actual check. */
+  /**
+   * Override Claude CLI detection. Retained for call-site/back-compat
+   * only — silent CLI-presence subscription detection was removed
+   * (2026-05-18 user directive: no on-device subscription scraping).
+   * `discoverProviders` no longer reads this field; it is still
+   * accepted so existing callers/tests passing it keep type-checking.
+   * `isClaudeCliAvailable` remains exported for other consumers.
+   */
   readonly checkClaudeCli?: () => boolean;
 }
 
 export async function discoverProviders(
-  options?: DiscoveryOptions,
+  _options?: DiscoveryOptions,
 ): Promise<readonly ProviderAuth[]> {
   const providers: ProviderAuth[] = [];
 
-  // ANTHROPIC: Subscription via Claude CLI (per V9 T0.1 — WOTANN no
-  // longer holds its own copy of the subscription token; detection is
-  // purely "is `claude` on PATH and logged in").
-  // Detected if:
-  // 1. CLAUDE_CODE_OAUTH_TOKEN env var is set, OR
-  // 2. The `claude` CLI is installed and authenticated.
-  const oauthToken = process.env["CLAUDE_CODE_OAUTH_TOKEN"];
-  const checkCli = options?.checkClaudeCli ?? isClaudeCliAvailable;
-  const claudeCliAvailable = checkCli();
-
-  // Read both Anthropic auth sources up-front so both code paths can
-  // pick the better token for live-model discovery (api-key works
-  // against /v1/models, the OAuth subscription token does not).
+  // ANTHROPIC: explicit API key ONLY.
+  //
+  // User directive (2026-05-18): no silent on-device subscription
+  // detection. WOTANN must NOT register an Anthropic provider just
+  // because the `claude` CLI is on PATH or a peer tool left
+  // CLAUDE_CODE_OAUTH_TOKEN in the environment — that is zero user
+  // intent. The standardized story (matching how Codex et al. behave):
+  // Anthropic auth comes from an explicit ANTHROPIC_API_KEY env var, or
+  // an explicit `wotann login` (handled separately, not here). The
+  // prior Claude-CLI / CLAUDE_CODE_OAUTH_TOKEN auto-detection block was
+  // removed for this reason.
   const anthropicKey = process.env["ANTHROPIC_API_KEY"];
-  if (oauthToken || claudeCliAvailable) {
-    providers.push({
-      provider: "anthropic",
-      method: "oauth-token",
-      token: oauthToken ?? "claude-cli-session",
-      billing: "subscription",
-      label: "Claude Subscription",
-      priority: 1,
-      transport: "anthropic",
-      models: resolveModels("anthropic", anthropicKey, ANTHROPIC_MODELS),
-    });
-  }
-
-  // ANTHROPIC: API key
   if (anthropicKey) {
     providers.push({
       provider: "anthropic",
@@ -361,9 +352,9 @@ export async function discoverProviders(
       token: anthropicKey,
       billing: "api-key",
       label: "Claude API",
-      priority: oauthToken ? 2 : 1,
+      priority: 1,
       transport: "anthropic",
-      models: resolveModels("anthropic", oauthToken ?? anthropicKey, ANTHROPIC_MODELS),
+      models: resolveModels("anthropic", anthropicKey, ANTHROPIC_MODELS),
     });
   }
 

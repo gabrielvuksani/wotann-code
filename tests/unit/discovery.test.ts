@@ -56,16 +56,27 @@ describe("Provider Discovery", () => {
   });
 
   describe("discoverProviders", () => {
-    it("detects Anthropic OAuth token", async () => {
+    // Behavior change (2026-05-18 user directive): WOTANN no longer
+    // silently registers an Anthropic subscription from a peer tool's
+    // CLAUDE_CODE_OAUTH_TOKEN env var or the `claude` CLI being on
+    // PATH. This test previously asserted that silent detection; it
+    // now asserts the silent detection is GONE. Explicit auth
+    // (ANTHROPIC_API_KEY / `wotann login`) is covered separately.
+    it("does NOT register an Anthropic subscription from CLAUDE_CODE_OAUTH_TOKEN alone", async () => {
       vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-test-token");
-      const providers = await discoverProviders(NO_CLI);
+      // CLI also reported present — must remain irrelevant.
+      const providers = await discoverProviders({ checkClaudeCli: () => true });
 
-      const anthropic = providers.find(
+      const oauthAnthropic = providers.find(
         (p) => p.provider === "anthropic" && p.method === "oauth-token",
       );
-      expect(anthropic).toBeDefined();
-      expect(anthropic?.billing).toBe("subscription");
-      expect(anthropic?.models).toContain("claude-opus-4-7");
+      expect(oauthAnthropic).toBeUndefined();
+      expect(
+        providers.filter((p) => p.provider === "anthropic" && p.billing === "subscription"),
+      ).toEqual([]);
+      // ANTHROPIC_API_KEY is blanked in beforeEach, so with no explicit
+      // intent there is no Anthropic provider at all.
+      expect(providers.filter((p) => p.provider === "anthropic")).toEqual([]);
     });
 
     it("detects Anthropic API key", async () => {
@@ -79,16 +90,21 @@ describe("Provider Discovery", () => {
       expect(anthropic?.billing).toBe("api-key");
     });
 
-    it("detects both Anthropic auth methods", async () => {
+    // Behavior change (2026-05-18 user directive): even with a peer
+    // tool's CLAUDE_CODE_OAUTH_TOKEN present AND the CLI on PATH, the
+    // ONLY Anthropic provider that registers is the explicit
+    // api-key one. The silent oauth-token/subscription entry is gone.
+    it("registers ONLY the explicit api-key Anthropic provider, never a silent oauth-token one", async () => {
       vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token");
       vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
-      const providers = await discoverProviders(NO_CLI);
+      const providers = await discoverProviders({ checkClaudeCli: () => true });
 
-      const authMethods = providers
-        .filter((p) => p.provider === "anthropic")
-        .map((p) => p.method);
-      expect(authMethods).toContain("oauth-token");
-      expect(authMethods).toContain("api-key");
+      const anthropic = providers.filter((p) => p.provider === "anthropic");
+      expect(anthropic).toHaveLength(1);
+      expect(anthropic[0]?.method).toBe("api-key");
+      expect(anthropic[0]?.billing).toBe("api-key");
+      expect(anthropic[0]?.priority).toBe(1);
+      expect(anthropic.map((p) => p.method)).not.toContain("oauth-token");
     });
 
     it("detects OpenAI", async () => {
