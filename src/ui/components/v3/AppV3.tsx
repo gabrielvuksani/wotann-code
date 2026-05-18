@@ -343,21 +343,22 @@ function AppV3Inner({
 
   return (
     <Box flexDirection="column">
-      {/* Chrome row 1 — Aurora gradient banner. Single-row contract;
-          variant cycles on `.` keypress. */}
-      <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
-
-      {/* Chrome row 2 — Night-Drive mode-cycle (hides if width < 60). */}
-      <ModeCycle profile={profile} currentMode={currentMode} />
-
-      {/* Body region — transcript when active, ready-state body when idle. */}
+      {/* Minimal chrome — the gradient banner + mode-cycle stepper are
+          the WELCOME screen ONLY. Claude Code / Codex / OpenCode keep
+          the conversation surface clean: no persistent banner/stepper.
+          During an active transcript the top is empty; model · mode ·
+          context live in the single bottom statusline. */}
       {showSplash ? (
-        <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
-          <Text color={tone.muted}>
-            Ready. Type to begin, / for commands, @ to reference files.
-          </Text>
-          <Box marginTop={1}>
-            <ProviderStrip providers={providers} profile={profile} />
+        <Box flexDirection="column">
+          <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
+          <ModeCycle profile={profile} currentMode={currentMode} />
+          <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
+            <Text color={tone.muted}>
+              Ready. Type to begin, / for commands, @ to reference files.
+            </Text>
+            <Box marginTop={1}>
+              <ProviderStrip providers={providers} profile={profile} />
+            </Box>
           </Box>
         </Box>
       ) : (
