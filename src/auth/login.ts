@@ -29,6 +29,7 @@ import {
 } from "./auth-mode.js";
 import { PROVIDER_SPECS, type ProviderSpec } from "../providers/provider-service.js";
 import { claudeBinary } from "../utils/platform.js";
+import { persistSubscriptionOptIn } from "../claude/hardening/feature-flag.js";
 import { nodeToolBinary } from "../utils/platform.js";
 
 export type LoginProvider = string;
@@ -143,10 +144,26 @@ async function loginAnthropic(): Promise<LoginResult> {
       execFileSync(claudeBin, ["--version"], { stdio: "pipe", timeout: 5000 });
       console.log(chalk.dim("  Found Claude Code CLI. Delegating login..."));
       execFileSync(claudeBin, ["login"], { stdio: "inherit", timeout: 120_000 });
+      // EXPLICIT consent: the user just ran `wotann login anthropic`
+      // and completed `claude login`. Enable the sanctioned Claude
+      // Agent SDK bridge for them (the analog of ~/.wotann/
+      // codex.optin.json) — without this the user is logged into
+      // Claude Code but WOTANN never actually uses the subscription
+      // (the bridge is OFF by default; honest no-silent-activation).
+      // Anthropic officially re-allows third-party harnesses on Claude
+      // subscriptions via the Agent SDK; from 2026-06-15 that usage
+      // draws a separate Agent SDK credit (Pro $20 / Max 5x $100 /
+      // Max 20x $200) — informational, NOT a functional gate (it
+      // works today on the regular subscription pool).
+      persistSubscriptionOptIn(true);
       return {
         provider: "anthropic",
         success: true,
-        message: "Logged in via Claude Code CLI. Your subscription is now active.",
+        message:
+          "Logged in via Claude Code CLI; Claude subscription enabled in WOTANN " +
+          "(via the official Agent SDK bridge). From 2026-06-15 this draws your " +
+          "plan's Agent SDK credit; it works today on your subscription. Disable " +
+          "anytime with WOTANN_SUBSCRIPTION_SDK_ENABLED=0.",
         method: "cli-delegation",
       };
     } catch {
