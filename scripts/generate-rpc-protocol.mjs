@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const checkOnly = process.argv.includes("--check");
@@ -265,8 +265,13 @@ function rpcPathItem(method, paramsSchema, resultSchema, tags) {
 }
 
 function extractDaemonMethods() {
+  // Use file:// URL so this works on Windows where bare absolute paths
+  // like `D:\path\file.ts` are rejected by the ESM loader with
+  // ERR_UNSUPPORTED_ESM_URL_SCHEME (Node enforces file://, data:, node:
+  // schemes only). pathToFileURL() converts cross-platform.
+  const kairosRpcUrl = pathToFileURL(resolve(root, "src/daemon/kairos-rpc.ts")).href;
   const script = `
-    import { KairosRPCHandler } from ${JSON.stringify(resolve(root, "src/daemon/kairos-rpc.ts"))};
+    import { KairosRPCHandler } from ${JSON.stringify(kairosRpcUrl)};
     const methods = [...new KairosRPCHandler().getMethods()].sort((a, b) => a.localeCompare(b));
     console.log(JSON.stringify(methods));
     process.exit(0);

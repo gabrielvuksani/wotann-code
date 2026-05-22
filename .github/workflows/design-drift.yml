@@ -67,8 +67,12 @@ jobs:
           mkdir -p ../artifacts
           if [ -f src/cli/commands/design-verify.ts ]; then
             npx tsx src/cli/index.ts design verify --json > ../artifacts/head.json 2>../artifacts/head.err || true
-          else
-            printf '%s' '{"ok":false,"error":"design-verify not on head"}' > ../artifacts/head.json
+          fi
+          # Ensure head.json is non-empty so the diff step's JSON.parse
+          # doesn't throw "Unexpected end of JSON input" when verify
+          # produced no stdout (Codex's design-verify path).
+          if [ ! -s ../artifacts/head.json ]; then
+            printf '%s' '{"ok":false,"error":"design-verify produced no output on head"}' > ../artifacts/head.json
           fi
 
       - name: Install (base)
@@ -81,8 +85,10 @@ jobs:
           mkdir -p ../artifacts
           if [ -f src/cli/commands/design-verify.ts ]; then
             npx tsx src/cli/index.ts design verify --json > ../artifacts/base.json 2>../artifacts/base.err || true
-          else
-            printf '%s' '{"ok":false,"error":"design-verify not on base"}' > ../artifacts/base.json
+          fi
+          # Same robustness guard for the base report.
+          if [ ! -s ../artifacts/base.json ]; then
+            printf '%s' '{"ok":false,"error":"design-verify produced no output on base"}' > ../artifacts/base.json
           fi
 
       - name: Compute drift diff
