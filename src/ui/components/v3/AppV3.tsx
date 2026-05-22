@@ -432,70 +432,70 @@ function AppV3Inner({
   // aware WidthAwareLayout context so the layout adapts on terminal
   // resize.
   return (
-    <Box flexDirection="column" height={terminalRows}>
-      {/* Top region: transcript or welcome — fills remaining vertical space.
-          flexGrow:1 + flexShrink:1 makes this region absorb the difference
-          between total terminal rows and the composer/statusbar rows. */}
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
-        {showSplash ? (
-          <Box flexDirection="column">
-            {/* Minimal welcome chrome (2026-05-22): the gradient banner + mode-
-                cycle stepper + persistent ProviderStrip are gated behind
-                WOTANN_TUI_HEAVY=1. Default is Claude-Code-/Codex-/OpenCode-style
-                minimal — a single brand line + one-line ready hint + composer.
-                Per feedback 2026-05-17: "the UI isnt quite what I like…
-                Minimal yet powerful. It's just a bit too much." */}
-            {process.env["WOTANN_TUI_HEAVY"] === "1" ? (
-              <>
-                <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
-                <ModeCycle profile={profile} currentMode={currentMode} />
-              </>
-            ) : null}
-            {showTour ? (
-              <Box marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}>
-                <OnboardingTour
-                  profile={profile}
-                  authChoices={tourAuthChoices}
-                  themeChoices={tourThemeChoices}
-                  onComplete={finishTour}
-                  onDismiss={skipTour}
-                />
-              </Box>
-            ) : (
-              <Box
-                flexDirection="column"
-                marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}
-                marginBottom={1}
-                paddingLeft={2}
-              >
-                {process.env["WOTANN_TUI_HEAVY"] !== "1" && (
-                  <Box marginBottom={1}>
-                    <Text color={tone.primary} bold>
-                      WOTANN
-                    </Text>
-                  </Box>
-                )}
-                <Text color={tone.muted}>
-                  Ready. Type to begin, / for commands, @ to reference files.
-                </Text>
-                {providers.length === 0 ? (
-                  <Box marginTop={1}>
-                    <NoProviderHint />
-                  </Box>
-                ) : process.env["WOTANN_TUI_HEAVY"] === "1" ? (
-                  <Box marginTop={1}>
-                    <ProviderStrip providers={providers} profile={profile} />
-                  </Box>
-                ) : null}
-              </Box>
-            )}
-          </Box>
-        ) : (
-          <Box flexDirection="column" marginTop={1} marginBottom={1}>
-            <Transcript messages={transcriptMessages} profile={profile} />
-          </Box>
-        )}
-      </Box>
+    <Box flexDirection="column">
+      {/* Minimal chrome — the gradient banner + mode-cycle stepper are
+          the WELCOME screen ONLY. Claude Code / Codex / OpenCode keep
+          the conversation surface clean: no persistent banner/stepper.
+          During an active transcript the top is empty; model · mode ·
+          context live in the single bottom statusline. */}
+      {showSplash ? (
+        <Box flexDirection="column">
+          {/* Minimal welcome chrome (2026-05-22): the gradient banner + mode-
+              cycle stepper + persistent ProviderStrip are gated behind
+              WOTANN_TUI_HEAVY=1. Default is Claude-Code-/Codex-/OpenCode-style
+              minimal — a single brand line + one-line ready hint + composer.
+              Per feedback 2026-05-17: "the UI isnt quite what I like…
+              Minimal yet powerful. It's just a bit too much." */}
+          {process.env["WOTANN_TUI_HEAVY"] === "1" ? (
+            <>
+              <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
+              <ModeCycle profile={profile} currentMode={currentMode} />
+            </>
+          ) : null}
+          {showTour ? (
+            <Box marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}>
+              <OnboardingTour
+                profile={profile}
+                authChoices={tourAuthChoices}
+                themeChoices={tourThemeChoices}
+                onComplete={finishTour}
+                onDismiss={skipTour}
+              />
+            </Box>
+          ) : (
+            <Box
+              flexDirection="column"
+              marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}
+              marginBottom={1}
+              paddingLeft={2}
+            >
+              {process.env["WOTANN_TUI_HEAVY"] !== "1" && (
+                <Box marginBottom={1}>
+                  <Text color={tone.primary} bold>
+                    WOTANN
+                  </Text>
+                </Box>
+              )}
+              <Text color={tone.muted}>
+                Ready. Type to begin, / for commands, @ to reference files.
+              </Text>
+              {providers.length === 0 ? (
+                <Box marginTop={1}>
+                  <NoProviderHint />
+                </Box>
+              ) : process.env["WOTANN_TUI_HEAVY"] === "1" ? (
+                <Box marginTop={1}>
+                  <ProviderStrip providers={providers} profile={profile} />
+                </Box>
+              ) : null}
+            </Box>
+          )}
+        </Box>
+      ) : (
+        <Box flexDirection="column" marginTop={1} marginBottom={1}>
+          <Transcript messages={transcriptMessages} profile={profile} />
+        </Box>
+      )}
 
       {/* Bottom region: typed-slash panel (when /-typing) + composer +
           StatusBar. Auto-flexShrink so these never get pushed off screen
