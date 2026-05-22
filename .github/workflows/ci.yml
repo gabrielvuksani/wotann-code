@@ -204,7 +204,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: desktop-app/package-lock.json
+      # Install ROOT deps first - desktop-app/tsconfig.app.json includes
+      # ../src/design/a2ui.ts which imports isomorphic-dompurify from
+      # the ROOT node_modules. Without this step typecheck fails TS2307.
+      - name: Install root deps (for cross-project imports)
+        run: npm ci --ignore-scripts
       - name: Install desktop deps
         working-directory: desktop-app
         run: npm ci --ignore-scripts
