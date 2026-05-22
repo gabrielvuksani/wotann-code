@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { commands } from "../../hooks/useTauriCommand";
+import type { SkillTelemetryCorpus } from "../../hooks/useTauriCommand";
 import { PALETTE, safeInvoke } from "./IntegrationsView";
 
 interface Skill {
@@ -36,6 +37,8 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
   const [searching, setSearching] = useState(false);
   const [openName, setOpenName] = useState<string | null>(null);
   const [drawerContent, setDrawerContent] = useState<string | null>(null);
+  const [drawerTelemetry, setDrawerTelemetry] = useState<SkillTelemetryCorpus | null>(null);
+  const [drawerTelemetryError, setDrawerTelemetryError] = useState<string | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const searchTokenRef = useRef(0);
   // Cross-surface parity: closes the "skills.install FEATURE-ABSENT on
@@ -82,19 +85,36 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
 
   const open = useCallback(async (name: string) => {
     setOpenName(name);
+    setDrawerTelemetry(null);
+    setDrawerTelemetryError(null);
     const local = skills.find((s) => s.name === name);
-    if (local?.content) { setDrawerContent(local.content); return; }
+    if (local?.content) setDrawerContent(local.content);
     setDrawerLoading(true);
-    const r = await safeInvoke<{ readonly content?: string } | string>("skills.read", { name });
-    const content =
-      typeof r === "string" ? r
-      : (r && typeof r === "object" && "content" in r) ? (r.content ?? "")
-      : "";
-    setDrawerContent(content);
-    setDrawerLoading(false);
+    try {
+      const [r, telemetry] = await Promise.all([
+        local?.content
+          ? Promise.resolve(local.content)
+          : safeInvoke<{ readonly content?: string } | string>("skills.read", { name }),
+        commands.skillTelemetryCorpus(name, 10),
+      ]);
+      const content =
+        typeof r === "string" ? r
+        : (r && typeof r === "object" && "content" in r) ? (r.content ?? "")
+        : "";
+      setDrawerContent(content);
+      setDrawerTelemetry(telemetry);
+    } catch (err) {
+      setDrawerTelemetryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDrawerLoading(false);
+    }
   }, [skills]);
-
-  const close = useCallback(() => { setOpenName(null); setDrawerContent(null); }, []);
+  const close = useCallback(() => {
+    setOpenName(null);
+    setDrawerContent(null);
+    setDrawerTelemetry(null);
+    setDrawerTelemetryError(null);
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -175,7 +195,14 @@ export function SkillsTab({ onRefresh: _onRefresh }: Props) {
         )}
       </div>
       {openName !== null && (
-        <Drawer name={openName} content={drawerContent} loading={drawerLoading} onClose={close} />
+        <Drawer
+          name={openName}
+          content={drawerContent}
+          telemetry={drawerTelemetry}
+          telemetryError={drawerTelemetryError}
+          loading={drawerLoading}
+          onClose={close}
+        />
       )}
       {installModalOpen && (
         <InstallSkillModal
@@ -439,9 +466,11 @@ function Tag({ label }: { readonly label: string }) {
   );
 }
 
-function Drawer({ name, content, loading, onClose }: {
+function Drawer({ name, content, telemetry, telemetryError, loading, onClose }: {
   readonly name: string;
   readonly content: string | null;
+  readonly telemetry: SkillTelemetryCorpus | null;
+  readonly telemetryError: string | null;
   readonly loading: boolean;
   readonly onClose: () => void;
 }) {
@@ -473,8 +502,62 @@ function Drawer({ name, content, loading, onClose }: {
           : (content === null || content === "")
             ? <span style={{ color: PALETTE.textSecondary }}>No content available.</span>
             : <MiniMd source={content} />}
+        <TelemetryPanel telemetry={telemetry} error={telemetryError} />
       </div>
     </aside>
+  );
+}
+
+function TelemetryPanel({
+  telemetry,
+  error,
+}: {
+  readonly telemetry: SkillTelemetryCorpus | null;
+  readonly error: string | null;
+}) {
+  if (error !== null) {
+    return (
+      <section style={{ marginTop: 20, padding: 12, borderRadius: 10, border: `1px solid ${PALETTE.danger}`, background: "rgba(255,69,58,0.08)", color: PALETTE.danger }}>
+        <h4 style={{ margin: "0 0 6px", fontSize: 12, fontWeight: 700 }}>Telemetry corpus unavailable</h4>
+        <p style={{ margin: 0, fontSize: 12 }}>{error}</p>
+      </section>
+    );
+  }
+  if (telemetry === null) return null;
+  const positiveCount = telemetry.positives.length;
+  const negativeCount = telemetry.negatives.length;
+  return (
+    <section style={{ marginTop: 20, paddingTop: 16, borderTop: `1px solid ${PALETTE.divider}` }}>
+      <h4 style={{ margin: "0 0 8px", fontSize: 12, fontWeight: 700, color: PALETTE.textPrimary }}>
+        Activation telemetry
+      </h4>
+      <p style={{ margin: "0 0 10px", fontSize: 12, color: PALETTE.textSecondary }}>
+        {positiveCount} positive prompts, {negativeCount} negative prompts, {telemetry.skipped} skipped log lines.
+      </p>
+      <TelemetryExamples title="Positive triggers" examples={telemetry.positives} />
+      <TelemetryExamples title="Near misses / negatives" examples={telemetry.negatives} />
+      {telemetry.path && (
+        <p style={{ margin: "10px 0 0", fontSize: 11, color: PALETTE.textTertiary, wordBreak: "break-all" }}>
+          Source: {telemetry.path}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function TelemetryExamples({ title, examples }: { readonly title: string; readonly examples: readonly string[] }) {
+  if (examples.length === 0) return null;
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: PALETTE.textSecondary, marginBottom: 6 }}>{title}</div>
+      <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 4 }}>
+        {examples.slice(0, 4).map((example, index) => (
+          <li key={`${title}-${index}`} style={{ fontSize: 12, color: PALETTE.textSecondary }}>
+            {example.length > 140 ? `${example.slice(0, 137)}...` : example}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

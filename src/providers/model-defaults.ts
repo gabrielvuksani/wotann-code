@@ -511,6 +511,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "deepseek-r1",
     envKeys: ["DEEPSEEK_API_KEY"],
     label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
     modelFamilies: ["deepseek-"],
   },
   xai: {
@@ -519,6 +520,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "grok-4",
     envKeys: ["XAI_API_KEY"],
     label: "xAI Grok",
+    baseUrl: "https://api.x.ai/v1",
     modelFamilies: ["grok-"],
   },
   mistral: {
@@ -527,6 +529,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "mistral-large-3",
     envKeys: ["MISTRAL_API_KEY"],
     label: "Mistral",
+    baseUrl: "https://api.mistral.ai/v1",
     modelFamilies: ["mistral-", "codestral", "mixtral-"],
   },
   free: {
@@ -535,6 +538,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-3.3-70b-versatile",
     envKeys: ["GROQ_API_KEY"],
     label: "Groq (free tier)",
+    baseUrl: "https://api.groq.com/openai/v1",
     // Alias for groq — same physical endpoint. Claim Groq's families
     // so cross-provider hops route through this entry if the user
     // selected the "free" alias explicitly.
@@ -568,6 +572,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo",
     envKeys: ["TOGETHER_API_KEY"],
     label: "Together AI",
+    baseUrl: "https://api.together.xyz/v1",
     modelFamilies: ["meta-llama/", "mistralai/", "qwen/"],
   },
   fireworks: {
@@ -576,6 +581,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "accounts/fireworks/models/llama-v3p3-70b-instruct",
     envKeys: ["FIREWORKS_API_KEY"],
     label: "Fireworks AI",
+    baseUrl: "https://api.fireworks.ai/inference/v1",
     modelFamilies: ["accounts/fireworks/", "llama-"],
   },
   perplexity: {
@@ -584,6 +590,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "sonar-pro",
     envKeys: ["PERPLEXITY_API_KEY"],
     label: "Perplexity",
+    baseUrl: "https://api.perplexity.ai",
     modelFamilies: ["sonar"],
   },
   huggingface: {
@@ -660,6 +667,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "Meta-Llama-3.3-70B-Instruct",
     envKeys: ["SAMBANOVA_API_KEY"],
     label: "SambaNova",
+    baseUrl: "https://api.sambanova.ai/v1",
     modelFamilies: ["llama-", "deepseek-", "qwen"],
   },
   ollama: {
@@ -768,6 +776,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-4-scout-17b-16e",
     envKeys: ["CEREBRAS_API_KEY"],
     label: "Cerebras",
+    baseUrl: "https://api.cerebras.ai/v1",
     modelFamilies: ["llama-", "qwen", "deepseek-"],
   },
   // Groq named entry: registry.ts has its own `case "groq":` independent
@@ -780,6 +789,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "llama-3.3-70b-versatile",
     envKeys: ["GROQ_API_KEY"],
     label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
     modelFamilies: ["llama-", "mixtral-", "gemma-"],
   },
   // OpenRouter cross-surface gap (Gap-1): users picking OpenRouter on iOS
@@ -828,6 +838,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
     oracleModel: "openai",
     envKeys: [],
     label: "Public free tier (no signup)",
+    baseUrl: "https://text.pollinations.ai/openai",
     // Wildcard alias for the Pollinations anonymous endpoint — claims
     // no model by prefix; users hit this only by explicit selection.
     modelFamilies: [],
@@ -840,8 +851,9 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
  * vendor-biased default.
  */
 export function getProviderDefaults(provider: string | null | undefined): ProviderDefault {
-  if (!provider) return PROVIDER_DEFAULTS["ollama"]!;
-  return PROVIDER_DEFAULTS[provider] ?? PROVIDER_DEFAULTS["ollama"]!;
+  const fallback = PROVIDER_DEFAULTS[firstProviderKey()]!;
+  if (!provider) return fallback;
+  return PROVIDER_DEFAULTS[provider] ?? fallback;
 }
 
 /**

@@ -25,6 +25,13 @@ import { clipboardCopy } from "../utils/platform.js";
 import { runAgent } from "../core/runtime-agent-loop.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
 import { buildAgentToolContext } from "../core/agent-tool-context.js";
+import {
+  RPC_DAEMON_METHOD_SET_HASH,
+  RPC_PROTOCOL_VERSION,
+  isRpcDaemonMethod,
+  validateRpcDaemonParams,
+  type RpcDaemonMethod,
+} from "./rpc-protocol.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
 import type { WotannRuntime } from "../core/runtime.js";
@@ -42,6 +49,7 @@ import type { QueryExecutor } from "../desktop/prompt-enhancer.js";
 import type { EnhancementStyle } from "../desktop/types.js";
 import { SymbolOperations } from "../lsp/symbol-operations.js";
 import { AuditTrail, type AuditQuery } from "../telemetry/audit-trail.js";
+import { validateMcpAddRequest } from "../mcp/add-validation.js";
 // V9 T1.1 KEYSTONE — wire `computer.session.step` through the real
 // Layer-4 action execution surface. V9's HOW block referenced
 // `ComputerUseAgent.dispatch()` but that method is Layer 1-2 perception
@@ -81,6 +89,7 @@ import type { BenchmarkType } from "../intelligence/benchmark-harness.js";
 import type { Workflow } from "../orchestration/workflow-dag.js";
 import type { WotannMode } from "../core/mode-cycling.js";
 import { createECDH, hkdfSync, randomUUID } from "node:crypto";
+import { ecdhHkdfSaltBuffer } from "./ecdh-protocol.js";
 import { sanitizeCommand } from "../security/command-sanitizer.js";
 import { VoicePipeline } from "../voice/voice-pipeline.js";
 import { TaskCostTracker } from "../telemetry/task-cost-tracker.js";
@@ -100,7 +109,12 @@ import {
   ErrorHandoffNotFound,
 } from "../session/computer-session-store.js";
 import { SessionHandoffManager } from "../session/session-handoff.js";
-import { FleetView, type FleetSnapshot } from "../session/fleet-view.js";
+import {
+  buildFleetSnapshot,
+  FleetView,
+  summaryFromSnapshot,
+  type FleetSnapshot,
+} from "../session/fleet-view.js";
 import {
   WatchDispatchRegistry,
   ErrorUnknownTemplate as WatchErrorUnknownTemplate,
@@ -215,10 +229,14 @@ async function getVoicePipeline(): Promise<VoicePipeline> {
 
 interface VoiceStream {
   readonly id: string;
+  readonly source: string;
+  readonly companionDeviceId?: string | null;
+  readonly companionSessionId?: string | null;
   chunks: Array<{ readonly seq: number; readonly text: string; readonly isFinal: boolean }>;
   done: boolean;
   error?: string;
   createdAt: number;
+  updatedAt: number;
 }
 
 const voiceStreams = new Map<string, VoiceStream>();
@@ -774,6 +792,13 @@ export interface RPCStreamEvent {
   };
 }
 
+export interface RPCDispatchContext {
+  readonly companionAuth?: {
+    readonly sessionId: string;
+    readonly deviceId: string;
+  };
+}
+
 export interface SessionInfo {
   readonly id: string;
   readonly name: string;
@@ -808,7 +833,19 @@ export interface ProviderInfo {
   readonly billing: string;
 }
 
-type RPCHandler = (params: Record<string, unknown>) => Promise<unknown>;
+type RPCHandler = (
+  params: Record<string, unknown>,
+  context?: RPCDispatchContext,
+) => Promise<unknown>;
+
+interface BuildAnnotationRecord {
+  readonly id: string;
+  readonly tabId: string;
+  readonly target: Readonly<Record<string, unknown>>;
+  readonly instruction: string;
+  readonly timestamp: number;
+  readonly receivedAt: number;
+}
 
 // ── RPC Error Codes ──────────────────────────────────────
 
@@ -843,6 +880,212 @@ function inferRpcErrorCode(error: unknown): number {
     if (/(not found|unknown|unavailable|disabled)/i.test(msg)) return RPC_APP_ERROR_BASE;
   }
   return RPC_INTERNAL_ERROR;
+}
+
+function assertCompanionDeviceParam(
+  context: RPCDispatchContext | undefined,
+  field: string,
+  value: unknown,
+): void {
+  const callerDeviceId = context?.companionAuth?.deviceId;
+  if (!callerDeviceId || typeof value !== "string") return;
+  if (value !== callerDeviceId) {
+    throw Object.assign(
+      new Error(
+        `${field} unauthorized: authenticated companion device ${callerDeviceId} cannot act as ${value}`,
+      ),
+      { code: RPC_APP_ERROR_BASE - 1 },
+    );
+  }
+}
+
+function assertCompanionSessionParam(
+  context: RPCDispatchContext | undefined,
+  field: string,
+  value: unknown,
+): void {
+  const callerSessionId = context?.companionAuth?.sessionId;
+  if (!callerSessionId || typeof value !== "string") return;
+  if (value !== callerSessionId) {
+    throw Object.assign(
+      new Error(
+        `${field} unauthorized: authenticated companion session ${callerSessionId} cannot act as ${value}`,
+      ),
+      { code: RPC_APP_ERROR_BASE - 1 },
+    );
+  }
+}
+
+function getCompanionDeviceId(context: RPCDispatchContext | undefined): string | null {
+  return context?.companionAuth?.deviceId ?? null;
+}
+
+function isCompanionSessionParticipant(
+  session: ComputerSessionRecord,
+  deviceId: string,
+): boolean {
+  if (session.creatorDeviceId === deviceId) return true;
+  if (session.claimedByDeviceId === deviceId) return true;
+  const pendingHandoff = session.handoffs.find(
+    (handoff) => handoff.id === session.pendingHandoffId && handoff.state === "pending",
+  );
+  return pendingHandoff?.toDeviceId === deviceId;
+}
+
+function assertCompanionSessionParticipant(
+  context: RPCDispatchContext | undefined,
+  session: ComputerSessionRecord,
+): void {
+  const callerDeviceId = getCompanionDeviceId(context);
+  if (!callerDeviceId) return;
+  if (!isCompanionSessionParticipant(session, callerDeviceId)) {
+    throw new SessionUnauthorizedError(
+      session.id,
+      callerDeviceId,
+      "authenticated companion device is not a session participant",
+    );
+  }
+}
+
+function assertCompanionSessionIdParticipant(
+  context: RPCDispatchContext | undefined,
+  store: ComputerSessionStore,
+  sessionId: string,
+): void {
+  if (!getCompanionDeviceId(context)) return;
+  assertCompanionSessionParticipant(context, store.get(sessionId));
+}
+
+function assertCompanionSubscriptionCaller(
+  context: RPCDispatchContext | undefined,
+  subscriptionId: string,
+  companionDeviceId: string | null | undefined,
+): void {
+  if (!companionDeviceId) return;
+  const callerDeviceId = getCompanionDeviceId(context);
+  if (callerDeviceId !== companionDeviceId) {
+    throw new SessionUnauthorizedError(
+      `subscription:${subscriptionId}`,
+      callerDeviceId ?? "anonymous",
+      `subscription belongs to companion device ${companionDeviceId}`,
+    );
+  }
+}
+
+function assertCompanionVoiceStreamCaller(
+  context: RPCDispatchContext | undefined,
+  streamId: string,
+  stream: VoiceStream,
+): void {
+  const callerDeviceId = getCompanionDeviceId(context);
+  if (!callerDeviceId) return;
+  if (stream.companionDeviceId !== callerDeviceId) {
+    throw new SessionUnauthorizedError(
+      `voice-stream:${streamId}`,
+      callerDeviceId,
+      stream.companionDeviceId
+        ? `voice stream belongs to companion device ${stream.companionDeviceId}`
+        : "voice stream is local-only",
+    );
+  }
+}
+
+const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
+  "agents.cancel",
+  "agents.kill",
+  "agents.status",
+  "agents.submit",
+  "attest.genkey",
+  "attest.sign",
+  "automations.create",
+  "automations.delete",
+  "automations.update",
+  "build.annotate",
+  "channels.policy.add",
+  "channels.policy.remove",
+  "config.get",
+  "config.set",
+  "connectors.save_config",
+  "connectors.test",
+  "cron.add",
+  "cron.remove",
+  "cron.setEnabled",
+  "doc.parseDocx",
+  "doc.parseXlsx",
+  "file.list",
+  "file.receive",
+  "file.send",
+  "file.write",
+  "inspect.path",
+  "mcp.add",
+  "mcp.toggle",
+  "memory.delete",
+  "memory.multiTierQuery",
+  "memory.update",
+  "memory.verify",
+  "offload.cancel",
+  "offload.run",
+  "plugins.list",
+  "providers.deleteCredential",
+  "providers.refresh",
+  "providers.saveCredential",
+  "providers.switch",
+  "providers.test",
+  "schedule.create",
+  "schedule.delete",
+  "schedule.fire",
+  "skill.telemetry_mark_outcome",
+  "skill.telemetry_record",
+  "snippet.delete",
+  "snippet.import",
+  "snippet.save",
+  "snippet.use",
+  "task.approve",
+  "task.cancel",
+  "task.cost.check_cap",
+  "task.cost.end",
+  "task.cost.get",
+  "task.cost.list",
+  "task.cost.record",
+  "task.cost.set_cap",
+  "task.cost.start",
+  "task.reject",
+  "workspace.trust",
+  "workspace.untrust",
+]);
+
+const COMPANION_LOCAL_ONLY_PREFIXES: readonly string[] = [
+  "blocks.",
+  "connectors.webhook.",
+  "node.",
+  "sandbox.",
+  "teams.",
+];
+
+function isCompanionLocalOnlyMethod(method: string): boolean {
+  return (
+    COMPANION_LOCAL_ONLY_METHODS.has(method) ||
+    COMPANION_LOCAL_ONLY_PREFIXES.some((prefix) => method.startsWith(prefix))
+  );
+}
+
+function validateKnownDaemonRpcParams(
+  method: string,
+  params: unknown,
+): Readonly<Record<string, unknown>> {
+  if (!isRpcDaemonMethod(method)) {
+    return params && typeof params === "object" && !Array.isArray(params)
+      ? (params as Readonly<Record<string, unknown>>)
+      : {};
+  }
+  try {
+    return validateRpcDaemonParams(method as RpcDaemonMethod, params);
+  } catch (error) {
+    throw Object.assign(
+      new Error(`Invalid params for ${method}: ${error instanceof Error ? error.message : String(error)}`),
+      { code: RPC_INVALID_PARAMS },
+    );
+  }
 }
 
 // ── Codex JWT Verification (B3) ──────────────────────────
@@ -1274,71 +1517,6 @@ interface ContinuityFrame {
 
 const MAX_FRAME_BUFFER = 30;
 
-const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const BLOCKED_MCP_COMMANDS = new Set([
-  "bash",
-  "sh",
-  "zsh",
-  "fish",
-  "curl",
-  "wget",
-  "nc",
-  "netcat",
-  "osascript",
-  "powershell",
-  "pwsh",
-]);
-const TRUSTED_MCP_COMMANDS = new Set([
-  "node",
-  "npm",
-  "npx",
-  "pnpm",
-  "yarn",
-  "bun",
-  "python",
-  "python3",
-  "uv",
-  "uvx",
-  "docker",
-  "deno",
-]);
-
-function validateMcpAddRequest(input: {
-  readonly name: string;
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly transport: string;
-  readonly trusted: boolean;
-}): string | null {
-  if (!MCP_SERVER_NAME_PATTERN.test(input.name)) {
-    return "MCP server name must be 1-80 chars and contain only letters, numbers, dot, underscore, or dash";
-  }
-  if (input.transport !== "stdio" && input.transport !== "http") {
-    return "MCP server transport must be stdio or http";
-  }
-  if (!Array.isArray(input.args) || input.args.some((arg) => typeof arg !== "string")) {
-    return "MCP server args must be strings";
-  }
-
-  const command = input.command.trim();
-  if (command.length === 0) return "MCP server command required";
-  if (/[;&|`$<>]/.test(command)) {
-    return "MCP server command must be an executable name or path, not a shell expression";
-  }
-
-  const executable = command.split(/[\\/]/).pop()?.toLowerCase() ?? command.toLowerCase();
-  if (BLOCKED_MCP_COMMANDS.has(executable)) {
-    return `MCP server command '${executable}' is blocked; register a concrete MCP executable instead`;
-  }
-
-  const pathLike = command.includes("/") || command.includes("\\") || command.startsWith(".");
-  if ((pathLike || !TRUSTED_MCP_COMMANDS.has(executable)) && !input.trusted) {
-    return "untrusted MCP command requires trusted:true after explicit user confirmation";
-  }
-
-  return null;
-}
-
 export class KairosRPCHandler {
   private readonly handlers: Map<string, RPCHandler> = new Map();
   private runtime: WotannRuntime | null = null;
@@ -1384,6 +1562,7 @@ export class KairosRPCHandler {
     {
       readonly sessionId: string | "*";
       readonly events: ComputerSessionEvent[];
+      readonly companionDeviceId?: string | null;
       readonly dispose: () => void;
       lastPolledAt: number;
     }
@@ -1409,6 +1588,7 @@ export class KairosRPCHandler {
     string,
     {
       snapshots: FleetSnapshot[];
+      readonly companionDeviceId?: string | null;
       readonly dispose: () => void;
       lastPolledAt: number;
     }
@@ -1464,6 +1644,7 @@ export class KairosRPCHandler {
     string,
     {
       readonly events: ApprovalEvent[];
+      readonly companionDeviceId?: string | null;
       readonly dispose: () => void;
       lastPolledAt: number;
     }
@@ -1486,6 +1667,7 @@ export class KairosRPCHandler {
     string,
     {
       readonly events: DeliveryEvent[];
+      readonly companionDeviceId?: string | null;
       readonly dispose: () => void;
       lastPolledAt: number;
     }
@@ -1526,6 +1708,7 @@ export class KairosRPCHandler {
     string,
     {
       readonly events: Array<Record<string, unknown>>;
+      readonly companionDeviceId?: string | null;
       readonly dispose: () => void;
       lastPolledAt: number;
     }
@@ -1765,6 +1948,17 @@ export class KairosRPCHandler {
     return this.fleetView;
   }
 
+  private fleetSnapshotForContext(context: RPCDispatchContext | undefined): FleetSnapshot {
+    const callerDeviceId = getCompanionDeviceId(context);
+    if (!callerDeviceId) return this.fleetView.snapshot();
+    return buildFleetSnapshot(
+      this.computerSessionStore
+        .list()
+        .filter((session) => isCompanionSessionParticipant(session, callerDeviceId)),
+      Date.now(),
+    );
+  }
+
   /**
    * Test-visibility accessor for the F6 approval queue. External callers
    * route through `approvals.pending` / `approvals.subscribe` /
@@ -1959,7 +2153,10 @@ export class KairosRPCHandler {
    * Process a raw JSON-RPC message string.
    * Returns either a single response or a stream event generator.
    */
-  async handleMessage(raw: string): Promise<RPCResponse | AsyncGenerator<RPCStreamEvent>> {
+  async handleMessage(
+    raw: string,
+    context: RPCDispatchContext = {},
+  ): Promise<RPCResponse | AsyncGenerator<RPCStreamEvent>> {
     let request: RPCRequest;
 
     try {
@@ -1973,6 +2170,25 @@ export class KairosRPCHandler {
       return this.errorResponse(request.id ?? null, RPC_INVALID_REQUEST, "Invalid request");
     }
 
+    if (context.companionAuth && isCompanionLocalOnlyMethod(request.method)) {
+      return this.errorResponse(
+        request.id,
+        RPC_APP_ERROR_BASE - 1,
+        `${request.method} is local-only; paired companion devices cannot call daemon-admin RPCs`,
+      );
+    }
+
+    let params: Readonly<Record<string, unknown>>;
+    try {
+      params = validateKnownDaemonRpcParams(request.method, request.params ?? {});
+    } catch (error) {
+      return this.errorResponse(
+        request.id,
+        inferRpcErrorCode(error),
+        error instanceof Error ? error.message : "Invalid params",
+      );
+    }
+
     // Streaming methods return an async generator
     if (request.method === "query") {
       return this.handleQuery(request);
@@ -1982,9 +2198,9 @@ export class KairosRPCHandler {
     // caller explicitly opts out via `stream: false`, so real-time stream events
     // reach the iOS StreamHandler instead of a single aggregated chunk.
     if (request.method === "chat.send") {
-      const streamEnabled = request.params?.["stream"] !== false;
+      const streamEnabled = params["stream"] !== false;
       if (streamEnabled) {
-        return this.handleChatSend(request);
+        return this.handleChatSend({ ...request, params });
       }
     }
 
@@ -1998,7 +2214,7 @@ export class KairosRPCHandler {
     }
 
     try {
-      const result = await handler(request.params ?? {});
+      const result = await handler(params, context);
       return { jsonrpc: "2.0", result, id: request.id };
     } catch (error) {
       // SB-N2 fix: surface JSON-RPC 2.0 spec-compliant error codes.
@@ -2740,7 +2956,12 @@ export class KairosRPCHandler {
       if (!token) {
         throw new Error("session_token_unavailable");
       }
-      return { token, expiresAt: null };
+      return {
+        token,
+        expiresAt: null,
+        protocolVersion: RPC_PROTOCOL_VERSION,
+        handlerSetHash: RPC_DAEMON_METHOD_SET_HASH,
+      };
     });
 
     // ── Subscription Login RPCs ──────────────────────────
@@ -2892,11 +3113,12 @@ export class KairosRPCHandler {
     // All proxied by desktop-app/src-tauri/src/commands.rs functions
     // get_companion_devices / get_companion_sessions / end_companion_session
     // / unpair_companion_device. Restored verbatim from commit 360272d^.
-    this.handlers.set("companion.devices", async () => {
+    this.handlers.set("companion.devices", async (_params, context) => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
         return [];
       }
+      const callerDeviceId = getCompanionDeviceId(context);
 
       const activeDeviceIds = new Set(
         companionServer
@@ -2908,6 +3130,7 @@ export class KairosRPCHandler {
       return companionServer
         .getPairingManager()
         .getPairedDevices()
+        .filter((device) => !callerDeviceId || device.id === callerDeviceId)
         .map((device) => ({
           id: device.id,
           name: device.name,
@@ -2917,15 +3140,22 @@ export class KairosRPCHandler {
         }));
     });
 
-    this.handlers.set("companion.sessions", async () => {
+    this.handlers.set("companion.sessions", async (_params, context) => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
         return [];
       }
+      const callerSessionId = context?.companionAuth?.sessionId ?? null;
+      const callerDeviceId = getCompanionDeviceId(context);
 
       return companionServer
         .getPairingManager()
         .getActiveSessions()
+        .filter(
+          (session) =>
+            (!callerSessionId || session.id === callerSessionId) &&
+            (!callerDeviceId || session.device.id === callerDeviceId),
+        )
         .map((session) => ({
           id: session.id,
           deviceId: session.device.id,
@@ -2936,7 +3166,7 @@ export class KairosRPCHandler {
         }));
     });
 
-    this.handlers.set("companion.session.end", async (params) => {
+    this.handlers.set("companion.session.end", async (params, context) => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
         throw new Error("Companion server not running");
@@ -2945,10 +3175,11 @@ export class KairosRPCHandler {
       if (!sessionId) {
         throw new Error("sessionId required");
       }
+      assertCompanionSessionParam(context, "sessionId", sessionId);
       return { ended: companionServer.getPairingManager().endSession(sessionId), sessionId };
     });
 
-    this.handlers.set("companion.unpair", async (params) => {
+    this.handlers.set("companion.unpair", async (params, context) => {
       const companionServer = this.daemon?.getCompanionServer();
       if (!companionServer || !companionServer.isRunning()) {
         throw new Error("Companion server not running");
@@ -2957,7 +3188,10 @@ export class KairosRPCHandler {
       if (!deviceId) {
         throw new Error("deviceId required");
       }
-      return { removed: companionServer.getPairingManager().unpairDevice(deviceId), deviceId };
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
+      const removed = companionServer.getPairingManager().unpairDevice(deviceId);
+      const revokedTokens = companionServer.getAuthTokens().revokeForDevice(deviceId);
+      return { removed, revokedTokens, deviceId };
     });
 
     // Session management — returns the active session
@@ -3644,7 +3878,7 @@ export class KairosRPCHandler {
       const query = ((params as Record<string, unknown>)["query"] as string) ?? "";
       if (!this.runtime) return { skills: [], count: 0 };
       const registry = this.runtime.getSkillRegistry();
-      const summaries = registry.getSummaries();
+      const summaries = registry.getCatalogSummaries();
       if (!query) return { skills: summaries, count: summaries.length };
       const lowerQuery = query.toLowerCase();
       const matched = summaries.filter(
@@ -3710,7 +3944,7 @@ export class KairosRPCHandler {
       if (!this.runtime) return { skills: [], count: 0 };
       try {
         const registry = this.runtime.getSkillRegistry();
-        const summaries = registry.getSummaries();
+        const summaries = registry.getCatalogSummaries();
         const skills = summaries.map((s) => ({
           name: s.name,
           description: s.description,
@@ -4651,9 +4885,9 @@ export class KairosRPCHandler {
 
     // research.run — surface dual-confidence + iterdrag strategies for
     // GUI/iOS callers. Mode "dual-confidence" is cheap (2 search calls);
-    // "iterdrag" walks a depth-bounded decomposition tree. Search is
-    // honest-stub by default so the call always returns a structured
-    // payload even without a backend wired.
+    // "iterdrag" walks a depth-bounded decomposition tree. Without a
+    // configured backend this returns an honest empty hit set rather than
+    // fabricating search results.
     // LATENT (test-pinned via tests/daemon/kairos-rpc-backlog-handlers.test.ts; dual-confidence/iterdrag research strategy).
     this.handlers.set("research.run", async (params) => {
       const query = (params["query"] as string) ?? "";
@@ -4669,9 +4903,7 @@ export class KairosRPCHandler {
         ...rest: unknown[]
       ) => unknown
         ? S
-        : never = (async (q: string) => [
-        { url: `wotann://stub/${encodeURIComponent(q)}`, title: q },
-      ]) as never;
+        : never = (async () => []) as never;
 
       try {
         if (strategy === "iterdrag") {
@@ -5482,12 +5714,12 @@ export class KairosRPCHandler {
         if (servers[name]) return { ok: false, error: `MCP server '${name}' already exists` };
         const next: Record<string, Record<string, unknown>> = {
           ...servers,
-          [name]: { command, args, transport, enabled: true },
+          [name]: { command, args, transport, enabled: trusted, trusted },
         };
         const updated = { ...config, [key]: next };
         // Wave 6.5-UU (H-22) — wotann.yaml MCP add. Atomic write.
         writeFileAtomic(configPath, yamlStringify(updated), { encoding: "utf-8" });
-        return { ok: true, name };
+        return { ok: true, name, enabled: trusted, trusted };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
@@ -5988,24 +6220,42 @@ export class KairosRPCHandler {
     // underlying STTDetector.on("interim"/"result") events populate the
     // buffer as partial results arrive. Either way callers see the same
     // protocol shape: `{chunks: [{seq, text, isFinal}], done: boolean}`.
-    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
-    this.handlers.set("voice.stream.start", async (params) => {
+    this.handlers.set("voice.stream.start", async (params, context) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const audioPath = typeof p["audioPath"] === "string" ? (p["audioPath"] as string) : null;
+      const source = typeof p["source"] === "string" ? (p["source"] as string) : audioPath ? "audioPath" : "daemonMic";
+      const isClientTranscriptSource =
+        source === "ios-duplex" || source === "ios-local-transcript" || source === "clientTranscript";
       pruneStaleVoiceStreams();
       const streamId = `vstream-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const stream: VoiceStream = { id: streamId, chunks: [], done: false, createdAt: Date.now() };
+      const now = Date.now();
+      const stream: VoiceStream = {
+        id: streamId,
+        source,
+        companionDeviceId: getCompanionDeviceId(context),
+        companionSessionId: context?.companionAuth?.sessionId ?? null,
+        chunks: [],
+        done: false,
+        createdAt: now,
+        updatedAt: now,
+      };
       voiceStreams.set(streamId, stream);
       // Fire-and-forget: run the transcription in the background, push
       // chunks as they appear. On completion or error, mark done so
       // subsequent polls drain cleanly.
-      if (audioPath) {
+      if (isClientTranscriptSource) {
+        // Client-transcript mode is for iOS/Android surfaces that already own
+        // the microphone and STT stack. They push partial/final transcript
+        // chunks via voice.stream.append; the daemon keeps one authoritative
+        // cursorable stream for context, polling, and cancellation.
+      } else if (audioPath) {
         (async () => {
           try {
             const vp = await getVoicePipeline();
             const result = await vp.transcribe(audioPath);
             if (result) {
               stream.chunks.push({ seq: 0, text: result.text, isFinal: true });
+              stream.updatedAt = Date.now();
             } else {
               stream.error = "transcription failed";
             }
@@ -6024,6 +6274,7 @@ export class KairosRPCHandler {
             let seq = 0;
             vp.onTranscription((text: string, isFinal: boolean) => {
               stream.chunks.push({ seq: seq++, text, isFinal });
+              stream.updatedAt = Date.now();
               if (isFinal) stream.done = true;
             });
             const started = vp.startListening();
@@ -6040,35 +6291,57 @@ export class KairosRPCHandler {
       return { ok: true, streamId };
     });
 
+    // voice.stream.append — mobile/CarPlay surfaces with local STT push
+    // partial/final transcripts into the daemon-owned stream. This keeps
+    // full-duplex iOS voice in the same polling/cancel protocol as daemon
+    // mic streams without shipping raw microphone audio over the bridge.
+    this.handlers.set("voice.stream.append", async (params, context) => {
+      const p = (params ?? {}) as Record<string, unknown>;
+      const streamId = typeof p["streamId"] === "string" ? (p["streamId"] as string) : null;
+      const text = typeof p["text"] === "string" ? (p["text"] as string) : "";
+      const isFinal = typeof p["isFinal"] === "boolean" ? (p["isFinal"] as boolean) : false;
+      if (!streamId) return { ok: false, error: "streamId (string) required" };
+      if (!text.trim()) return { ok: false, error: "text (non-empty string) required" };
+      const stream = voiceStreams.get(streamId);
+      if (!stream) return { ok: false, error: "stream not found (may have expired)" };
+      assertCompanionVoiceStreamCaller(context, streamId, stream);
+      const seq = stream.chunks.length;
+      stream.chunks.push({ seq, text, isFinal });
+      stream.updatedAt = Date.now();
+      if (isFinal) stream.done = true;
+      return { ok: true, seq, done: stream.done };
+    });
+
     // voice.stream.poll — drain new chunks since `cursor`. Returns an
     // ordered slice of the stream's chunk buffer plus a `done` flag.
     // The client increments its local cursor by chunks.length.
-    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
-    this.handlers.set("voice.stream.poll", async (params) => {
+    this.handlers.set("voice.stream.poll", async (params, context) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const streamId = typeof p["streamId"] === "string" ? (p["streamId"] as string) : null;
       const cursor = typeof p["cursor"] === "number" ? (p["cursor"] as number) : 0;
       if (!streamId) return { ok: false, error: "streamId (string) required" };
       const stream = voiceStreams.get(streamId);
       if (!stream) return { ok: false, error: "stream not found (may have expired)" };
+      assertCompanionVoiceStreamCaller(context, streamId, stream);
       const slice = stream.chunks.slice(cursor);
       return {
         ok: true,
         chunks: slice,
         done: stream.done,
+        source: stream.source,
         error: stream.error ?? null,
       };
     });
 
     // voice.stream.cancel — stop listening and free buffers. Safe to
     // call on an already-done stream (idempotent).
-    // LATENT (test-pinned via tests/daemon/voice-rpc.test.ts; WIRE follow-up — iOS push-to-talk streaming).
-    this.handlers.set("voice.stream.cancel", async (params) => {
+    this.handlers.set("voice.stream.cancel", async (params, context) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const streamId = typeof p["streamId"] === "string" ? (p["streamId"] as string) : null;
       if (!streamId) return { ok: false, error: "streamId (string) required" };
       const stream = voiceStreams.get(streamId);
       if (!stream) return { ok: true, cancelled: false };
+      assertCompanionVoiceStreamCaller(context, streamId, stream);
       try {
         // Only stop the mic if this stream was a live-mic stream (no audio path).
         if (sharedVoicePipeline) sharedVoicePipeline.stopListening();
@@ -6482,12 +6755,13 @@ export class KairosRPCHandler {
   // the keystone — F2-F9 all build on top of the session lifecycle + event
   // bus established here.
   private registerComputerSessionHandlers(): void {
-    this.handlers.set("computer.session.create", async (params) => {
+    this.handlers.set("computer.session.create", async (params, context) => {
       const creatorDeviceId = params["creatorDeviceId"] ?? params["deviceId"];
       const taskSpecParam = params["taskSpec"] ?? params["spec"];
       if (typeof creatorDeviceId !== "string") {
         throw new Error("creatorDeviceId (string) required");
       }
+      assertCompanionDeviceParam(context, "creatorDeviceId", creatorDeviceId);
       if (!taskSpecParam || typeof taskSpecParam !== "object") {
         throw new Error("taskSpec (object) required");
       }
@@ -6519,11 +6793,12 @@ export class KairosRPCHandler {
       return serializeSession(session);
     });
 
-    this.handlers.set("computer.session.claim", async (params) => {
+    this.handlers.set("computer.session.claim", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       try {
         const session = this.computerSessionStore.claim(sessionId, deviceId);
         return serializeSession(session);
@@ -6532,12 +6807,13 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.session.step", async (params) => {
+    this.handlers.set("computer.session.step", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const step = params["step"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       if (!step || typeof step !== "object") throw new Error("step (object) required");
       try {
         // Layer 1: advance the session state machine (claimed → running).
@@ -6707,13 +6983,14 @@ export class KairosRPCHandler {
     // — callers that need raw dispatch keep it; new callers (computer-agent
     // step loop, iOS guarded-step UI) opt into safe-execute via this RPC.
     // LATENT (test-pinned via tests/daemon/kairos-rpc-safe-step.test.ts; guardrailed sibling of computer.session.step).
-    this.handlers.set("computer.session.safeStep", async (params) => {
+    this.handlers.set("computer.session.safeStep", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const action = params["action"];
       const confidence = params["confidence"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       if (!action || typeof action !== "object") {
         throw new Error("action (object) required");
       }
@@ -6911,13 +7188,14 @@ export class KairosRPCHandler {
     });
 
     // LATENT (test-pinned via tests/daemon/computer-session.test.ts; approval gate for computer-use sessions).
-    this.handlers.set("computer.session.requestApproval", async (params) => {
+    this.handlers.set("computer.session.requestApproval", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const summary = params["summary"];
       const riskLevel = params["riskLevel"] ?? "medium";
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       if (typeof summary !== "string") throw new Error("summary required");
       if (riskLevel !== "low" && riskLevel !== "medium" && riskLevel !== "high") {
         throw new Error("riskLevel must be low|medium|high");
@@ -6935,12 +7213,13 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.session.approve", async (params) => {
+    this.handlers.set("computer.session.approve", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const decision = params["decision"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       if (decision !== "allow" && decision !== "deny") {
         throw new Error("decision must be allow|deny");
       }
@@ -6956,7 +7235,7 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.session.close", async (params) => {
+    this.handlers.set("computer.session.close", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const outcome = params["outcome"] ?? "done";
@@ -6964,6 +7243,7 @@ export class KairosRPCHandler {
       const error = params["error"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       if (outcome !== "done" && outcome !== "failed") {
         throw new Error("outcome must be done|failed");
       }
@@ -6990,11 +7270,12 @@ export class KairosRPCHandler {
     // (claimedByDeviceId === null) returns the session unchanged.
     // (Closes the Wave A1 phantom-RPC: ComputerSessionService.swift:168
     // calls "computer.session.release" — daemon previously had no handler.)
-    this.handlers.set("computer.session.release", async (params) => {
+    this.handlers.set("computer.session.release", async (params, context) => {
       const sessionId = params["sessionId"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       try {
         const session = this.computerSessionStore.get(sessionId);
+        assertCompanionSessionParticipant(context, session);
         if (session.claimedByDeviceId === null) {
           return serializeSession(session);
         }
@@ -7020,7 +7301,7 @@ export class KairosRPCHandler {
     // Full audit trail (every handoff attempt, accepted or expired) is kept
     // on the session via the store's handoffs array, accessible through any
     // session-reading RPC (create/claim/step/close/list/stream responses).
-    this.handlers.set("computer.session.handoff", async (params) => {
+    this.handlers.set("computer.session.handoff", async (params, context) => {
       const sessionId = params["sessionId"];
       const fromDeviceId = params["fromDeviceId"] ?? params["deviceId"];
       const toDeviceId = params["toDeviceId"];
@@ -7029,6 +7310,7 @@ export class KairosRPCHandler {
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof fromDeviceId !== "string") throw new Error("fromDeviceId required");
       if (typeof toDeviceId !== "string") throw new Error("toDeviceId required");
+      assertCompanionDeviceParam(context, "fromDeviceId", fromDeviceId);
       try {
         const { session, handoff } = this.computerSessionHandoff.initiate({
           sessionId,
@@ -7046,13 +7328,14 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.session.acceptHandoff", async (params) => {
+    this.handlers.set("computer.session.acceptHandoff", async (params, context) => {
       const sessionId = params["sessionId"];
       const handoffId = params["handoffId"];
       const deviceId = params["deviceId"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof handoffId !== "string") throw new Error("handoffId required");
       if (typeof deviceId !== "string") throw new Error("deviceId required");
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       try {
         const session = this.computerSessionHandoff.accept({
           sessionId,
@@ -7065,12 +7348,13 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("computer.session.expireHandoff", async (params) => {
+    this.handlers.set("computer.session.expireHandoff", async (params, context) => {
       const sessionId = params["sessionId"];
       const handoffId = params["handoffId"];
       if (typeof sessionId !== "string") throw new Error("sessionId required");
       if (typeof handoffId !== "string") throw new Error("handoffId required");
       try {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
         const session = this.computerSessionHandoff.expire({ sessionId, handoffId });
         return serializeSession(session);
       } catch (err) {
@@ -7082,7 +7366,7 @@ export class KairosRPCHandler {
     // returns history-then-tail via an opaque subscription id. Caller repeats
     // with `since` to page new events. `close` releases the buffer.
     // LATENT (test-pinned via tests/daemon/computer-session.test.ts; session event stream).
-    this.handlers.set("computer.session.stream", async (params) => {
+    this.handlers.set("computer.session.stream", async (params, context) => {
       const sessionId = params["sessionId"];
       const subscribeAll = params["subscribeAll"] === true;
       const sinceSeq = params["since"];
@@ -7101,6 +7385,18 @@ export class KairosRPCHandler {
         const sub = this.computerSessionSubscriptions.get(subscriptionIdIn);
         if (!sub) {
           throw new Error(`subscription not found: ${subscriptionIdIn}`);
+        }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
+        if (sub.sessionId === "*") {
+          if (getCompanionDeviceId(context)) {
+            throw new SessionUnauthorizedError(
+              "*",
+              getCompanionDeviceId(context)!,
+              "companion devices cannot continue global session subscriptions",
+            );
+          }
+        } else {
+          assertCompanionSessionIdParticipant(context, this.computerSessionStore, sub.sessionId);
         }
         const filter =
           typeof sinceSeq === "number" && sub.sessionId !== "*"
@@ -7122,6 +7418,14 @@ export class KairosRPCHandler {
 
       // Start a new subscription. Replay history up to this point, then buffer new.
       if (subscribeAll) {
+        const callerDeviceId = getCompanionDeviceId(context);
+        if (callerDeviceId) {
+          throw new SessionUnauthorizedError(
+            "*",
+            callerDeviceId,
+            "companion devices cannot subscribe to all computer sessions",
+          );
+        }
         const subId = `ss-${randomUUID()}`;
         const buffer: ComputerSessionEvent[] = [];
         const dispose = this.computerSessionStore.subscribeAll((event) => {
@@ -7131,6 +7435,7 @@ export class KairosRPCHandler {
         this.computerSessionSubscriptions.set(subId, {
           sessionId: "*",
           events: buffer,
+          companionDeviceId: null,
           dispose,
           lastPolledAt: Date.now(),
         });
@@ -7148,6 +7453,7 @@ export class KairosRPCHandler {
       let buffer: ComputerSessionEvent[];
       let dispose: () => void;
       try {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
         buffer = [];
         dispose = this.computerSessionStore.subscribe(sessionId, (event) => {
           buffer.push(event);
@@ -7160,6 +7466,7 @@ export class KairosRPCHandler {
       this.computerSessionSubscriptions.set(subId, {
         sessionId,
         events: buffer,
+        companionDeviceId: getCompanionDeviceId(context),
         dispose,
         lastPolledAt: Date.now(),
       });
@@ -7173,13 +7480,14 @@ export class KairosRPCHandler {
       };
     });
 
-    this.handlers.set("computer.session.list", async (params) => {
+    this.handlers.set("computer.session.list", async (params, context) => {
       const statusFilter = params["status"];
       const validStatuses: readonly ComputerSessionStatus[] = [
         "pending",
         "claimed",
         "running",
         "awaiting_approval",
+        "handed_off",
         "done",
         "failed",
       ];
@@ -7188,7 +7496,13 @@ export class KairosRPCHandler {
         (validStatuses as readonly string[]).includes(statusFilter)
           ? (statusFilter as ComputerSessionStatus)
           : undefined;
-      const list = this.computerSessionStore.list(status ? { status } : undefined);
+      const callerDeviceId = getCompanionDeviceId(context);
+      const list = this.computerSessionStore
+        .list(status ? { status } : undefined)
+        .filter(
+          (session) =>
+            !callerDeviceId || isCompanionSessionParticipant(session, callerDeviceId),
+        );
       return list.map(serializeSession);
     });
 
@@ -7246,7 +7560,7 @@ export class KairosRPCHandler {
   //   CURSOR_INVALID_COORDINATES / CURSOR_SESSION_NOT_FOUND.
   private registerCursorHandlers(): void {
     // LATENT (test-pinned via tests/session/cursor-stream.test.ts; cursor-presence emit).
-    this.handlers.set("cursor.emit", async (params) => {
+    this.handlers.set("cursor.emit", async (params, context) => {
       const sessionId = params["sessionId"];
       const deviceId = params["deviceId"];
       const action = params["action"];
@@ -7268,6 +7582,8 @@ export class KairosRPCHandler {
       if (typeof y !== "number") {
         throw new Error("y (number) required");
       }
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
 
       const sample: {
         sessionId: string;
@@ -7305,7 +7621,7 @@ export class KairosRPCHandler {
     });
 
     // LATENT (test-pinned via tests/session/cursor-stream.test.ts; cursor-presence subscription).
-    this.handlers.set("cursor.subscribe", async (params) => {
+    this.handlers.set("cursor.subscribe", async (params, context) => {
       const sessionId = params["sessionId"];
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
@@ -7319,6 +7635,10 @@ export class KairosRPCHandler {
         const sub = this.computerSessionSubscriptions.get(subscriptionIdIn);
         if (!sub) {
           throw new Error(`subscription not found: ${subscriptionIdIn}`);
+        }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
+        if (sub.sessionId !== "*") {
+          assertCompanionSessionIdParticipant(context, this.computerSessionStore, sub.sessionId);
         }
         // Cursor subscriptions filter the shared buffer in-place. We
         // do NOT splice — other pollers may share the id (they shouldn't,
@@ -7355,6 +7675,7 @@ export class KairosRPCHandler {
       const buffer: ComputerSessionEvent[] = [];
       let dispose: () => void;
       try {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
         dispose = this.computerSessionStore.subscribe(sessionId, (event) => {
           if (event.type !== "cursor") return;
           buffer.push(event);
@@ -7367,6 +7688,7 @@ export class KairosRPCHandler {
       this.computerSessionSubscriptions.set(subId, {
         sessionId,
         events: buffer,
+        companionDeviceId: getCompanionDeviceId(context),
         dispose,
         lastPolledAt: Date.now(),
       });
@@ -7409,7 +7731,7 @@ export class KairosRPCHandler {
   //   LIVE_ACTIVITY_INVALID_ICON, LIVE_ACTIVITY_INVALID_EXPANDED_DETAIL.
   private registerLiveActivityHandlers(): void {
     // LATENT (test-pinned via tests/session/live-activity.test.ts; iOS Live Activity step push).
-    this.handlers.set("liveActivity.step", async (params) => {
+    this.handlers.set("liveActivity.step", async (params, context) => {
       const sessionId = params["sessionId"];
       const title = params["title"];
       const progress = params["progress"];
@@ -7425,6 +7747,7 @@ export class KairosRPCHandler {
       if (typeof progress !== "number") {
         throw new Error("progress (number) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
 
       const update: LiveActivityStepUpdate = (() => {
         const base = { sessionId, title, progress };
@@ -7448,23 +7771,29 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("liveActivity.pending", async (params) => {
+    this.handlers.set("liveActivity.pending", async (params, context) => {
       const sessionIdParam = params["sessionId"];
       if (typeof sessionIdParam === "string" && sessionIdParam.length > 0) {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionIdParam);
         const pending = this.liveActivity.pending(sessionIdParam);
         return {
           pending: pending ? [serializeLiveActivityStep(pending)] : [],
         };
       }
       // No filter — return every active session's step.
-      const all = this.liveActivity.pendingAll();
+      const callerDeviceId = getCompanionDeviceId(context);
+      const all = this.liveActivity.pendingAll().filter((step) => {
+        if (!callerDeviceId) return true;
+        const session = this.computerSessionStore.getOrNull(step.sessionId);
+        return session ? isCompanionSessionParticipant(session, callerDeviceId) : false;
+      });
       return {
         pending: all.map(serializeLiveActivityStep),
       };
     });
 
     // LATENT (test-pinned via tests/session/live-activity.test.ts; iOS Live Activity subscription).
-    this.handlers.set("liveActivity.subscribe", async (params) => {
+    this.handlers.set("liveActivity.subscribe", async (params, context) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
       const maxEvents =
@@ -7478,6 +7807,7 @@ export class KairosRPCHandler {
         if (!sub) {
           throw new Error(`subscription not found: ${subscriptionIdIn}`);
         }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
         const drained = sub.events.splice(0, maxEvents);
         sub.lastPolledAt = Date.now();
         if (closeAfter) {
@@ -7495,13 +7825,19 @@ export class KairosRPCHandler {
       // Fresh subscription. Buffer grows as steps dispatch; poll drains.
       const subId = `las-${randomUUID()}`;
       const buffer: Array<Record<string, unknown>> = [];
+      const companionDeviceId = getCompanionDeviceId(context);
       const dispose = this.liveActivity.subscribe((step) => {
+        if (companionDeviceId) {
+          const session = this.computerSessionStore.getOrNull(step.sessionId);
+          if (!session || !isCompanionSessionParticipant(session, companionDeviceId)) return;
+        }
         buffer.push(serializeLiveActivityStep(step));
         // Hard cap to protect memory when a subscriber stops polling.
         if (buffer.length > 10_000) buffer.splice(0, buffer.length - 10_000);
       });
       this.liveActivitySubscriptions.set(subId, {
         events: buffer,
+        companionDeviceId,
         dispose,
         lastPolledAt: Date.now(),
       });
@@ -7855,13 +8191,13 @@ export class KairosRPCHandler {
   // computer.session.stream's contract.
   private registerFleetHandlers(): void {
     // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view list).
-    this.handlers.set("fleet.list", async () => {
-      return this.fleetView.snapshot();
+    this.handlers.set("fleet.list", async (_params, context) => {
+      return this.fleetSnapshotForContext(context);
     });
 
     // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view summary).
-    this.handlers.set("fleet.summary", async () => {
-      return this.fleetView.summary();
+    this.handlers.set("fleet.summary", async (_params, context) => {
+      return summaryFromSnapshot(this.fleetSnapshotForContext(context));
     });
 
     // Polling subscription: NDJSON IPC can't carry long-lived push
@@ -7869,7 +8205,7 @@ export class KairosRPCHandler {
     // poll with subscriptionId. Each poll drains snapshots emitted
     // since the previous poll; close=true tears down the subscription.
     // LATENT (test-pinned via tests/session/fleet-view.test.ts; fleet-view subscription).
-    this.handlers.set("fleet.watch", async (params) => {
+    this.handlers.set("fleet.watch", async (params, context) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
       const subscribe = params["subscribe"] === true;
@@ -7879,6 +8215,7 @@ export class KairosRPCHandler {
         if (!sub) {
           throw new Error(`fleet subscription not found: ${subscriptionIdIn}`);
         }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
         const snapshots = sub.snapshots;
         sub.snapshots = []; // drain — each snapshot delivered exactly once
         sub.lastPolledAt = Date.now();
@@ -7902,19 +8239,30 @@ export class KairosRPCHandler {
       // slow poller cannot cause unbounded memory growth.
       const subId = `fs-${randomUUID()}`;
       const buffer: FleetSnapshot[] = [];
+      const companionDeviceId = getCompanionDeviceId(context);
       const dispose = this.fleetView.subscribe((snap) => {
-        buffer.push(snap);
+        buffer.push(
+          companionDeviceId
+            ? buildFleetSnapshot(
+                this.computerSessionStore
+                  .list()
+                  .filter((session) => isCompanionSessionParticipant(session, companionDeviceId)),
+                snap.updatedAt,
+              )
+            : snap,
+        );
         if (buffer.length > 256) buffer.splice(0, buffer.length - 256);
       });
       this.fleetSubscriptions.set(subId, {
         snapshots: buffer,
+        companionDeviceId,
         dispose,
         lastPolledAt: Date.now(),
       });
       // Seed with the current snapshot so callers don't need a
       // separate fleet.list to prime the UI — matches the behavior
       // of computer.session.stream's history replay.
-      const seed = this.fleetView.snapshot();
+      const seed = this.fleetSnapshotForContext(context);
       return {
         subscriptionId: subId,
         snapshots: [seed],
@@ -7973,7 +8321,7 @@ export class KairosRPCHandler {
       };
     });
 
-    this.handlers.set("watch.dispatch", async (params) => {
+    this.handlers.set("watch.dispatch", async (params, context) => {
       const templateId = params["templateId"];
       const deviceId = params["deviceId"];
       const slotsIn = params["slots"];
@@ -7983,6 +8331,7 @@ export class KairosRPCHandler {
       if (typeof deviceId !== "string" || deviceId.trim() === "") {
         throw new Error("deviceId (non-empty string) required");
       }
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       const slots: Record<string, unknown> =
         slotsIn && typeof slotsIn === "object" && !Array.isArray(slotsIn)
           ? (slotsIn as Record<string, unknown>)
@@ -8069,7 +8418,7 @@ export class KairosRPCHandler {
     });
 
     // LATENT (test-pinned via tests/session/carplay-dispatch.test.ts; WIRE follow-up — CarPlay dispatch).
-    this.handlers.set("carplay.dispatch", async (params) => {
+    this.handlers.set("carplay.dispatch", async (params, context) => {
       const transcript = params["transcript"];
       const deviceId = params["deviceId"];
       const forceTemplateId = params["forceTemplateId"];
@@ -8078,6 +8427,7 @@ export class KairosRPCHandler {
       if (typeof deviceId !== "string" || deviceId.trim() === "") {
         throw new Error("deviceId (non-empty string) required");
       }
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       // transcript is only required when forceTemplateId is absent — the
       // registry enforces this more specifically.
       const parsedSlots: Record<string, string> =
@@ -8118,11 +8468,22 @@ export class KairosRPCHandler {
     // attachRPC) and document that no events fire until the dispatch
     // pipeline grows a streaming surface. This is QB#6 — ack the
     // subscription truthfully rather than swallowing the error.
-    this.handlers.set("carplay.voice.subscribe", async (params) => {
+    this.handlers.set("carplay.voice.subscribe", async (params, context) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
+      const companionDeviceId = getCompanionDeviceId(context);
 
       if (typeof subscriptionIdIn === "string" && subscriptionIdIn.length > 0) {
+        if (
+          companionDeviceId &&
+          !subscriptionIdIn.startsWith(`carplay-voice-${companionDeviceId}-`)
+        ) {
+          throw new SessionUnauthorizedError(
+            `subscription:${subscriptionIdIn}`,
+            companionDeviceId,
+            "carplay voice subscription belongs to another companion device",
+          );
+        }
         return {
           subscriptionId: subscriptionIdIn,
           events: [],
@@ -8132,7 +8493,9 @@ export class KairosRPCHandler {
         };
       }
 
-      const subId = `carplay-voice-${randomUUID()}`;
+      const subId = companionDeviceId
+        ? `carplay-voice-${companionDeviceId}-${randomUUID()}`
+        : `carplay-voice-${randomUUID()}`;
       return {
         subscriptionId: subId,
         events: [],
@@ -8165,7 +8528,7 @@ export class KairosRPCHandler {
   // server-side primitive the mobile team will wire against.
   private registerCreationsHandlers(): void {
     // LATENT (test-pinned via tests/session/creations.test.ts; creations save endpoint).
-    this.handlers.set("creations.save", async (params) => {
+    this.handlers.set("creations.save", async (params, context) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
       const content = params["content"];
@@ -8176,6 +8539,7 @@ export class KairosRPCHandler {
       if (typeof filename !== "string") {
         throw new Error("filename (string) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       // Accept content as utf8 string (default) or base64-encoded bytes.
       // JSON-RPC transports treat non-ASCII strings unevenly, so any
       // caller sending binary bytes MUST pass `encoding: "base64"`.
@@ -8202,11 +8566,12 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("creations.list", async (params) => {
+    this.handlers.set("creations.list", async (params, context) => {
       const sessionId = params["sessionId"];
       if (typeof sessionId !== "string") {
         throw new Error("sessionId (string) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       try {
         const entries = this.creationsStore.list(sessionId);
         return { entries };
@@ -8215,7 +8580,7 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("creations.get", async (params) => {
+    this.handlers.set("creations.get", async (params, context) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
       const encoding = params["encoding"];
@@ -8225,6 +8590,7 @@ export class KairosRPCHandler {
       if (typeof filename !== "string") {
         throw new Error("filename (string) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       try {
         const result = this.creationsStore.get({ sessionId, filename });
         if (result === null) return { found: false };
@@ -8246,12 +8612,13 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("creations.delete", async (params) => {
+    this.handlers.set("creations.delete", async (params, context) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
       if (typeof sessionId !== "string") {
         throw new Error("sessionId (string) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       if (filename !== undefined && typeof filename !== "string") {
         throw new Error("filename must be a string when present");
       }
@@ -8295,7 +8662,7 @@ export class KairosRPCHandler {
     // and lets future iterations narrow the fan-out without an iOS
     // re-roll. Non-string sessionId is a hard reject (QB#6 honest
     // validation rather than silent coerce).
-    this.handlers.set("creations.watch", async (params) => {
+    this.handlers.set("creations.watch", async (params, context) => {
       const sessionIdRaw = params["sessionId"];
       let sessionId: string | undefined;
       if (sessionIdRaw !== undefined && sessionIdRaw !== null) {
@@ -8303,6 +8670,7 @@ export class KairosRPCHandler {
           throw new Error("sessionId must be a string when present");
         }
         sessionId = sessionIdRaw;
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       }
       const result: Record<string, unknown> = {
         ok: true,
@@ -8507,19 +8875,27 @@ export class KairosRPCHandler {
   // Auto-expire (sweepExpired) runs on every poll so callers who never
   // decide still see a terminal transition in the stream.
   private registerApprovalHandlers(): void {
-    this.handlers.set("approvals.pending", async (params) => {
+    this.handlers.set("approvals.pending", async (params, context) => {
       // Sweep first so the list is fresh — callers expect expired entries
       // to NOT appear in pending.
       this.approvalQueue.sweepExpired();
       const sessionId = params["sessionId"];
-      const list =
-        typeof sessionId === "string" && sessionId.length > 0
-          ? this.approvalQueue.pendingForSession(sessionId)
-          : this.approvalQueue.pending();
+      const callerDeviceId = getCompanionDeviceId(context);
+      let list: readonly ApprovalRecord[];
+      if (typeof sessionId === "string" && sessionId.length > 0) {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
+        list = this.approvalQueue.pendingForSession(sessionId);
+      } else {
+        list = this.approvalQueue.pending().filter((record) => {
+          if (!callerDeviceId) return true;
+          const session = this.computerSessionStore.getOrNull(record.sessionId);
+          return session ? isCompanionSessionParticipant(session, callerDeviceId) : false;
+        });
+      }
       return { pending: list.map(serializeApprovalRecord) };
     });
 
-    this.handlers.set("approvals.subscribe", async (params) => {
+    this.handlers.set("approvals.subscribe", async (params, context) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
       const maxEvents =
@@ -8533,6 +8909,7 @@ export class KairosRPCHandler {
         if (!sub) {
           throw new Error(`subscription not found: ${subscriptionIdIn}`);
         }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
         // Sweep first so expired events flow through the stream.
         this.approvalQueue.sweepExpired();
         // Drain up to maxEvents and compact the buffer.
@@ -8553,13 +8930,19 @@ export class KairosRPCHandler {
       // Fresh subscription. Buffer grows as events fire; poll drains.
       const subId = `aps-${randomUUID()}`;
       const buffer: ApprovalEvent[] = [];
+      const companionDeviceId = getCompanionDeviceId(context);
       const dispose = this.approvalQueue.subscribe((event) => {
+        if (companionDeviceId) {
+          const session = this.computerSessionStore.getOrNull(event.sessionId);
+          if (!session || !isCompanionSessionParticipant(session, companionDeviceId)) return;
+        }
         buffer.push(event);
         // Hard cap — protect memory when a subscriber forgets to poll.
         if (buffer.length > 10_000) buffer.splice(0, buffer.length - 10_000);
       });
       this.approvalSubscriptions.set(subId, {
         events: buffer,
+        companionDeviceId,
         dispose,
         lastPolledAt: Date.now(),
       });
@@ -8571,7 +8954,7 @@ export class KairosRPCHandler {
       };
     });
 
-    this.handlers.set("approvals.decide", async (params) => {
+    this.handlers.set("approvals.decide", async (params, context) => {
       const approvalId = params["approvalId"];
       const decision = params["decision"];
       const deciderDeviceId = params["deciderDeviceId"];
@@ -8584,7 +8967,12 @@ export class KairosRPCHandler {
       if (typeof deciderDeviceId !== "string" || deciderDeviceId.trim() === "") {
         throw new Error("deciderDeviceId (non-empty string) required");
       }
+      assertCompanionDeviceParam(context, "deciderDeviceId", deciderDeviceId);
       try {
+        const existing = this.approvalQueue.getRecord(approvalId);
+        if (existing) {
+          assertCompanionSessionIdParticipant(context, this.computerSessionStore, existing.sessionId);
+        }
         const record = this.approvalQueue.decide({
           approvalId,
           decision,
@@ -8619,7 +9007,7 @@ export class KairosRPCHandler {
   //   DELIVERY_INVALID_TOKEN / DELIVERY_INVALID_PAYLOAD.
   private registerDeliveryHandlers(): void {
     // LATENT (test-pinned via tests/session/file-delivery.test.ts; file-delivery notify channel).
-    this.handlers.set("delivery.notify", async (params) => {
+    this.handlers.set("delivery.notify", async (params, context) => {
       const sessionId = params["sessionId"];
       const filename = params["filename"];
       const displayName = params["displayName"];
@@ -8631,6 +9019,7 @@ export class KairosRPCHandler {
       if (typeof filename !== "string" || filename.trim() === "") {
         throw new Error("filename (non-empty string) required");
       }
+      assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       const notifyParams: {
         sessionId: string;
         filename: string;
@@ -8651,17 +9040,25 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("delivery.pending", async (params) => {
+    this.handlers.set("delivery.pending", async (params, context) => {
       this.fileDelivery.sweepExpired();
       const sessionId = params["sessionId"];
-      const list =
-        typeof sessionId === "string" && sessionId.length > 0
-          ? this.fileDelivery.pendingForSession(sessionId)
-          : this.fileDelivery.pending();
+      const callerDeviceId = getCompanionDeviceId(context);
+      let list: readonly DeliveryRecord[];
+      if (typeof sessionId === "string" && sessionId.length > 0) {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
+        list = this.fileDelivery.pendingForSession(sessionId);
+      } else {
+        list = this.fileDelivery.pending().filter((record) => {
+          if (!callerDeviceId) return true;
+          const session = this.computerSessionStore.getOrNull(record.sessionId);
+          return session ? isCompanionSessionParticipant(session, callerDeviceId) : false;
+        });
+      }
       return { pending: list.map(serializeDeliveryRecord) };
     });
 
-    this.handlers.set("delivery.acknowledge", async (params) => {
+    this.handlers.set("delivery.acknowledge", async (params, context) => {
       const deliveryId = params["deliveryId"];
       const deviceId = params["deviceId"];
       if (typeof deliveryId !== "string" || deliveryId.trim() === "") {
@@ -8670,7 +9067,12 @@ export class KairosRPCHandler {
       if (typeof deviceId !== "string" || deviceId.trim() === "") {
         throw new Error("deviceId (non-empty string) required");
       }
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       try {
+        const existing = this.fileDelivery.getRecord(deliveryId);
+        if (existing) {
+          assertCompanionSessionIdParticipant(context, this.computerSessionStore, existing.sessionId);
+        }
         const record = this.fileDelivery.acknowledge({ deliveryId, deviceId });
         return { delivery: serializeDeliveryRecord(record) };
       } catch (err) {
@@ -8678,7 +9080,7 @@ export class KairosRPCHandler {
       }
     });
 
-    this.handlers.set("delivery.subscribe", async (params) => {
+    this.handlers.set("delivery.subscribe", async (params, context) => {
       const subscriptionIdIn = params["subscriptionId"];
       const closeAfter = params["close"] === true;
       const maxEvents =
@@ -8692,6 +9094,7 @@ export class KairosRPCHandler {
         if (!sub) {
           throw new Error(`subscription not found: ${subscriptionIdIn}`);
         }
+        assertCompanionSubscriptionCaller(context, subscriptionIdIn, sub.companionDeviceId);
         this.fileDelivery.sweepExpired();
         const drained = sub.events.splice(0, maxEvents);
         sub.lastPolledAt = Date.now();
@@ -8710,13 +9113,19 @@ export class KairosRPCHandler {
       // Fresh subscription. Buffer grows as events fire; poll drains.
       const subId = `dls-${randomUUID()}`;
       const buffer: DeliveryEvent[] = [];
+      const companionDeviceId = getCompanionDeviceId(context);
       const dispose = this.fileDelivery.subscribe((event) => {
+        if (companionDeviceId) {
+          const session = this.computerSessionStore.getOrNull(event.sessionId);
+          if (!session || !isCompanionSessionParticipant(session, companionDeviceId)) return;
+        }
         buffer.push(event);
         // Hard cap — protect memory when a subscriber forgets to poll.
         if (buffer.length > 10_000) buffer.splice(0, buffer.length - 10_000);
       });
       this.deliverySubscriptions.set(subId, {
         events: buffer,
+        companionDeviceId,
         dispose,
         lastPolledAt: Date.now(),
       });
@@ -8940,7 +9349,7 @@ export class KairosRPCHandler {
     // memory entries — Engram + claude-mem are advertised in CLAUDE.md
     // but iOS/Desktop UIs couldn't author memories. This handler
     // closes the gap for first-class authoring across all surfaces.
-    this.handlers.set("memory.add", async (params) => {
+    this.handlers.set("memory.add", async (params, context) => {
       if (!this.runtime) return { error: "Runtime not initialized" };
       const key = typeof params["key"] === "string" ? (params["key"] as string).trim() : "";
       const value = typeof params["value"] === "string" ? (params["value"] as string).trim() : "";
@@ -8960,6 +9369,15 @@ export class KairosRPCHandler {
         : [];
       const sessionId =
         typeof params["sessionId"] === "string" ? (params["sessionId"] as string) : null;
+      if (sessionId !== null && sessionId.length > 0) {
+        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
+      }
+      if (getCompanionDeviceId(context) && typeof params["id"] === "string") {
+        throw Object.assign(
+          new Error("id is daemon-owned for paired companion memory.add calls"),
+          { code: RPC_APP_ERROR_BASE - 1 },
+        );
+      }
       const id =
         typeof params["id"] === "string" && (params["id"] as string).trim().length > 0
           ? (params["id"] as string).trim()
@@ -9844,8 +10262,8 @@ export class KairosRPCHandler {
 
     // ── Security key exchange (ECDH P-256 + HKDF-SHA256) ──────────
     //
-    // S1-13: Standardized on P-256 + raw-format + HKDF-SHA256 + salt
-    // "wotann-v1" to match iOS CryptoKit's ECDHManager and the companion
+    // S1-13: Standardized on P-256 + raw-format + HKDF-SHA256 + the
+    // shared RPC protocol salt to match iOS CryptoKit's ECDHManager and the companion
     // server at companion-server.ts:1205. Previously this handler used
     // X25519 with a non-HKDF SHA-256 derivation, producing AES keys that
     // could never decrypt messages the iOS side encrypted. Three
@@ -9865,9 +10283,10 @@ export class KairosRPCHandler {
         const serverPubRaw = ecdh.getPublicKey(); // 65-byte uncompressed SEC 1
         const shared = ecdh.computeSecret(clientPubRaw);
 
-        // HKDF-SHA256(salt="wotann-v1", ikm=shared, info="", len=32)
-        const salt = Buffer.from("wotann-v1", "utf8");
-        const derivedKey = Buffer.from(hkdfSync("sha256", shared, salt, Buffer.alloc(0), 32));
+        // HKDF-SHA256(salt=shared protocol salt, ikm=shared, info="", len=32)
+        const derivedKey = Buffer.from(
+          hkdfSync("sha256", shared, ecdhHkdfSaltBuffer(), Buffer.alloc(0), 32),
+        );
 
         const sid = sessionId ?? `session-${Date.now()}`;
         this.ecdhSessions.set(sid, { sessionId: sid, derivedKey, createdAt: Date.now() });
@@ -10350,15 +10769,17 @@ export class KairosRPCHandler {
     // Stored shape: { [kind]: { token, registeredAt } } — kind is "apns"
     // for normal pushes, "apns-voip" for VOIP. Last-write-wins per kind so
     // re-pairing replaces the prior token without a separate clear call.
-    this.handlers.set("device.registerAPNsToken", async (params) => {
+    this.handlers.set("device.registerAPNsToken", async (params, context) => {
       const token = params["token"];
       const kind = params["kind"];
+      const deviceId = params["deviceId"];
       if (typeof token !== "string" || token.length === 0) {
         throw new Error("token required");
       }
       if (typeof kind !== "string" || kind.length === 0) {
         throw new Error("kind required");
       }
+      assertCompanionDeviceParam(context, "deviceId", deviceId);
       try {
         const { existsSync, mkdirSync, readFileSync } = await import("node:fs");
         const tokenPath = resolveWotannHomeSubdir("apns-tokens.json");
@@ -10378,9 +10799,19 @@ export class KairosRPCHandler {
             store = {};
           }
         }
-        store[kind] = { token, registeredAt: Date.now() };
+        const ownerDeviceId =
+          typeof deviceId === "string" && deviceId.length > 0
+            ? deviceId
+            : getCompanionDeviceId(context);
+        const key = ownerDeviceId ? `${ownerDeviceId}:${kind}` : kind;
+        store[key] = { token, registeredAt: Date.now() };
         writeFileAtomic(tokenPath, JSON.stringify(store, null, 2), { mode: 0o600 });
-        return { ok: true, kind, registeredAt: store[kind]?.registeredAt };
+        return {
+          ok: true,
+          kind,
+          deviceId: ownerDeviceId ?? null,
+          registeredAt: store[key]?.registeredAt,
+        };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
@@ -10444,7 +10875,7 @@ export class KairosRPCHandler {
       "briefing.daily",
       "meet.summarize",
     ]);
-    this.handlers.set("quickAction", async (params) => {
+    this.handlers.set("quickAction", async (params, context) => {
       const { action, args } = params as { action?: string; args?: Record<string, unknown> };
       if (!action) return { error: "action required" };
       if (!this.runtime) return { error: "Runtime not initialized" };
@@ -10452,7 +10883,7 @@ export class KairosRPCHandler {
         if (SIRI_ALLOWLIST.has(action)) {
           const handler = this.handlers.get(action);
           if (handler) {
-            const result = await handler(args ?? {});
+            const result = await handler(args ?? {}, context);
             return { ok: true, action, result };
           }
         }
@@ -11164,6 +11595,55 @@ export class KairosRPCHandler {
       return { ok: true };
     });
 
+    this.handlers.set("build.annotate", async (params) => {
+      const id = typeof params["id"] === "string" && params["id"].trim()
+        ? (params["id"] as string)
+        : randomUUID();
+      const tabId = typeof params["tabId"] === "string" ? (params["tabId"] as string).trim() : "";
+      const instruction =
+        typeof params["instruction"] === "string" ? (params["instruction"] as string).trim() : "";
+      const target = params["target"];
+      const timestamp =
+        typeof params["timestamp"] === "number" && Number.isFinite(params["timestamp"])
+          ? (params["timestamp"] as number)
+          : Date.now();
+
+      if (!tabId) {
+        throw Object.assign(new Error("build.annotate: 'tabId' is required"), {
+          code: RPC_INVALID_PARAMS,
+        });
+      }
+      if (!instruction) {
+        throw Object.assign(new Error("build.annotate: 'instruction' is required"), {
+          code: RPC_INVALID_PARAMS,
+        });
+      }
+      if (typeof target !== "object" || target === null || Array.isArray(target)) {
+        throw Object.assign(new Error("build.annotate: 'target' object is required"), {
+          code: RPC_INVALID_PARAMS,
+        });
+      }
+
+      const annotation: BuildAnnotationRecord = {
+        id,
+        tabId,
+        target: target as Readonly<Record<string, unknown>>,
+        instruction,
+        timestamp,
+        receivedAt: Date.now(),
+      };
+      this.featureRunState.build.annotations = [
+        ...this.featureRunState.build.annotations.slice(-499),
+        annotation,
+      ];
+      return {
+        ok: true,
+        persisted: true,
+        annotation,
+        count: this.featureRunState.build.annotations.length,
+      };
+    });
+
     // ── deploy ────────────────────────────────────────────────
     this.handlers.set("deploy.targets", async () => ({
       targets: [
@@ -11499,7 +11979,7 @@ export class KairosRPCHandler {
    * `daemon.stop()`.
    */
   private readonly featureRunState = {
-    build: { running: false },
+    build: { running: false, annotations: [] as BuildAnnotationRecord[] },
     sop: { running: false },
     recipe: { running: new Set<string>() },
     offload: { activeSessions: new Map<string, string>() },

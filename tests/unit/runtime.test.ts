@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { createSession, addMessage } from "../../src/core/session.js";
 import { StreamCheckpointStore } from "../../src/core/stream-resume.js";
 import { MemoryStore } from "../../src/memory/store.js";
+import { IdleDetector } from "../../src/intelligence/away-summary.js";
+import type { HookPayload } from "../../src/hooks/engine.js";
 
 describe("WotannRuntime", () => {
   let tempDir: string;
@@ -156,6 +158,122 @@ describe("WotannRuntime", () => {
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks[0]?.type).toBe("error");
     expect(chunks[0]?.content).toContain("No providers configured");
+  });
+
+  it("fires Notification hooks from the runtime notification manager", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    const seen: HookPayload[] = [];
+    runtime.getHookEngine().register({
+      name: "ObserveNotification",
+      event: "Notification",
+      profile: "standard",
+      handler: (payload) => {
+        seen.push(payload);
+        return { action: "allow" };
+      },
+    });
+
+    runtime.getNotificationManager().push("error", "Build failed", "npm test failed");
+    await Promise.resolve();
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.content).toContain("Build failed");
+    expect(seen[0]?.hookSpecificInput?.["type"]).toBe("error");
+  });
+
+  it("fires TeammateIdle once when the idle threshold is reached", () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    const seen: HookPayload[] = [];
+    runtime.getHookEngine().register({
+      name: "ObserveIdle",
+      event: "TeammateIdle",
+      profile: "standard",
+      handler: (payload) => {
+        seen.push(payload);
+        return { action: "allow" };
+      },
+    });
+    (runtime as unknown as { idleDetector: IdleDetector }).idleDetector = new IdleDetector({
+      idleThresholdMs: 0,
+    });
+
+    expect(runtime.getAwaySummary()).toBe(true);
+    expect(runtime.getAwaySummary()).toBe(true);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.event).toBe("TeammateIdle");
+  });
+
+  it("fires PermissionRequest and PostToolUseFailure from tool-use turns", async () => {
+    tempDir = mkdtempSync(join(tmpdir(), "wotann-runtime-"));
+    const runtime = new WotannRuntime({ workingDir: tempDir });
+    const seen: HookPayload[] = [];
+    runtime.getHookEngine().register({
+      name: "ObservePermission",
+      event: "PermissionRequest",
+      profile: "standard",
+      handler: (payload) => {
+        seen.push(payload);
+        return { action: "allow" };
+      },
+    });
+    runtime.getHookEngine().register({
+      name: "ObserveToolFailure",
+      event: "PostToolUseFailure",
+      profile: "standard",
+      handler: (payload) => {
+        seen.push(payload);
+        return { action: "allow" };
+      },
+    });
+    (runtime as unknown as {
+      infra: {
+        bridge: {
+          query: () => AsyncGenerator<
+            | {
+                type: "tool_use";
+                content: string;
+                toolName: string;
+                toolInput: Record<string, unknown>;
+                provider: "anthropic";
+              }
+            | { type: "text"; content: string; provider: "anthropic" }
+            | { type: "done"; content: string; provider: "anthropic" }
+          >;
+        };
+      };
+    }).infra = {
+      bridge: {
+        async *query() {
+          yield {
+            type: "tool_use",
+            content: "",
+            toolName: "deploy",
+            toolInput: { target: "production" },
+            provider: "anthropic" as const,
+          };
+          yield {
+            type: "text",
+            content: "Error: deployment FAILED at deploy.ts:1:1",
+            provider: "anthropic" as const,
+          };
+          yield { type: "done", content: "", provider: "anthropic" as const };
+        },
+      },
+    };
+
+    for await (const _chunk of runtime.query({ prompt: "ship" })) {
+      // Drain the turn so post-turn hook producers run.
+    }
+
+    expect(seen.map((payload) => payload.event)).toEqual([
+      "PermissionRequest",
+      "PostToolUseFailure",
+    ]);
+    expect(seen[0]?.hookSpecificInput?.["category"]).toBe("external");
+    expect(seen[1]?.hookSpecificInput?.["toolCallCount"]).toBe(1);
   });
 
   it("does not hard-stop repeated user prompts as a doom loop", async () => {

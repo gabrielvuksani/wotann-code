@@ -40,7 +40,7 @@ In scope:
 - Session-token authentication (`src/daemon/kairos-ipc.ts`, `~/.wotann/session-token.json`)
 - The 4-layer Computer Use stack (screen capture → perception → action → permission)
 - The Tauri 2 desktop app's command surface and CSP
-- iOS↔Desktop pairing (ECDH key exchange, keychain storage, Supabase relay)
+- iOS↔Desktop pairing (ECDH key exchange, keychain storage, Tailscale or Cloudflare Tunnel remote access)
 - Sandbox isolation (`src/sandbox/`) and risk classification
 - Provider credential handling (`src/providers/credential-pool.ts`)
 - Channel adapters that accept inbound messages (Telegram, Slack, Discord, ...)

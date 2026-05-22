@@ -46,6 +46,11 @@ export interface ThinClientOptions {
   readonly timeoutMs?: number;
   readonly requestTimeoutMs?: number;
   readonly token?: string;
+  readonly sessionId?: string;
+}
+
+export interface AttachOptions extends ThinClientOptions {
+  readonly last?: boolean;
 }
 
 export interface ThinRPCCall {
@@ -270,6 +275,77 @@ export class ThinRPCClient {
   }
 }
 
+export interface AttachRPCClient {
+  call(method: string, params?: Record<string, unknown>): Promise<unknown>;
+}
+
+interface DaemonSessionRecord {
+  readonly id?: unknown;
+  readonly sessionId?: unknown;
+  readonly updatedAt?: unknown;
+  readonly createdAt?: unknown;
+}
+
+export async function resolveAttachSessionId(
+  client: AttachRPCClient,
+  options: { readonly sessionId?: string; readonly last?: boolean },
+): Promise<string> {
+  if (options.sessionId && options.sessionId.trim()) return options.sessionId.trim();
+  if (!options.last) {
+    throw new Error("attach requires a session id or --last");
+  }
+
+  const result = await client.call("session.list");
+  const sessions = parseDaemonSessions(result);
+  if (sessions.length === 0) {
+    throw new Error("No daemon sessions available to attach to");
+  }
+  sessions.sort((a, b) => timestampOf(b) - timestampOf(a));
+  const sessionId = stringField(sessions[0]?.sessionId) ?? stringField(sessions[0]?.id);
+  if (!sessionId) throw new Error("Daemon returned a session without an id");
+  return sessionId;
+}
+
+export async function runAttach(options: AttachOptions = {}): Promise<void> {
+  const daemonRunning = await detectDaemon(options);
+  if (!daemonRunning) {
+    throw new Error("No running WOTANN daemon found. Start one with `wotann daemon start`.");
+  }
+
+  const client = new ThinRPCClient(options);
+  await client.connect();
+  try {
+    const sessionId = await resolveAttachSessionId(client, options);
+    client.disconnect();
+    await runThinTUI({ ...options, sessionId });
+  } catch (err) {
+    client.disconnect();
+    throw err;
+  }
+}
+
+function parseDaemonSessions(result: unknown): DaemonSessionRecord[] {
+  if (Array.isArray(result)) return result as DaemonSessionRecord[];
+  if (result && typeof result === "object") {
+    const obj = result as { sessions?: unknown; current?: unknown; currentSession?: unknown };
+    if (Array.isArray(obj.sessions)) return obj.sessions as DaemonSessionRecord[];
+    if (obj.current && typeof obj.current === "object") return [obj.current as DaemonSessionRecord];
+    if (obj.currentSession && typeof obj.currentSession === "object") {
+      return [obj.currentSession as DaemonSessionRecord];
+    }
+  }
+  return [];
+}
+
+function timestampOf(session: DaemonSessionRecord | undefined): number {
+  const updated = Number(session?.updatedAt ?? session?.createdAt ?? 0);
+  return Number.isFinite(updated) ? updated : 0;
+}
+
+function stringField(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
 /**
  * Launch the thin TUI — Ink-based text UI that streams chat responses and
  * renders status via RPC calls only. Import dynamically so unit tests don't
@@ -347,7 +423,11 @@ export async function runThinTUI(options: ThinClientOptions = {}): Promise<void>
       setInput("");
       setStreaming(true);
       try {
-        await client.call("chat.send", { prompt, stream: true });
+        await client.call("chat.send", {
+          prompt,
+          stream: true,
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        });
       } catch (err) {
         setMessages((m) => [...m, { role: "agent", text: `[rpc error] ${String(err)}` }]);
         setStreaming(false);
@@ -362,6 +442,12 @@ export async function runThinTUI(options: ThinClientOptions = {}): Promise<void>
         { bold: true, color: "cyan" },
         "WOTANN thin client — Ctrl+C to exit",
       ),
+      options.sessionId &&
+        React.createElement(
+          Text,
+          { color: "gray" },
+          `attached: ${options.sessionId}`,
+        ),
       ...messages.map((m, i) =>
         React.createElement(
           Box,

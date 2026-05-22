@@ -18,9 +18,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   buildWithGrep,
+  codegraphCallers,
+  codegraphCallees,
+  codegraphExplore,
+  codegraphImpact,
   buildWithTreeSitter,
   saveCodeGraph,
   loadCodeGraph,
+  saveCodeGraphSqlite,
+  loadCodeGraphSqlite,
   type CodeGraph,
 } from "../../src/intelligence/code-graph.js";
 
@@ -141,6 +147,42 @@ describe("code-graph persistence", () => {
   it("loadCodeGraph returns null when file missing", () => {
     const out = loadCodeGraph(join(tempDir, "no-such-file.json"));
     expect(out).toBeNull();
+  });
+
+  it("saveCodeGraphSqlite + loadCodeGraphSqlite round-trip nodes and edges", () => {
+    const graph: CodeGraph = {
+      nodes: [
+        { id: "a.ts", name: "a.ts", kind: "module", path: "a.ts", line: 0 },
+        { id: "b.ts", name: "b.ts", kind: "module", path: "b.ts", line: 0 },
+      ],
+      edges: [{ from: "a.ts", to: "b.ts", kind: "imports" }],
+      stats: { files: 2, nodes: 2, edges: 1, builtAt: "now", builder: "grep" },
+    };
+    const path = saveCodeGraphSqlite(graph, join(tempDir, "codegraph.sqlite"));
+    const loaded = loadCodeGraphSqlite(path);
+    expect(loaded?.nodes).toHaveLength(2);
+    expect(loaded?.edges).toEqual(graph.edges);
+  });
+});
+
+describe("code-graph query helpers", () => {
+  it("returns callers, callees, impact, and explore results", () => {
+    const graph: CodeGraph = {
+      nodes: [
+        { id: "a.ts", name: "a.ts", kind: "module", path: "a.ts", line: 0 },
+        { id: "b.ts", name: "b.ts", kind: "module", path: "b.ts", line: 0 },
+        { id: "c.ts", name: "c.ts", kind: "module", path: "c.ts", line: 0 },
+      ],
+      edges: [
+        { from: "a.ts", to: "b.ts", kind: "imports" },
+        { from: "c.ts", to: "a.ts", kind: "imports" },
+      ],
+      stats: { files: 3, nodes: 3, edges: 2, builtAt: "now", builder: "grep" },
+    };
+    expect(codegraphCallers(graph, "b.ts").map((r) => r.node.id)).toEqual(["a.ts"]);
+    expect(codegraphCallees(graph, "a.ts").map((r) => r.node.id)).toEqual(["b.ts"]);
+    expect(codegraphImpact(graph, "b.ts").map((r) => r.node.id)).toEqual(["a.ts", "c.ts"]);
+    expect(codegraphExplore(graph, "a").map((r) => r.node.id)).toEqual(["a.ts"]);
   });
 });
 

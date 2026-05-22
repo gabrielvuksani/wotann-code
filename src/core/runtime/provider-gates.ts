@@ -194,7 +194,7 @@ export function isAutoPopulateKGEnabled(
   c: GateConfig,
   env: EnvReader = defaultEnvReader(),
 ): boolean {
-  return gateDefaultOff(c.autoPopulateKG, env["WOTANN_AUTO_POPULATE_KG"]);
+  return gateDefaultOn(c.autoPopulateKG, env["WOTANN_AUTO_POPULATE_KG"]);
 }
 
 export function isCoveEnabled(c: GateConfig, env: EnvReader = defaultEnvReader()): boolean {

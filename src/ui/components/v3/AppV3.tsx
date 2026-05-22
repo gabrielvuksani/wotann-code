@@ -4,9 +4,9 @@
  * See `docs/audit-2026-05-15/tui-revamp-design.md` for the full v3
  * rationale. The TL;DR:
  *
- *   - v1 (legacy `App.tsx`) — the 6 000-line orchestration shell that
- *     owns full runtime wiring, hooks, mode cycling, agent dispatch,
- *     computer-use bindings, etc. The production default.
+ *   - v1 (retired `App.tsx`) — the 6 000-line orchestration shell that
+ *     previously owned full runtime wiring, hooks, mode cycling, agent
+ *     dispatch, computer-use bindings, etc.
  *   - v2 (`AppV2.tsx`) — visual redesign of the composer frame and the
  *     "one bordered surface per visible frame" rule. Opt-in.
  *   - v3 (this file) — same visual evolution PLUS terminal-capability
@@ -27,32 +27,38 @@
  *   - Splash variant cycle: `.` (when input is empty) rotates the
  *     gradient ramp through 3 deterministic variants.
  *
- * Scope discipline (mirrors the v2 comment): AppV3 is *slim*. It does
- * NOT re-implement the legacy orchestration surface — when v3 is
- * promoted to default, the legacy shell will be retired in a separate
- * change. This file ships the new layout proof so:
+ * Scope discipline: AppV3 owns the production TUI shell but keeps shared
+ * orchestration in `runAgent`, `agent-tools`, and the runtime instead of
+ * re-growing the retired all-in-one shell. This file composes:
  *
- *   1. The opt-in shell renders end-to-end without touching App.tsx
- *      or AppV2.tsx.
- *   2. The component tree (GradientBanner + ModeCycle + Composer +
+ *   1. The component tree (GradientBanner + ModeCycle + Composer +
  *      StatusBar + TypedSlashPanel + Transcript + tier indicator) is
  *      exercised by the bootstrap path.
+ *   2. Ordinary prompts are routed through the shared runtime-backed
+ *      agent loop, matching daemon/companion behaviour.
  *   3. Snapshot + integration tests can mount `<AppV3 />` standalone.
- *
- * The prop shape mirrors AppV2 verbatim so the bootstrap step can swap
- * between v2 and v3 without touching anything except the import.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { AgentMessage, ProviderName, ProviderStatus } from "../../../core/types.js";
 import type { WotannRuntime } from "../../../core/runtime.js";
+import { runAgent } from "../../../core/runtime-agent-loop.js";
+import { buildAgentToolContext } from "../../../core/agent-tool-context.js";
+import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../../../tools/agent-tools.js";
 import { ThemeProvider, useThemeTone } from "../../theme/context.js";
 import { PALETTES, ThemeManager } from "../../themes.js";
 import { detectCapabilityProfile, type CapabilityProfile } from "../../capability-tier.js";
+import { detectTerminalCapabilities } from "../../terminal-capabilities.js";
+import {
+  extractImageAttachmentsFromPaste,
+  type TuiImageAttachment,
+} from "../../image-attachments.js";
 import { PromptInput } from "../PromptInput.js";
 import { Composer } from "./Composer.js";
 import { StatusBar } from "./StatusBar.js";
+import { Statusline } from "./Statusline.js";
+import { SidePane } from "./SidePane.js";
 import { Transcript, type TranscriptMessageV3, type TranscriptRole } from "./Transcript.js";
 import { WidthAwareLayout, useTerminalWidth } from "./WidthAwareLayout.js";
 import { OverlayManager, OverlayPaletteMount, useOverlayManager } from "./OverlayManager.js";
@@ -73,11 +79,31 @@ import {
   buildV3IntrinsicCommands,
   type ShellStateAccessor,
 } from "../../slash-commands/handlers/v3-intrinsics.js";
+import { registerV3SidePaneCommands } from "../../slash-commands/handlers/v3-side-pane.js";
+import { registerV3StatuslineCommands } from "../../slash-commands/handlers/v3-statusline.js";
+import { registerV3SnippetCommands } from "../../slash-commands/handlers/v3-snippets.js";
+import {
+  registerV3CapabilityCommands,
+  type PetMode,
+} from "../../slash-commands/handlers/v3-capabilities.js";
+import {
+  openFileInEditor,
+  registerV3WorkspaceCommands,
+} from "../../slash-commands/handlers/v3-workspace.js";
+import {
+  DEFAULT_SEGMENTS,
+  loadStatuslineConfig,
+  saveStatuslineConfig,
+  type StatuslineSegment,
+} from "../../statusline-config.js";
+import { readLayoutConfig, type StatusBarPosition } from "../../tui-layout.js";
 import { GradientBanner, type BannerState } from "./GradientBanner.js";
 import { ModeCycle, type AgentMode } from "./ModeCycle.js";
 import { ProviderStrip } from "./ProviderStrip.js";
 import { TypedSlashPanel, draftIsExactSlashMatch } from "./TypedSlashPanel.js";
 import { formatSlashResultMessage } from "./SystemMessageCard.js";
+import { resolveWotannHomeSubdir } from "../../../utils/wotann-home.js";
+import { RavensFlight, SigilStamp } from "../../animations.js";
 
 export interface AppV3Props {
   readonly version: string;
@@ -98,6 +124,31 @@ export interface AppV3Props {
    * `process.stdout.columns`.
    */
   readonly columnsOverride?: number;
+  /**
+   * Optional row override forwarded to the viewport provider. Tests use this
+   * to verify bounded transcript scrolling without mutating stdout.
+   */
+  readonly rowsOverride?: number;
+  /**
+   * Optional UI-state path override. Production uses WOTANN_HOME/ui-state.json;
+   * tests pass a temp file so first-run onboarding is deterministic.
+   */
+  readonly uiStatePathOverride?: string;
+  /**
+   * Optional statusline YAML path override. Production uses
+   * WOTANN_HOME/statusline.yaml; tests pass a temp file.
+   */
+  readonly statuslineConfigPathOverride?: string;
+  /**
+   * Optional TUI layout path override. Production uses
+   * WOTANN_HOME/tui-layout.json; tests pass a temp file.
+   */
+  readonly layoutConfigPathOverride?: string;
+  /**
+   * Optional snippets DB path override. Production uses
+   * WOTANN_HOME/snippets.db; tests pass a temp file.
+   */
+  readonly snippetDbPathOverride?: string;
 }
 
 /**
@@ -115,6 +166,7 @@ function toTranscriptMessages(messages: readonly AgentMessage[]): readonly Trans
     id: `msg-${i}`,
     role: normaliseRole(msg.role),
     content: msg.content,
+    ...(msg.attachments !== undefined ? { attachments: msg.attachments } : {}),
   }));
 }
 
@@ -125,16 +177,105 @@ function normaliseRole(role: string): TranscriptRole {
   return "system";
 }
 
+type AgentPermissionMode = "ask-always" | "smart" | "auto-approve" | "autonomous";
+
+interface QueuedPrompt {
+  readonly prompt: string;
+  readonly images: readonly TuiImageAttachment[];
+}
+
+function toTranscriptAttachments(
+  images: readonly TuiImageAttachment[],
+): readonly { readonly kind: "image"; readonly path: string; readonly dataUri: string }[] {
+  return Object.freeze(
+    images.map((image) => ({
+      kind: "image" as const,
+      path: image.path,
+      dataUri: image.dataUri,
+    })),
+  );
+}
+
+function previewToolResult(result: string): string {
+  const collapsed = result.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= 180) return collapsed;
+  return `${collapsed.slice(0, 177)}...`;
+}
+
+function appendAssistantDelta(
+  messages: readonly AgentMessage[],
+  assistantId: string,
+  content: string,
+  model: string | undefined,
+  provider: ProviderName | undefined,
+): readonly AgentMessage[] {
+  let found = false;
+  const next = messages.map((msg) => {
+    if (msg.id !== assistantId) return msg;
+    found = true;
+    return {
+      ...msg,
+      content: `${msg.content}${content}`,
+      model: model ?? msg.model,
+      provider: provider ?? msg.provider,
+    };
+  });
+  if (found) return next;
+  return [
+    ...messages,
+    {
+      id: assistantId,
+      role: "assistant",
+      content,
+      model,
+      provider,
+    },
+  ];
+}
+
+function appendTranscriptAssistantDelta(
+  messages: readonly TranscriptMessageV3[],
+  assistantId: string,
+  content: string,
+): readonly TranscriptMessageV3[] {
+  let found = false;
+  const next = messages.map((msg) => {
+    if (msg.id !== assistantId) return msg;
+    found = true;
+    return { ...msg, content: `${msg.content}${content}` };
+  });
+  if (found) return next;
+  return [
+    ...messages,
+    {
+      id: assistantId,
+      role: "assistant",
+      content,
+    },
+  ];
+}
+
+function transcriptToAgentMessages(
+  messages: readonly TranscriptMessageV3[],
+): readonly AgentMessage[] {
+  return messages.map((msg) => ({
+    role: msg.role,
+    content: msg.content,
+    ...(msg.attachments !== undefined ? { attachments: msg.attachments } : {}),
+    ...(msg.role === "tool" ? { toolName: "side-pane" } : {}),
+  }));
+}
+
 /**
  * Reuse the legacy ThemeManager so the same UI state file
  * (`~/.wotann/ui-state.json` per project) honours v1↔v2↔v3 transitions.
  * Hold the manager in a ref so re-renders don't clobber the persisted
  * theme choice mid-session.
  */
-function useThemeManager(): ThemeManager {
+function useThemeManager(storagePath?: string): ThemeManager {
   const ref = useRef<ThemeManager | null>(null);
   if (ref.current === null) {
-    ref.current = new ThemeManager("dark");
+    ref.current = new ThemeManager("dark", storagePath ?? resolveWotannHomeSubdir("ui-state.json"));
   }
   return ref.current;
 }
@@ -176,10 +317,12 @@ function AppV3Inner({
   initialProvider,
   messages,
   isStreaming,
+  setIsStreaming,
   draftValue,
   setDraftValue,
   setMessages,
   profile,
+  terminalCapabilities,
   runtime,
   escPrimed,
   quitConfirm,
@@ -191,16 +334,32 @@ function AppV3Inner({
   tourResolved,
   setTourResolved,
   persistedOnboarded,
+  sidePaneVisible,
+  sidePaneSnapshotMessages,
+  sidePaneLocalMessages,
+  sidePaneStreaming,
+  setSidePaneLocalMessages,
+  setSidePaneStreaming,
+  closeSidePane,
+  toggleSidePane,
+  statuslineSegments,
+  sessionStartedAt,
+  activeGoal,
+  vimMode,
+  petMode,
+  statusBarPosition,
 }: {
   readonly providers: readonly ProviderStatus[];
   readonly initialModel: string;
   readonly initialProvider: ProviderName;
   readonly messages: readonly AgentMessage[];
   readonly isStreaming: boolean;
+  readonly setIsStreaming: React.Dispatch<React.SetStateAction<boolean>>;
   readonly draftValue: string;
   readonly setDraftValue: (value: string) => void;
   readonly setMessages: React.Dispatch<React.SetStateAction<readonly AgentMessage[]>>;
   readonly profile: CapabilityProfile;
+  readonly terminalCapabilities: ReturnType<typeof detectTerminalCapabilities>;
   readonly runtime: WotannRuntime | undefined;
   readonly escPrimed: boolean;
   readonly quitConfirm: boolean;
@@ -212,15 +371,63 @@ function AppV3Inner({
   readonly tourResolved: boolean;
   readonly setTourResolved: React.Dispatch<React.SetStateAction<boolean>>;
   readonly persistedOnboarded: boolean;
+  readonly sidePaneVisible: boolean;
+  readonly sidePaneSnapshotMessages: readonly TranscriptMessageV3[];
+  readonly sidePaneLocalMessages: readonly TranscriptMessageV3[];
+  readonly sidePaneStreaming: boolean;
+  readonly setSidePaneLocalMessages: React.Dispatch<
+    React.SetStateAction<readonly TranscriptMessageV3[]>
+  >;
+  readonly setSidePaneStreaming: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly closeSidePane: () => void;
+  readonly toggleSidePane: () => void;
+  readonly statuslineSegments: readonly StatuslineSegment[];
+  readonly sessionStartedAt: number;
+  readonly activeGoal: string | undefined;
+  readonly vimMode: boolean;
+  readonly petMode: PetMode;
+  readonly statusBarPosition: StatusBarPosition;
 }): React.ReactElement {
   const { tone } = useThemeTone();
   const overlay = useOverlayManager();
+  const { columns, rows } = useTerminalWidth();
 
   // Palette commands list — re-materialised whenever the router emits a
   // new registration. The router itself is stable per mount.
   const paletteCommands: readonly SlashCommand[] = useMemo(() => slashRouter.list(), [slashRouter]);
 
   const transcriptMessages = useMemo(() => toTranscriptMessages(messages), [messages]);
+  const showSplash = transcriptMessages.length === 0;
+  const transcriptVisibleCount = Math.max(3, Math.min(40, rows - 7));
+  const maxTranscriptScrollOffset = Math.max(0, transcriptMessages.length - transcriptVisibleCount);
+  const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
+  const activeRunRef = useRef<AbortController | null>(null);
+  const sideActiveRunRef = useRef<AbortController | null>(null);
+  const [sidePaneDraft, setSidePaneDraft] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setTranscriptScrollOffset(0);
+  }, [messages.length]);
+
+  useEffect(() => {
+    setTranscriptScrollOffset((prev) => Math.min(prev, maxTranscriptScrollOffset));
+  }, [maxTranscriptScrollOffset]);
+
+  useEffect(
+    () => () => {
+      activeRunRef.current?.abort();
+      activeRunRef.current = null;
+      sideActiveRunRef.current?.abort();
+      sideActiveRunRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // ── Keyboard wiring ───────────────────────────────────────────────
   // Ctrl+K / Ctrl+P opens the modal palette (Codex / Crush / Cursor
@@ -232,38 +439,201 @@ function AppV3Inner({
       overlay.open("palette");
       return;
     }
+    if ((key.meta && (input === "S" || input === "s")) || (key.ctrl && input === "s")) {
+      toggleSidePane();
+      return;
+    }
+    if (!showSplash && key.pageUp) {
+      setTranscriptScrollOffset((prev) =>
+        Math.min(maxTranscriptScrollOffset, prev + transcriptVisibleCount),
+      );
+      return;
+    }
+    if (!showSplash && key.pageDown) {
+      setTranscriptScrollOffset((prev) => Math.max(0, prev - transcriptVisibleCount));
+      return;
+    }
+    if (!showSplash && key.home) {
+      setTranscriptScrollOffset(maxTranscriptScrollOffset);
+      return;
+    }
+    if (!showSplash && key.end) {
+      setTranscriptScrollOffset(0);
+      return;
+    }
     if (input === "." && draftValue.length === 0 && !key.ctrl && !key.meta) {
       setBannerVariant((v) => v + 1);
     }
   });
 
-  // Ready state (no transcript yet) — shows GradientBanner + ModeCycle +
-  // ProviderStrip + ready hint. Once the user submits, the transcript
-  // replaces the ready-state body.
-  const showSplash = transcriptMessages.length === 0;
-
-  // Sticky-layout terminal geometry (Phase H, 2026-05-22). `rows` makes
-  // the outer Box fill the viewport so the composer pins to the bottom
-  // and the transcript fills the middle. Subscribes to terminal resize
-  // via WidthAwareLayout context.
-  const { rows: terminalRows } = useTerminalWidth();
-
-  // Status data — runtime when present, honest zeros otherwise. The
-  // promotion phase will lift the legacy runtime wiring here.
-  const usedTokens = 0;
+  // Context estimate is local and provider-neutral: until a provider
+  // reports exact token usage for this TUI turn, use the transcript text
+  // length approximation that every surface can compute consistently.
+  const usedTokens = useMemo(
+    () =>
+      Math.ceil(
+        messages.reduce((total, msg) => total + Math.max(1, Math.ceil(msg.content.length / 4)), 0),
+      ),
+    [messages],
+  );
   const maxTokens = runtime?.getMaxContextTokens?.() ?? 200_000;
+  const [contextTrend, setContextTrend] = useState<readonly number[]>([usedTokens]);
+  const [queuedPrompts, setQueuedPrompts] = useState<readonly QueuedPrompt[]>([]);
+  const [pendingImages, setPendingImages] = useState<readonly TuiImageAttachment[]>([]);
+  const pendingImagesRef = useRef(pendingImages);
+  pendingImagesRef.current = pendingImages;
+  const submitGateRef = useRef<{ readonly value: string; readonly at: number } | null>(null);
+  useEffect(() => {
+    setContextTrend((prev) => {
+      const last = prev[prev.length - 1];
+      if (last === usedTokens) return prev;
+      return [...prev.slice(-23), usedTokens];
+    });
+  }, [usedTokens]);
+  const [sigilKind, setSigilKind] = useState<"start" | "success" | "error">("start");
+  const [sigilNonce, setSigilNonce] = useState(0);
+  const stampSigil = useCallback((kind: "success" | "error"): void => {
+    setSigilKind(kind);
+    setSigilNonce((prev) => prev + 1);
+  }, []);
+
+  const startRuntimeTurn = useCallback(
+    (trimmed: string, imagesForTurn: readonly TuiImageAttachment[]): void => {
+      const attachments = toTranscriptAttachments(imagesForTurn);
+      const userMessage: AgentMessage = {
+        role: "user",
+        content: trimmed,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
+
+      if (runtime === undefined) {
+        setMessages((prev) => [
+          ...prev,
+          userMessage,
+          {
+            role: "system",
+            content:
+              "No WOTANN runtime is connected for this TUI session. Launch through the CLI with a configured provider, or run /help for setup commands.",
+          },
+        ]);
+        return;
+      }
+      if (isStreaming) {
+        setQueuedPrompts((prev) => [...prev, { prompt: trimmed, images: imagesForTurn }]);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "system",
+            content:
+              imagesForTurn.length > 0
+                ? `Queued next turn with ${imagesForTurn.length} image${imagesForTurn.length === 1 ? "" : "s"}: ${trimmed}`
+                : `Queued next turn: ${trimmed}`,
+          },
+        ]);
+        return;
+      }
+
+      const turnContext = messages;
+      const abortController = new AbortController();
+      activeRunRef.current = abortController;
+      setIsStreaming(true);
+      setMessages((prev) => [...prev, userMessage]);
+
+      void (async () => {
+        const assistantId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        let turnFailed = false;
+        try {
+          for await (const ev of runAgent({
+            prompt: trimmed,
+            images: imagesForTurn.map((image) => image.dataUri),
+            context: turnContext,
+            model: initialModel || undefined,
+            provider: initialProvider || undefined,
+            tools: AGENT_TOOL_DEFINITIONS,
+            signal: abortController.signal,
+            query: (o) => runtime.query(o),
+            executeTool: (name, input) =>
+              executeAgentTool(
+                name,
+                input,
+                buildAgentToolContext(runtime, {
+                  workingDir: runtime.getWorkingDir(),
+                  permissionMode: runtime.getPermissionMode() as AgentPermissionMode | undefined,
+                }),
+              ),
+          })) {
+            if (abortController.signal.aborted) break;
+            if ("kind" in ev) {
+              if (ev.kind === "tool_result") {
+                setMessages((prev) => [
+                  ...prev,
+                  {
+                    role: "tool",
+                    toolName: ev.toolName,
+                    toolCallId: ev.toolCallId,
+                    content: `${ev.toolName}: ${previewToolResult(ev.result)}`,
+                  },
+                ]);
+              }
+              continue;
+            }
+            if (ev.type === "text" && ev.content.length > 0) {
+              setMessages((prev) =>
+                appendAssistantDelta(prev, assistantId, ev.content, ev.model, ev.provider),
+              );
+            } else if (ev.type === "error") {
+              turnFailed = true;
+              stampSigil("error");
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "system",
+                  content: `Runtime error: ${ev.content || "query failed"}`,
+                },
+              ]);
+            }
+          }
+        } catch (err) {
+          turnFailed = true;
+          const reason = err instanceof Error ? err.message : String(err);
+          setMessages((prev) => [...prev, { role: "system", content: `Runtime error: ${reason}` }]);
+          stampSigil("error");
+        } finally {
+          if (activeRunRef.current === abortController) {
+            activeRunRef.current = null;
+          }
+          setIsStreaming(false);
+          if (!abortController.signal.aborted && !turnFailed) {
+            stampSigil("success");
+          }
+        }
+      })();
+    },
+    [
+      initialModel,
+      initialProvider,
+      isStreaming,
+      messages,
+      runtime,
+      setIsStreaming,
+      setMessages,
+      stampSigil,
+    ],
+  );
 
   // ── Submit handler ────────────────────────────────────────────────
-  // The core fix for the "/model echoes as user message" bug:
-  //   1. trim the input
-  //   2. if it starts with `/`, route through slashRouter.dispatch()
-  //      and surface the result as a SystemMessageCard
-  //   3. otherwise fall through to the existing user-message echo
-  //      (promotion will replace this with runtime.query())
+  // Slash commands stay local to the shell. Ordinary prompts run through
+  // the same shared agent loop used by the daemon and companion surfaces.
   const handleSubmit = useCallback(
     (value: string): void => {
       const trimmed = value.trim();
       if (trimmed.length === 0) return;
+      const now = Date.now();
+      const lastSubmit = submitGateRef.current;
+      if (lastSubmit !== null && lastSubmit.value === trimmed && now - lastSubmit.at < 50) {
+        return;
+      }
+      submitGateRef.current = { value: trimmed, at: now };
       if (trimmed.startsWith("/")) {
         // Parse `/cmd arg1 arg2 ...` — the dispatcher accepts the bare
         // command id as the routing key and the rest of the line as the
@@ -295,9 +665,11 @@ function AppV3Inner({
                 reason: `Unknown command: ${cmd}. Type /help for the registered list.`,
               });
               setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+              stampSigil("error");
               return;
             }
             if (result.ok) {
+              stampSigil("success");
               if (result.message !== undefined && result.message.length > 0) {
                 const formatted = formatSlashResultMessage({
                   command: cmd,
@@ -309,8 +681,8 @@ function AppV3Inner({
                 // Overlay-mount results don't have a textual message;
                 // surface a confirmation so the user knows the command
                 // landed. The overlay itself is mounted by the App
-                // (when the helper exists); the bones shell logs a
-                // breadcrumb so the dispatch isn't silent.
+                // (when the helper exists); the shell logs a breadcrumb
+                // so the dispatch isn't silent.
                 const formatted = formatSlashResultMessage({
                   command: cmd,
                   ok: true,
@@ -322,6 +694,7 @@ function AppV3Inner({
               // intentionally silent (e.g. /quit). Don't add a system
               // message row.
             } else {
+              stampSigil("error");
               const formatted = formatSlashResultMessage({
                 command: cmd,
                 ok: false,
@@ -338,23 +711,243 @@ function AppV3Inner({
               reason: `Dispatch threw: ${reason}`,
             });
             setMessages((prev) => [...prev, { role: "system", content: formatted }]);
+            stampSigil("error");
           }
         })();
         return;
       }
-      // Regular user message — echo to the transcript. Promotion will
-      // wire this through runtime.query().
-      setMessages((prev) => [...prev, { role: "user", content: trimmed }]);
+      const imagesForTurn = pendingImagesRef.current;
       setDraftValue("");
+      setPendingImages([]);
+      startRuntimeTurn(trimmed, imagesForTurn);
     },
-    [setMessages, setDraftValue, slashRouter, slashContext],
+    [setMessages, setDraftValue, slashRouter, slashContext, stampSigil, startRuntimeTurn],
   );
+
+  useInput(
+    (_input, key) => {
+      if (!isStreaming || sidePaneVisible) return;
+      if (!key.return) return;
+      const trimmed = draftValue.trim();
+      if (trimmed.length === 0) return;
+      handleSubmit(trimmed);
+    },
+    { isActive: isStreaming && !sidePaneVisible },
+  );
+
+  useEffect(() => {
+    if (isStreaming) return;
+    if (runtime === undefined) return;
+    const next = queuedPrompts[0];
+    if (next === undefined) return;
+    setQueuedPrompts((prev) => prev.slice(1));
+    startRuntimeTurn(next.prompt, next.images);
+  }, [isStreaming, queuedPrompts, runtime, startRuntimeTurn]);
 
   const handleChange = useCallback(
     (value: string): void => {
       setDraftValue(value);
     },
     [setDraftValue],
+  );
+  const handlePasteImageText = useCallback(
+    (value: string): { readonly handled: boolean; readonly insertText?: string } => {
+      const extraction = extractImageAttachmentsFromPaste(
+        value,
+        runtime?.getWorkingDir?.() ?? process.cwd(),
+      );
+      if (extraction.attachments.length === 0 && extraction.rejected.length === 0) {
+        return { handled: false };
+      }
+      if (extraction.attachments.length > 0) {
+        setPendingImages((prev) => Object.freeze([...prev, ...extraction.attachments]));
+      }
+      if (extraction.rejected.length > 0) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "system",
+            content: `Image attach rejected: ${extraction.rejected.join("; ")}`,
+          },
+        ]);
+        stampSigil("error");
+      }
+      return {
+        handled: true,
+        ...(extraction.remainingText.length > 0 ? { insertText: extraction.remainingText } : {}),
+      };
+    },
+    [runtime, setMessages, stampSigil],
+  );
+  const handleAbort = useCallback((): void => {
+    activeRunRef.current?.abort();
+    activeRunRef.current = null;
+    setIsStreaming(false);
+    setMessages((prev) => [...prev, { role: "system", content: "Response cancelled." }]);
+  }, [setIsStreaming, setMessages]);
+
+  const promoteSidePaneToHost = useCallback((): void => {
+    if (sidePaneLocalMessages.length === 0) {
+      setMessages((prev) => [
+        ...prev,
+        { role: "system", content: "Side fork has no local turns to pin." },
+      ]);
+      return;
+    }
+    setMessages((prev) => [...prev, ...transcriptToAgentMessages(sidePaneLocalMessages)]);
+    closeSidePane();
+  }, [closeSidePane, setMessages, sidePaneLocalMessages]);
+
+  const handleSidePaneAbort = useCallback((): void => {
+    sideActiveRunRef.current?.abort();
+    sideActiveRunRef.current = null;
+    setSidePaneStreaming(false);
+    setSidePaneLocalMessages((prev) => [
+      ...prev,
+      {
+        id: `side-system-${Date.now()}`,
+        role: "system",
+        content: "Side fork response cancelled.",
+      },
+    ]);
+  }, [setSidePaneLocalMessages, setSidePaneStreaming]);
+
+  const handleSidePaneSubmit = useCallback(
+    (value: string): void => {
+      const trimmed = value.trim();
+      if (trimmed.length === 0) return;
+      setSidePaneDraft("");
+      if (trimmed === "/pin") {
+        promoteSidePaneToHost();
+        return;
+      }
+      if (trimmed === "/unfork" || trimmed === "/close") {
+        closeSidePane();
+        return;
+      }
+      if (trimmed === "/clear") {
+        setSidePaneLocalMessages([]);
+        return;
+      }
+      if (sidePaneStreaming) {
+        setSidePaneLocalMessages((prev) => [
+          ...prev,
+          {
+            id: `side-system-${Date.now()}`,
+            role: "system",
+            content: "Side fork is already streaming. Wait for it to finish or cancel first.",
+          },
+        ]);
+        return;
+      }
+
+      const userTurn: TranscriptMessageV3 = {
+        id: `side-user-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        role: "user",
+        content: trimmed,
+      };
+      const turnContext = transcriptToAgentMessages([
+        ...sidePaneSnapshotMessages,
+        ...sidePaneLocalMessages,
+      ]);
+      setSidePaneLocalMessages((prev) => [...prev, userTurn]);
+
+      if (runtime === undefined) {
+        setSidePaneLocalMessages((prev) => [
+          ...prev,
+          {
+            id: `side-system-${Date.now()}`,
+            role: "system",
+            content:
+              "No WOTANN runtime is connected for this side fork. Launch through the CLI with a configured provider.",
+          },
+        ]);
+        return;
+      }
+
+      const abortController = new AbortController();
+      sideActiveRunRef.current = abortController;
+      setSidePaneStreaming(true);
+      void (async () => {
+        const assistantId = `side-assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        try {
+          for await (const ev of runAgent({
+            prompt: trimmed,
+            context: turnContext,
+            model: initialModel || undefined,
+            provider: initialProvider || undefined,
+            tools: AGENT_TOOL_DEFINITIONS,
+            signal: abortController.signal,
+            query: (o) => runtime.query(o),
+            executeTool: (name, input) =>
+              executeAgentTool(
+                name,
+                input,
+                buildAgentToolContext(runtime, {
+                  workingDir: runtime.getWorkingDir(),
+                  permissionMode: runtime.getPermissionMode() as AgentPermissionMode | undefined,
+                }),
+              ),
+          })) {
+            if (abortController.signal.aborted) break;
+            if ("kind" in ev) {
+              if (ev.kind === "tool_result") {
+                setSidePaneLocalMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `side-tool-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                    role: "tool",
+                    content: `${ev.toolName}: ${previewToolResult(ev.result)}`,
+                  },
+                ]);
+              }
+              continue;
+            }
+            if (ev.type === "text" && ev.content.length > 0) {
+              setSidePaneLocalMessages((prev) =>
+                appendTranscriptAssistantDelta(prev, assistantId, ev.content),
+              );
+            } else if (ev.type === "error") {
+              setSidePaneLocalMessages((prev) => [
+                ...prev,
+                {
+                  id: `side-system-${Date.now()}`,
+                  role: "system",
+                  content: `Runtime error: ${ev.content || "query failed"}`,
+                },
+              ]);
+            }
+          }
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          setSidePaneLocalMessages((prev) => [
+            ...prev,
+            {
+              id: `side-system-${Date.now()}`,
+              role: "system",
+              content: `Runtime error: ${reason}`,
+            },
+          ]);
+        } finally {
+          if (sideActiveRunRef.current === abortController) {
+            sideActiveRunRef.current = null;
+          }
+          setSidePaneStreaming(false);
+        }
+      })();
+    },
+    [
+      closeSidePane,
+      initialModel,
+      initialProvider,
+      promoteSidePaneToHost,
+      runtime,
+      setSidePaneLocalMessages,
+      setSidePaneStreaming,
+      sidePaneLocalMessages,
+      sidePaneSnapshotMessages,
+      sidePaneStreaming,
+    ],
   );
 
   // Banner state derives from runtime + streaming + provider availability.
@@ -381,7 +974,6 @@ function AppV3Inner({
     () => draftIsExactSlashMatch(paletteCommands, draftValue),
     [paletteCommands, draftValue],
   );
-
   // ── First-run OnboardingTour wiring ───────────────────────────────
   // The 551-LOC tour was a zombie; the banner promised "first time?
   // let's get you set up / ESC skip" but nothing mounted. This makes
@@ -423,79 +1015,126 @@ function AppV3Inner({
     setTourResolved(true);
   }, [themeManager, setTourResolved]);
 
-  // Sticky-layout refactor (Phase H, 2026-05-22): wrap the whole shell in
-  // a full-height flex-column so the composer pins to the bottom and the
-  // transcript fills the middle, matching Claude Code / Codex / OpenCode
-  // chrome behavior. Header content (welcome brand or active transcript)
-  // lives in the middle (flexGrow:1); composer + StatusBar stack at the
-  // bottom and never scroll off. `terminalRows` comes from the resize-
-  // aware WidthAwareLayout context so the layout adapts on terminal
-  // resize.
+  // Minimal welcome chrome (2026-05-22): the gradient banner + mode-cycle
+  // stepper + persistent ProviderStrip are gated behind WOTANN_TUI_HEAVY=1.
+  // Default is Claude-Code-/Codex-/OpenCode-style minimal: a single brand
+  // line + one-line ready hint + the composer. Per feedback 2026-05-17:
+  // "the UI isnt quite what I like… Minimal yet powerful. It's just a bit
+  // too much." Provider status moved to the /providers slash command.
+  const heavyChrome = process.env["WOTANN_TUI_HEAVY"] === "1";
+  const mainSurface = showSplash ? (
+    <Box flexDirection="column">
+      {heavyChrome ? (
+        <>
+          <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
+          <ModeCycle profile={profile} currentMode={currentMode} />
+        </>
+      ) : null}
+      {showTour ? (
+        <Box marginTop={heavyChrome ? 1 : 0}>
+          <OnboardingTour
+            profile={profile}
+            authChoices={tourAuthChoices}
+            themeChoices={tourThemeChoices}
+            onComplete={finishTour}
+            onDismiss={skipTour}
+          />
+        </Box>
+      ) : (
+        <Box
+          flexDirection="column"
+          marginTop={heavyChrome ? 1 : 0}
+          marginBottom={1}
+          paddingLeft={2}
+        >
+          {!heavyChrome && (
+            <Box marginBottom={1}>
+              <Text color={tone.primary} bold>
+                WOTANN
+              </Text>
+            </Box>
+          )}
+          <Text color={tone.muted}>
+            Ready. Type to begin, / for commands, @ to reference files.
+          </Text>
+          {providers.length === 0 ? (
+            <Box marginTop={1}>
+              <NoProviderHint />
+            </Box>
+          ) : heavyChrome ? (
+            <Box marginTop={1}>
+              <ProviderStrip providers={providers} profile={profile} />
+            </Box>
+          ) : null}
+        </Box>
+      )}
+    </Box>
+  ) : (
+    <Box flexDirection="column" marginTop={1} marginBottom={1}>
+      <Transcript
+        messages={transcriptMessages}
+        profile={profile}
+        terminalCapabilities={terminalCapabilities}
+        visibleCount={transcriptVisibleCount}
+        scrollOffset={transcriptScrollOffset}
+      />
+    </Box>
+  );
+
+  const statusBarRow = (
+    <Box
+      marginTop={statusBarPosition === "bottom" ? 1 : 0}
+      marginBottom={statusBarPosition === "top" ? 1 : 0}
+    >
+      <StatusBar
+        model={initialModel}
+        provider={initialProvider}
+        mode={currentMode}
+        usedTokens={usedTokens}
+        maxTokens={maxTokens}
+        costUsd={0}
+        reads={0}
+        edits={0}
+        bashCalls={0}
+        isStreaming={isStreaming}
+        contextTrend={contextTrend}
+        profile={profile}
+      />
+    </Box>
+  );
+
   return (
     <Box flexDirection="column">
+      {statusBarPosition === "top" && statusBarRow}
       {/* Minimal chrome — the gradient banner + mode-cycle stepper are
           the WELCOME screen ONLY. Claude Code / Codex / OpenCode keep
           the conversation surface clean: no persistent banner/stepper.
           During an active transcript the top is empty; model · mode ·
           context live in the single bottom statusline. */}
-      {showSplash ? (
-        <Box flexDirection="column">
-          {/* Minimal welcome chrome (2026-05-22): the gradient banner + mode-
-              cycle stepper + persistent ProviderStrip are gated behind
-              WOTANN_TUI_HEAVY=1. Default is Claude-Code-/Codex-/OpenCode-style
-              minimal — a single brand line + one-line ready hint + composer.
-              Per feedback 2026-05-17: "the UI isnt quite what I like…
-              Minimal yet powerful. It's just a bit too much." */}
-          {process.env["WOTANN_TUI_HEAVY"] === "1" ? (
-            <>
-              <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
-              <ModeCycle profile={profile} currentMode={currentMode} />
-            </>
-          ) : null}
-          {showTour ? (
-            <Box marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}>
-              <OnboardingTour
-                profile={profile}
-                authChoices={tourAuthChoices}
-                themeChoices={tourThemeChoices}
-                onComplete={finishTour}
-                onDismiss={skipTour}
-              />
-            </Box>
-          ) : (
-            <Box
-              flexDirection="column"
-              marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}
-              marginBottom={1}
-              paddingLeft={2}
-            >
-              {process.env["WOTANN_TUI_HEAVY"] !== "1" && (
-                <Box marginBottom={1}>
-                  <Text color={tone.primary} bold>
-                    WOTANN
-                  </Text>
-                </Box>
-              )}
-              <Text color={tone.muted}>
-                Ready. Type to begin, / for commands, @ to reference files.
-              </Text>
-              {providers.length === 0 ? (
-                <Box marginTop={1}>
-                  <NoProviderHint />
-                </Box>
-              ) : process.env["WOTANN_TUI_HEAVY"] === "1" ? (
-                <Box marginTop={1}>
-                  <ProviderStrip providers={providers} profile={profile} />
-                </Box>
-              ) : null}
-            </Box>
-          )}
+      <Box flexDirection={sidePaneVisible && columns >= 80 ? "row" : "column"} gap={1}>
+        <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+          {mainSurface}
         </Box>
-      ) : (
-        <Box flexDirection="column" marginTop={1} marginBottom={1}>
-          <Transcript messages={transcriptMessages} profile={profile} />
-        </Box>
-      )}
+        <SidePane
+          visible={sidePaneVisible}
+          snapshotMessages={sidePaneSnapshotMessages}
+          localMessages={sidePaneLocalMessages}
+          profile={profile}
+          onDismiss={closeSidePane}
+          onPinToHost={() => promoteSidePaneToHost()}
+        >
+          <PromptInput
+            onSubmit={handleSidePaneSubmit}
+            onChange={setSidePaneDraft}
+            onAbort={handleSidePaneAbort}
+            isStreaming={sidePaneStreaming}
+            value={sidePaneDraft}
+            vimMode={vimMode}
+            placeholder="Ask in this fork (/pin, /unfork, /clear)"
+            mode="side"
+          />
+        </SidePane>
+      </Box>
 
       {/* Bottom region: typed-slash panel (when /-typing) + composer +
           StatusBar. Auto-flexShrink so these never get pushed off screen
@@ -510,18 +1149,51 @@ function AppV3Inner({
           </Box>
         )}
 
-        {/* Composer — borderless, just the input. The `> ` prefix is owned
-            by PromptInput. Sticky at the bottom via the outer flex-column
-            with height={terminalRows}. */}
-        <Composer profile={profile}>
-          <PromptInput
-            onSubmit={handleSubmit}
-            onChange={handleChange}
-            isStreaming={isStreaming}
-            value={draftValue}
+      {/* Composer — borderless, just the input. The `> ` prefix is owned
+          by PromptInput. */}
+      {isStreaming && (
+        <Box paddingX={2} marginTop={1}>
+          <RavensFlight active={isStreaming} tone={tone} label="thinking" width={16} />
+        </Box>
+      )}
+      {!isStreaming && petMode === "raven" && (
+        <Box paddingX={2} marginTop={1}>
+          <RavensFlight active={true} tone={tone} label="companion" width={16} />
+        </Box>
+      )}
+      <Box marginTop={1} paddingX={2}>
+        <Box gap={1}>
+          <SigilStamp kind={sigilKind} tone={tone} nonce={sigilNonce} />
+          <Statusline
+            profile={profile}
+            segments={statuslineSegments}
+            model={initialModel}
+            effort={currentMode}
+            sandbox={runtime?.getPermissionMode?.() ?? "—"}
+            tokensUsed={usedTokens}
+            tokensTotal={maxTokens}
+            cost={0}
+            goal={activeGoal}
+            uptimeMs={nowMs - sessionStartedAt}
           />
-        </Composer>
+        </Box>
       </Box>
+      <Composer profile={profile}>
+        <PromptInput
+          onSubmit={handleSubmit}
+          onChange={handleChange}
+          onAbort={handleAbort}
+          onPasteImageText={handlePasteImageText}
+          imageAttachmentCount={pendingImages.length}
+          disabled={sidePaneVisible}
+          isStreaming={isStreaming}
+          value={draftValue}
+          vimMode={vimMode}
+          placeholder={
+            sidePaneVisible ? "Side fork owns input (/unfork to return)" : "Ask anything"
+          }
+        />
+      </Composer>
 
       {/* CommandPalette overlay — auto-renders ONLY when overlay state is
           "palette". The OverlayPaletteMount helper handles the conditional
@@ -589,22 +1261,8 @@ function AppV3Inner({
         </Box>
       )}
 
-      {/* Chrome row last — claude-hud-condensed bottom statusline. */}
-      <Box marginTop={1}>
-        <StatusBar
-          model={initialModel}
-          provider={initialProvider}
-          mode={currentMode}
-          usedTokens={usedTokens}
-          maxTokens={maxTokens}
-          costUsd={0}
-          reads={0}
-          edits={0}
-          bashCalls={0}
-          isStreaming={isStreaming}
-          profile={profile}
-        />
-      </Box>
+      {/* Chrome row — default bottom statusline, configurable via tui-layout.json. */}
+      {statusBarPosition === "bottom" && statusBarRow}
     </Box>
   );
 }
@@ -623,16 +1281,71 @@ export function AppV3({
   runtime,
   profileOverride,
   columnsOverride,
+  rowsOverride,
+  uiStatePathOverride,
+  statuslineConfigPathOverride,
+  layoutConfigPathOverride,
+  snippetDbPathOverride,
 }: AppV3Props): React.ReactElement {
-  const themeManager = useThemeManager();
+  const themeManager = useThemeManager(uiStatePathOverride);
   const [palette, setPalette] = useState(themeManager.getCurrent().colors);
-  // Local message log — bones shell only. The promotion step wires it
-  // through WotannRuntime.query() the same way the legacy App.tsx does.
   const [messages, setMessages] = useState<readonly AgentMessage[]>([...initialMessages]);
-  const [isStreaming] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [draftValue, setDraftValue] = useState("");
+  const [activeModel, setActiveModel] = useState(initialModel);
+  const [activeProvider, setActiveProvider] = useState(initialProvider);
+  const [activeGoal, setActiveGoal] = useState<string | undefined>(undefined);
+  const [vimMode, setVimMode] = useState(
+    () => themeManager.readPersistedState().vimKeymap === true,
+  );
+  const [sidePaneVisible, setSidePaneVisible] = useState(false);
+  const [sidePaneSnapshotMessages, setSidePaneSnapshotMessages] = useState<
+    readonly TranscriptMessageV3[]
+  >([]);
+  const [sidePaneLocalMessages, setSidePaneLocalMessages] = useState<
+    readonly TranscriptMessageV3[]
+  >([]);
+  const [sidePaneStreaming, setSidePaneStreaming] = useState(false);
   const [escPrimed, setEscPrimed] = useState(false);
   const [quitConfirm, setQuitConfirm] = useState(false);
+  const sessionStartedAtRef = useRef(Date.now());
+  const statuslineLoad = useMemo(
+    () => loadStatuslineConfig({ pathOverride: statuslineConfigPathOverride }),
+    [statuslineConfigPathOverride],
+  );
+  const statusBarPosition = useMemo(
+    () => readLayoutConfig(layoutConfigPathOverride).statusBarPosition,
+    [layoutConfigPathOverride],
+  );
+  const [statuslineSegments, setStatuslineSegments] = useState<readonly StatuslineSegment[]>(
+    () => statuslineLoad.segments,
+  );
+  const [sessionTitle, setSessionTitle] = useState("WOTANN session");
+  const [petMode, setPetMode] = useState<PetMode>("off");
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const draftValueRef = useRef(draftValue);
+  draftValueRef.current = draftValue;
+  const modelRef = useRef(activeModel);
+  modelRef.current = activeModel;
+  const providerRef = useRef(activeProvider);
+  providerRef.current = activeProvider;
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
+  const isStreamingRef = useRef(isStreaming);
+  isStreamingRef.current = isStreaming;
+  const goalRef = useRef(activeGoal);
+  goalRef.current = activeGoal;
+  const vimModeRef = useRef(vimMode);
+  vimModeRef.current = vimMode;
+  const sessionTitleRef = useRef(sessionTitle);
+  sessionTitleRef.current = sessionTitle;
+  const petModeRef = useRef(petMode);
+  petModeRef.current = petMode;
+  const statuslineSegmentsRef = useRef(statuslineSegments);
+  statuslineSegmentsRef.current = statuslineSegments;
+  const sidePaneVisibleRef = useRef(sidePaneVisible);
+  sidePaneVisibleRef.current = sidePaneVisible;
   // Banner variant counter — `.` rotates through the gradient ramps.
   // Lives at the AppV3 root so the variant survives any inner state
   // changes (transcript updates, draft typing).
@@ -655,6 +1368,37 @@ export function AppV3({
     () => profileOverride ?? detectCapabilityProfile(),
     [profileOverride],
   );
+  const terminalCapabilities = useMemo(() => detectTerminalCapabilities(), []);
+
+  const closeSidePane = useCallback((): void => {
+    sidePaneVisibleRef.current = false;
+    setSidePaneVisible(false);
+  }, []);
+
+  const toggleSidePane = useCallback((): void => {
+    const next = !sidePaneVisibleRef.current;
+    sidePaneVisibleRef.current = next;
+    if (next) {
+      setSidePaneSnapshotMessages(toTranscriptMessages(messagesRef.current));
+      setSidePaneLocalMessages([]);
+    }
+    setSidePaneVisible(next);
+  }, []);
+
+  const seedSidePane = useCallback((prompt: string): boolean => {
+    if (!sidePaneVisibleRef.current) return false;
+    const trimmed = prompt.trim();
+    if (trimmed.length === 0) return true;
+    setSidePaneLocalMessages((prev) => [
+      ...prev,
+      {
+        id: `side-seed-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        role: "user",
+        content: trimmed,
+      },
+    ]);
+    return true;
+  }, []);
 
   // ── Slash router — built once per mount with the full command bundle
   //
@@ -670,13 +1414,29 @@ export function AppV3({
   const slashRouter = useMemo<SlashRouter>(() => {
     const router = createSlashRouter();
     const shellState: ShellStateAccessor = {
-      getModel: () => initialModel,
-      getProvider: () => initialProvider,
-      getMode: () => (isStreaming ? "execute" : "ask"),
-      listProviders: () => providers.map((p) => ({ name: p.provider, available: p.available })),
+      getModel: () => modelRef.current,
+      getProvider: () => providerRef.current,
+      getMode: () => (isStreamingRef.current ? "execute" : "ask"),
+      listProviders: () =>
+        providersRef.current.map((p) => ({ name: p.provider, available: p.available })),
       listCommands: () => router.list().map((c) => ({ id: c.id, description: c.description })),
+      getVimMode: () => vimModeRef.current,
+      setModel: (model) => {
+        modelRef.current = model;
+        setActiveModel(model);
+      },
+      setProvider: (provider) => {
+        const next = provider as ProviderName;
+        providerRef.current = next;
+        setActiveProvider(next);
+      },
       clearTranscript: () => setMessages([]),
-      // Quit is intentionally NOT wired in the bones shell — the user
+      setVimMode: (enabled) => {
+        vimModeRef.current = enabled;
+        setVimMode(enabled);
+        themeManager.persist({ vimKeymap: enabled });
+      },
+      // Quit is intentionally NOT wired here — the user
       // expects Ctrl+C to exit, and /quit prints an informational
       // message explaining that.
     };
@@ -684,9 +1444,42 @@ export function AppV3({
     for (const cmd of TERMINAL_COMMANDS) router.register(cmd);
     for (const cmd of CODEX_PARITY_COMMANDS) router.register(cmd);
     for (const cmd of CROSS_SURFACE_COMMANDS) router.register(cmd);
+    registerV3SidePaneCommands(router, {
+      toggleSidePane,
+      seedSidePane,
+      isSidePaneVisible: () => sidePaneVisibleRef.current,
+    });
+    registerV3StatuslineCommands(router, {
+      getSegments: () => statuslineSegmentsRef.current,
+      setSegments: (next) => {
+        const frozen = Object.freeze([...next]);
+        statuslineSegmentsRef.current = frozen;
+        setStatuslineSegments(frozen);
+        return frozen;
+      },
+      persist: (segments) =>
+        saveStatuslineConfig(segments, { pathOverride: statuslineConfigPathOverride }).path,
+      resetToDefaults: () => {
+        statuslineSegmentsRef.current = DEFAULT_SEGMENTS;
+        setStatuslineSegments(DEFAULT_SEGMENTS);
+        saveStatuslineConfig(DEFAULT_SEGMENTS, { pathOverride: statuslineConfigPathOverride });
+      },
+    });
+    registerV3SnippetCommands(router, {
+      ...(snippetDbPathOverride ? { getDbPath: () => snippetDbPathOverride } : {}),
+      setDraft: setDraftValue,
+    });
+    registerV3WorkspaceCommands(router);
+    registerV3CapabilityCommands(router, {
+      getPetMode: () => petModeRef.current,
+      setPetMode: (mode) => {
+        petModeRef.current = mode;
+        setPetMode(mode);
+      },
+    });
     return router;
     // Intentionally stable for the session lifetime — the live-state
-    // accessors (getMode, listCommands) are called on every dispatch so
+    //     accessors (getMode, listCommands) are ref-backed and called on every dispatch so
     // current values flow without rebuilding the router. We do NOT
     // include `initialModel`/`initialProvider` in deps because they're
     // only the seed values; updates to the live model/provider will
@@ -705,14 +1498,19 @@ export function AppV3({
         // `message` instead.
         setMessages((prev) => [...prev, { role: "system", content }]);
       },
+      getWorkingDirectory: () => runtime?.getWorkingDir?.() ?? process.cwd(),
       sessionId: undefined,
       getLastAssistantMessage: () => {
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const msg = messages[i];
+        const liveMessages = messagesRef.current;
+        for (let i = liveMessages.length - 1; i >= 0; i--) {
+          const msg = liveMessages[i];
           if (msg !== undefined && msg.role === "assistant") return msg.content;
         }
         return undefined;
       },
+      getTranscriptMessages: () => messagesRef.current,
+      getDraft: () => draftValueRef.current,
+      setDraft: (draft: string) => setDraftValue(draft),
       getLastEditedFile: () => undefined,
       env: process.env,
       setEnv: (key: string, value: string | undefined) => {
@@ -722,17 +1520,49 @@ export function AppV3({
           process.env[key] = value;
         }
       },
-      setGoal: () => {
-        /* runtime-bound — bones shell no-op */
+      setGoal: (goal: string | undefined) => {
+        goalRef.current = goal;
+        setActiveGoal(goal);
       },
-      getGoal: () => undefined,
+      getGoal: () => goalRef.current,
       renameSession: () => false,
       forkSession: () => undefined,
       invokeReviewer: async () => {
-        /* runtime-bound — bones shell no-op */
+        /* runtime-bound no-op */
+      },
+      openFileInEditor: (filePath: string) => {
+        const stdin = process.stdin as NodeJS.ReadStream & {
+          readonly isRaw?: boolean;
+          setRawMode?: (mode: boolean) => NodeJS.ReadStream;
+        };
+        const wasRaw = Boolean(stdin.isRaw);
+        try {
+          if (wasRaw && typeof stdin.setRawMode === "function") {
+            stdin.setRawMode(false);
+          }
+          return openFileInEditor(filePath, process.env);
+        } finally {
+          if (wasRaw && typeof stdin.setRawMode === "function") {
+            stdin.setRawMode(true);
+          }
+        }
+      },
+      getSessionTitle: () => sessionTitleRef.current,
+      setSessionTitle: (title: string) => {
+        sessionTitleRef.current = title;
+        setSessionTitle(title);
       },
     };
   }
+
+  useEffect(() => {
+    if (statuslineLoad.warning !== undefined && statuslineLoad.warning.length > 0) {
+      setMessages((prev) => [
+        ...prev,
+        { role: "system", content: `Statusline config warning: ${statuslineLoad.warning}` },
+      ]);
+    }
+  }, [statuslineLoad.warning]);
 
   // Theme cycle (Ctrl+Y), Esc-prime (two-step cancel), and Ctrl+C
   // (two-step quit) all mirror AppV2 so muscle memory carries over.
@@ -751,6 +1581,7 @@ export function AppV3({
       return;
     }
     if (key.ctrl && input === "c") {
+      if (isStreaming) return;
       setQuitConfirm((prev) => !prev);
       return;
     }
@@ -769,7 +1600,7 @@ export function AppV3({
 
   return (
     <ThemeProvider palette={palette ?? PALETTES.dark}>
-      <WidthAwareLayout overrideColumns={columnsOverride}>
+      <WidthAwareLayout overrideColumns={columnsOverride} overrideRows={rowsOverride}>
         {/* closeOnEscape: false — the shell already owns Esc for the
             two-step prime/cancel semantic. The overlay manager would
             otherwise swallow the first Esc press and prevent the
@@ -777,14 +1608,16 @@ export function AppV3({
         <OverlayManager closeOnEscape={false}>
           <AppV3Inner
             providers={providers}
-            initialModel={initialModel}
-            initialProvider={initialProvider}
+            initialModel={activeModel}
+            initialProvider={activeProvider}
             messages={messages}
             isStreaming={isStreaming}
+            setIsStreaming={setIsStreaming}
             draftValue={draftValue}
             setDraftValue={setDraftValue}
             setMessages={setMessages}
             profile={profile}
+            terminalCapabilities={terminalCapabilities}
             runtime={runtime}
             escPrimed={escPrimed}
             quitConfirm={quitConfirm}
@@ -796,6 +1629,20 @@ export function AppV3({
             tourResolved={tourResolved}
             setTourResolved={setTourResolved}
             persistedOnboarded={persistedOnboarded}
+            sidePaneVisible={sidePaneVisible}
+            sidePaneSnapshotMessages={sidePaneSnapshotMessages}
+            sidePaneLocalMessages={sidePaneLocalMessages}
+            sidePaneStreaming={sidePaneStreaming}
+            setSidePaneLocalMessages={setSidePaneLocalMessages}
+            setSidePaneStreaming={setSidePaneStreaming}
+            closeSidePane={closeSidePane}
+            toggleSidePane={toggleSidePane}
+            statuslineSegments={statuslineSegments}
+            sessionStartedAt={sessionStartedAtRef.current}
+            activeGoal={activeGoal}
+            vimMode={vimMode}
+            petMode={petMode}
+            statusBarPosition={statusBarPosition}
           />
         </OverlayManager>
       </WidthAwareLayout>

@@ -14,7 +14,7 @@
  *   top.
  *
  * WHERE: Provided by Hilt's AppModule in production builds. Tests use
- *   StubRpcClient or a fake driven by MockWebServer.
+ *   UnavailableRpcClient or a fake driven by MockWebServer.
  *
  * HOW:
  *   - One OkHttp WebSocket per BridgeConfig
@@ -34,6 +34,7 @@
  */
 package com.wotann.android.data.network
 
+import com.wotann.android.generated.RpcProtocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,7 +102,7 @@ class OkHttpRpcClient(
     @Volatile private var manualDisconnect: Boolean = false
 
     /**
-     * Session auth token (set after `auth.handshake` succeeds).
+     * Session auth token (set after pairing succeeds).
      * Mirrors RPCClient.swift:27. Threaded into every non-exempt
      * request so the desktop's CompanionServer can validate the
      * session. Volatile because it's read on the call coroutine and
@@ -311,7 +312,7 @@ class OkHttpRpcClient(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             this@OkHttpRpcClient.webSocket = null
             // 401/403 — pairing token rejected. Don't loop forever.
-            val code = response?.code() ?: 0
+            val code = response?.code ?: 0
             if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
                 connectionState.value = BridgeConnectionState.Failed
                 failAllPending(
@@ -411,15 +412,8 @@ class OkHttpRpcClient(
     private data class EventEnvelope(val method: String, val params: String)
 
     companion object {
-        /** Methods that run before the auth.handshake completes. Mirrors iOS:151-158. */
-        private val BOOTSTRAP_EXEMPT = setOf(
-            "pair",
-            "pair.offer",
-            "pair.local",
-            "security.keyExchange",
-            "ping",
-            "auth.handshake",
-        )
+        /** Methods that run before session auth exists. Shared with iOS and daemon protocol. */
+        private val BOOTSTRAP_EXEMPT = RpcProtocol.COMPANION_BOOTSTRAP_EXEMPT_METHODS
 
         /** Default OkHttp client tuned for bridge use. */
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

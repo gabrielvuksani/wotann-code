@@ -8,16 +8,14 @@
  * Wiring dispatch is the fix; this file ships the missing intrinsic
  * handlers that the wire needs.
  *
- * Intrinsics for the bones shell are intentionally read-only — they
- * surface the current state rather than mutate it. The mutation path
- * (real model picker overlay, provider rotation, etc.) belongs to the
- * promoted v3 shell where the runtime is fully threaded; honest stubs
- * that print the current state are the right ergonomic for today.
+ * Intrinsics read and mutate the live AppV3 shell through a tiny
+ * accessor. Hosts that cannot mutate return explicit failures; the
+ * production shell wires real model/provider state.
  *
  * Quality bars:
  *   - QB#6 honest fallback — every handler either returns a real
- *     message OR explains in plain text why the action is informational
- *     only. No silent successes.
+ *     message OR explains in plain text why mutation is unavailable.
+ *     No silent successes.
  *   - QB#7 per-call state — the handlers close over a `ShellState`
  *     accessor passed in at registration time. No module-level mutable
  *     state.
@@ -40,12 +38,19 @@ export interface ShellStateAccessor {
   readonly getMode: () => string;
   readonly listProviders: () => readonly { readonly name: string; readonly available: boolean }[];
   readonly listCommands: () => readonly { readonly id: string; readonly description: string }[];
+  readonly getVimMode?: () => boolean;
+  /** Replace the active model for subsequent runtime calls. */
+  readonly setModel?: (model: string) => void;
+  /** Replace the active provider for subsequent runtime calls. */
+  readonly setProvider?: (provider: string) => void;
   /**
    * Optional clear-transcript callback. The handler returns a message
    * regardless of whether clearing actually fires — when the caller
    * threads a real clear, the message reflects the action.
    */
   readonly clearTranscript?: () => void;
+  /** Enable/disable Vim composer mode for the active shell. */
+  readonly setVimMode?: (enabled: boolean) => void;
   /**
    * Optional quit handler. When provided, /quit and /exit will invoke
    * it; otherwise the handler returns an informational message.
@@ -67,17 +72,19 @@ function buildModelHandler(state: ShellStateAccessor): SlashHandler {
           `Current model: ${m.length > 0 ? m : "(unset)"}\n` +
           `Provider:      ${p.length > 0 ? p : "(unset)"}\n` +
           `Mode:          ${mode}\n` +
-          `\nUsage: \`/model <id>\` switches the model (interactive picker in the promoted shell).`,
+          `\nUsage: \`/model <id>\` switches the active model for subsequent turns.`,
       };
     }
-    // The bones shell can't actually switch models — that requires
-    // the runtime wire which lands in promotion. Return an honest
-    // informational result rather than a silent success.
+    if (typeof state.setModel !== "function") {
+      return {
+        ok: false,
+        reason: "Model switching is not wired in this shell.",
+      };
+    }
+    state.setModel(arg0);
     return {
       ok: true,
-      message:
-        `Would switch model to "${arg0}".\n` +
-        `(Bones shell — model switching lands when the v3 shell is promoted to runtime-aware.)`,
+      message: `Model switched to "${arg0}". Subsequent turns will use it.`,
     };
   };
 }
@@ -114,12 +121,14 @@ function buildProviderHandler(state: ShellStateAccessor): SlashHandler {
           `Run \`wotann init\` or set the relevant API key.`,
       };
     }
-    return {
-      ok: true,
-      message:
-        `Would switch provider to "${arg0}".\n` +
-        `(Bones shell — provider switching lands when the v3 shell is promoted to runtime-aware.)`,
-    };
+    if (typeof state.setProvider !== "function") {
+      return {
+        ok: false,
+        reason: "Provider switching is not wired in this shell.",
+      };
+    }
+    state.setProvider(target.name);
+    return { ok: true, message: `Provider switched to "${arg0}". Subsequent turns will use it.` };
   };
 }
 
@@ -172,6 +181,40 @@ function buildClearHandler(state: ShellStateAccessor): SlashHandler {
   };
 }
 
+/** Build the canonical `/vim` handler. */
+function buildVimHandler(state: ShellStateAccessor): SlashHandler {
+  return (_ctx: SlashContext, arg: string): ReturnType<SlashHandler> => {
+    const requested = arg.trim().toLowerCase();
+    const current = state.getVimMode?.() ?? false;
+    let next: boolean;
+    if (requested.length === 0 || requested === "toggle") {
+      next = !current;
+    } else if (requested === "on" || requested === "1" || requested === "true") {
+      next = true;
+    } else if (requested === "off" || requested === "0" || requested === "false") {
+      next = false;
+    } else if (requested === "status") {
+      return {
+        ok: true,
+        message: `Vim composer mode is ${current ? "ON" : "OFF"}.\nUsage: /vim [on|off|toggle|status]`,
+      };
+    } else {
+      return { ok: false, reason: "Usage: /vim [on|off|toggle|status]" };
+    }
+
+    if (typeof state.setVimMode !== "function") {
+      return { ok: false, reason: "Vim composer mode is not wired in this shell." };
+    }
+    state.setVimMode(next);
+    return {
+      ok: true,
+      message:
+        `Vim composer mode ${next ? "ON" : "OFF"}.` +
+        (next ? " Esc enters NORMAL; i/a/A/I return to INSERT; h/l/0/$/x edit in NORMAL." : ""),
+    };
+  };
+}
+
 /** Build the canonical `/quit` handler (also bound to `/exit`). */
 function buildQuitHandler(state: ShellStateAccessor): SlashHandler {
   return (): ReturnType<SlashHandler> => {
@@ -195,7 +238,7 @@ export function buildV3IntrinsicCommands(state: ShellStateAccessor): readonly Sl
   return [
     {
       id: "/model",
-      description: "Show current model (or switch — `/model <id>` in the promoted shell)",
+      description: "Show or switch the active model",
       category: "Config",
       handler: buildModelHandler(state),
     },
@@ -216,6 +259,12 @@ export function buildV3IntrinsicCommands(state: ShellStateAccessor): readonly Sl
       description: "Show model / provider / mode / provider-auth count",
       category: "Diagnostics",
       handler: buildStatusHandler(state),
+    },
+    {
+      id: "/vim",
+      description: "Toggle Vim composer keybindings",
+      category: "Config",
+      handler: buildVimHandler(state),
     },
     {
       id: "/clear",

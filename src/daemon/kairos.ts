@@ -23,6 +23,7 @@ import { wrapLegacyAdapter } from "../channels/integration.js";
 import { createAvailableAdapters } from "../channels/auto-detect.js";
 import { RoutePolicyEngine, createDefaultPolicy } from "../channels/route-policies.js";
 import { runWorkspaceDreamIfDue } from "../learning/dream-runner.js";
+import { runLeasedObservationConsolidation } from "../memory/leased-consolidation.js";
 import { KairosRPCHandler } from "./kairos-rpc.js";
 import { KairosIPCServer, writeSessionToken } from "./kairos-ipc.js";
 import { WotannRuntime } from "../core/runtime.js";
@@ -829,6 +830,20 @@ export class KairosDaemon {
               message: `fs-${event.type}: ${event.relPath}`,
               data: { path: event.relPath, eventType: event.type, at: event.at },
             });
+            const runtime = this.runtime;
+            if (runtime) {
+              void runtime.getHookEngine().fire({
+                event: "FileChanged",
+                filePath: event.path,
+                content: event.relPath,
+                sessionId: runtime.getStatus().sessionId,
+                timestamp: event.at,
+                hookSpecificInput: {
+                  eventType: event.type,
+                  relPath: event.relPath,
+                },
+              });
+            }
           },
         });
         this.appendLog({
@@ -2262,14 +2277,23 @@ export class KairosDaemon {
     this.consolidationTickCounter++;
     if (this.consolidationTickCounter % 8 === 0 && this.runtime) {
       try {
-        const report = this.runtime.consolidateObservations(200);
-        if (report && report.read > 0) {
+        const report = runLeasedObservationConsolidation({
+          runtime: this.runtime,
+          owner: "kairos:heartbeat-consolidation",
+          batchSize: 200,
+        });
+        if (report.status === "completed" && report.read > 0) {
           this.appendLog({
             type: "heartbeat",
-            message: `Consolidation: read ${report.read}, routed ${report.routed}, failed ${report.classificationFailed}, decisions ${report.decisionLogged}`,
+            message: `Consolidation: read ${report.read}, routed ${report.routed}, failed ${report.classificationFailed}, decisions ${report.decisionLogged}, watermark ${report.watermark}`,
             data: {
               byBlock: report.byBlock,
             },
+          });
+        } else if (report.status === "skipped" && report.reason === "lease-held") {
+          this.appendLog({
+            type: "heartbeat",
+            message: `Consolidation skipped: phase-2 lease held elsewhere (watermark ${report.watermark})`,
           });
         }
       } catch (err) {

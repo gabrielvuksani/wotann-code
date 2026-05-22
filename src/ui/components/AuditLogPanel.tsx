@@ -69,12 +69,7 @@ async function loadAuditEntries(filter: string, limit: number): Promise<AuditSta
     const trailMod = await import("../../telemetry/audit-trail.js");
     const trail = new trailMod.AuditTrail(dbPath);
     try {
-      const filters: AuditQuery = { limit };
-      if (filter.length > 0) {
-        // The task asked for "filter by type" — `tool` is the closest
-        // analogue in AuditQuery. Keep it parameterized via the API.
-        Object.assign(filters as Record<string, unknown>, { tool: filter });
-      }
+      const filters: AuditQuery = filter.length > 0 ? { limit, tool: filter } : { limit };
       const entries = trail.query(filters);
       const totalCount = trail.getCount();
       return { entries, totalCount, notice: null };

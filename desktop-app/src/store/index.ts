@@ -189,6 +189,26 @@ const DEFAULT_SETTINGS: AppSettings = {
   stealthBrowsing: false,
 };
 
+const SETTINGS_STORAGE_KEY = "wotann-settings-v1";
+
+function readStoredSettings(): AppSettings {
+  if (typeof localStorage === "undefined") return DEFAULT_SETTINGS;
+  const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+  if (!raw) return DEFAULT_SETTINGS;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    if (!parsed || typeof parsed !== "object") return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...parsed };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function persistSettings(settings: AppSettings): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+}
+
 // ── Store ────────────────────────────────────────────────
 
 export const useStore = create<DesktopState>((set) => ({
@@ -242,7 +262,7 @@ export const useStore = create<DesktopState>((set) => ({
   remoteSessions: [],
 
   // Settings
-  settings: DEFAULT_SETTINGS,
+  settings: readStoredSettings(),
 
   // Command palette mode
   commandPaletteMode: "general",
@@ -353,7 +373,11 @@ export const useStore = create<DesktopState>((set) => ({
   setAgents: (agents) => set({ agents }),
   setMemoryEntries: (entries) => set({ memoryEntries: entries }),
   updateSetting: (key, value) => {
-    set((s) => ({ settings: { ...s.settings, [key]: value } }));
+    set((s) => {
+      const settings = { ...s.settings, [key]: value };
+      persistSettings(settings);
+      return { settings };
+    });
     // Debounced save to disk — 300ms after last change
     if (typeof window !== "undefined") {
       clearTimeout((window as any).__settingsSaveTimer);
@@ -421,7 +445,11 @@ export const useStore = create<DesktopState>((set) => ({
       };
     }),
   setWorkspacePreset: (preset) => {
-    set((s) => ({ settings: { ...s.settings, workspacePreset: preset } }));
+    set((s) => {
+      const settings = { ...s.settings, workspacePreset: preset };
+      persistSettings(settings);
+      return { settings };
+    });
     // Persist via the same debounced save mechanism
     if (typeof window !== "undefined") {
       clearTimeout((window as any).__settingsSaveTimer);

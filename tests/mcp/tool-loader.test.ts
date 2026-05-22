@@ -11,6 +11,7 @@ import {
   type TieredTool,
   type McpTier,
 } from "../../src/mcp/tool-loader.js";
+import { buildEffectiveTools } from "../../src/core/runtime-tools.js";
 
 // ── Tier resolution ──────────────────────────────────
 
@@ -176,6 +177,26 @@ describe("loadTools", () => {
     const result = loadToolsWithOptions({ tier: "core", registry: custom });
     expect(result.tools).toHaveLength(1);
     expect(result.tools[0]?.name).toBe("custom");
+  });
+
+  it("appends externally discovered MCP tools without mutating the base registry", () => {
+    const mcpTools = [
+      {
+        name: "mcp__fake__echo",
+        description: "External MCP echo",
+        inputSchema: { type: "object", properties: {} },
+      },
+    ];
+    const out = buildEffectiveTools([], {
+      computerUseEnabled: false,
+      planStoreAvailable: false,
+      connectorToolsEnabled: false,
+      browserToolsEnabled: false,
+      mcpTools,
+    });
+
+    expect(out.some((tool) => tool.name === "mcp__fake__echo")).toBe(true);
+    expect(mcpTools).toHaveLength(1);
   });
 });
 

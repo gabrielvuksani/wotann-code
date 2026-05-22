@@ -257,14 +257,18 @@ export class DreamPipeline {
 
     const lightResult = this.lightPhase();
     this.writePhaseToDisk("light-candidates.json", lightResult);
+    this.writePhaseMarkdown("light", this.formatLightPhaseMarkdown(lightResult));
 
     const remResult = this.remPhase(lightResult);
     this.writePhaseToDisk("rem-signals.json", remResult);
+    this.writePhaseMarkdown("rem", this.formatRemPhaseMarkdown(remResult));
 
     const deepResult = this.deepPhase(remResult, lightResult);
     this.promoteEntries(deepResult);
+    this.writePhaseMarkdown("deep", this.formatDeepPhaseMarkdown(deepResult));
 
     const diaryPath = this.writeDreamDiary(lightResult, remResult, deepResult);
+    this.appendMemoryIndex(lightResult, remResult, deepResult);
 
     return {
       light: lightResult,
@@ -576,6 +580,104 @@ export class DreamPipeline {
     }
 
     return diaryPath;
+  }
+
+  private appendMemoryIndex(
+    lightResult: LightPhaseResult,
+    remResult: REMPhaseResult,
+    deepResult: DeepPhaseResult,
+  ): void {
+    const parentDir = join(this.dreamsDir, "..");
+    const memoryPath = join(parentDir, "MEMORY.md");
+    const now = new Date();
+    const promoted = deepResult.candidates.filter((candidate) => candidate.promoted);
+    const lines = [
+      `## Dream Consolidation — ${now.toISOString()}`,
+      "",
+      `- Light candidates: ${lightResult.candidates.length} (${lightResult.duplicatesRemoved} duplicates removed)`,
+      `- REM themes: ${remResult.themes.length}`,
+      `- Deep promotions: ${promoted.length}`,
+      ...promoted.slice(0, 10).map((candidate) => {
+        const value = candidate.value.replace(/\s+/g, " ").slice(0, 160);
+        return `- [dream-promoted:${candidate.finalScore.toFixed(3)}] ${candidate.key}: ${value}`;
+      }),
+      "",
+    ];
+    const content = lines.join("\n");
+    try {
+      if (existsSync(memoryPath)) {
+        const existing = readFileSync(memoryPath, "utf-8");
+        writeFileSync(memoryPath, `${existing.trimEnd()}\n\n${content}`);
+      } else {
+        writeFileSync(memoryPath, `# WOTANN Memory\n\n${content}`);
+      }
+    } catch {
+      // Best-effort file mirror; MemoryStore remains the source of truth.
+    }
+  }
+
+  private writePhaseMarkdown(phase: "light" | "rem" | "deep", body: string): void {
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const phaseDir = join(this.dreamsDir, "..", "memory", "dreaming", phase);
+    try {
+      mkdirSync(phaseDir, { recursive: true });
+      writeFileSync(join(phaseDir, `${dateStr}.md`), body);
+    } catch {
+      // Best-effort diary mirror; JSON phase artifacts are still written.
+    }
+  }
+
+  private formatLightPhaseMarkdown(result: LightPhaseResult): string {
+    return [
+      `# Light Dream Phase — ${new Date().toISOString()}`,
+      "",
+      `- Total processed: ${result.totalProcessed}`,
+      `- Duplicates removed: ${result.duplicatesRemoved}`,
+      `- Candidates staged: ${result.candidates.length}`,
+      "",
+      "## Candidates",
+      ...result.candidates.slice(0, 50).map((candidate) => {
+        const value = candidate.value.replace(/\s+/g, " ").slice(0, 180);
+        return `- ${candidate.key} (${candidate.layer}, recency ${candidate.recency.toFixed(2)}): ${value}`;
+      }),
+      "",
+    ].join("\n");
+  }
+
+  private formatRemPhaseMarkdown(result: REMPhaseResult): string {
+    return [
+      `# REM Dream Phase — ${new Date().toISOString()}`,
+      "",
+      `- Domains discovered: ${result.domainCount}`,
+      `- Signals: ${result.signals.length}`,
+      "",
+      "## Themes",
+      ...result.themes.map((theme) => `- ${theme}`),
+      "",
+      "## Signals",
+      ...result.signals.slice(0, 50).map((signal) => {
+        return `- ${signal.domain}: recall ${signal.recallCount}, query diversity ${signal.uniqueQueryContexts}, keywords ${signal.keywords.join(", ")}`;
+      }),
+      "",
+    ].join("\n");
+  }
+
+  private formatDeepPhaseMarkdown(result: DeepPhaseResult): string {
+    return [
+      `# Deep Dream Phase — ${new Date().toISOString()}`,
+      "",
+      `- Promoted: ${result.promoted}`,
+      `- Rejected: ${result.rejected}`,
+      `- Rehydration failures: ${result.rehydrationFailures}`,
+      "",
+      "## Candidates",
+      ...result.candidates.slice(0, 50).map((candidate) => {
+        const status = candidate.promoted ? "promoted" : "rejected";
+        const value = candidate.value.replace(/\s+/g, " ").slice(0, 180);
+        return `- [${status}] ${candidate.key} (${candidate.finalScore.toFixed(3)}): ${value}`;
+      }),
+      "",
+    ].join("\n");
   }
 
   // ── Helpers ────────────────────────────────────────────

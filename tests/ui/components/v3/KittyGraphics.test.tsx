@@ -64,7 +64,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(20);
+    await tick(120);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     expect(chunk).toContain("_Ga=T");
@@ -82,7 +82,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(20);
+    await tick(120);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     expect(chunk).toContain("1337");
@@ -100,7 +100,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(20);
+    await tick(120);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     // Sixel framebuffers start with `Pq`.

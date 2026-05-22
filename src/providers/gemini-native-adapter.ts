@@ -31,6 +31,7 @@ import type {
 } from "./types.js";
 import { getModelContextConfig } from "../context/limits.js";
 import { toGeminiFunctionDeclarations } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 
@@ -343,7 +344,7 @@ export function createGeminiNativeAdapter(
     const tools: Array<Record<string, unknown>> = [];
     if (opts.tools && opts.tools.length > 0) {
       tools.push({
-        functionDeclarations: toGeminiFunctionDeclarations(opts.tools),
+        functionDeclarations: toGeminiFunctionDeclarations(maybeFlattenToolsForModel(opts.tools, model)),
       });
     }
     if (wantWebSearch) tools.push({ googleSearch: {} });

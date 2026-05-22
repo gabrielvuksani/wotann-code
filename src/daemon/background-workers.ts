@@ -9,6 +9,7 @@
 
 import type { HeartbeatTask } from "./kairos.js";
 import type { WotannRuntime } from "../core/runtime.js";
+import { runLeasedObservationConsolidation } from "../memory/leased-consolidation.js";
 
 // ── Worker Definitions ──────────────────────────────────
 
@@ -241,11 +242,18 @@ export class BackgroundWorkerManager {
         try {
           const learner = this.runtime.getCrossSessionLearner();
           const learnings = learner.extractLearnings("success");
-          const report = this.runtime.consolidateObservations(500);
-          if (!report) {
+          const report = runLeasedObservationConsolidation({
+            runtime: this.runtime,
+            owner: "background-worker:consolidate",
+            batchSize: 500,
+          });
+          if (report.status === "skipped" && report.reason === "no-store") {
             return `${worker.name}: learnings=${learnings.length}, promotion=skipped (no store)`;
           }
-          return `${worker.name}: learnings=${learnings.length}, promoted read=${report.read} routed=${report.routed} failed=${report.classificationFailed}`;
+          if (report.status === "skipped") {
+            return `${worker.name}: learnings=${learnings.length}, promotion=skipped (${report.reason}, watermark=${report.watermark})`;
+          }
+          return `${worker.name}: learnings=${learnings.length}, promoted read=${report.read} routed=${report.routed} failed=${report.classificationFailed} watermark=${report.watermark}`;
         } catch (err) {
           // Honest failure — surface the error instead of silent success.
           return `${worker.name}: memory consolidation failed — ${err instanceof Error ? err.message : String(err)}`;

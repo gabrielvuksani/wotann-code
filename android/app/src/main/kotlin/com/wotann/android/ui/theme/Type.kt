@@ -1,28 +1,3 @@
-/*
- * Type.kt — WOTANN typography scale.
- *
- * WHAT: Defines the Compose Typography object passed into MaterialTheme.
- *   Maps WOTANN's design-system type roles (display / headline / title
- *   / body / label) to specific font sizes, weights, line heights,
- *   and tracking values.
- *
- * WHY: V9 §FT.3.3 mandates Material 3 Expressive type scale. M3's
- *   default Typography is a good baseline but doesn't match the
- *   WOTANN design tokens — we need an explicit override to keep
- *   visual parity with desktop and iOS.
- *
- * WHERE: Used by Theme.kt; consumed by every Compose surface via
- *   `MaterialTheme.typography.bodyLarge` etc.
- *
- * HOW: Currently uses the system default font family. The 12-week
- *   implementation will load a custom font family (likely Inter or
- *   Pretendard, matching iOS) via Compose's `Font(R.font.inter,...)`.
- *
- * Honest stub: we ship the scale with FontFamily.Default. Loading
- * a real font requires shipping the font file under res/font/, which
- * is out of scope for the scaffold — but the scale itself is
- * production-shaped.
- */
 package com.wotann.android.ui.theme
 
 import androidx.compose.material3.Typography

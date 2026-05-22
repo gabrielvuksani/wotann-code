@@ -23,12 +23,12 @@ absent (not "I didn't look").
 |---|---|---|
 | **Daemon RPC** | ✅ wired | `computer.session.step`, `computer.session.safeStep`, `computer.session.stream`, `computer.session.requestApproval`, `computer.driver.execute` in `src/daemon/kairos-rpc.ts` |
 | **Source** | ✅ wired | `src/computer-use/` (22 files): `computer-agent.ts` (50KB), `driver-contract.ts`, `platform-bindings.ts` (38KB), `perception-engine.ts`, `ui-tars-action-parser.ts`, `virtual-cursor-pool.ts`, `action-replay.ts` |
-| **CLI** | 🟡 partial | No dedicated `wotann computer-use` verb; computer-use is reached via `wotann build` (autopilot path) and via daemon RPC from the TUI |
-| **TUI** | 🟡 partial | `src/ui/computer-action-parser.ts` exists but is in the WIRE-DEFER zombie list; needs wire into composer |
+| **CLI** | ✅ wired | `wotann computer-use <subcommand> [args...]` in `src/index.ts` dispatches through `src/cli/commands/computer-use.ts`; `wotann compute ...` covers daemon-backed session lifecycle |
+| **TUI** | ✅ wired | `/computer-use` slash handler in `src/ui/slash-commands/handlers/cross-surface.ts`, mounted by AppV3's slash router and tested in `tests/ui/slash-commands/cross-surface.test.ts` |
 | **Desktop** | ✅ wired | `desktop-app/src/components/computer-use/` (5 files): `AppApprovals.tsx`, `ComputerUsePanel.tsx`, `KeyboardControl.tsx`, `MouseControl.tsx`, `ScreenPreview.tsx` |
 | **iOS** | ✅ wired | `ios/WOTANN/Services/ComputerSessionService.swift` (talks to daemon RPC) |
 
-**Gap → ticket**: Add `wotann computer-use <action>` CLI verb that dispatches to `computer.session.step` for shell-only users.
+**Status**: Complete. The prior CLI/TUI gaps are closed.
 
 ---
 
@@ -38,12 +38,12 @@ absent (not "I didn't look").
 |---|---|---|
 | **Source** | ✅ wired | `src/vision/`: `ingest.ts`, `keyframes.ts`, `resize.ts`, `cache.ts`, `mime-sniff.ts`, `size-policy.ts`, `types.ts` (9 modules) |
 | **Daemon RPC** | ✅ wired | `ingest.capabilities` (test-pinned); ingest is invoked through provider adapters on `query()` calls |
-| **CLI** | 🟡 partial | No `wotann see <image|video>` verb; vision works via inline image attachments in chat |
+| **CLI** | ✅ wired | `wotann see <path>` in `src/index.ts` dispatches through `src/cli/commands/see.ts` for standalone MIME/size/hash/kind inspection |
 | **TUI** | ✅ wired | Provider adapters call into `vision/` modules for any multimodal query |
 | **Desktop** | ✅ wired | Image upload + paste in `desktop-app/src/components/chat/` |
 | **iOS** | ✅ wired | iOS multimodal pipe end-to-end (per prior session memory at commit `8563fba` — Round 63 turn-24 iOS multimodal vision wire) |
 
-**Gap → ticket**: Add `wotann see <path>` CLI verb that runs vision pipeline standalone (mime-sniff → resize → ingest → describe).
+**Status**: Complete. The prior standalone CLI gap is closed.
 
 ---
 
@@ -122,9 +122,9 @@ absent (not "I didn't look").
 | **Compact snapshot** | ✅ wired | `src/hooks/compact-snapshot.ts` (XML resume on `/compact`) |
 | **WAL protocol** | ✅ wired | Pre-compaction state save, recovery via `mem_context` |
 | **AST chunking** | ✅ wired | `src/rag/chunker.ts` (5 strategies) + `tree-sitter` indexer |
-| **Knowledge graph** | 🟡 partial | `intelligence/fact-extraction.ts` (zombie KEEP-AS-LIBRARY); needs auto-populate KG wire |
+| **Knowledge graph** | ✅ wired | `src/core/runtime.ts` wires session ingestion to `autoPopulateKG`; `isAutoPopulateKGEnabled` is default-on with explicit config/env opt-out; SQL-proof tests live in `tests/memory/kg-auto-populate.test.ts` |
 
-**Status**: Substantially complete. Auto-populate KG flag exists but is opt-in only (gateDefaultOff → `isAutoPopulateKGEnabled`).
+**Status**: Complete. Auto-populate KG is default-on and still opt-out via config/env.
 
 ---
 
@@ -147,8 +147,8 @@ absent (not "I didn't look").
 
 | Feature | CLI | TUI | Desktop | iOS | Daemon |
 |---|---|---|---|---|---|
-| Computer Use | 🟡 | 🟡 | ✅ | ✅ | ✅ |
-| Vision | 🟡 | ✅ | ✅ | ✅ | ✅ |
+| Computer Use | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Vision | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Verifier | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Free Cloud | ✅ | ✅ | ✅ | ✅ | ✅ |
 | TUI v3 | n/a | ✅ | n/a | n/a | n/a |
@@ -156,11 +156,11 @@ absent (not "I didn't look").
 | Memory | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Identity Triad | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-**Net**: 36 of 40 cells fully wired. The 4 partials (Computer Use CLI/TUI, Vision CLI, KG auto-populate) all have file-existence backing — they're missing the **last-mile entrypoint**, not the implementation. Each is a sub-day ticket if prioritized.
+**Net**: 40 of 40 cells fully wired. The prior 4 partials (Computer Use CLI/TUI, Vision CLI, KG auto-populate) now have last-mile entrypoints or default-on runtime wiring.
 
 ## Tickets opened by this matrix
 
-1. **`wotann computer-use <action>` CLI verb** — dispatches to `computer.session.step` for shell-only users (sub-half-day).
-2. **`wotann see <path>` CLI verb** — runs vision pipeline standalone (sub-half-day).
-3. **TUI integration sprint** — 17 UI zombies → `App.tsx` per `zombie-module-triage.md` (2-3 days).
-4. **Auto-populate KG default-on** — flip `isAutoPopulateKGEnabled` to `gateDefaultOn` once persistence backpressure is solved.
+1. **`wotann computer-use <action>` CLI verb** — closed by `wotann computer-use`.
+2. **`wotann see <path>` CLI verb** — closed by `wotann see`.
+3. **TUI integration sprint** — cross-surface `/computer-use` and `/see` handlers are mounted in AppV3.
+4. **Auto-populate KG default-on** — closed by `isAutoPopulateKGEnabled` using `gateDefaultOn`.

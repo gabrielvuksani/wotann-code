@@ -17,8 +17,8 @@
  *  - backward-compat: env-gate unset => voter wire never fires
  *  - backward-compat: env-gate set but no provider AND no strategy
  *    explicitly chosen => no behavior change
- *  - default provider activates when env-gated AND voterStrategy is set
- *    explicitly AND no callback supplied
+ *  - no callback means no voter activity; WOTANN never fabricates patch
+ *    candidates.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -331,7 +331,7 @@ describe("AutonomousExecutor × voter-strategy wire-up", () => {
     expect(scorePatchSpy).not.toHaveBeenCalled();
   });
 
-  it("default candidate provider activates when env-set + voterStrategy explicit + no callback", async () => {
+  it("env-set + explicit voterStrategy still requires real candidate callback", async () => {
     process.env["WOTANN_MULTI_PATCH"] = "3";
 
     const executor = new AutonomousExecutor({
@@ -347,14 +347,10 @@ describe("AutonomousExecutor × voter-strategy wire-up", () => {
       async () => ({ testsPass: true, typecheckPass: true, lintPass: true, output: "" }),
       {
         onMultiPatchVote: () => voterCalled++,
-        // NO getMultiPatchCandidates → default provider should be used
+        // NO getMultiPatchCandidates → no fabricated candidates
       },
     );
 
-    // Default provider returns 0 patches → voteOnPatches short-circuits
-    // because patches.length > 1 is false. onMultiPatchVote NEVER fires.
-    // But scorePatch should NEVER be called either — voteOnPatches
-    // requires at least 2 patches to even try scoring.
     expect(voterCalled).toBe(0);
     expect(scorePatchSpy).not.toHaveBeenCalled();
   });

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { SCIENTIFIC_AGENT_SKILLS } from "../../src/skills/scientific-skills.generated.js";
 import {
   WOTANN_SKILLS,
   WOTANN_SKILL_COUNT,
@@ -10,7 +11,9 @@ import {
   listCategories,
 } from "../../src/skills/wotann-skills-registry.js";
 
-const PROJECT_ROOT = resolve(__dirname, "..", "..");
+const PROJECT_ROOT = process.cwd();
+const SCIENTIFIC_SKILLS_ROOT = resolve(PROJECT_ROOT, "skills/scientific");
+const MANUAL_SCIENTIFIC_ALIAS_COUNT = 10;
 
 describe("WOTANN_SKILLS registry", () => {
   it("exports the curated skills registry (Tier 12 batch D + anthropic-imports)", () => {
@@ -38,6 +41,29 @@ describe("WOTANN_SKILLS registry", () => {
     expect(new Set(files).size).toBe(files.length);
   });
 
+  it("ships the complete scientific-agent-skills import with stable aliases", () => {
+    const scientificFiles = WOTANN_SKILLS.filter((skill) =>
+      skill.file.startsWith("skills/scientific/"),
+    );
+    expect(scientificFiles.length).toBe(
+      SCIENTIFIC_AGENT_SKILLS.length + MANUAL_SCIENTIFIC_ALIAS_COUNT,
+    );
+    expect(SCIENTIFIC_AGENT_SKILLS.length).toBeGreaterThanOrEqual(128);
+  });
+
+  it("keeps imported scientific registry entries backed by SKILL.md files", () => {
+    for (const skill of SCIENTIFIC_AGENT_SKILLS) {
+      const absolute = resolve(PROJECT_ROOT, skill.file);
+      expect(existsSync(absolute), `missing ${skill.file}`).toBe(true);
+      const content = readFileSync(absolute, "utf-8");
+      const nameMatch = content.match(/^name:\s*["']?([^"'\s]+)["']?/m);
+      expect(nameMatch?.[1]).toBe(skill.id);
+    }
+    expect(existsSync(resolve(SCIENTIFIC_SKILLS_ROOT, "scan_skills.py"))).toBe(true);
+    expect(existsSync(resolve(SCIENTIFIC_SKILLS_ROOT, "scan_pr_skills.py"))).toBe(true);
+    expect(existsSync(resolve(SCIENTIFIC_SKILLS_ROOT, "pyproject.toml"))).toBe(true);
+  });
+
   // The two tests below read from `.wotann/skills/` which is gitignored
   // (it's populated by `wotann init` in user environments, not committed
   // to source). When CI checks out a clean repo, the directory doesn't
@@ -63,7 +89,7 @@ describe("WOTANN_SKILLS registry", () => {
       for (const skill of WOTANN_SKILLS) {
         const absolute = resolve(PROJECT_ROOT, skill.file);
         const content = readFileSync(absolute, "utf-8");
-        expect(content.startsWith("---\n"), `no frontmatter in ${skill.file}`).toBe(true);
+        expect(/^---\r?\n/.test(content), `no frontmatter in ${skill.file}`).toBe(true);
         // Match optional surrounding double or single quotes — some
         // imported SKILL.md files (mattpocock, openai/.curated) use
         // YAML quoted-string form, others use the bare-token form.

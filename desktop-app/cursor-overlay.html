@@ -9,7 +9,7 @@
     1. Legacy single-cursor overlay
        - Tauri label: `agent-cursor`
        - Created in Rust by `cursor_overlay.rs::create_overlay`
-       - 32×32 px, pinned at a target position by `move_agent_cursor`
+       - 96×64 px, pinned at a target position by `move_agent_cursor`
        - Driven by the `cursor-action` Tauri event (legacy inline DOM)
        - This is the pre-existing single-cursor flow used by
          `useAgentCursor` for the active computer-use session.
@@ -62,12 +62,23 @@
   }
 
   .legacy-cursor {
-    width: 16px;
-    height: 16px;
+    width: 96px;
+    height: 64px;
     position: fixed;
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+  }
+  .legacy-cursor-glyph {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
   }
   .legacy-cursor-ring {
     width: 16px;
@@ -89,17 +100,28 @@
     transform: translate(-50%, -50%);
     transition: background-color 0.15s ease;
   }
-  body.cursor-flash .legacy-cursor-ring {
-    animation: legacy-flash 0.25s ease-out;
+  .legacy-cursor-label {
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.74);
+    color: white;
+    font: 600 10px/1.2 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+    transform: translateY(-1px);
+  }
+  body.cursor-anticipate .legacy-cursor-ring {
+    animation: legacy-anticipate 0.2s ease-out;
   }
   @keyframes legacy-pulse {
     0%, 100% { opacity: 0.8; transform: scale(1); }
     50% { opacity: 1; transform: scale(1.15); }
   }
-  @keyframes legacy-flash {
-    0%   { transform: scale(1);   opacity: 1; }
-    50%  { transform: scale(1.6); opacity: 0.85; }
-    100% { transform: scale(1);   opacity: 0.8; }
+  @keyframes legacy-anticipate {
+    0%   { transform: scale(0.9); opacity: 0.85; }
+    60%  { transform: scale(1.55); opacity: 1; }
+    100% { transform: scale(1); opacity: 0.9; }
   }
 
   /* The React root container; sized to the full window so the
@@ -140,12 +162,19 @@
       while (root.firstChild) root.removeChild(root.firstChild);
       const wrapper = document.createElement("div");
       wrapper.className = "legacy-cursor";
+      const glyph = document.createElement("div");
+      glyph.className = "legacy-cursor-glyph";
       const ring = document.createElement("div");
       ring.className = "legacy-cursor-ring";
       const dot = document.createElement("div");
       dot.className = "legacy-cursor-dot";
-      wrapper.appendChild(ring);
-      wrapper.appendChild(dot);
+      const label = document.createElement("div");
+      label.className = "legacy-cursor-label";
+      label.textContent = "move";
+      glyph.appendChild(ring);
+      glyph.appendChild(dot);
+      wrapper.appendChild(glyph);
+      wrapper.appendChild(label);
       root.appendChild(wrapper);
     }
 
@@ -162,19 +191,21 @@
       try {
         const tauriEvent = window.__TAURI__?.event;
         if (!tauriEvent || typeof tauriEvent.listen !== "function") return;
-        let flashTimer = null;
+        let pulseTimer = null;
         tauriEvent.listen("cursor-action", (event) => {
           const action =
             event.payload && typeof event.payload === "string"
               ? event.payload
               : event.payload?.action ?? "move";
           document.body.dataset.action = action;
-          if (action === "click") {
-            document.body.classList.add("cursor-flash");
-            if (flashTimer) clearTimeout(flashTimer);
-            flashTimer = setTimeout(() => {
-              document.body.classList.remove("cursor-flash");
-            }, 260);
+          const label = document.querySelector(".legacy-cursor-label");
+          if (label) label.textContent = action;
+          if (action === "click" || action === "scroll") {
+            document.body.classList.add("cursor-anticipate");
+            if (pulseTimer) clearTimeout(pulseTimer);
+            pulseTimer = setTimeout(() => {
+              document.body.classList.remove("cursor-anticipate");
+            }, 210);
           }
         });
       } catch {

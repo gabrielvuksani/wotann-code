@@ -31,7 +31,12 @@ async function tauriListen(
   event: string,
   handler: (payload: StreamChunkEvent) => void,
 ): Promise<UnlistenFn> {
-  if (!isInsideTauri()) return () => {};
+  if (!isInsideTauri()) {
+    pendingHandler = handler;
+    return () => {
+      if (pendingHandler === handler) pendingHandler = null;
+    };
+  }
   try {
     return listen<StreamChunkEvent>(event, (e) => handler(e.payload));
   } catch {
@@ -55,7 +60,7 @@ async function tauriInvoke(cmd: string, args?: Record<string, unknown>): Promise
 let pendingHandler: ((chunk: StreamChunkEvent) => void) | null = null;
 
 function browserFallback(cmd: string, _args?: Record<string, unknown>): Promise<unknown> {
-  if (cmd !== "send_message") return Promise.resolve(null);
+  if (cmd !== "send_message" && cmd !== "send_message_streaming") return Promise.resolve(null);
 
   const messageId = `msg-${Date.now() + 1}`;
 
@@ -70,6 +75,13 @@ function browserFallback(cmd: string, _args?: Record<string, unknown>): Promise<
         model: "",
         message_id: messageId,
       });
+      handler({
+        type: "done",
+        content: "",
+        provider: "",
+        model: "",
+        message_id: messageId,
+      });
     }, 100);
   }
 
@@ -80,6 +92,8 @@ function browserFallback(cmd: string, _args?: Record<string, unknown>): Promise<
 
 /** Shared content buffer — accessible by both the listener and sendMessage */
 const sharedContentBuffer: Record<string, string> = {};
+const sharedUserPromptBuffer: Record<string, string> = {};
+const sharedEpisodeBuffer: Record<string, string> = {};
 
 /** Global singleton flag to prevent duplicate listener registration */
 let globalListenerActive = false;
@@ -165,6 +179,8 @@ export function useStreamListener() {
         } else if (type === "done") {
           const finalContent = sharedContentBuffer[msgId] ?? "";
           delete sharedContentBuffer[msgId];
+          const userPrompt = sharedUserPromptBuffer[msgId] ?? "";
+          delete sharedUserPromptBuffer[msgId];
           updateMessage(convId, msgId, {
             content: finalContent,
             isStreaming: false,
@@ -174,6 +190,7 @@ export function useStreamListener() {
             costUsd: cost_usd,
           });
           setStreaming(false);
+          void persistTurnMetadata(msgId, userPrompt, finalContent, tokens_used, cost_usd);
 
           // TTS: speak the response if voice output is enabled
           const voiceEnabled = useStore.getState().settings.voiceOutput;
@@ -296,6 +313,12 @@ export function useStreaming() {
     for (const key of Object.keys(sharedContentBuffer)) {
       delete sharedContentBuffer[key];
     }
+    for (const key of Object.keys(sharedUserPromptBuffer)) {
+      delete sharedUserPromptBuffer[key];
+    }
+    for (const key of Object.keys(sharedEpisodeBuffer)) {
+      delete sharedEpisodeBuffer[key];
+    }
   }, [setStreaming]);
 
   const sendMessage = useCallback(
@@ -325,9 +348,11 @@ export function useStreaming() {
 
       // Initialize shared content buffer for this message
       sharedContentBuffer[assistantId] = "";
+      sharedUserPromptBuffer[assistantId] = content;
 
       // Call Tauri command — pass our messageId so Rust uses it for stream chunks
       try {
+        await beginEpisodeForMessage(assistantId, content);
         // Pass provider/model directly — don't rely on Rust AppState sync
         const currentProvider = useStore.getState().provider;
         const currentModel = useStore.getState().model;
@@ -337,6 +362,8 @@ export function useStreaming() {
           model: currentModel || null,
         });
       } catch (err) {
+        await failEpisodeForMessage(assistantId, `Desktop send failed: ${err instanceof Error ? err.message : "Unknown error"}`);
+        delete sharedUserPromptBuffer[assistantId];
         updateMessage(conversationId, assistantId, {
           content: `Error: ${err instanceof Error ? err.message : "Unknown error"}`,
           isStreaming: false,
@@ -348,4 +375,99 @@ export function useStreaming() {
   );
 
   return { sendMessage, stopStreaming };
+}
+
+async function rpcCall(method: string, params: Record<string, unknown>): Promise<unknown> {
+  return tauriInvoke("rpc_call", { method, params });
+}
+
+async function beginEpisodeForMessage(messageId: string, prompt: string): Promise<void> {
+  try {
+    const started = await rpcCall("episodes.start", {
+      title: prompt.slice(0, 80) || "Desktop chat turn",
+      taskDescription: prompt,
+    });
+    const episodeId = readObject(started)?.id;
+    if (typeof episodeId !== "string" || episodeId.length === 0) return;
+    sharedEpisodeBuffer[messageId] = episodeId;
+    await rpcCall("episodes.recordEvent", {
+      episodeId,
+      type: "start",
+      description: "User sent a desktop chat turn.",
+    });
+  } catch (err) {
+    notifyAuxiliaryError("Episode tracking unavailable", err);
+  }
+}
+
+async function persistTurnMetadata(
+  messageId: string,
+  userPrompt: string,
+  assistantMessage: string,
+  tokensUsed: number | undefined,
+  costUsd: number | undefined,
+): Promise<void> {
+  const episodeId = sharedEpisodeBuffer[messageId];
+  delete sharedEpisodeBuffer[messageId];
+  const tasks: Promise<void>[] = [];
+
+  if (userPrompt.trim() !== "" && assistantMessage.trim() !== "") {
+    tasks.push(
+      rpcCall("mem0.extract", {
+        userMessage: userPrompt,
+        assistantMessage,
+        sourceTurn: 0,
+      }).then(() => undefined),
+    );
+  }
+
+  if (episodeId) {
+    const eventParams: Record<string, unknown> = {
+      episodeId,
+      type: "complete",
+      description: "Assistant response completed.",
+    };
+    if (typeof tokensUsed === "number") eventParams.tokensUsed = tokensUsed;
+    if (typeof costUsd === "number") eventParams.cost = costUsd;
+    tasks.push(
+      rpcCall("episodes.recordEvent", eventParams)
+        .then(() => rpcCall("episodes.complete", { id: episodeId, outcome: "success" }))
+        .then(() => undefined),
+    );
+  }
+
+  const results = await Promise.allSettled(tasks);
+  const rejected = results.find((result) => result.status === "rejected");
+  if (rejected && rejected.status === "rejected") {
+    notifyAuxiliaryError("Turn metadata sync failed", rejected.reason);
+  }
+}
+
+async function failEpisodeForMessage(messageId: string, description: string): Promise<void> {
+  const episodeId = sharedEpisodeBuffer[messageId];
+  delete sharedEpisodeBuffer[messageId];
+  if (!episodeId) return;
+  try {
+    await rpcCall("episodes.recordEvent", {
+      episodeId,
+      type: "error",
+      description,
+    });
+    await rpcCall("episodes.complete", { id: episodeId, outcome: "failure" });
+  } catch (err) {
+    notifyAuxiliaryError("Episode tracking failed", err);
+  }
+}
+
+function readObject(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+function notifyAuxiliaryError(title: string, err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  useStore.getState().addNotification({
+    type: "error",
+    title,
+    message,
+  });
 }

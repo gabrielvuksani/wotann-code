@@ -102,18 +102,42 @@ describe("runComputerUseCommand — safety contract", () => {
     expect(r.dryRun).toBe(true);
   });
 
-  it("--execute returns an honest 'daemon required' error (QB#6 stub)", async () => {
+  it("--execute returns an honest cua-driver unavailable error when no backend is installed", async () => {
     const r = await runComputerUseCommand({
       subcommand: "click",
       args: ["10", "10"],
       execute: true,
+      isComputerDriverAvailable: () => false,
     });
-    // Until the daemon RPC bridge is wired, --execute must NOT silently
-    // succeed. It must surface a structured error pointing the user at
-    // the right next step.
     expect(r.ok).toBe(false);
     expect(r.dryRun).toBe(false);
-    expect(r.error).toContain("daemon");
+    expect(r.error).toContain("cua-driver unavailable");
+  });
+
+  it("--execute dispatches through the CUA computer driver when available", async () => {
+    let closed = false;
+    const r = await runComputerUseCommand({
+      subcommand: "click",
+      args: ["10", "10"],
+      execute: true,
+      isComputerDriverAvailable: () => true,
+      makeComputerDriver: () => ({
+        execute: async (action) => ({
+          ok: true,
+          action,
+          route: null,
+          output: "clicked through cua-driver",
+          durationMs: 1,
+          changed: true,
+        }),
+        close: async () => {
+          closed = true;
+        },
+      }),
+    });
+    expect(r.ok).toBe(true);
+    expect(r.execution?.output).toBe("clicked through cua-driver");
+    expect(closed).toBe(true);
   });
 });
 

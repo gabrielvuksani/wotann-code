@@ -22,6 +22,14 @@ describe("Skill System", () => {
       }
     });
 
+    it("provides unbudgeted catalog summaries for UI listings", () => {
+      const registry = new SkillRegistry();
+      const summaries = registry.getCatalogSummaries();
+
+      expect(summaries.length).toBeGreaterThanOrEqual(18);
+      expect(summaries.some((s) => s.name === "typescript-pro")).toBe(true);
+    });
+
     it("has essential skills", () => {
       const registry = new SkillRegistry();
       expect(registry.hasSkill("typescript-pro")).toBe(true);
@@ -301,6 +309,9 @@ describe("Skill System", () => {
         "license: Apache-2.0",
         "compatibility: Requires Python 3.12+ and internet access",
         'allowed-tools: Bash(python3:*) Read',
+        "paths-read: [references, assets]",
+        "paths-write: [tmp/pdf-processing]",
+        "network-endpoints: [example.com]",
         "metadata:",
         '  version: "1.2.3"',
         '  author: "example-org"',
@@ -322,6 +333,9 @@ describe("Skill System", () => {
       expect(skill!.license).toBe("Apache-2.0");
       expect(skill!.compatibility).toContain("Python 3.12+");
       expect(skill!.allowedTools).toEqual(["Bash(python3:*)", "Read"]);
+      expect(skill!.pathsRead).toEqual(["references", "assets"]);
+      expect(skill!.pathsWrite).toEqual(["tmp/pdf-processing"]);
+      expect(skill!.networkEndpoints).toEqual(["example.com"]);
       expect(skill!.extraMetadata?.author).toBe("example-org");
     });
 
@@ -400,6 +414,29 @@ describe("Skill System", () => {
       expect(count).toBe(1);
       expect(registry.hasSkill("lead-qualifier")).toBe(true);
       expect(registry.loadSkill("lead-qualifier")?.filePath).toBe(join(nestedBundleDir, "SKILL.md"));
+    });
+
+    it("skips oversized markdown during directory scans without aborting valid skills", () => {
+      const skillDir = join(tempDir, "skills");
+      mkdirSync(skillDir, { recursive: true });
+      const validSkill = join(skillDir, "valid.md");
+      const oversizedDoc = join(skillDir, "SECURITY.md");
+
+      writeFileSync(validSkill, [
+        "---",
+        "name: valid-skill",
+        "description: Loads despite an oversized sibling document.",
+        "---",
+        "# Valid",
+      ].join("\n"));
+      writeFileSync(oversizedDoc, `${"x".repeat(101 * 1024)}`);
+
+      const registry = new SkillRegistry();
+      const count = registry.scanDirectory(skillDir);
+
+      expect(count).toBe(1);
+      expect(registry.hasSkill("valid-skill")).toBe(true);
+      expect(registry.getRejectedSkills().some((s) => s.filePath === oversizedDoc)).toBe(true);
     });
   });
 });

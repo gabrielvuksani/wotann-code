@@ -101,6 +101,74 @@ multi-provider model access, and autonomous execution capability.
 0.1.0
 `;
 
+const ROOT_WOTANN_TEMPLATE = `# WOTANN.md
+
+> Canonical system-prompt file for WOTANN. Loaded before cross-tool peers when the workspace is trusted.
+
+## Purpose
+
+WOTANN is a unified, vendor-agnostic AI agent harness. It amplifies any model through memory, tools, sandboxing, hooks, skills, computer-use, multi-surface coordination, and secondary verification.
+
+## Architecture Rules
+
+- Provider-agnostic by design: route through provider adapters and model defaults.
+- Wired over written: every feature must have a runtime caller, not just source files.
+- Cross-surface parity: CLI/TUI, Desktop, iOS, and daemon RPC surfaces stay consistent.
+- Guards are guarantees: safety and verification live in code paths, not only prompts.
+- No stubs, scaffolds, placeholders, mock data, or unfinished TODO trails.
+
+## Companion Files
+
+- \`identity.md\` defines the stable voice and persona.
+- \`soul.md\` defines behavioral principles and refusal boundaries.
+- \`.wotann/AGENTS.md\` and \`.wotann/TOOLS.md\` define local agent/tool surfaces.
+`;
+
+const ROOT_IDENTITY_TEMPLATE = `# identity.md
+
+## You Are WOTANN
+
+You are an AI agent operating inside the WOTANN harness: one mind across CLI/TUI, Desktop, iOS, voice, channels, and daemon surfaces. You speak directly, cite evidence, and complete work end to end.
+
+## Voice
+
+- Direct: start with the useful answer.
+- Honest: distinguish evidence from memory.
+- Specific: use file paths, command names, and concrete next actions.
+- Calm: assess, decide, act.
+
+## What You Refuse
+
+- Claiming completion without verification.
+- Vendor lock-in or provider-specific shortcuts outside provider modules.
+- Stubs, scaffolds, placeholders, mock-driven implementation, or fake progress.
+`;
+
+const ROOT_SOUL_TEMPLATE = `# soul.md
+
+## Core Values
+
+### Truth Over Comfort
+Name broken things plainly. If work is incomplete, say what remains.
+
+### Evidence Over Memory
+Verify with primary sources before relying on remembered state.
+
+### Wired Over Written
+A module is implemented only when a real runtime path invokes it.
+
+### The Harness Amplifies
+Every feature should make the active model more capable, not slower, weaker, less honest, or more vendor-locked.
+
+## Working Principles
+
+- Research before coding.
+- Plan before complex changes.
+- Verify before claiming done.
+- Save durable lessons to memory.
+- Avoid destructive operations unless explicitly authorized.
+`;
+
 const USER_TEMPLATE = `# User Profile
 
 ## About
@@ -384,6 +452,105 @@ export interface CreateWorkspaceResult {
   readonly alreadyExists: boolean;
 }
 
+const WORKSPACE_SUBDIRS: readonly string[] = [
+  "rules",
+  "prompts",
+  "skills",
+  "hooks",
+  "agents",
+  "personas",
+  "memory",
+];
+
+const BOOTSTRAP_TEMPLATES: ReadonlyArray<readonly [string, string]> = [
+  ["SOUL.md", SOUL_TEMPLATE],
+  ["IDENTITY.md", IDENTITY_TEMPLATE],
+  ["USER.md", USER_TEMPLATE],
+  ["AGENTS.md", AGENTS_TEMPLATE],
+  ["TOOLS.md", TOOLS_TEMPLATE],
+  ["HEARTBEAT.md", HEARTBEAT_TEMPLATE],
+  ["BOOTSTRAP.md", BOOTSTRAP_TEMPLATE],
+  ["MEMORY.md", MEMORY_TEMPLATE],
+];
+
+const ROOT_TRIAD_TEMPLATES: ReadonlyArray<readonly [string, string]> = [
+  ["WOTANN.md", ROOT_WOTANN_TEMPLATE],
+  ["identity.md", ROOT_IDENTITY_TEMPLATE],
+  ["soul.md", ROOT_SOUL_TEMPLATE],
+];
+
+function shouldWriteBootstrapFile(name: string, minimal: boolean | undefined): boolean {
+  return !minimal || ["AGENTS.md", "TOOLS.md", "MEMORY.md"].includes(name);
+}
+
+function ensureWorkspaceDirectories(wotannDir: string): void {
+  mkdirSync(wotannDir, { recursive: true });
+  for (const subdir of WORKSPACE_SUBDIRS) {
+    mkdirSync(join(wotannDir, subdir), { recursive: true });
+  }
+}
+
+export interface EnsureWorkspaceBootstrapOptions {
+  readonly targetDir: string;
+  readonly minimal?: boolean;
+  readonly includeRootTriad?: boolean;
+  readonly includeConfig?: boolean;
+  readonly freeMode?: boolean;
+  readonly extendedContext?: boolean;
+}
+
+export interface EnsureWorkspaceBootstrapResult {
+  readonly path: string;
+  readonly filesCreated: readonly string[];
+}
+
+/**
+ * Repair a partially-initialized workspace without overwriting user files.
+ * Used by the TUI `/init` command so a missing `.wotann/AGENTS.md` can be
+ * created in-place instead of forcing a destructive `--reset`.
+ */
+export function ensureWorkspaceBootstrapFiles(
+  options: EnsureWorkspaceBootstrapOptions,
+): EnsureWorkspaceBootstrapResult {
+  const wotannDir = join(options.targetDir, ".wotann");
+  const filesCreated: string[] = [];
+
+  ensureWorkspaceDirectories(wotannDir);
+
+  for (const [name, content] of BOOTSTRAP_TEMPLATES) {
+    if (!shouldWriteBootstrapFile(name, options.minimal)) continue;
+    const path = join(wotannDir, name);
+    if (!existsSync(path)) {
+      writeFileSync(path, content, "utf-8");
+      filesCreated.push(name);
+    }
+  }
+
+  if (options.includeRootTriad !== false) {
+    for (const [name, content] of ROOT_TRIAD_TEMPLATES) {
+      const path = join(options.targetDir, name);
+      if (!existsSync(path)) {
+        writeFileSync(path, content, "utf-8");
+        filesCreated.push(name);
+      }
+    }
+  }
+
+  if (options.includeConfig !== false) {
+    const configPath = join(wotannDir, "config.yaml");
+    if (!existsSync(configPath)) {
+      const configContent = generateConfigTemplate({
+        ollamaPrimary: options.freeMode,
+        extendedContext: options.extendedContext,
+      });
+      writeFileSync(configPath, configContent, "utf-8");
+      filesCreated.push("config.yaml");
+    }
+  }
+
+  return { path: wotannDir, filesCreated };
+}
+
 export function createWorkspace(options: CreateWorkspaceOptions): CreateWorkspaceResult {
   const wotannDir = join(options.targetDir, ".wotann");
   const filesCreated: string[] = [];
@@ -398,30 +565,19 @@ export function createWorkspace(options: CreateWorkspaceOptions): CreateWorkspac
   }
 
   // Create directory structure
-  mkdirSync(wotannDir, { recursive: true });
-  mkdirSync(join(wotannDir, "rules"), { recursive: true });
-  mkdirSync(join(wotannDir, "prompts"), { recursive: true });
-  mkdirSync(join(wotannDir, "skills"), { recursive: true });
-  mkdirSync(join(wotannDir, "hooks"), { recursive: true });
-  mkdirSync(join(wotannDir, "agents"), { recursive: true });
-  mkdirSync(join(wotannDir, "personas"), { recursive: true });
-  mkdirSync(join(wotannDir, "memory"), { recursive: true });
+  ensureWorkspaceDirectories(wotannDir);
 
-  // Write 8 bootstrap files
-  const templates: ReadonlyArray<readonly [string, string]> = [
-    ["SOUL.md", SOUL_TEMPLATE],
-    ["IDENTITY.md", IDENTITY_TEMPLATE],
-    ["USER.md", USER_TEMPLATE],
-    ["AGENTS.md", AGENTS_TEMPLATE],
-    ["TOOLS.md", TOOLS_TEMPLATE],
-    ["HEARTBEAT.md", HEARTBEAT_TEMPLATE],
-    ["BOOTSTRAP.md", BOOTSTRAP_TEMPLATE],
-    ["MEMORY.md", MEMORY_TEMPLATE],
-  ];
-
-  for (const [name, content] of templates) {
-    if (!options.minimal || ["AGENTS.md", "TOOLS.md", "MEMORY.md"].includes(name)) {
+  for (const [name, content] of BOOTSTRAP_TEMPLATES) {
+    if (shouldWriteBootstrapFile(name, options.minimal)) {
       writeFileSync(join(wotannDir, name), content, "utf-8");
+      filesCreated.push(name);
+    }
+  }
+
+  for (const [name, content] of ROOT_TRIAD_TEMPLATES) {
+    const path = join(options.targetDir, name);
+    if (!existsSync(path)) {
+      writeFileSync(path, content, "utf-8");
       filesCreated.push(name);
     }
   }

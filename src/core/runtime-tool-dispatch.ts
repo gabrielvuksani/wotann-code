@@ -12,7 +12,6 @@
 
 import { createRequire } from "node:module";
 import type { ProviderName, AgentMessage } from "./types.js";
-import type { WebFetchResult } from "../tools/web-fetch.js";
 import type { MonitorEvent, MonitorOptions, MonitorSession } from "../tools/monitor.js";
 import type { ToolTimingLogger } from "../tools/tool-timing.js";
 import { withTiming } from "../tools/tool-timing.js";
@@ -31,6 +30,8 @@ import {
   type ParallelSearchAgentBudget,
 } from "../intelligence/parallel-search-agent.js";
 import type { SearchType } from "../intelligence/parallel-search.js";
+import { registerDefaultRuntimeToolPlugins } from "../tools/default-runtime-tool-plugins.js";
+import { runtimeToolPluginRegistry } from "../tools/runtime-tool-plugin-registry.js";
 
 const require = createRequire(import.meta.url);
 
@@ -125,7 +126,11 @@ export interface ToolDispatchResult {
 // Narrow interfaces to avoid pulling in concrete classes.
 
 export interface WebFetchDep {
-  fetch(url: string): Promise<WebFetchResult>;
+  fetch(url: string): Promise<{
+    readonly title?: string | null;
+    readonly status: number;
+    readonly markdown: string;
+  }>;
 }
 
 /**
@@ -161,41 +166,6 @@ export interface ToolDispatchContext {
   readonly responseProvider: ProviderName;
   /** Fallback model string when chunk.model is absent. */
   readonly responseModel: string;
-}
-
-// ── web_fetch ───────────────────────────────────────────────
-
-/**
- * Execute the web_fetch tool.
- * Fetches the given URL via WebFetchTool and returns a truncated preview.
- */
-export async function dispatchWebFetch(
-  input: Record<string, unknown>,
-  webFetch: WebFetchDep,
-  ctx: ToolDispatchContext,
-): Promise<ToolDispatchResult> {
-  const url = String(input["url"] ?? "");
-  const maxLength =
-    typeof input["maxLength"] === "number" ? (input["maxLength"] as number) : undefined;
-
-  try {
-    const result = await webFetch.fetch(url);
-    const text = maxLength ? result.markdown.slice(0, maxLength) : result.markdown;
-    return {
-      type: "text",
-      content: `\n[web_fetch] ${result.title ?? url} (${result.status}): ${text.slice(0, 200)}...\n`,
-      provider: ctx.responseProvider,
-      model: ctx.responseModel,
-    };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      type: "text",
-      content: `\n[web_fetch] Error: ${msg}\n`,
-      provider: ctx.responseProvider,
-      model: ctx.responseModel,
-    };
-  }
 }
 
 // ── monitor ─────────────────────────────────────────────────
@@ -850,9 +820,6 @@ export async function dispatchRuntimeTool(
   // missing" contract without duplicating the switch.
   const makeHandler = (): (() => Promise<ToolDispatchResult>) | null => {
     switch (toolName) {
-      case "web_fetch":
-        return () => dispatchWebFetch(input, deps.webFetch, ctx);
-
       case "plan_create":
         if (!deps.planStore) return null;
         return () => Promise.resolve(dispatchPlanCreate(input, deps.planStore!, ctx));
@@ -941,6 +908,21 @@ export async function dispatchRuntimeTool(
           // aux-tools module unavailable (test mocks, missing dist, etc.)
           // — fall through to the null return so the dispatcher contract
           // for unknown tool names stays intact.
+        }
+        registerDefaultRuntimeToolPlugins();
+        if (runtimeToolPluginRegistry.get(toolName)) {
+          return async () => {
+            const pluginResult = await runtimeToolPluginRegistry.dispatch(toolName, input, {
+              ...ctx,
+              webFetch: deps.webFetch,
+            });
+            return {
+              type: "text" as const,
+              content: pluginResult?.content ?? "",
+              provider: ctx.responseProvider,
+              model: ctx.responseModel,
+            };
+          };
         }
         return null;
       }

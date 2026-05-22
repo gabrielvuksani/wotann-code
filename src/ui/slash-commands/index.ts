@@ -77,10 +77,18 @@ export type HandlerResult =
 export interface SlashContext {
   /** Append a system message to the chat transcript. */
   readonly sysMsg: (content: string) => void;
+  /** Stable workspace directory for commands that touch project files. */
+  readonly getWorkingDirectory?: () => string;
   /** Current session id (used by /fork, /rename). May be undefined when no runtime is loaded. */
   readonly sessionId: string | undefined;
   /** Get the last assistant message content. Used by /copy, /review. */
   readonly getLastAssistantMessage: () => string | undefined;
+  /** Get the current chat transcript for export/import commands. */
+  readonly getTranscriptMessages?: () => readonly TranscriptMessage[];
+  /** Read the current composer draft, if the host exposes it. */
+  readonly getDraft?: () => string;
+  /** Replace the current composer draft, if the host exposes it. */
+  readonly setDraft?: (draft: string) => void;
   /** Get the path of the last edited file. Used by /diff. */
   readonly getLastEditedFile: () => string | undefined;
   /** Env source (testable). Handlers read flags through this, never process.env directly (QB#13). */
@@ -97,7 +105,23 @@ export interface SlashContext {
   readonly forkSession: () => string | undefined;
   /** Invoke the code-reviewer agent against a diff. Returns a promise that resolves when dispatched. */
   readonly invokeReviewer: (diff: string) => Promise<void>;
+  /** Temporarily hand the TTY to an editor for a generated file. */
+  readonly openFileInEditor?: (filePath: string) => EditorOpenResult;
+  /** Read the current human-readable session title, if the host exposes one. */
+  readonly getSessionTitle?: () => string | undefined;
+  /** Replace the current human-readable session title, if the host exposes one. */
+  readonly setSessionTitle?: (title: string) => void;
 }
+
+export interface TranscriptMessage {
+  readonly role: string;
+  readonly content: string;
+  readonly toolName?: string;
+}
+
+export type EditorOpenResult =
+  | { readonly ok: true; readonly editor: string }
+  | { readonly ok: false; readonly reason: string };
 
 /** Handler signature. */
 export type SlashHandler = (

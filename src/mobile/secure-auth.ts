@@ -22,6 +22,7 @@ import {
   hkdfSync,
   timingSafeEqual,
 } from "node:crypto";
+import { ecdhHkdfSaltBuffer } from "../daemon/ecdh-protocol.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -32,6 +33,7 @@ export interface KeyPair {
 
 export interface QRPayload {
   readonly requestId: string;
+  readonly nonce: string;
   readonly pin: string;
   readonly host: string;
   readonly port: number;
@@ -45,6 +47,7 @@ export interface PairingRequest {
   readonly devicePublicKey: string;
   readonly pin: string;
   readonly requestId: string;
+  readonly nonce: string;
 }
 
 export interface PairingResult {
@@ -52,6 +55,30 @@ export interface PairingResult {
   readonly sessionToken: string | null;
   readonly sharedSecretHash: string | null;
   readonly error: string | null;
+}
+
+export interface PairingApprovalChallenge {
+  readonly challengeId: string;
+  readonly userId: string;
+  readonly deviceName: string;
+  readonly approvalCode: string;
+  readonly scopes: readonly string[];
+  readonly expiresAt: string;
+  readonly attemptsRemaining: number;
+}
+
+export interface PairingApprovalRequest {
+  readonly challengeId: string;
+  readonly approvalCode: string;
+  readonly approverUserId: string;
+}
+
+export interface PairingApprovalResult {
+  readonly approved: boolean;
+  readonly challengeId: string;
+  readonly scopes: readonly string[];
+  readonly error: string | null;
+  readonly attemptsRemaining: number;
 }
 
 export interface SessionToken {
@@ -75,6 +102,7 @@ export interface EncryptedPayload {
 
 interface StoredPairing {
   readonly requestId: string;
+  readonly nonce: string;
   readonly pin: string;
   readonly publicKey: string;
   readonly privateKey: string;
@@ -87,16 +115,31 @@ interface StoredDevice {
   readonly registeredAt: string;
 }
 
+interface StoredApprovalChallenge {
+  readonly challengeId: string;
+  readonly userId: string;
+  readonly deviceName: string;
+  readonly approvalCode: string;
+  readonly scopes: readonly string[];
+  readonly expiresAt: string;
+  readonly maxAttempts: number;
+  attempts: number;
+}
+
 // ── SecureAuthManager ──────────────────────────────────
 
 export class SecureAuthManager {
   private readonly pendingPairings: Map<string, StoredPairing> = new Map();
+  private readonly pendingApprovals: Map<string, StoredApprovalChallenge> = new Map();
   private readonly sessionTokens: Map<string, SessionToken> = new Map();
   private readonly devices: Map<string, StoredDevice> = new Map();
+  private readonly consumedPairingRequests: Map<string, number> = new Map();
   private readonly sessionDurationMs: number;
+  private readonly replayWindowMs: number;
 
-  constructor(sessionDurationMs: number = 24 * 60 * 60_000) {
+  constructor(sessionDurationMs: number = 24 * 60 * 60_000, replayWindowMs: number = 10 * 60_000) {
     this.sessionDurationMs = sessionDurationMs;
+    this.replayWindowMs = replayWindowMs;
   }
 
   /**
@@ -115,7 +158,7 @@ export class SecureAuthManager {
 
   /**
    * Derive a shared AES-256 key from our private key and their public key
-   * using ECDH on prime256v1 + HKDF-SHA256 with salt "wotann-v1" (S1-13).
+   * using ECDH on prime256v1 + the shared protocol HKDF-SHA256 salt (S1-13).
    *
    * The 32-byte HKDF output exactly matches what iOS CryptoKit and the
    * companion-server ECDH handler derive, so messages encrypted on any
@@ -125,10 +168,10 @@ export class SecureAuthManager {
    * keys diverged. Callers wanting the raw secret can use
    * `deriveRawSharedSecret`; the default path goes through HKDF.
    */
-  deriveSharedSecret(ourPrivateKey: string, theirPublicKey: string): string {
+  deriveSharedSecret(ourPrivateKey: string, theirPublicKey: string, nonce?: string): string {
     const shared = this.deriveRawSharedSecret(ourPrivateKey, theirPublicKey);
-    const salt = Buffer.from("wotann-v1", "utf8");
-    const aesKey = Buffer.from(hkdfSync("sha256", shared, salt, Buffer.alloc(0), 32));
+    const info = nonce ? Buffer.from(`wotann-pair-v2\0${nonce}`, "utf8") : Buffer.alloc(0);
+    const aesKey = Buffer.from(hkdfSync("sha256", shared, ecdhHkdfSaltBuffer(), info, 32));
     return aesKey.toString("hex");
   }
 
@@ -150,17 +193,113 @@ export class SecureAuthManager {
     const keyPair = this.generateKeyPair();
     const pin = randomBytes(3).toString("hex").toUpperCase();
     const requestId = randomUUID();
+    const nonce = randomBytes(16).toString("base64url");
     const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
 
     this.pendingPairings.set(requestId, {
       requestId,
+      nonce,
       pin,
       publicKey: keyPair.publicKey,
       privateKey: keyPair.privateKey,
       expiresAt,
     });
 
-    return { requestId, pin, host, port, publicKey: keyPair.publicKey, expiresAt };
+    return { requestId, nonce, pin, host, port, publicKey: keyPair.publicKey, expiresAt };
+  }
+
+  createPairingApprovalChallenge(input: {
+    readonly userId: string;
+    readonly deviceName: string;
+    readonly scopes?: readonly string[];
+    readonly ttlMs?: number;
+    readonly maxAttempts?: number;
+  }): PairingApprovalChallenge {
+    const ttlMs = Math.min(Math.max(input.ttlMs ?? 5 * 60_000, 30_000), 15 * 60_000);
+    const maxAttempts = Math.min(Math.max(input.maxAttempts ?? 5, 1), 10);
+    const challengeId = randomUUID();
+    const approvalCode = randomBytes(6).toString("base64url").slice(0, 8).toUpperCase();
+    const scopes = [...new Set(input.scopes ?? ["pair:device"])];
+    const stored: StoredApprovalChallenge = {
+      challengeId,
+      userId: input.userId,
+      deviceName: input.deviceName,
+      approvalCode,
+      scopes,
+      expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+      maxAttempts,
+      attempts: 0,
+    };
+    this.pendingApprovals.set(challengeId, stored);
+    return {
+      challengeId,
+      userId: stored.userId,
+      deviceName: stored.deviceName,
+      approvalCode,
+      scopes,
+      expiresAt: stored.expiresAt,
+      attemptsRemaining: maxAttempts,
+    };
+  }
+
+  approvePairingChallenge(request: PairingApprovalRequest): PairingApprovalResult {
+    const pending = this.pendingApprovals.get(request.challengeId);
+    if (!pending) {
+      return {
+        approved: false,
+        challengeId: request.challengeId,
+        scopes: [],
+        error: "Unknown approval challenge",
+        attemptsRemaining: 0,
+      };
+    }
+    if (new Date(pending.expiresAt) < new Date()) {
+      this.pendingApprovals.delete(request.challengeId);
+      return {
+        approved: false,
+        challengeId: request.challengeId,
+        scopes: [],
+        error: "Approval challenge expired",
+        attemptsRemaining: 0,
+      };
+    }
+    if (pending.userId !== request.approverUserId) {
+      pending.attempts += 1;
+      const attemptsRemaining = Math.max(0, pending.maxAttempts - pending.attempts);
+      if (attemptsRemaining === 0) this.pendingApprovals.delete(request.challengeId);
+      return {
+        approved: false,
+        challengeId: request.challengeId,
+        scopes: [],
+        error: "Approval challenge user mismatch",
+        attemptsRemaining,
+      };
+    }
+
+    const provided = Buffer.from(request.approvalCode, "utf8");
+    const expected = Buffer.from(pending.approvalCode, "utf8");
+    const matches = provided.length === expected.length && timingSafeEqual(provided, expected);
+    if (!matches) {
+      pending.attempts += 1;
+      const attemptsRemaining = Math.max(0, pending.maxAttempts - pending.attempts);
+      if (attemptsRemaining === 0) this.pendingApprovals.delete(request.challengeId);
+      return {
+        approved: false,
+        challengeId: request.challengeId,
+        scopes: [],
+        error: "Invalid approval code",
+        attemptsRemaining,
+      };
+    }
+
+    this.pendingApprovals.delete(request.challengeId);
+    return {
+      approved: true,
+      challengeId: request.challengeId,
+      scopes: pending.scopes,
+      error: null,
+      attemptsRemaining: Math.max(0, pending.maxAttempts - pending.attempts),
+    };
   }
 
   /**
@@ -168,8 +307,17 @@ export class SecureAuthManager {
    * Checks PIN, expiry, and registers the device on success.
    */
   verifyPairing(request: PairingRequest): PairingResult {
+    this.pruneConsumedPairingRequests();
     const pending = this.pendingPairings.get(request.requestId);
     if (!pending) {
+      if (this.consumedPairingRequests.has(request.requestId)) {
+        return {
+          success: false,
+          sessionToken: null,
+          sharedSecretHash: null,
+          error: "Pairing request already redeemed",
+        };
+      }
       return {
         success: false,
         sessionToken: null,
@@ -204,8 +352,24 @@ export class SecureAuthManager {
       return { success: false, sessionToken: null, sharedSecretHash: null, error: "Invalid PIN" };
     }
 
+    if (!request.nonce || typeof request.nonce !== "string") {
+      return { success: false, sessionToken: null, sharedSecretHash: null, error: "Missing nonce" };
+    }
+    const providedNonceBuf = Buffer.from(request.nonce, "utf8");
+    const expectedNonceBuf = Buffer.from(pending.nonce, "utf8");
+    if (
+      providedNonceBuf.length !== expectedNonceBuf.length ||
+      !timingSafeEqual(providedNonceBuf, expectedNonceBuf)
+    ) {
+      return { success: false, sessionToken: null, sharedSecretHash: null, error: "Invalid nonce" };
+    }
+
     // Derive shared secret via real ECDH key exchange on prime256v1
-    const sharedSecret = this.deriveSharedSecret(pending.privateKey, request.devicePublicKey);
+    const sharedSecret = this.deriveSharedSecret(
+      pending.privateKey,
+      request.devicePublicKey,
+      pending.nonce,
+    );
 
     this.devices.set(request.deviceId, {
       deviceId: request.deviceId,
@@ -214,6 +378,7 @@ export class SecureAuthManager {
     });
 
     this.pendingPairings.delete(request.requestId);
+    this.rememberConsumedPairingRequest(request.requestId);
 
     const token = this.createSessionToken(request.deviceId);
     return {
@@ -319,5 +484,25 @@ export class SecureAuthManager {
   /** Expose active session count for testing. */
   getSessionCount(): number {
     return this.sessionTokens.size;
+  }
+
+  getPendingApprovalCount(): number {
+    return this.pendingApprovals.size;
+  }
+
+  private rememberConsumedPairingRequest(requestId: string): void {
+    const now = Date.now();
+    this.consumedPairingRequests.set(requestId, now + this.replayWindowMs);
+    if (this.consumedPairingRequests.size > 1024) {
+      const oldest = this.consumedPairingRequests.keys().next().value as string | undefined;
+      if (oldest) this.consumedPairingRequests.delete(oldest);
+    }
+  }
+
+  private pruneConsumedPairingRequests(): void {
+    const now = Date.now();
+    for (const [requestId, expiresAt] of this.consumedPairingRequests) {
+      if (expiresAt <= now) this.consumedPairingRequests.delete(requestId);
+    }
   }
 }

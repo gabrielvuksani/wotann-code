@@ -1,58 +1,98 @@
 /**
- * `wotann ow handoff <fromAgent> <toAgent> <ctx>` — drives executeHandoff
- * (OpenAI Agents SDK port). Builds a tiny inline registry containing
- * <toAgent> as a passthrough echo agent and runs the handoff.
- *
- * Honest stub: the registered "agent" is a deterministic echoer; this
- * CLI is a wire-test harness, not a router into real LLM agents.
+ * `wotann ow handoff <fromAgent> <toAgent> <ctx>` — creates a real
+ * registry-backed agent control transfer using WOTANN's built-in specialist
+ * registry and the OpenAI Agents SDK-style handoff primitive.
  */
 
 import type { Command } from "commander";
 import {
-  createRegistry,
-  executeHandoff,
-  type HandoffAgent,
-  type HandoffRequest,
-} from "../../orchestration/handoffs.js";
-
-interface EchoPayload {
-  readonly ctx: string;
-  readonly fromAgentId: string;
-}
+  makeHandoff,
+  type ConversationItem,
+  type HandoffInputData,
+} from "../../core/handoff.js";
+import { agentRegistry } from "../../orchestration/agent-registry.js";
 
 export function registerHandoffWire(parent: Command): void {
   parent
     .command("handoff <fromAgent> <toAgent> <ctx>")
-    .description("Execute a typed agent handoff (OpenAI Agents SDK port; echoes payload)")
+    .description("Create a first-class agent handoff between registered WOTANN agents")
+    .option("--history <json>", "Conversation history JSON array to pass through the handoff")
     .option("--json", "Emit the outcome as JSON", false)
-    .action(async (fromAgent: string, toAgent: string, ctx: string, opts: { json?: boolean }) => {
-      if (fromAgent === toAgent) {
-        process.stderr.write(`ow handoff: fromAgent and toAgent must differ\n`);
-        process.exit(1);
-        return;
-      }
-      const echo: HandoffAgent<EchoPayload, string> = {
-        id: toAgent,
-        description: `Echo agent for ${toAgent}`,
-        handler: (payload) => `received ctx=${payload.ctx} from=${payload.fromAgentId}`,
-      };
-      const registry = createRegistry([echo as HandoffAgent]);
-      const request: HandoffRequest<EchoPayload> = {
-        fromAgentId: fromAgent,
-        toAgentId: toAgent,
-        reason: { category: "specialist", summary: "ow handoff CLI invocation" },
-        payload: { ctx, fromAgentId: fromAgent },
-        history: [],
-        correlationId: `ow-handoff-${Date.now()}`,
-      };
-      const outcome = await executeHandoff<EchoPayload, string>(registry, request);
-      if (opts.json) {
-        process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
-      } else if (outcome.ok) {
-        process.stdout.write(`handoff ok: ${outcome.toAgentId} -> ${outcome.result}\n`);
-      } else {
-        process.stderr.write(`handoff failed: ${outcome.error}\n`);
-      }
-      process.exit(outcome.ok ? 0 : 1);
-    });
+    .action(
+      async (
+        fromAgent: string,
+        toAgent: string,
+        ctx: string,
+        opts: { history?: string; json?: boolean },
+      ) => {
+        if (fromAgent === toAgent) {
+          process.stderr.write(`ow handoff: fromAgent and toAgent must differ\n`);
+          process.exit(1);
+          return;
+        }
+
+        if (!agentRegistry.has(fromAgent)) {
+          process.stderr.write(`ow handoff: unknown source agent "${fromAgent}"\n`);
+          process.exit(1);
+          return;
+        }
+        const target = agentRegistry.get(toAgent);
+        if (!target) {
+          process.stderr.write(`ow handoff: unknown target agent "${toAgent}"\n`);
+          process.exit(1);
+          return;
+        }
+
+        const history = parseHistory(opts.history);
+        const handoff = makeHandoff({
+          agentId: toAgent,
+          agentName: target.name,
+          toolName: `transfer_to_${toAgent}`,
+          toolDescription: `Transfer this turn to WOTANN agent "${target.name}" (${toAgent}).`,
+        });
+        const data: HandoffInputData = {
+          input_history: history,
+          pre_handoff_items: [],
+          new_items: [{ type: "message", role: "user", content: ctx }],
+        };
+        const outcome = await agentRegistry.handoff(fromAgent, toAgent, handoff, data);
+
+        if (opts.json) {
+          process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
+        } else {
+          const itemCount =
+            outcome.downstreamInput.input_items?.length ??
+            outcome.downstreamInput.new_items.length;
+          process.stdout.write(
+            `handoff ok: ${outcome.context.from} -> ${outcome.context.to}; downstream_items=${itemCount}\n`,
+          );
+        }
+        process.exit(0);
+      },
+    );
+}
+
+function parseHistory(source: string | undefined): readonly ConversationItem[] {
+  if (!source) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch (error) {
+    throw new Error(
+      `ow handoff: --history must be valid JSON: ${error instanceof Error ? error.message : "unknown parse error"}`,
+    );
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error("ow handoff: --history must be a JSON array");
+  }
+  return parsed.map((item, index) => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      typeof (item as { type?: unknown }).type !== "string"
+    ) {
+      throw new Error(`ow handoff: --history[${index}] must be an object with a string type`);
+    }
+    return item as ConversationItem;
+  });
 }

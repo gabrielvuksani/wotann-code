@@ -53,6 +53,24 @@ export {
   type FallbackEntry,
 } from "./providers/fallback-chain.js";
 export {
+  transitionProviderFailure,
+  transitionProviderSuccess,
+  restoreLaneConcurrency,
+  resolveStateAwareFailover,
+  exportFailoverOtlpEvent,
+  type LaneState,
+  type ProviderLaneSnapshot,
+  type FailoverDecision,
+  type FailoverEvent,
+} from "./providers/state-aware-failover.js";
+export {
+  classifySmartRoutingLane,
+  resolveSmartRoute,
+  type SmartRoutingInput,
+  type SmartRoutingLane,
+  type SmartRoutingResult,
+} from "./providers/smart-routing.js";
+export {
   anthropicToOpenAI,
   openAIToAnthropic,
   toAgentMessages,
@@ -83,6 +101,99 @@ export {
   type MemoryProvenance,
   type MemorySourceType,
 } from "./memory/store.js";
+export {
+  LocalEmbeddingModel,
+  createLocalEmbeddingModel,
+  createLocalEmbedder,
+  createLocalEmbeddingMetadata,
+  resolveLocalEmbeddingOptions,
+  clearLocalEmbeddingPipelineCache,
+  DEFAULT_LOCAL_EMBEDDING_MODEL,
+  DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
+  DEFAULT_LOCAL_EMBEDDING_CACHE_DIR,
+  DEFAULT_LOCAL_EMBEDDING_DEVICE,
+  type LocalEmbeddingMetadata,
+  type LocalEmbeddingOptions,
+  type LocalEmbeddingProgress,
+  type LocalEmbeddingWarmupResult,
+} from "./memory/local-embedding.js";
+export {
+  chunkClaudeContextAst,
+  indexClaudeContextAst,
+  type ClaudeContextAstChunk,
+  type ClaudeContextAstChunkKind,
+  type ClaudeContextAstDiagnostic,
+  type ClaudeContextAstMode,
+  type ClaudeContextAstOptions,
+  type ClaudeContextAstResult,
+  type ClaudeContextAstStats,
+  type ClaudeContextAstVectorStore,
+} from "./memory/claude-context-ast.js";
+export {
+  MemoryBackendRegistry,
+  defaultMemoryBackendRegistry,
+  registerMemoryBackend,
+  listMemoryBackends,
+  createMemoryBackend,
+  createSqliteVecMemoryBackend,
+  createFileEpisodicMemoryBackend,
+  createKgStoreGraphMemoryBackend,
+  type MemoryBackend,
+  type MemoryBackendDescriptor,
+  type MemoryBackendKind,
+  type VectorMemoryBackend,
+  type EpisodicMemoryBackend,
+  type GraphMemoryBackend,
+  type KgStoreLike,
+} from "./memory/backend-registry.js";
+export {
+  buildRaptorTree,
+  defaultRaptorClusterer,
+  searchRaptorTree,
+  type RaptorBuildOptions,
+  type RaptorClusterer,
+  type RaptorDocument,
+  type RaptorHit,
+  type RaptorNode,
+  type RaptorNodeKind,
+  type RaptorSearchOptions,
+  type RaptorSummaryInput,
+  type RaptorTree,
+} from "./memory/raptor.js";
+export {
+  TwoPhaseMemoryStateDb,
+  type PhaseTwoLease,
+  type PhaseTwoState,
+} from "./memory/two-phase-state-db.js";
+export {
+  defaultTwoPhaseMemoryStatePath,
+  runLeasedObservationConsolidation,
+  type ObservationConsolidationReport,
+  type ObservationConsolidationRuntime,
+  type LeasedConsolidationResult,
+  type RunLeasedObservationConsolidationOptions,
+} from "./memory/leased-consolidation.js";
+export {
+  DesktopSecretStore,
+  InProcessPeriodicWorkScheduler,
+  LiveActivityEphemeralUpdateManager,
+  SqliteOfflineQueue,
+  type EphemeralUpdate,
+  type EphemeralUpdateManager,
+  type NativePlatformId,
+  type OfflineCommand,
+  type OfflineQueue,
+  type OfflineQueueDrainResult,
+  type OfflineQueueExecutor,
+  type PeriodicWorkHandler,
+  type PeriodicWorkScheduler,
+  type PeriodicWorkSpec,
+  type ScheduledWorkRecord,
+  type SecretStore,
+  type SecretStoreKey,
+  type SecretStoreReadResult,
+  type SecretStoreWriteResult,
+} from "./cross-os/native-abstractions.js";
 export {
   type MemoryProvider,
   InMemoryProvider,
@@ -130,6 +241,55 @@ export {
   type TerminalAttachment,
   type MentionParseResult,
 } from "./channels/terminal-mention.js";
+export {
+  MicrosoftGraphTokenProvider,
+  MicrosoftGraphClient,
+  MicrosoftGraphAPIError,
+  MicrosoftGraphConfigError,
+  MicrosoftGraphTokenError,
+  TeamsGraphPipeline,
+  graphCredentialsFromEnv,
+  type GraphCredentialsInput,
+  type CachedGraphAccessToken,
+} from "./channels/microsoft-graph.js";
+export {
+  createShadowCheckpoint,
+  rollbackShadowCheckpoint,
+  listShadowCheckpoints,
+  DEFAULT_SHADOW_EXCLUDES,
+  type ShadowCheckpointOptions,
+  type ShadowCheckpointRecord,
+  type ShadowCheckpointRollbackOptions,
+  type ShadowCheckpointRollbackResult,
+} from "./session/shadow-checkpoints.js";
+export {
+  captureHermesSnapshot,
+  writeHermesSnapshot,
+  type HermesRuntimeSnapshot,
+  type WriteHermesSnapshotOptions,
+  type WriteHermesSnapshotResult,
+} from "./session/hermes-snapshot.js";
+export {
+  scanTirithPreExec,
+  evaluateTirithPreExec,
+  createTirithPreExecHook,
+  type TirithDecision,
+  type TirithFinding,
+  type TirithPolicy,
+  type TirithScanInput,
+  type TirithSeverity,
+  type TirithVerdict,
+} from "./security/tirith-scanner.js";
+export {
+  parsePermissionDslConfig,
+  loadPermissionDslConfig,
+  evaluatePermissionDsl,
+  createPermissionDslHook,
+  type PermissionDslConfig,
+  type PermissionDslDecision,
+  type PermissionDslEffect,
+  type PermissionDslRule,
+} from "./security/permission-dsl.js";
 
 // Round 63 audit-driven wire: rtk-compressor.ts (262 LOC) — selective
 // shell-output compression with per-command rules (git status, git
@@ -178,6 +338,31 @@ export {
   type AgentRunResult,
   type BridgeOptions,
 } from "./orchestration/webhook-trigger-bridge.js";
+export {
+  APP_SERVER_JSONRPC_VERSION,
+  APP_SERVER_ERROR_CODES,
+  defineAppServerMethod,
+  createAppServerRegistry,
+  dispatchAppServerRequest,
+  makeAppServerNotification,
+  isNamespacedMethod,
+  type AppServerJsonRpcId,
+  type AppServerJsonRpcRequest,
+  type AppServerJsonRpcNotification,
+  type AppServerJsonRpcResponse,
+  type AppServerMethodName,
+  type AppServerDispatchContext,
+  type AppServerMethod,
+  type AppServerRegistry,
+} from "./daemon/app-server-protocol.js";
+export {
+  KAIROS_APP_SERVER_RESOURCE,
+  kairosRpcMethodToAppServerMethod,
+  appServerMethodToKairosRpcMethod,
+  createKairosAppServerRegistry,
+  dispatchKairosAppServerRequest,
+  type KairosAppServerBridgeOptions,
+} from "./daemon/kairos-app-server-bridge.js";
 
 // Round 63 port: durable workflow execution (Conductor pattern).
 // Wraps a sequence of async steps so each step's input + output is
@@ -195,6 +380,22 @@ export {
   type DurableRunResult,
   type JournalEntry,
 } from "./orchestration/durable-execution.js";
+export {
+  CURRENT_RUN_STATE_SCHEMA_VERSION,
+  RUN_STATE_SCHEMA_VERSION_SUMMARIES,
+  createRunState,
+  interruptRunState,
+  resumeRunState,
+  serializeRunState,
+  deserializeRunState,
+  migrateRunState,
+  validateRunState,
+  type RunState,
+  type RunStateStatus,
+  type RunStateStep,
+  type RunStepStatus,
+  type RunInterrupt,
+} from "./orchestration/run-state.js";
 
 // Round 63 wire: schema-migration.ts (422 LOC, was orphan). The
 // storage layer's `better-sqlite3` backend should consult planMigration()
@@ -561,6 +762,16 @@ export {
   type ChatCompletionRequest,
   type ChatCompletionResponse,
 } from "./api/server.js";
+export {
+  createOAuthProxyAdapter,
+  createOAuthProxyHandlers,
+  createCodexOAuthProxyAdapter,
+  listOAuthProxyProviders,
+  persistOAuthProxyProviderOptIn,
+  readOAuthProxyOptIn,
+  type OAuthProxyAdapter,
+  type OAuthProxyHandlers,
+} from "./api/oauth-provider-proxy.js";
 
 // ── Telemetry ────────────────────────────────────────────
 export { CostTracker, type CostPrediction } from "./telemetry/cost-tracker.js";
@@ -932,6 +1143,14 @@ export {
   type OperationCounts,
 } from "./intelligence/apply-patch-dsl.js";
 
+// ── apply_patch streaming parser facade ──────────────────────────────
+export {
+  ApplyPatchStreamParser,
+  parsePatchStream,
+  type ApplyPatchStreamEvent,
+  type ApplyPatchStreamParserOptions,
+} from "./intelligence/apply-patch-stream.js";
+
 // ── apply_patch executor (atomic file ops + policy gate + audit) ─────
 export {
   executePatch,
@@ -980,7 +1199,7 @@ export {
   READ_ONLY_WORKSPACE_POLICY,
   READ_WRITE_WORKSPACE_POLICY,
   NET_OFFLINE_POLICY,
-  INSTALL_POLICY,
+  INSTALL_POLICY as SEATBELT_INSTALL_POLICY,
   type SeatbeltPolicy,
   type SeatbeltAllow,
 } from "./sandbox/seatbelt-policy.js";
@@ -1362,11 +1581,18 @@ export {
   type PersonaExecutor,
 } from "./orchestration/dual-persona-reviewer.js";
 export {
+  makeHandoff,
   performHandoff,
   nestHandoffHistory,
+  defaultNestHandoffHistoryFilter,
+  isSummaryOnlyType,
   type Handoff,
+  type ConversationItem,
+  type ConversationInput,
   type HandoffInputData,
   type HandoffInputFilter,
+  type HandoffCallback,
+  type HandoffResult,
 } from "./core/handoff.js";
 
 // ── Sandbox (Codex parity + deer-flow virtual paths) ──────────────────
@@ -1377,11 +1603,48 @@ export {
   type ShellSnapshot,
 } from "./sandbox/unified-exec.js";
 export {
+  SandboxSessionLifecycle,
+  hashSandboxConfig,
+  type SandboxSessionRecord,
+  type SandboxSessionLifecycleOptions,
+  type SandboxSessionExecResult,
+} from "./sandbox/session-lifecycle.js";
+export {
+  createSandboxManifest,
+  validateManifest,
+  materializeSandboxManifest,
+  type SandboxManifest,
+  type SandboxManifestEntry,
+  type MaterializedManifestEntry,
+  type MaterializeSandboxManifestResult,
+} from "./sandbox/manifest.js";
+export {
   proposeRule,
   proposeRuleCandidates,
   draftToRule,
   type RuleDraft,
 } from "./sandbox/request-rule.js";
+export {
+  evaluateGuardrails,
+  defineInputGuardrail,
+  defineToolGuardrail,
+  type GuardrailScope,
+  type GuardrailMode,
+  type GuardrailContext,
+  type GuardrailTarget,
+  type GuardrailTripwire,
+  type GuardrailCheck,
+  type GuardrailEvaluation,
+} from "./guardrails/tripwire.js";
+export {
+  createDefaultGuardrailPolicyPack,
+  createDestructiveCommandToolGuardrail,
+  createPromptInjectionInputGuardrail,
+  createProtectedPathToolGuardrail,
+  createSecretExfiltrationInputGuardrail,
+  createSecretWriteToolGuardrail,
+  type GuardrailPolicyPackOptions,
+} from "./guardrails/policy-packs.js";
 
 // ── MCP (tiered tool loading — 7/14/42+ saves 7k tokens) ─────────────
 export {
@@ -1463,6 +1726,12 @@ export { LineAdapter } from "./channels/line.js";
 export { ViberAdapter } from "./channels/viber.js";
 export { DingTalkAdapter } from "./channels/dingtalk.js";
 export { FeishuAdapter } from "./channels/feishu.js";
+export { BlueBubblesAdapter } from "./channels/bluebubbles.js";
+export { QQBotAdapter } from "./channels/qq.js";
+export { MattermostAdapter } from "./channels/mattermost.js";
+export { HomeAssistantAdapter } from "./channels/home-assistant.js";
+export { WeComAdapter } from "./channels/wechat.js";
+export { WeixinOfficialAccountAdapter } from "./channels/weixin.js";
 
 // ── UI Terminal Blocks (OSC 133 — Warp parity) ───────────────────────
 export { Osc133Parser, OSC_133, type BlockEvent } from "./ui/terminal-blocks/osc-133-parser.js";
@@ -1487,7 +1756,20 @@ export { DeferredToolFilterMiddleware } from "./middleware/deferred-tool-filter.
 // shadow-git is already exported earlier in this file via existing entry
 
 // ── Security (extended) ─────────────────────────────────
-export { SkillsGuard, type SkillScanResult } from "./security/skills-guard.js";
+export {
+  SkillsGuard,
+  resolveTrustLevel,
+  determineVerdict,
+  shouldAllowInstall,
+  contentHash,
+  INSTALL_POLICY,
+  INVISIBLE_CHARS,
+  type SkillScanResult,
+  type SecurityIssue,
+  type TrustLevel,
+  type SkillVerdict,
+  type InstallDecision,
+} from "./security/skills-guard.js";
 export { HashAuditChain, type AuditEntry } from "./security/hash-audit-chain.js";
 export {
   redactSecretText,
@@ -1976,7 +2258,7 @@ export {
 export {
   CodemapBuilder,
   type CodeNode,
-  type CodeEdge,
+  type CodeEdge as CodeGraphEdge,
   type CodemapResult,
   type NodeType,
   type EdgeType,
@@ -2051,6 +2333,17 @@ export {
   type ContextEntry,
   type ContextTreeStats,
 } from "./memory/context-tree-files.js";
+export {
+  MEMORY_SHEPHERD_DEFAULT_INTERVAL_MS,
+  MEMORY_SHEPHERD_SEPARATOR,
+  formatMemoryDocument,
+  shepherdMemoryFile,
+  shouldRunMemoryShepherd,
+  splitMemoryDocument,
+  type MemoryShepherdOptions,
+  type MemoryShepherdResult,
+  type MemoryShepherdSnapshot,
+} from "./memory/memory-shepherd.js";
 
 // ── Phase E — Auto-Classifier (Claude Auto Mode) ───────
 export {
@@ -2059,6 +2352,74 @@ export {
   type ClassifierConfig,
   type AutoModeState,
 } from "./security/auto-classifier.js";
+export {
+  AUTO_MODE_RULES,
+  classifyAutoModeToolCall,
+  defaultAutoModeSemanticRules,
+  type AutoModeClassifierDecision,
+  type AutoModeClassifierRule,
+  type AutoModeClassification,
+  type AutoModeRulePattern,
+  type AutoModeToolCall,
+} from "./security/auto-mode-classifier.js";
+export {
+  assertCloudPromptScrubbed,
+  isLocalInferenceProvider,
+  scrubPiiForProvider,
+  type PrivacyShieldResult,
+} from "./security/pii-scrubber.js";
+export {
+  detectHardwareProfile,
+  scoreHardwareModel,
+  selectBestHardwareModel,
+  type GpuBackend,
+  type HardwareAwareModel,
+  type HardwareProfile,
+  type HardwareSelection,
+} from "./providers/hardware-tier.js";
+export {
+  ServiceManifestV1Schema,
+  manifestSupportsGpuBackend,
+  parseServiceManifestV1,
+  type ServiceManifestParseResult,
+  type ServiceManifestV1,
+} from "./plugins/service-manifest.js";
+export {
+  createTokenSpy,
+  type TokenSpy,
+  type TokenSpyConfig,
+  type TokenSpyEvent,
+  type TokenSpySummary,
+} from "./observability/token-spy.js";
+export {
+  extractRoutes,
+  type ExtractedRoute,
+  type SupportedRouteFramework,
+} from "./extraction/routes.js";
+export {
+  buildWithGrep,
+  buildWithTreeSitter,
+  codegraphCallers,
+  codegraphCallees,
+  codegraphExplore,
+  codegraphImpact,
+  defaultGraphPath,
+  defaultGraphSqlitePath,
+  findCodeGraphNode,
+  loadCodeGraph,
+  loadCodeGraphSqlite,
+  saveCodeGraph,
+  saveCodeGraphSqlite,
+  type BuildOptions,
+  type BuildResult,
+  type CodeEdge,
+  type CodeGraph,
+  type CodeGraphQueryResult,
+  type CodeNode as CodeGraphNode,
+  type EdgeKind,
+  type SymbolKind,
+  type TreeSitterShim,
+} from "./intelligence/code-graph.js";
 
 // ── Phase E — Flow Tracker (Windsurf Cascade) ──────────
 export {
@@ -2274,15 +2635,40 @@ export {
   type TaskPriority as TaskToolPriority,
 } from "./tools/task-tool.js";
 
-// ── Round 63 — CLI-Anything scaffold-only port (HKUDS/CLI-Anything) ──
+// ── Round 63 — CLI-Anything 7-phase generator (HKUDS/CLI-Anything) ──
 export {
   analyzeProject,
+  designCliHarness,
   emitScaffoldedCli,
+  emitCliReadme,
+  emitCliTestPlan,
+  emitGeneratedCliTests,
+  emitHarnessGuide,
+  emitPublishManifestPatch,
+  generateCliHarness,
   writeScaffold,
+  writeGeneratedCliHarness,
+  CLI_GENERATION_PHASES,
+  type CliCommandDesign,
+  type CliGenerationPhase,
+  type CliHarnessDesign,
+  type CliHarnessGeneration,
+  type GeneratedCliFile,
+  type GeneratedCliWriteResult,
   type ScaffoldInput,
   type ProjectAnalysis,
   type ScaffoldResult,
 } from "./skills/cli-anything.js";
+
+export {
+  buildPreviewBundle,
+  validatePreviewBundle,
+  type PreviewArtifact,
+  type PreviewBundle,
+  type PreviewCheck,
+  type PreviewIssue,
+  type PreviewValidationResult,
+} from "./intelligence/preview-loop.js";
 
 // ── Round 63 turn-23 — public-tier anonymous adapters ─────────────────
 //
@@ -2316,6 +2702,15 @@ export {
   buildDefaultPublicTierChain,
   createPublicTierFallbackChain,
 } from "./providers/public-tier/fallback-chain.js";
+export {
+  loadRuntimeProviderDefaults,
+  runtimeRegistrationsToDefaults,
+  type RuntimeProviderLoadOptions,
+  type RuntimeProviderLoadResult,
+  type RuntimeProviderManifest,
+  type RuntimeProviderRegistration,
+  type RuntimeProviderSkipped,
+} from "./providers/adapter-registry.js";
 
 // Round 63 lane-B ports (src/ports/*) — surfaced via the public barrel
 // so external consumers and the CLI orphan-wires can discover them
@@ -2943,6 +3338,31 @@ export {
   type ConductOutcome,
   type ConductOptions,
 } from "./orchestration/symphony/conductor.js";
+export {
+  createAutonomousSymphonyRunner,
+  runSymphonyWorkflow,
+  type SymphonyAgentRunner,
+  type SymphonyAgentTurnInput,
+  type SymphonyAgentTurnOutput,
+  type SymphonyIssue,
+  type SymphonyIssueRunResult,
+  type SymphonyIssueState,
+  type SymphonyProgressUpdate,
+  type SymphonyRunStatus,
+  type SymphonyTracker,
+  type SymphonyWorkflowConfig,
+  type SymphonyWorkflowEvent,
+  type SymphonyWorkflowResult,
+} from "./orchestration/symphony/workflow-orchestrator.js";
+export {
+  GitHubIssueTracker,
+  JiraIssueTracker,
+  LinearIssueTracker,
+  type GitHubIssueTrackerConfig,
+  type JiraIssueTrackerConfig,
+  type LinearIssueTrackerConfig,
+  type SymphonyFetch,
+} from "./orchestration/symphony/trackers.js";
 
 // Fact-extraction — mem0 atomic-fact extractor (caller injects LLM)
 export {

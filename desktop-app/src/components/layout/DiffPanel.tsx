@@ -13,7 +13,7 @@ const DIVIDER_WIDTH = 4;
 
 /**
  * Real diffs arrive via `window.dispatchEvent(new CustomEvent('wotann:diff-update', {detail: FileDiff}))`.
- * TODO(Phase-D): wire useStreaming.ts to emit these on edit_file / write_file tool calls.
+ * `useStreaming.ts` emits this event for edit_file / write_file tool calls.
  */
 interface FileDiff {
   readonly path: string;

@@ -11,6 +11,7 @@
 
 import type { ScreenElement, Perception, ElementRef } from "./types.js";
 import { comprehendPage, type PageSummary } from "../intelligence/perception/page-comprehension.js";
+import { sanitizePerceptionForModelSync } from "./screenshot-redactor.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -187,22 +188,23 @@ export class PerceptionAdapter {
     contextWindow: number = 200_000,
     extras: AdaptExtras = {},
   ): PerceptionOutput {
+    const safePerception = sanitizePerceptionForModelSync(perception);
     const maxElements = this.getElementBudget(contextWindow);
-    const elements = pruneElements(perception.elements, maxElements);
+    const elements = pruneElements(safePerception.elements, maxElements);
     const pageSummary = this.summarizePage(extras.htmlSnapshot);
 
     let base: PerceptionOutput;
     switch (tier) {
       case "frontier-vision":
-        base = adaptForFrontierVision(perception, elements, maxElements);
+        base = adaptForFrontierVision(safePerception, elements, maxElements);
         break;
 
       case "small-vision":
-        base = adaptForSmallVision(perception, elements, maxElements);
+        base = adaptForSmallVision(safePerception, elements, maxElements);
         break;
 
       case "text-only":
-        base = adaptForTextOnly(perception, elements, maxElements);
+        base = adaptForTextOnly(safePerception, elements, maxElements);
         break;
     }
 

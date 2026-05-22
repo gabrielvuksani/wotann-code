@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { HookPayload } from "../hooks/engine.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -42,6 +43,10 @@ export interface CleanupResult {
   readonly removedIds: readonly string[];
 }
 
+export interface TaskIsolationHooks {
+  fire(payload: HookPayload): Promise<unknown>;
+}
+
 // ── Constants ──────────────────────────────────────────
 
 const BRANCH_PREFIX = "wotann/task/";
@@ -54,10 +59,12 @@ export class TaskIsolationManager {
   private readonly repoRoot: string;
   private readonly isolationDir: string;
   private readonly tasks: Map<string, IsolatedTask> = new Map();
+  private readonly hookEngine?: TaskIsolationHooks;
 
-  constructor(repoRoot: string, isolationDir: string) {
+  constructor(repoRoot: string, isolationDir: string, hookEngine?: TaskIsolationHooks) {
     this.repoRoot = repoRoot;
     this.isolationDir = isolationDir;
+    this.hookEngine = hookEngine;
   }
 
   /**
@@ -100,6 +107,7 @@ export class TaskIsolationManager {
     };
 
     this.tasks.set(id, isolated);
+    await this.fireWorktreeHook("WorktreeCreate", isolated, { source: "task-isolation" });
     return isolated;
   }
 
@@ -191,6 +199,10 @@ export class TaskIsolationManager {
 
     await this.removeWorktree(task);
     this.tasks.delete(taskId);
+    await this.fireWorktreeHook("WorktreeRemove", task, {
+      source: "task-isolation",
+      reason: "discard",
+    });
     return true;
   }
 
@@ -236,6 +248,10 @@ export class TaskIsolationManager {
         await this.removeWorktree(task);
         this.tasks.delete(id);
         removedIds.push(id);
+        await this.fireWorktreeHook("WorktreeRemove", task, {
+          source: "task-isolation",
+          reason: "cleanup",
+        });
       }
     }
 
@@ -303,6 +319,29 @@ export class TaskIsolationManager {
     } catch {
       return null;
     }
+  }
+
+  private async fireWorktreeHook(
+    event: "WorktreeCreate" | "WorktreeRemove",
+    task: IsolatedTask,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.hookEngine) return;
+    await this.hookEngine.fire({
+      event,
+      cwd: this.repoRoot,
+      filePath: task.worktreePath,
+      content: `${event}: ${task.id} (${task.branch})`,
+      timestamp: Date.now(),
+      hookSpecificInput: {
+        taskId: task.id,
+        branch: task.branch,
+        workspaceRoot: task.worktreePath,
+        status: task.status,
+        task: task.task,
+        ...extra,
+      },
+    });
   }
 }
 

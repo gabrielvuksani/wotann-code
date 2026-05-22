@@ -50,6 +50,9 @@ const LOCAL_PROVIDERS = new Set([
 const FREE_PROVIDERS = new Set([
   "free",                    // Groq/Cerebras/OpenRouter free tiers
   "gemini",                  // Google AI Studio free tier
+  "public",                  // Anonymous public endpoint (Pollinations)
+  "groq",                    // Groq free tier
+  "huggingface",             // Hugging Face free inference tier
 ]);
 
 const API_PROVIDERS = new Set([

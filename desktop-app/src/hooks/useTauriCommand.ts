@@ -225,6 +225,26 @@ export interface ProviderCostBreakdown {
   readonly percentage: number;
 }
 
+export interface TaskCostSnapshot {
+  readonly taskId: string;
+  readonly label: string;
+  readonly totalUsd: number;
+  readonly capUsd: number | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly turns: number;
+  readonly startedAt: number;
+  readonly lastTurnAt: number;
+}
+
+export interface SkillTelemetryCorpus {
+  readonly skill: string;
+  readonly path: string;
+  readonly skipped: number;
+  readonly positives: readonly string[];
+  readonly negatives: readonly string[];
+}
+
 export interface ArbitrageEstimate {
   readonly provider: string;
   readonly model: string;
@@ -572,6 +592,15 @@ export const commands = {
   getCost: () => invoke<CostSnapshot>("get_cost"),
 
   getCostDetails: () => invoke<CostDetailSnapshot>("get_cost_details"),
+
+  listTaskCosts: async () => {
+    const response = await commands.rpcCall("task.cost.list");
+    const object = response && typeof response === "object" ? response as { tasks?: unknown } : {};
+    return Array.isArray(object.tasks) ? object.tasks as readonly TaskCostSnapshot[] : [];
+  },
+
+  setTaskCostCap: (taskId: string, capUsd: number | null) =>
+    commands.rpcCall("task.cost.set_cap", { taskId, capUsd }),
 
   enhancePrompt: (prompt: string, style?: string) =>
     invoke<EnhanceResponse>("enhance_prompt", { prompt, style: style ?? "detailed" }),
@@ -940,6 +969,21 @@ export const commands = {
 
   searchSkills: (query: string) =>
     invoke<readonly SkillInfo[]>("search_skills", { query }),
+
+  skillTelemetryCorpus: async (skill: string, maxEach = 20): Promise<SkillTelemetryCorpus> => {
+    const response = await commands.rpcCall("skill.telemetry_corpus", { skill, maxEach });
+    const object = response && typeof response === "object" ? response as Partial<SkillTelemetryCorpus> : {};
+    return {
+      skill,
+      path: typeof object.path === "string" ? object.path : "",
+      skipped: typeof object.skipped === "number" ? object.skipped : 0,
+      positives: Array.isArray(object.positives) ? object.positives.filter((v): v is string => typeof v === "string") : [],
+      negatives: Array.isArray(object.negatives) ? object.negatives.filter((v): v is string => typeof v === "string") : [],
+    };
+  },
+
+  markSkillTelemetryOutcome: (sessionId: string, outcome: "ok" | "regret" | "unknown") =>
+    commands.rpcCall("skill.telemetry_mark_outcome", { sessionId, outcome }),
 
   triggerDream: () =>
     invoke<DreamResult>("trigger_dream"),

@@ -1,36 +1,3 @@
-/*
- * WOTANN Android :app module build.gradle.kts — V9 FT.3.3 scaffold.
- *
- * WHAT: Module-level Gradle build for the single-module WOTANN
- *   Android app. Declares Compose, Hilt, Room, Retrofit, OkHttp,
- *   WorkManager, Glance, BiometricPrompt, Camera (for QR), NSD, and
- *   the Material 3 Expressive + Haze glass libraries.
- *
- * WHY: §FT.3.3 ships a native 4-tab app per V9 spec — the same UX as
- *   iOS but with Android-native idioms. The dependency list mirrors
- *   the iOS Package.swift and the Tauri-Mobile plan, normalised to
- *   Android equivalents.
- *
- * WHERE: Read by Gradle after settings.gradle.kts and the root
- *   build.gradle.kts. Drives everything from the AGP variant config
- *   to the ProGuard rules.
- *
- * HOW:
- *   - compileSdk = 36 — Android 16 / Vanilla Ice Cream / VIC
- *   - minSdk = 26 — Android 8 / Oreo. This is the floor for
- *     foreground-service rules and Glance widgets we need.
- *   - targetSdk = 36 — match compileSdk so we get the latest
- *     foreground-service restrictions surfaced at runtime.
- *   - kotlinCompilerExtensionVersion is gone in Kotlin 2.0 — the
- *     Compose plugin handles it. We declare composeOptions { } only
- *     for the `kotlinCompilerExtensionVersion` fallback if anyone
- *     pins to the legacy plugin chain.
- *
- * Honest stub: the actual implementation of every feature is in
- * separate Kotlin files under src/main/kotlin/com/wotann/android/.
- * This file ONLY declares the build configuration — no runtime logic.
- */
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -38,6 +5,16 @@ plugins {
     id("com.google.devtools.ksp")
     id("com.google.dagger.hilt.android")
 }
+
+val releaseKeystorePath = providers.environmentVariable("WOTANN_ANDROID_KEYSTORE_PATH").orNull
+val releaseKeystorePassword = providers.environmentVariable("WOTANN_ANDROID_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("WOTANN_ANDROID_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("WOTANN_ANDROID_KEY_PASSWORD").orNull
+val hasReleaseSigning =
+    releaseKeystorePath != null &&
+        releaseKeystorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null
 
 android {
     namespace = "com.wotann.android"
@@ -57,10 +34,24 @@ android {
         resourceConfigurations += setOf("en")
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -131,7 +122,7 @@ dependencies {
     // ── Navigation ─────────────────────────────────────────────────
     implementation("androidx.navigation:navigation-compose:2.8.3")
     // Adaptive layouts for foldables / tablets / large screens.
-    implementation("androidx.compose.material3.adaptive:adaptive-navigation-suite:1.0.0")
+    implementation("androidx.compose.material3:material3-adaptive-navigation-suite:1.3.0")
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.0.0")
 
     // ── Hilt (DI) ──────────────────────────────────────────────────
@@ -206,4 +197,8 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }

@@ -131,6 +131,9 @@ export type AppView =
   // Mounted in AppShell.tsx; reachable via setView()/command palette.
   | "code-outline"
   | "action-items"
+  | "verifier"
+  | "lsp"
+  | "composer"
   // Episodes wire (2026-05-17) — surface over the daemon's
   // episodes.list/get/recall/patterns RPCs. EpisodicMemory was fully
   // implemented but had ZERO user-facing surface before this route.

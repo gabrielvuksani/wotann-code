@@ -4,6 +4,7 @@ import type { AgentMessage } from "./types.js";
 import type { CompactionStage, ContextWindowIntelligence } from "../context/window-intelligence.js";
 import type { MemoryStore } from "../memory/store.js";
 import type { SkillRegistry } from "../skills/loader.js";
+import type { SkillRuntimeCapabilityDeclaration } from "../skills/runtime-capabilities.js";
 import { compactByImportance, type Turn } from "../context/importance-compactor.js";
 import { applyStage0PressureRelief } from "../context/maximizer.js";
 import { DEFAULT_STAGE0_TRUNCATION, type Stage0TruncationConfig } from "../context/limits.js";
@@ -12,6 +13,7 @@ export interface SkillActivationResult {
   readonly names: readonly string[];
   readonly prompt: string;
   readonly referencedPaths: readonly string[];
+  readonly capabilities: readonly SkillRuntimeCapabilityDeclaration[];
   /**
    * Top scoring candidates considered during activation. Used by the
    * activation-telemetry sink to mine near-miss negatives for the
@@ -118,10 +120,19 @@ export function buildSkillActivationPrompt(
         ].join("\n")
       : "";
 
-  const loadedSections = selectedNames
+  const loadedSkills = selectedNames
     .map((name) => skillRegistry.loadSkill(name))
-    .filter((skill): skill is NonNullable<typeof skill> => skill !== null)
-    .map((skill) => {
+    .filter((skill): skill is NonNullable<typeof skill> => skill !== null);
+  const capabilities = loadedSkills.map((skill) =>
+    Object.freeze({
+      name: skill.metadata.name,
+      allowedTools: skill.metadata.allowedTools,
+      pathsRead: skill.metadata.pathsRead,
+      pathsWrite: skill.metadata.pathsWrite,
+      networkEndpoints: skill.metadata.networkEndpoints,
+    }),
+  );
+  const loadedSections = loadedSkills.map((skill) => {
       const content = stripFrontmatter(skill.content).trim().slice(0, MAX_SKILL_CHARS);
       return [`### Skill: ${skill.metadata.name}`, skill.metadata.description, content]
         .filter(Boolean)
@@ -145,6 +156,7 @@ export function buildSkillActivationPrompt(
     names: selectedNames,
     prompt: promptText,
     referencedPaths,
+    capabilities: Object.freeze(capabilities),
     candidates: Object.freeze(unifiedCandidates.slice(0, 8)),
   };
 }

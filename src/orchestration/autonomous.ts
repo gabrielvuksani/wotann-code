@@ -1513,18 +1513,10 @@ export class AutonomousExecutor {
       }
 
       // ── Phase-13: sandboxed multi-patch voting + elo-tournament wire ──
-      //
-      // Zombie-wire for the "elo-tournament" strategy of multi-patch-voter.
-      // Two opt-in mechanisms preserve backward-compat:
-      //   1. Caller supplies `getMultiPatchCandidates` (original behavior).
-      //   2. Caller sets `voterStrategy !== undefined` AND env opts in
-      //      via `WOTANN_MULTI_PATCH > 1` — the default candidate provider
-      //      below kicks in. The default provider gathers patches from
-      //      the session's parallel approaches (currently just synthesizes
-      //      a single-candidate package keyed off the most recent output
-      //      — `voteOnPatches` short-circuits below the >1 threshold so
-      //      this is a no-op until real parallel-approach plumbing arrives).
-      //
+      // Fires only when the caller supplies real candidate patches. Earlier
+      // builds had an empty default provider here; that made the wire look
+      // active while never scoring anything. No candidate callback means no
+      // vote, preserving backward compatibility without a placeholder path.
       // Auto-strategy logic: when `voterStrategy === "auto"` and the
       // candidate count is >= 3, elo-tournament's Swiss-pairing buys real
       // confidence. Below 3 candidates the elo wash collapses to a 1v1
@@ -1532,14 +1524,9 @@ export class AutonomousExecutor {
       // so we stay on single-score there.
       const multiN = Number(process.env["WOTANN_MULTI_PATCH"] ?? "0");
       const voterStrategyConfig = this.config.voterStrategy ?? "auto";
-      const wantVoter =
-        callbacks?.getMultiPatchCandidates !== undefined ||
-        (multiN > 1 && voterStrategyConfig !== "auto");
-      if (multiN > 1 && wantVoter) {
+      if (multiN > 1 && callbacks?.getMultiPatchCandidates !== undefined) {
         try {
-          const pkg = callbacks?.getMultiPatchCandidates
-            ? await callbacks.getMultiPatchCandidates()
-            : this.defaultMultiPatchCandidatesProvider();
+          const pkg = await callbacks.getMultiPatchCandidates();
           if (pkg && pkg.patches.length > 1) {
             // Compute the effective voting strategy:
             //   "auto" + >=3 candidates  => elo-tournament
@@ -2167,33 +2154,6 @@ export class AutonomousExecutor {
     } catch (err) {
       console.warn(`[autonomous] trajectory save failed: ${(err as Error).message}`);
     }
-  }
-
-  /**
-   * Default candidate provider for the multi-patch voter wire when the
-   * caller opts into `voterStrategy !== undefined` (via config) but does
-   * NOT supply a `getMultiPatchCandidates` callback.
-   *
-   * Today this returns an empty candidate set keyed off the current
-   * working directory — the `voteOnPatches` call short-circuits because
-   * `patches.length > 1` is false. The shape stays correct so future
-   * parallel-approach plumbing (multiple agents writing speculative
-   * patches into the session) can drop candidates here without
-   * touching the autonomous loop again.
-   *
-   * Honest stub: returns a typed package rather than `null` so the
-   * wire is observable in tests (callers know the default fired vs.
-   * the early-exit path took over).
-   */
-  private defaultMultiPatchCandidatesProvider(): {
-    readonly patches: readonly PatchDescriptor[];
-    readonly workDir: string;
-    readonly votingOptions?: VotingOptions;
-  } {
-    return {
-      patches: [],
-      workDir: process.cwd(),
-    };
   }
 
   /**

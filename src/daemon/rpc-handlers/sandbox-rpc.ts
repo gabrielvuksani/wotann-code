@@ -30,6 +30,8 @@ import {
   listAvailableBackends,
   type BackendListing,
 } from "../../sandbox/execution-environments.js";
+import { DockerSandbox, type SandboxConfig, type VolumeMount } from "../../sandbox/docker-backend.js";
+import { SandboxSessionLifecycle } from "../../sandbox/session-lifecycle.js";
 import { createBackendChain, type BackendType } from "../../sandbox/terminal-backends.js";
 
 // ── Types ────────────────────────────────────────────────
@@ -69,6 +71,34 @@ export interface SandboxExecResult {
   readonly chain: readonly string[];
 }
 
+export interface SandboxSessionExecParams {
+  readonly sessionId: string;
+  readonly command: string;
+  readonly image?: string;
+  readonly workingDir?: string;
+  readonly timeoutMs?: number;
+  readonly networkPolicy?: "none" | "restricted" | "full";
+  readonly memoryMb?: number;
+  readonly cpuLimit?: number;
+  readonly volumes?: readonly VolumeMount[];
+}
+
+export interface SandboxSessionExecResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly oomKilled: boolean;
+  readonly sessionId: string;
+  readonly containerId: string;
+  readonly configHash: string;
+  readonly recreated: boolean;
+}
+
+export interface RegisterSandboxHandlersOptions {
+  readonly lifecycle?: SandboxSessionLifecycle;
+}
+
 // ── Helpers ──────────────────────────────────────────────
 
 function parseChain(raw: string | undefined): {
@@ -96,6 +126,53 @@ function asString(x: unknown): string | undefined {
 
 function asPositiveNumber(x: unknown): number | undefined {
   return typeof x === "number" && Number.isFinite(x) && x > 0 ? x : undefined;
+}
+
+function asNetworkPolicy(x: unknown): SandboxConfig["networkPolicy"] | undefined {
+  return x === "none" || x === "restricted" || x === "full" ? x : undefined;
+}
+
+function asVolumes(x: unknown): readonly VolumeMount[] {
+  if (x === undefined) return [];
+  if (!Array.isArray(x)) {
+    throw Object.assign(new Error("sandbox.session.exec: 'volumes' must be an array"), {
+      code: -32602,
+    });
+  }
+  return x.map((item, index) => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      typeof (item as { hostPath?: unknown }).hostPath !== "string" ||
+      typeof (item as { containerPath?: unknown }).containerPath !== "string" ||
+      typeof (item as { readOnly?: unknown }).readOnly !== "boolean"
+    ) {
+      throw Object.assign(
+        new Error(
+          `sandbox.session.exec: volumes[${index}] must include hostPath, containerPath, readOnly`,
+        ),
+        { code: -32602 },
+      );
+    }
+    const volume = item as VolumeMount;
+    return {
+      hostPath: volume.hostPath,
+      containerPath: volume.containerPath,
+      readOnly: volume.readOnly,
+    };
+  });
+}
+
+function buildSessionConfig(params: Record<string, unknown>): SandboxConfig {
+  return {
+    tier: "docker",
+    image: asString(params["image"]) ?? "node:20-slim",
+    memoryMb: asPositiveNumber(params["memoryMb"]) ?? 512,
+    cpuLimit: asPositiveNumber(params["cpuLimit"]) ?? 1,
+    timeoutMs: asPositiveNumber(params["timeoutMs"]) ?? 30_000,
+    networkPolicy: asNetworkPolicy(params["networkPolicy"]) ?? "none",
+    volumes: asVolumes(params["volumes"]),
+  };
 }
 
 // ── Handlers ─────────────────────────────────────────────
@@ -146,6 +223,58 @@ const handleSandboxExec: Handler = async (params) => {
   return envelope;
 };
 
+function makeSandboxSessionExec(lifecycle: SandboxSessionLifecycle): Handler {
+  return async (params) => {
+    const sessionId = asString(params["sessionId"]);
+    if (!sessionId) {
+      throw Object.assign(new Error("sandbox.session.exec: 'sessionId' is required"), {
+        code: -32602,
+      });
+    }
+    const command = asString(params["command"]);
+    if (!command) {
+      throw Object.assign(new Error("sandbox.session.exec: 'command' is required"), {
+        code: -32602,
+      });
+    }
+    const config = buildSessionConfig(params);
+    const run = await lifecycle.execute(
+      sessionId,
+      config,
+      command,
+      asString(params["workingDir"]),
+    );
+    const envelope: SandboxSessionExecResult = {
+      stdout: run.result.stdout,
+      stderr: run.result.stderr,
+      exitCode: run.result.exitCode,
+      durationMs: run.result.durationMs,
+      oomKilled: run.result.oomKilled,
+      sessionId: run.session.sessionId,
+      containerId: run.session.containerId,
+      configHash: run.session.configHash,
+      recreated: run.recreated,
+    };
+    return envelope;
+  };
+}
+
+function makeSandboxSessionList(lifecycle: SandboxSessionLifecycle): Handler {
+  return async () => ({ sessions: lifecycle.list() });
+}
+
+function makeSandboxSessionDestroy(lifecycle: SandboxSessionLifecycle): Handler {
+  return async (params) => {
+    const sessionId = asString(params["sessionId"]);
+    if (!sessionId) {
+      throw Object.assign(new Error("sandbox.session.destroy: 'sessionId' is required"), {
+        code: -32602,
+      });
+    }
+    return { destroyed: await lifecycle.destroy(sessionId) };
+  };
+}
+
 // ── Registration ─────────────────────────────────────────
 
 /**
@@ -156,9 +285,17 @@ const handleSandboxExec: Handler = async (params) => {
  * method registry exposes `sandbox.list` and `sandbox.exec` to every
  * surface that speaks RPC (Desktop, iOS, MCP).
  */
-export function registerSandboxHandlers(handlers: Map<string, Handler>): void {
+export function registerSandboxHandlers(
+  handlers: Map<string, Handler>,
+  options: RegisterSandboxHandlersOptions = {},
+): void {
+  const lifecycle =
+    options.lifecycle ?? new SandboxSessionLifecycle({ provider: new DockerSandbox() });
   handlers.set("sandbox.list", handleSandboxList);
   handlers.set("sandbox.exec", handleSandboxExec);
+  handlers.set("sandbox.session.exec", makeSandboxSessionExec(lifecycle));
+  handlers.set("sandbox.session.list", makeSandboxSessionList(lifecycle));
+  handlers.set("sandbox.session.destroy", makeSandboxSessionDestroy(lifecycle));
 }
 
 // ── Test-only handle exports ─────────────────────────────
@@ -166,6 +303,10 @@ export function registerSandboxHandlers(handlers: Map<string, Handler>): void {
 export const _testOnly = {
   handleSandboxList,
   handleSandboxExec,
+  makeSandboxSessionExec,
+  makeSandboxSessionList,
+  makeSandboxSessionDestroy,
+  buildSessionConfig,
   parseChain,
   VALID_BACKEND_TYPES,
 } as const;

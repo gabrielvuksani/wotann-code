@@ -6,16 +6,15 @@ directory: `android/build.gradle.kts`, `android/settings.gradle.kts`,
 and the pairing source
 (`android/app/src/main/kotlin/com/wotann/android/ui/pairing/PairingScreen.kt`).
 
-## Honest status: NOT Play Store available — early scaffold, build-from-source
+## Honest status: NOT Play Store available — early native companion
 
-**The Android app is not published to Google Play, and there is no APK
-or AAB in the GitHub releases** (the release pipeline ships only
-CLI/desktop assets — macOS DMG plus three SEA binaries; no Android
-artifact). The Android project is an **early native scaffold**: the
-build files describe themselves as the "V9 FT.3.3 scaffold" and
+**The Android app is not published to Google Play.** The project now has
+a signed-release CI lane for tags/manual dispatches, but public Android
+release artifacts still depend on repository signing secrets and release
+promotion. The Android project is an **early native companion**:
 `android/app/build.gradle.kts` declares `versionName = "0.5.0-rc.1"`,
-`versionCode = 1`. The only way to run it today is to **build it
-yourself from source with the Android toolchain**.
+`versionCode = 1`. The reliable path today is still to **build it from
+source with the Android toolchain**.
 
 Functional caveats grounded in the source comments:
 
@@ -63,11 +62,6 @@ Functional caveats grounded in the source comments:
    ./gradlew :app:assembleDebug
    ```
 
-   > There is no committed Gradle wrapper jar shown in the tree; if
-   > `./gradlew` is unavailable, open `wotann/android` in Android
-   > Studio (Giraffe/Koala or newer for AGP 8.7) and let it generate
-   > the wrapper, or run with a locally installed Gradle 8.10+.
-
    The debug variant installs under the application id
    `com.wotann.android.debug` (`applicationIdSuffix = ".debug"` in
    `android/app/build.gradle.kts`).
@@ -82,6 +76,29 @@ Functional caveats grounded in the source comments:
 
    Alternatively, run directly from Android Studio with the **app**
    run configuration.
+
+---
+
+## Signed release build
+
+Release signing is environment-driven so private keys are never committed.
+Set these variables locally, or configure the matching GitHub Secrets for
+the `Android signed release bundle` workflow job:
+
+```bash
+export WOTANN_ANDROID_KEYSTORE_PATH=/absolute/path/to/wotann-release.jks
+export WOTANN_ANDROID_KEYSTORE_PASSWORD=...
+export WOTANN_ANDROID_KEY_ALIAS=...
+export WOTANN_ANDROID_KEY_PASSWORD=...
+./gradlew :app:assembleRelease :app:bundleRelease
+```
+
+In GitHub Actions, store the base64-encoded keystore as
+`ANDROID_RELEASE_KEYSTORE_BASE64` plus the three password/alias secrets.
+The workflow decodes the keystore into the runner temp directory, builds
+both APK and AAB outputs, and uploads them as the `android-release`
+artifact. If any signing secret is missing, the release job fails before
+Gradle runs.
 
 ---
 
@@ -165,10 +182,10 @@ or manual URL.
 
 ## Honest status summary
 
-**Build-from-source only — early scaffold, not Play Store ready.**
-Evidence: `versionName = "0.5.0-rc.1"`, `versionCode = 1`; build files
-self-describe as the "V9 FT.3.3 scaffold"; no APK/AAB in GitHub
-releases; QR pairing explicitly deferred in `PairingScreen.kt` (NSD +
-manual URL only). Requires JDK 17 + Android SDK 36, runs on Android 8+
-(`minSdk = 26`), and is a **companion** that must pair to a desktop/CLI
-daemon via `wotann link` (ECDH + PIN, default port 3849).
+**Early companion, not Play Store ready.** Evidence:
+`versionName = "0.5.0-rc.1"`, `versionCode = 1`; release signing is wired
+through env/GitHub Secrets but publication still requires store
+credentials and promotion; QR pairing is deferred in `PairingScreen.kt`
+(NSD + manual URL only). Requires JDK 17 + Android SDK 36, runs on Android
+8+ (`minSdk = 26`), and must pair to a desktop/CLI daemon via
+`wotann link` (ECDH + PIN, default port 3849).

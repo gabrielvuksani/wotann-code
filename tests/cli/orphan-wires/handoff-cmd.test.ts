@@ -16,7 +16,7 @@ describe("wotann ow handoff", () => {
     expect(sub).toBeDefined();
   });
 
-  it("emits a successful handoff outcome with --json", async () => {
+  it("emits a successful registry-backed handoff outcome with --json", async () => {
     const program = new Command().exitOverride();
     registerHandoffWire(program);
 
@@ -29,17 +29,61 @@ describe("wotann ow handoff", () => {
         return true;
       });
 
-    await program.parseAsync(["handoff", "router", "specialist", "do-thing", "--json"], {
-      from: "user",
-    });
+    await program.parseAsync(
+      [
+        "handoff",
+        "planner",
+        "executor",
+        "do-thing",
+        "--history",
+        JSON.stringify([
+          { type: "message", role: "user", content: "previous user" },
+          { type: "function_call", name: "Bash", content: "{}" },
+        ]),
+        "--json",
+      ],
+      {
+        from: "user",
+      },
+    );
 
     stdoutSpy.mockRestore();
     exitSpy.mockRestore();
 
     const printed = writes.join("");
-    const parsed = JSON.parse(printed) as { ok: boolean; toAgentId: string; result?: string };
-    expect(parsed.ok).toBe(true);
-    expect(parsed.toAgentId).toBe("specialist");
-    expect(parsed.result).toContain("do-thing");
+    const parsed = JSON.parse(printed) as {
+      context: { from: string; to: string };
+      downstreamInput: { input_history: Array<{ content: string }>; input_items?: unknown[] };
+    };
+    expect(parsed.context.from).toBe("planner");
+    expect(parsed.context.to).toBe("executor");
+    expect(parsed.downstreamInput.input_history[0]?.content).toContain("previous user");
+    expect(parsed.downstreamInput.input_history[0]?.content).not.toContain("Bash");
+    expect(parsed.downstreamInput.input_items).toEqual([
+      { type: "message", role: "user", content: "do-thing" },
+    ]);
+  });
+
+  it("rejects unregistered source agents instead of fabricating an echo agent", async () => {
+    const program = new Command().exitOverride();
+    registerHandoffWire(program);
+
+    const writes: string[] = [];
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: unknown) => {
+        writes.push(typeof chunk === "string" ? chunk : String(chunk));
+        return true;
+      });
+
+    await program.parseAsync(["handoff", "ghost", "executor", "do-thing"], {
+      from: "user",
+    });
+
+    exitSpy.mockRestore();
+    stderrSpy.mockRestore();
+
+    expect(writes.join("")).toContain('unknown source agent "ghost"');
   });
 });

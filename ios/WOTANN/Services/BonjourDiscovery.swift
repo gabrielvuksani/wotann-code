@@ -20,11 +20,12 @@ class BonjourDiscovery: ObservableObject {
         let port: UInt16
         let requestId: String?
         let pin: String?
+        let nonce: String?
         let expiresAt: Date?
         let discoveredAt: Date
 
         var hasUsablePairingOffer: Bool {
-            guard let requestId, !requestId.isEmpty, let pin, !pin.isEmpty else { return false }
+            guard let requestId, !requestId.isEmpty, let pin, !pin.isEmpty, let nonce, !nonce.isEmpty else { return false }
             guard let expiresAt else { return true }
             return expiresAt > Date()
         }
@@ -36,6 +37,7 @@ class BonjourDiscovery: ObservableObject {
             port: UInt16,
             requestId: String? = nil,
             pin: String? = nil,
+            nonce: String? = nil,
             expiresAt: Date? = nil,
             discoveredAt: Date = Date()
         ) {
@@ -45,6 +47,7 @@ class BonjourDiscovery: ObservableObject {
             self.port = port
             self.requestId = requestId
             self.pin = pin
+            self.nonce = nonce
             self.expiresAt = expiresAt
             self.discoveredAt = discoveredAt
         }
@@ -110,6 +113,7 @@ class BonjourDiscovery: ObservableObject {
                 port: txtPort,
                 requestId: Self.txtValue("requestId", from: result),
                 pin: Self.txtValue("pin", from: result),
+                nonce: Self.txtValue("nonce", from: result),
                 expiresAt: Self.txtDate("expiresAt", from: result)
             )
             return
@@ -171,6 +175,7 @@ class BonjourDiscovery: ObservableObject {
         port: UInt16,
         requestId: String? = nil,
         pin: String? = nil,
+        nonce: String? = nil,
         expiresAt: Date? = nil
     ) {
         let trimmedHost = Self.normalizedHost(host)
@@ -184,6 +189,7 @@ class BonjourDiscovery: ObservableObject {
                 port: port,
                 requestId: requestId ?? existing.requestId,
                 pin: pin ?? existing.pin,
+                nonce: nonce ?? existing.nonce,
                 expiresAt: expiresAt ?? existing.expiresAt,
                 discoveredAt: Date()
             )
@@ -197,6 +203,7 @@ class BonjourDiscovery: ObservableObject {
                 port: port,
                 requestId: requestId,
                 pin: pin,
+                nonce: nonce,
                 expiresAt: expiresAt,
                 discoveredAt: Date()
             )

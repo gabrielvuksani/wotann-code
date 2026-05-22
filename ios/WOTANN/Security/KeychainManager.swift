@@ -7,6 +7,8 @@ final class KeychainManager {
 
     enum KeychainKey: String {
         case sessionToken = "session_token"
+        case sessionTokenExpiresAt = "session_token_expires_at"
+        case sessionTokenRotationDueAt = "session_token_rotation_due_at"
         case sharedSecret = "shared_secret"
         case deviceId = "device_id"
         case pairingData = "pairing_data"

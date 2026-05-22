@@ -30,6 +30,27 @@ export interface Perception {
   readonly elements: readonly ScreenElement[];
   readonly activeWindow: ActiveWindow;
   readonly timestamp: number;
+  readonly redaction?: ScreenshotRedactionReport;
+}
+
+export type ScreenshotRedactionCategory =
+  | "password_field"
+  | "secret_pattern"
+  | "credit_card"
+  | "pii"
+  | "clipboard"
+  | "notification"
+  | "user_zone";
+
+export interface ScreenshotRedactionReport {
+  readonly sensitiveDetected: boolean;
+  readonly imageRedacted: boolean;
+  readonly imageOmitted: boolean;
+  readonly elementTextRedacted: number;
+  readonly regionCount: number;
+  readonly unredactableRegionCount: number;
+  readonly categoryCounts: Partial<Record<ScreenshotRedactionCategory, number>>;
+  readonly skippedReason?: string;
 }
 
 export type Modifier = "ctrl" | "alt" | "shift" | "cmd" | "super";

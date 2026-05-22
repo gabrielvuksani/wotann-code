@@ -12,7 +12,7 @@
 
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { safeWriteFile } from "../utils/path-realpath.js";
@@ -65,6 +65,8 @@ export interface BackgroundTaskStatus {
   readonly branchName: string | null;
   readonly prUrl: string | null;
   readonly error: string | null;
+  readonly projectDir?: string;
+  readonly repoRoot?: string | null;
 }
 
 // ── Background Agent Manager ─────────────────────────
@@ -107,6 +109,8 @@ export class BackgroundAgentManager {
       branchName,
       prUrl: null,
       error: null,
+      projectDir: resolve(config.workingDir),
+      repoRoot: detectRepoRoot(config.workingDir),
     };
 
     this.tasks.set(id, status);
@@ -399,8 +403,21 @@ export class BackgroundAgentManager {
           /* Skip corrupt */
         }
       }
+
     } catch {
       /* Dir may not exist */
     }
+  }
+}
+
+function detectRepoRoot(cwd: string): string | null {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
   }
 }

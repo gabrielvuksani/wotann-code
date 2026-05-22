@@ -23,6 +23,14 @@ on:
         description: "Dataset variant (s | m | oracle)"
         required: false
         default: "s"
+      terminal_bench_limit:
+        description: "Optional TerminalBench task cap for manual smoke runs"
+        required: false
+        default: ""
+      terminal_bench_model:
+        description: "Optional TerminalBench model override"
+        required: false
+        default: ""
 
 # Only ever one nightly run — a long run shouldn't race with the next cron.
 concurrency:
@@ -32,15 +40,17 @@ concurrency:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 360
     permissions:
-      contents: write  # publish docs/BENCHMARKS.md commits back
+      contents: write # publish docs/BENCHMARKS.md commits back
     env:
       # Surface the untrusted workflow_dispatch input as an env var so
       # every `run:` step uses "$VARIANT" (shell-quoted) instead of
       # expanding the raw expression into the command string. Also
       # constrains `variant` to an allowlist via validation below.
       VARIANT: ${{ github.event.inputs.variant || 's' }}
+      TB_LIMIT: ${{ github.event.inputs.terminal_bench_limit || '' }}
+      TB_MODEL: ${{ github.event.inputs.terminal_bench_model || vars.TERMINAL_BENCH_MODEL || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,53 +65,95 @@ jobs:
             *) echo "::error::invalid variant"; exit 1 ;;
           esac
 
+      - name: Validate TerminalBench inputs
+        run: |
+          case "$TB_LIMIT" in
+            ""|*[!0-9]*) if [ -n "$TB_LIMIT" ]; then echo "::error::terminal_bench_limit must be numeric"; exit 1; fi ;;
+            *) echo "terminal_bench_limit ok: $TB_LIMIT" ;;
+          esac
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22.13.0"
           cache: "npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install deps
         run: npm ci
 
-      # Pre-flight: we only proceed when (a) a judge API key is
-      # available as a repo secret. This lets the workflow live on
-      # main even before the secret + licensing are set up — it just
-      # skips on unconfigured forks.
-      - name: Check prerequisites
-        id: prereq
+      # Pre-flight: each benchmark has its own gate. This lets the
+      # workflow live on main before every secret / repo variable is
+      # configured, while still allowing either benchmark to run alone.
+      - name: Check LongMemEval prerequisites
+        id: longmem_prereq
         env:
           JUDGE_KEY: ${{ secrets.LONGMEMEVAL_JUDGE_KEY }}
+          JUDGE_PROVIDER: ${{ vars.LONGMEMEVAL_JUDGE_PROVIDER }}
         run: |
           if [ -z "$JUDGE_KEY" ]; then
             echo "reason=missing LONGMEMEVAL_JUDGE_KEY secret" >> "$GITHUB_OUTPUT"
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [ -z "$JUDGE_PROVIDER" ]; then
+            echo "reason=missing LONGMEMEVAL_JUDGE_PROVIDER repo variable" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - name: Skip (prereqs missing)
-        if: steps.prereq.outputs.ready != 'true'
+      - name: Check TerminalBench prerequisites
+        id: tb_prereq
         env:
-          SKIP_REASON: ${{ steps.prereq.outputs.reason }}
+          TB_ENABLED: ${{ vars.TERMINAL_BENCH_ENABLED }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          echo "::notice::Skipping nightly benchmark — $SKIP_REASON"
+          if [ "$TB_ENABLED" != "1" ]; then
+            echo "reason=TERMINAL_BENCH_ENABLED repo variable is not 1" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$ANTHROPIC_API_KEY$OPENAI_API_KEY$GEMINI_API_KEY$GROQ_API_KEY$OPENROUTER_API_KEY" ]; then
+            echo "reason=no provider API key secret configured for TerminalBench" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Skip (all prereqs missing)
+        if: steps.longmem_prereq.outputs.ready != 'true' && steps.tb_prereq.outputs.ready != 'true'
+        env:
+          LONGMEM_REASON: ${{ steps.longmem_prereq.outputs.reason }}
+          TB_REASON: ${{ steps.tb_prereq.outputs.reason }}
+        run: |
+          echo "::notice::Skipping nightly benchmarks — LongMemEval: $LONGMEM_REASON; TerminalBench: $TB_REASON"
           exit 0
 
-      - name: Download corpus
-        if: steps.prereq.outputs.ready == 'true'
+      - name: Download LongMemEval corpus
+        if: steps.longmem_prereq.outputs.ready == 'true'
         run: |
           node scripts/download-longmemeval.mjs --yes \
             --variant="$VARIANT"
 
       - name: Build
-        if: steps.prereq.outputs.ready == 'true'
+        if: steps.longmem_prereq.outputs.ready == 'true' || steps.tb_prereq.outputs.ready == 'true'
         run: npm run build
 
-      - name: Run benchmark
-        if: steps.prereq.outputs.ready == 'true'
+      - name: Run LongMemEval benchmark
+        if: steps.longmem_prereq.outputs.ready == 'true'
         env:
           LONGMEMEVAL_JUDGE_KEY: ${{ secrets.LONGMEMEVAL_JUDGE_KEY }}
+          LONGMEMEVAL_JUDGE_PROVIDER: ${{ vars.LONGMEMEVAL_JUDGE_PROVIDER }}
+          LONGMEMEVAL_JUDGE_MODEL: ${{ vars.LONGMEMEVAL_JUDGE_MODEL }}
           WOTANN_OMEGA_LAYERS: "1"
           WOTANN_USE_TEMPR: "1"
         run: |
@@ -110,16 +162,53 @@ jobs:
             --variant="$VARIANT" \
             --out=".wotann/benchmarks/results/${STAMP}.json"
 
-      - name: Update BENCHMARKS.md
-        if: steps.prereq.outputs.ready == 'true'
+      - name: Update BENCHMARKS.md for LongMemEval
+        if: steps.longmem_prereq.outputs.ready == 'true'
         run: |
           STAMP="$(date +%Y-%m-%d)"
           node scripts/update-benchmarks-md.mjs \
             --in=".wotann/benchmarks/results/${STAMP}.json" \
             --doc="docs/BENCHMARKS.md"
 
+      - name: Install TerminalBench CLI
+        if: steps.tb_prereq.outputs.ready == 'true'
+        run: bash scripts/install-terminal-bench.sh
+
+      - name: Download TerminalBench corpus
+        if: steps.tb_prereq.outputs.ready == 'true'
+        run: node scripts/download-terminal-bench-corpus.mjs --yes
+
+      - name: Run TerminalBench benchmark
+        if: steps.tb_prereq.outputs.ready == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WOTANN_TB_REAL: "1"
+          WOTANN_TB_DISPATCH: "1"
+        run: |
+          STAMP="$(date +%Y-%m-%d)"
+          ARGS=(
+            "--require-corpus"
+            "--require-real"
+            "--out=.wotann/benchmarks/results/terminal-bench-${STAMP}.json"
+          )
+          if [ -n "$TB_LIMIT" ]; then ARGS+=("--limit=$TB_LIMIT"); fi
+          if [ -n "$TB_MODEL" ]; then ARGS+=("--model=$TB_MODEL"); fi
+          node scripts/benchmark-terminal-bench.mjs "${ARGS[@]}"
+
+      - name: Update BENCHMARKS.md for TerminalBench
+        if: steps.tb_prereq.outputs.ready == 'true'
+        run: |
+          STAMP="$(date +%Y-%m-%d)"
+          node scripts/update-benchmarks-md.mjs \
+            --in=".wotann/benchmarks/results/terminal-bench-${STAMP}.json" \
+            --doc="docs/BENCHMARKS.md"
+
       - name: Regression gate
-        if: steps.prereq.outputs.ready == 'true'
+        if: steps.longmem_prereq.outputs.ready == 'true' || steps.tb_prereq.outputs.ready == 'true'
         run: |
           # Fail the run when the latest score drops >5% vs the rolling median.
           # The gate script reads BENCHMARKS.md history and exits 1 on regression.
@@ -127,7 +216,7 @@ jobs:
             --doc="docs/BENCHMARKS.md" --threshold-pct=5
 
       - name: Commit results
-        if: steps.prereq.outputs.ready == 'true'
+        if: steps.longmem_prereq.outputs.ready == 'true' || steps.tb_prereq.outputs.ready == 'true'
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -137,5 +226,5 @@ jobs:
             exit 0
           fi
           STAMP="$(date -u +%Y-%m-%d)"
-          git commit -m "bench: nightly LongMemEval run ${STAMP}"
+          git commit -m "bench: nightly benchmark run ${STAMP}"
           git push

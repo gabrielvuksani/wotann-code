@@ -69,6 +69,7 @@ import type {
 } from "./types.js";
 import { anthropicToOpenAI } from "./format-translator.js";
 import { toCopilotTools } from "./tool-serializer.js";
+import { maybeFlattenToolsForModel } from "./tool-schema-flatten-adapter.js";
 import { authExpiredMessage, getProviderService } from "./provider-service.js";
 
 interface CopilotTokenResponse {
@@ -390,7 +391,9 @@ export function createCopilotAdapter(ghToken: string): ProviderAdapter {
     // alias for `toOpenAITools`). Schema preserved verbatim; `$ref` rejected
     // up front. Also S1-26: ask for usage on final chunk.
     const copilotTools =
-      options.tools && options.tools.length > 0 ? toCopilotTools(options.tools) : undefined;
+      options.tools && options.tools.length > 0
+        ? toCopilotTools(maybeFlattenToolsForModel(options.tools, model))
+        : undefined;
 
     const body = JSON.stringify({
       model,

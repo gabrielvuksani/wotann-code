@@ -19,6 +19,45 @@ import {
   type Handler,
   _testOnly,
 } from "../../src/daemon/rpc-handlers/sandbox-rpc.js";
+import { SandboxSessionLifecycle } from "../../src/sandbox/session-lifecycle.js";
+import type {
+  ContainerInfo,
+  ExecutionResult,
+  SandboxProvider,
+} from "../../src/sandbox/docker-backend.js";
+
+class FakeProvider implements SandboxProvider {
+  readonly tier = "docker" as const;
+  created = 0;
+  destroyed: string[] = [];
+
+  async isAvailable(): Promise<boolean> {
+    return true;
+  }
+
+  async createContainer(): Promise<string> {
+    this.created += 1;
+    return `container-${this.created}`;
+  }
+
+  async executeInContainer(containerId: string, command: string): Promise<ExecutionResult> {
+    return {
+      exitCode: 0,
+      stdout: `${containerId}:${command}`,
+      stderr: "",
+      durationMs: 1,
+      oomKilled: false,
+    };
+  }
+
+  async destroyContainer(containerId: string): Promise<void> {
+    this.destroyed.push(containerId);
+  }
+
+  listContainers(): readonly ContainerInfo[] {
+    return [];
+  }
+}
 
 function makeHandlers(): Map<string, Handler> {
   const handlers = new Map<string, Handler>();
@@ -31,6 +70,9 @@ describe("sandbox-rpc — registration", () => {
     const handlers = makeHandlers();
     expect(handlers.has("sandbox.list")).toBe(true);
     expect(handlers.has("sandbox.exec")).toBe(true);
+    expect(handlers.has("sandbox.session.exec")).toBe(true);
+    expect(handlers.has("sandbox.session.list")).toBe(true);
+    expect(handlers.has("sandbox.session.destroy")).toBe(true);
   });
 
   it("registration is idempotent — re-registering doesn't grow the map", () => {
@@ -39,6 +81,70 @@ describe("sandbox-rpc — registration", () => {
     registerSandboxHandlers(handlers);
     registerSandboxHandlers(handlers);
     expect(handlers.size).toBe(before);
+  });
+
+  describe("sandbox.session.* — per-session lifecycle", () => {
+    it("executes commands in a persistent per-session container", async () => {
+      const provider = new FakeProvider();
+      const lifecycle = new SandboxSessionLifecycle({ provider, now: () => 100 });
+      const handlers = new Map<string, Handler>();
+      registerSandboxHandlers(handlers, { lifecycle });
+      const exec = handlers.get("sandbox.session.exec")!;
+
+      const first = (await exec({ sessionId: "s1", command: "echo one" })) as {
+        stdout: string;
+        containerId: string;
+        recreated: boolean;
+      };
+      const second = (await exec({ sessionId: "s1", command: "echo two" })) as {
+        stdout: string;
+        containerId: string;
+        recreated: boolean;
+      };
+
+      expect(first.containerId).toBe("container-1");
+      expect(second.containerId).toBe("container-1");
+      expect(first.recreated).toBe(false);
+      expect(second.recreated).toBe(false);
+      expect(provider.created).toBe(1);
+      expect(second.stdout).toBe("container-1:echo two");
+    });
+
+    it("recreates the session container on config drift and exposes list/destroy", async () => {
+      const provider = new FakeProvider();
+      const lifecycle = new SandboxSessionLifecycle({ provider });
+      const handlers = new Map<string, Handler>();
+      registerSandboxHandlers(handlers, { lifecycle });
+
+      await handlers.get("sandbox.session.exec")!({ sessionId: "s1", command: "echo one" });
+      const changed = (await handlers.get("sandbox.session.exec")!({
+        sessionId: "s1",
+        command: "echo two",
+        networkPolicy: "full",
+      })) as { containerId: string; recreated: boolean };
+      const listed = (await handlers.get("sandbox.session.list")!({})) as {
+        sessions: readonly { sessionId: string; containerId: string }[];
+      };
+      const destroyed = (await handlers.get("sandbox.session.destroy")!({ sessionId: "s1" })) as {
+        destroyed: boolean;
+      };
+
+      expect(changed.recreated).toBe(true);
+      expect(changed.containerId).toBe("container-2");
+      expect(provider.destroyed).toEqual(["container-1", "container-2"]);
+      expect(listed.sessions).toEqual([{ sessionId: "s1", containerId: "container-2", configHash: expect.any(String), createdAt: expect.any(Number), lastUsedAt: expect.any(Number) }]);
+      expect(destroyed.destroyed).toBe(true);
+    });
+
+    it("validates session exec params", async () => {
+      const handlers = makeHandlers();
+      await expect(handlers.get("sandbox.session.exec")!({ command: "echo" })).rejects.toMatchObject({
+        code: -32602,
+      });
+      await expect(
+        handlers.get("sandbox.session.exec")!({ sessionId: "s", command: "echo", volumes: "bad" }),
+      ).rejects.toMatchObject({ code: -32602 });
+    });
   });
 });
 

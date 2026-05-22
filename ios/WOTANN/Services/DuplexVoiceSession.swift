@@ -15,6 +15,7 @@ enum DuplexVoiceError: LocalizedError {
     case audioInputUnavailable(String)
     case recognizerUnavailable
     case alreadyRunning
+    case rpcStreamFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +33,8 @@ enum DuplexVoiceError: LocalizedError {
             return "Speech recognizer is not available for the current locale"
         case .alreadyRunning:
             return "Duplex voice session is already running"
+        case .rpcStreamFailed(let message):
+            return "Voice stream failed: \(message)"
         }
     }
 }
@@ -107,6 +110,8 @@ final class DuplexVoiceSession: NSObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     @ObservationIgnored
     private let speechRecognizer: SFSpeechRecognizer?
+    @ObservationIgnored
+    private let rpcClient: RPCClient?
 
     @ObservationIgnored
     private let synthesizer: AVSpeechSynthesizer = AVSpeechSynthesizer()
@@ -123,14 +128,21 @@ final class DuplexVoiceSession: NSObject {
     private var lastSilenceStart: Date?
     @ObservationIgnored
     private var bargeInDetected: Bool = false
+    @ObservationIgnored
+    private var remoteStreamId: String?
+    @ObservationIgnored
+    private var lastMirroredPartial: String = ""
+    @ObservationIgnored
+    private var lastMirroredFinal: String = ""
 
     @ObservationIgnored
     private let logger: Logger = Logger(subsystem: "com.wotann.ios", category: "DuplexVoice")
 
     // MARK: Init
 
-    init(locale: Locale = .current) {
+    init(locale: Locale = .current, rpcClient: RPCClient? = nil) {
         self.speechRecognizer = SFSpeechRecognizer(locale: locale)
+        self.rpcClient = rpcClient
         super.init()
         self.synthesizer.delegate = self
     }
@@ -183,6 +195,7 @@ final class DuplexVoiceSession: NSObject {
 
         try configureAudioSession()
         try installRecognitionPipeline(recognizer: recognizer)
+        try await startRemoteVoiceStream(locale: recognizer.locale)
 
         isListening = true
         errorMessage = nil
@@ -192,6 +205,8 @@ final class DuplexVoiceSession: NSObject {
         bargeInDetected = false
         partialTranscript = ""
         finalTranscript = ""
+        lastMirroredPartial = ""
+        lastMirroredFinal = ""
 
         logger.info("Duplex voice session started (voice=\(self.configuredVoice?.identifier ?? "nil", privacy: .public))")
     }
@@ -224,6 +239,7 @@ final class DuplexVoiceSession: NSObject {
 
         recognitionTask?.cancel()
         recognitionTask = nil
+        stopRemoteVoiceStream()
 
         // Reset audio session to ambient so other apps may resume normal playback.
         do {
@@ -318,11 +334,13 @@ final class DuplexVoiceSession: NSObject {
             let text = result.bestTranscription.formattedString
             if result.isFinal {
                 finalTranscript = text
+                mirrorTranscript(text, isFinal: true)
                 delegate?.duplexVoice(self, didFinalize: text)
                 // Recycle the recognition pipeline so the next utterance gets a fresh task.
                 restartRecognitionPipeline()
             } else {
                 partialTranscript = text
+                mirrorTranscript(text, isFinal: false)
                 delegate?.duplexVoice(self, didReceivePartial: text)
             }
         }
@@ -432,11 +450,57 @@ final class DuplexVoiceSession: NSObject {
 
     private func fireEndOfUtterance() {
         let captured = partialTranscript
+        mirrorTranscript(captured, isFinal: true)
         delegate?.duplexVoice(self, didEndUtterance: captured)
         speechStartTime = nil
         lastSpeechTime = nil
         lastSilenceStart = nil
         logger.debug("End-of-utterance fired (\(captured.count, privacy: .public) chars)")
+    }
+
+    // MARK: - Daemon voice stream bridge
+
+    private func startRemoteVoiceStream(locale: Locale) async throws {
+        guard let rpcClient else { return }
+        do {
+            remoteStreamId = try await rpcClient.startVoiceStream(
+                source: "ios-duplex",
+                localeIdentifier: locale.identifier
+            )
+        } catch {
+            throw DuplexVoiceError.rpcStreamFailed(error.localizedDescription)
+        }
+    }
+
+    private func mirrorTranscript(_ transcript: String, isFinal: Bool) {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let rpcClient, let streamId = remoteStreamId else { return }
+        if isFinal {
+            guard text != lastMirroredFinal else { return }
+            lastMirroredFinal = text
+        } else {
+            guard text != lastMirroredPartial else { return }
+            lastMirroredPartial = text
+        }
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await rpcClient.appendVoiceStreamTranscript(
+                    streamId: streamId,
+                    text: text,
+                    isFinal: isFinal
+                )
+            } catch {
+                self?.errorMessage = DuplexVoiceError.rpcStreamFailed(error.localizedDescription).errorDescription
+            }
+        }
+    }
+
+    private func stopRemoteVoiceStream() {
+        guard let rpcClient, let streamId = remoteStreamId else { return }
+        remoteStreamId = nil
+        Task { @MainActor in
+            _ = try? await rpcClient.cancelVoiceStream(streamId: streamId)
+        }
     }
 
     // MARK: - DSP

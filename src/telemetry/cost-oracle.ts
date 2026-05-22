@@ -83,7 +83,13 @@ const DEFAULT_REMOTE: ModelPriceTuple = {
 const DEFAULT_LOCAL: ModelPriceTuple = { inputPer1k: 0, outputPer1k: 0, thinkingPer1k: 0 };
 // Free-tier providers: zero-cost regardless of model ID. `free` is the
 // historical Groq alias; `ollama` is the local runner.
-const FREE_PROVIDERS: ReadonlySet<string> = new Set(["free", "ollama"]);
+const FREE_PROVIDERS: ReadonlySet<string> = new Set([
+  "free",
+  "ollama",
+  "public",
+  "groq",
+  "huggingface",
+]);
 const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
 // Free model id suffixes (e.g. OpenRouter ":free" variants) — pricing-free
 // regardless of provider.

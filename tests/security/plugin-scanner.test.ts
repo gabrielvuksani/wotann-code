@@ -1,16 +1,12 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { PluginScanner } from "../../src/security/plugin-scanner.js";
 
-// P0-3: renamed from PluginSandbox — execute() tests (8) deleted because the
-// method simulated execution without real VM isolation. Quality Bar #9
-// says never modify tests to pass. The honest response is to delete both
-// the method and the tests that asserted the simulation was real.
-//
-// Retained: createContext + shouldSandbox/scanPlugin + lookup/log tests
-// (the 5 scanner-role tests from the original suite).
-// Added: markScanned / markRejected lifecycle tests — new API that exists
-// specifically because execute() was removed, so callers still need a way
-// to record the scan-decision outcome for audit trails.
+// Retained: createContext + shouldSandbox/scanPlugin + lookup/log tests.
+// Added: child-process permission-model execution tests for real runtime
+// enforcement of declared plugin capabilities.
 
 describe("PluginScanner", () => {
   let scanner: PluginScanner;
@@ -174,6 +170,239 @@ describe("PluginScanner", () => {
 
       const events = allLogs.map((l) => l.event).sort();
       expect(events).toEqual(["created", "created", "rejected", "scanned"]);
+    });
+  });
+
+  describe("executeIsolated", () => {
+    it("executes pure JSON-cloneable plugin code in a child process", async () => {
+      const ctx = scanner.createContext("pure-plugin", { maxExecutionMs: 2000 });
+
+      const result = await scanner.executeIsolated(
+        ctx.id,
+        "module.exports = (api, input) => ({ doubled: input.value * 2 });",
+        { input: { value: 21 } },
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.value).toEqual({ doubled: 42 });
+      expect(scanner.getLog(ctx.id).some((entry) => entry.event === "executed")).toBe(true);
+    });
+
+    it("does not expose host process globals to plugin source", async () => {
+      const ctx = scanner.createContext("ambient-plugin", { maxExecutionMs: 2000 });
+
+      const result = await scanner.executeIsolated(
+        ctx.id,
+        "module.exports = () => ({ processType: typeof process, requireType: typeof require });",
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.value).toEqual({ processType: "undefined", requireType: "undefined" });
+    });
+
+    it("allows declared file reads inside the context path allowlist", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "wotann-plugin-"));
+      try {
+        const filePath = join(dir, "input.txt");
+        await writeFile(filePath, "hello from isolated plugin", "utf8");
+        const ctx = scanner.createContext("reader-plugin", {
+          allowFileRead: true,
+          allowedPaths: [dir],
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          "module.exports = async (api, input) => await api.readTextFile(input.filePath);",
+          {
+            declaration: { fileRead: [dir] },
+            input: { filePath },
+          },
+        );
+
+        expect(result.success).toBe(true);
+        expect(result.value).toBe("hello from isolated plugin");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("blocks undeclared file reads even when the context could allow them", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "wotann-plugin-"));
+      try {
+        const filePath = join(dir, "input.txt");
+        await writeFile(filePath, "secret", "utf8");
+        const ctx = scanner.createContext("undeclared-reader", {
+          allowFileRead: true,
+          allowedPaths: [dir],
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          "module.exports = async (api, input) => await api.readTextFile(input.filePath);",
+          { input: { filePath } },
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.deniedCapability).toBe("fileRead");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects file declarations outside the context path allowlist before execution", async () => {
+      const allowed = await mkdtemp(join(tmpdir(), "wotann-plugin-allowed-"));
+      const outside = await mkdtemp(join(tmpdir(), "wotann-plugin-outside-"));
+      try {
+        const ctx = scanner.createContext("outside-reader", {
+          allowFileRead: true,
+          allowedPaths: [allowed],
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          "module.exports = async (api, input) => await api.readTextFile(input.filePath);",
+          {
+            declaration: { fileRead: [outside] },
+            input: { filePath: join(outside, "input.txt") },
+          },
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.deniedCapability).toBe("fileRead");
+        expect(result.error).toContain("outside context allowlist");
+      } finally {
+        await rm(allowed, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it("blocks symlink escapes from an allowed directory at capability time", async () => {
+      const allowed = await mkdtemp(join(tmpdir(), "wotann-plugin-allowed-"));
+      const outside = await mkdtemp(join(tmpdir(), "wotann-plugin-outside-"));
+      try {
+        const outsideFile = join(outside, "secret.txt");
+        const linkPath = join(allowed, "linked-secret.txt");
+        await writeFile(outsideFile, "outside", "utf8");
+        await symlink(outsideFile, linkPath);
+        const ctx = scanner.createContext("symlink-reader", {
+          allowFileRead: true,
+          allowedPaths: [allowed],
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          "module.exports = async (api, input) => await api.readTextFile(input.linkPath);",
+          {
+            declaration: { fileRead: [allowed] },
+            input: { linkPath },
+          },
+        );
+
+        expect(result.success).toBe(false);
+        expect(result.deniedCapability).toBe("fileRead");
+      } finally {
+        await rm(allowed, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    });
+
+    it("allows declared file writes and persists through the host bridge", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "wotann-plugin-"));
+      try {
+        await mkdir(join(dir, "nested"));
+        const outputPath = join(dir, "nested", "output.txt");
+        const ctx = scanner.createContext("writer-plugin", {
+          allowFileWrite: true,
+          allowedPaths: [dir],
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          [
+            "module.exports = async (api, input) => {",
+            "  await api.writeTextFile(input.outputPath, 'written by bridge');",
+            "  return true;",
+            "};",
+          ].join("\n"),
+          {
+            declaration: { fileWrite: [dir] },
+            input: { outputPath },
+          },
+        );
+
+        expect(result.success).toBe(true);
+        expect(await readFile(outputPath, "utf8")).toBe("written by bridge");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("exposes only declared environment variables through the bridge", async () => {
+      const previous = process.env.WOTANN_PLUGIN_SCANNER_SECRET;
+      process.env.WOTANN_PLUGIN_SCANNER_SECRET = "bridge-only";
+      try {
+        const ctx = scanner.createContext("env-plugin", {
+          allowEnvAccess: true,
+          maxExecutionMs: 3000,
+        });
+
+        const result = await scanner.executeIsolated(
+          ctx.id,
+          [
+            "module.exports = async (api) => ({",
+            "  direct: typeof process === 'undefined' ? null : process.env.WOTANN_PLUGIN_SCANNER_SECRET,",
+            "  bridged: await api.getEnv('WOTANN_PLUGIN_SCANNER_SECRET'),",
+            "});",
+          ].join("\n"),
+          { declaration: { env: ["WOTANN_PLUGIN_SCANNER_SECRET"] } },
+        );
+
+        expect(result.success).toBe(true);
+        expect(result.value).toEqual({ direct: null, bridged: "bridge-only" });
+      } finally {
+        if (previous === undefined) {
+          delete process.env.WOTANN_PLUGIN_SCANNER_SECRET;
+        } else {
+          process.env.WOTANN_PLUGIN_SCANNER_SECRET = previous;
+        }
+      }
+    });
+
+    it("blocks private network targets even when declared", async () => {
+      const ctx = scanner.createContext("network-plugin", {
+        allowNetwork: true,
+        maxExecutionMs: 3000,
+      });
+
+      const result = await scanner.executeIsolated(
+        ctx.id,
+        "module.exports = async (api) => await api.fetchJson('http://169.254.169.254/latest');",
+        { declaration: { network: ["169.254.169.254"] } },
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.deniedCapability).toBe("network");
+      expect(result.error).toContain("private address");
+    });
+
+    it("terminates runaway plugin code at the execution timeout", async () => {
+      const ctx = scanner.createContext("loop-plugin", {
+        maxExecutionMs: 500,
+      });
+
+      const result = await scanner.executeIsolated(
+        ctx.id,
+        "while (true) {}",
+        { timeoutMs: 100 },
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.deniedCapability).toBe("timeout");
     });
   });
 });

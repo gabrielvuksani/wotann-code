@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+
+describe("wotann affordances list", () => {
+  it("prints the registered CLI affordance table", () => {
+    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "list", "--surface", "cli"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+    });
+
+    expect(output).toContain("wotann affordances list");
+    expect(output).toContain("wotann mcp serve");
+  });
+
+  it("prints JSON for TUI slash affordances", () => {
+    const output = execFileSync(
+      "npx",
+      ["tsx", "src/index.ts", "affordances", "list", "--surface", "tui", "--kind", "slash", "--json"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+      },
+    );
+    const parsed = JSON.parse(output) as Array<{ id: string; routes: Array<{ command?: string }> }>;
+
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "/help"))).toBe(true);
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "/model-info"))).toBe(true);
+  });
+
+  it("prints registered agent tool affordances", () => {
+    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "list", "--kind", "tool", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+    });
+    const parsed = JSON.parse(output) as Array<{ routes: Array<{ command?: string }> }>;
+
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "Bash"))).toBe(true);
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "Task"))).toBe(true);
+  });
+
+  it("prints registered desktop palette affordances", () => {
+    const output = execFileSync(
+      "npx",
+      ["tsx", "src/index.ts", "affordances", "list", "--surface", "desktop", "--kind", "palette", "--json"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+      },
+    );
+    const parsed = JSON.parse(output) as Array<{ routes: Array<{ command?: string }> }>;
+
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "prompt-enhance"))).toBe(true);
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "open-settings"))).toBe(true);
+  });
+
+  it("prints generated daemon RPC affordances", () => {
+    const output = execFileSync(
+      "npx",
+      ["tsx", "src/index.ts", "affordances", "list", "--surface", "daemon", "--kind", "rpc", "--json"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+      },
+    );
+    const parsed = JSON.parse(output) as Array<{ routes: Array<{ command?: string }> }>;
+
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "status"))).toBe(true);
+    expect(parsed.some((entry) => entry.routes.some((route) => route.command === "chat.send"))).toBe(true);
+  });
+
+  it("checks registered affordances for handler drift", () => {
+    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "check"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 20_000,
+      env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
+    });
+
+    expect(output).toContain("PASS  tui.slash.router-coverage");
+    expect(output).toContain("PASS  agent.tools.registry-coverage");
+    expect(output).toContain("PASS  desktop.palette.registry-coverage");
+    expect(output).toContain("PASS  desktop.shortcuts.registry-coverage");
+    expect(output).toContain("PASS  desktop.tray.registry-coverage");
+    expect(output).toContain("PASS  daemon.rpc.registry-coverage");
+  });
+});

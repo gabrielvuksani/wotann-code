@@ -30,6 +30,9 @@ import os.log
 final class WatchService: ObservableObject {
 
     @Published private(set) var dispatches: [WatchDispatch] = []
+    @Published private(set) var templates: [WatchDispatchTemplate] = []
+    @Published private(set) var isLoadingTemplates = false
+    @Published private(set) var isDispatching = false
     @Published var errorMessage: String?
 
     private weak var phoneSession: PhoneSessionDelegate?
@@ -50,6 +53,7 @@ final class WatchService: ObservableObject {
 
         // Ask iPhone to turn on the dispatch subscription.
         phoneSession.requestWatchDispatchSubscription()
+        loadTemplates()
 
         // Observe the phoneSession's `agents` array — the iPhone
         // currently forwards agent status through `agents`. When a
@@ -93,6 +97,42 @@ final class WatchService: ObservableObject {
         // Re-request an update so the phone publishes the current
         // state into the dispatch list as soon as the app launches.
         phoneSession?.requestUpdate()
+    }
+
+    func loadTemplates() {
+        guard let phoneSession else { return }
+        isLoadingTemplates = true
+        phoneSession.requestWatchTemplates { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isLoadingTemplates = false
+                switch result {
+                case .success(let payloads):
+                    self.templates = payloads.compactMap(WatchDispatchTemplate.init(payload:))
+                    self.errorMessage = nil
+                case .failure(let error):
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func dispatch(template: WatchDispatchTemplate, slots: [String: Any]) {
+        guard let phoneSession else { return }
+        isDispatching = true
+        phoneSession.dispatchWatchTemplate(templateId: template.id, slots: slots) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isDispatching = false
+                switch result {
+                case .success:
+                    self.errorMessage = nil
+                    phoneSession.requestUpdate()
+                case .failure(let error):
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - Agent → Dispatch Mapping

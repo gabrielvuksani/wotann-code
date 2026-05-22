@@ -1,32 +1,3 @@
-/*
- * Color.kt — WOTANN brand palette + Material 3 token mapping.
- *
- * WHAT: Defines the WOTANN brand colors as Compose `Color` values
- *   and maps them into Material 3's role-based color scheme (primary,
- *   secondary, tertiary, etc.) for both light and dark themes.
- *
- * WHY: V9 §FT.3.3 specifies the WOTANN cyan (#06B6D4) as the
- *   primary brand color. Material 3 derives 13+ derived roles from
- *   the primary, so we need an explicit hand-tuned mapping rather
- *   than letting `dynamicColorScheme()` derive everything from the
- *   wallpaper.
- *
- * WHERE: Used by Theme.kt to construct ColorScheme objects passed
- *   into MaterialTheme. Individual screens read color tokens via
- *   `MaterialTheme.colorScheme.primary` etc., NOT from this file
- *   directly.
- *
- * HOW: We define the brand color and a hand-tuned set of
- *   complementary tones. Material 3 in production typically uses
- *   `dynamicColorScheme()` on Android 12+ (pulls from wallpaper),
- *   but for brand consistency we ship a static scheme as the
- *   fallback and let the user opt into dynamic colors via Settings.
- *
- * Honest stub: the color tokens are deliberately minimal — the
- * 12-week implementation will fill out the full M3 spec including
- * tonal palettes (each at neutral / neutral-variant / primary /
- * secondary / tertiary / error roles).
- */
 package com.wotann.android.ui.theme
 
 import androidx.compose.ui.graphics.Color

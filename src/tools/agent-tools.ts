@@ -4,8 +4,8 @@
  * UI-agnostic (pure Node — no React/Ink). Relocated from src/ui/ to
  * src/tools/ so the runtime layer can own the agent loop and execute
  * these for ALL surfaces, not just the TUI (MEGA-2 #43 layering
- * prerequisite). Currently consumed by the TUI (App.tsx); runtime
- * wiring follows in #43 steps 2–4.
+ * prerequisite). Consumed through the shared `runAgent` loop by
+ * TUI, CLI/headless, daemon, and companion surfaces.
  *
  * Pre-2026-05-03, the TUI's handleSubmit handled `tool_use` chunks by
  * appending a breadcrumb message and nothing else. The model would
@@ -18,7 +18,7 @@
  * Execution boundary:
  *   The runtime yields tool_use chunks for hooks / safety / pattern
  *   detection but does not run the tools inside query() itself — the
- *   loop owner (TUI today; runtime.runAgent() after #43) executes
+ *   loop owner (`runAgent`, reached from TUI/CLI/daemon/companion) executes
  *   them via executeAgentTool() and feeds results back.
  *
  * Safety:
@@ -46,6 +46,9 @@ import { promisify } from "node:util";
 import { promises as fs, existsSync, statSync } from "node:fs";
 import { basename, resolve as resolvePath, relative as relativePath, isAbsolute } from "node:path";
 import { buildShellCommand } from "../utils/platform.js";
+import { runSandboxedCommand } from "../sandbox/executor.js";
+import type { SandboxConfig, VolumeMount } from "../sandbox/docker-backend.js";
+import type { SandboxSessionLifecycle } from "../sandbox/session-lifecycle.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -61,6 +64,14 @@ export interface AgentToolContext {
   readonly workingDir: string;
   /** Honoured by Bash — when "ask-always" we skip exec and surface the request. */
   readonly permissionMode?: "ask-always" | "smart" | "auto-approve" | "autonomous";
+  /** Set false only for diagnostic callers that need to compare raw shell behavior. */
+  readonly sandboxCommands?: boolean;
+  /**
+   * Optional long-lived Docker sandbox session. When present, Bash can opt into
+   * the same per-session container lifecycle used by daemon RPC instead of
+   * one-command platform sandboxing.
+   */
+  readonly dockerSandboxSession?: AgentToolDockerSandboxSession;
   /**
    * Optional web-search backend. When a loop owner (TUI / daemon /
    * companion) wires it, the WebSearch tool is live; otherwise the
@@ -73,8 +84,87 @@ export interface AgentToolContext {
    * that have a runtime; absent contexts fail the tool closed.
    * Returns the sub-agent's text output.
    */
-  readonly spawnTask?: (prompt: string) => Promise<string>;
+  readonly spawnTask?: (request: AgentTaskRequest) => Promise<string>;
+  /**
+   * Optional user-question bridge. TUI/Desktop/iOS can render this as an
+   * interactive choice form; headless surfaces fail closed unless they
+   * inject an adapter.
+   */
+  readonly askUserQuestion?: (request: AskUserQuestionRequest) => Promise<AskUserQuestionResponse>;
+  /**
+   * Optional outbound-message bridge. Channel surfaces wire this to the
+   * gateway so the agent can proactively DM the user on an approved route.
+   */
+  readonly sendMessage?: (request: AgentMessageRequest) => Promise<AgentMessageResponse>;
 }
+
+export interface AgentToolDockerSandboxSession {
+  readonly lifecycle: SandboxSessionLifecycle;
+  readonly sessionId: string;
+  readonly image?: string;
+  readonly timeoutMs?: number;
+  readonly networkPolicy?: SandboxConfig["networkPolicy"];
+  readonly memoryMb?: number;
+  readonly cpuLimit?: number;
+  readonly volumes?: readonly VolumeMount[];
+  readonly containerWorkdir?: string;
+}
+
+export interface AgentTaskRequest {
+  readonly prompt: string;
+  readonly subagentType?: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly isolation?: "none" | "worktree";
+  readonly maxIterations?: number;
+}
+
+export interface AskUserQuestionOption {
+  readonly id: string;
+  readonly label: string;
+  readonly preview?: string;
+}
+
+export interface AskUserQuestionItem {
+  readonly id: string;
+  readonly question: string;
+  readonly options: readonly AskUserQuestionOption[];
+  readonly multiSelect?: boolean;
+  readonly annotation?: string;
+}
+
+export interface AskUserQuestionRequest {
+  readonly questions: readonly AskUserQuestionItem[];
+}
+
+export interface AskUserQuestionResponse {
+  readonly answers: readonly {
+    readonly questionId: string;
+    readonly optionIds: readonly string[];
+    readonly annotation?: string;
+  }[];
+}
+
+export interface AgentMessageRequest {
+  readonly content: string;
+  readonly channelType?: string;
+  readonly channelId?: string;
+  readonly recipientId?: string;
+  readonly replyTo?: string;
+}
+
+export type AgentMessageResponse =
+  | {
+      readonly ok: true;
+      readonly channelType: string;
+      readonly channelId: string;
+      readonly messageId?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly pairingCode?: string;
+    };
 
 export interface ToolSchema {
   readonly name: string;
@@ -103,6 +193,16 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
         description: {
           type: "string",
           description: "Short human-readable description (5-10 words) of what this does",
+        },
+        allow_network: {
+          type: "boolean",
+          description: "Allow network access inside the sandbox for this command (default false)",
+        },
+        sandbox_mode: {
+          type: "string",
+          enum: ["platform", "docker-session"],
+          description:
+            "Optional sandbox backend. Use docker-session to run inside the current long-lived Docker session when this surface has one wired.",
         },
       },
       required: ["command"],
@@ -195,11 +295,24 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
   {
     name: "ExitPlanMode",
     description:
-      "Signal that research/planning is complete and present the concrete plan. Call when you are ready to act.",
+      "Signal that research/planning is complete and present the concrete plan. Include allowedPrompts to grant specific next tool prompts such as running tests.",
     inputSchema: {
       type: "object",
       properties: {
         plan: { type: "string", description: "The concrete step-by-step plan" },
+        allowedPrompts: {
+          type: "array",
+          description:
+            "Optional semantic permission grants embedded in the plan, e.g. [{tool:'Bash', prompt:'run tests'}]",
+          items: {
+            type: "object",
+            properties: {
+              tool: { type: "string", description: "Tool name covered by this grant" },
+              prompt: { type: "string", description: "Natural-language action the user approved" },
+            },
+            required: ["tool", "prompt"],
+          },
+        },
       },
       required: ["plan"],
     },
@@ -234,8 +347,101 @@ export const AGENT_TOOL_DEFINITIONS: readonly ToolSchema[] = [
       "Delegate a self-contained sub-task to a fresh sub-agent and return its result. Use for focused work that benefits from an isolated context.",
     inputSchema: {
       type: "object",
-      properties: { prompt: { type: "string", description: "The sub-task prompt" } },
+      properties: {
+        prompt: { type: "string", description: "The sub-task prompt" },
+        subagent_type: {
+          type: "string",
+          description:
+            "Optional registered agent id, e.g. planner, reviewer, executor, debugger, verifier",
+        },
+        provider: {
+          type: "string",
+          description: "Optional concrete provider override for the sub-agent",
+        },
+        model: {
+          type: "string",
+          description: "Optional concrete model override for the sub-agent",
+        },
+        isolation: {
+          type: "string",
+          enum: ["none", "worktree"],
+          description:
+            "Use worktree for editing/build tasks; use none for read-only analysis. Default none.",
+        },
+        max_iterations: {
+          type: "number",
+          description: "Optional nested loop cap (default 8, max 20)",
+        },
+      },
       required: ["prompt"],
+    },
+  },
+  {
+    name: "AskUserQuestion",
+    description:
+      "Ask the user 1-4 structured questions with 2-4 options each. Supports per-option markdown previews, multi-select questions, and user annotations.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 4,
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Stable question id" },
+              question: { type: "string", description: "Question text shown to the user" },
+              multiSelect: { type: "boolean", description: "Allow multiple options" },
+              annotation: { type: "string", description: "Optional note shown under the question" },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string", description: "Stable option id" },
+                    label: { type: "string", description: "Option label" },
+                    preview: {
+                      type: "string",
+                      description: "Optional markdown preview rendered beside/under this option",
+                    },
+                  },
+                  required: ["id", "label"],
+                },
+              },
+            },
+            required: ["id", "question", "options"],
+          },
+        },
+      },
+      required: ["questions"],
+    },
+  },
+  {
+    name: "Message",
+    description:
+      "Send a proactive message to the user through the current trusted channel. Fails closed unless the surface wires an outbound messaging adapter.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string", description: "Message body to send" },
+        channel_type: {
+          type: "string",
+          description: "Optional target channel type; defaults to current channel when wired",
+        },
+        channel_id: {
+          type: "string",
+          description: "Optional target channel id; defaults to current conversation when wired",
+        },
+        recipient_id: {
+          type: "string",
+          description: "Optional sender/user id used for pairing policy enforcement",
+        },
+        reply_to: { type: "string", description: "Optional message id to reply to" },
+      },
+      required: ["content"],
     },
   },
 ];
@@ -274,8 +480,33 @@ export async function executeAgentTool(
         return await execWebSearch(toolInput, ctx);
       case "Task":
         return await execTask(toolInput, ctx);
+      case "AskUserQuestion":
+        return await execAskUserQuestion(toolInput, ctx);
+      case "Message":
+        return await execMessage(toolInput, ctx);
       default:
         return `[Error] Unknown tool: ${toolName}`;
+    }
+
+    async function execMessage(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
+      const content = String(input["content"] ?? "").trim();
+      if (!content) return "[Error] Message: content is required";
+      if (!ctx.sendMessage) {
+        return "[Error] Message: no outbound messaging adapter is wired for this surface";
+      }
+      const result = await ctx.sendMessage({
+        content,
+        channelType: stringOrUndefined(input["channel_type"] ?? input["channelType"]),
+        channelId: stringOrUndefined(input["channel_id"] ?? input["channelId"]),
+        recipientId: stringOrUndefined(input["recipient_id"] ?? input["recipientId"]),
+        replyTo: stringOrUndefined(input["reply_to"] ?? input["replyTo"]),
+      });
+      if (!result.ok) {
+        return result.pairingCode
+          ? `[Error] Message denied: ${result.reason}. Pairing code sent: ${result.pairingCode}`
+          : `[Error] Message denied: ${result.reason}`;
+      }
+      return `Message sent to ${result.channelType}/${result.channelId}${result.messageId ? ` (${result.messageId})` : ""}`;
     }
   } catch (err) {
     return `[Error] ${toolName} failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -303,6 +534,37 @@ async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): 
     // POSIX semantics. The user's command goes through the shell
     // verbatim as a single argument — no shell-escape mangling.
     const shell = buildShellCommand(command);
+    if (ctx.dockerSandboxSession && isDockerSessionRequested(input)) {
+      const run = await ctx.dockerSandboxSession.lifecycle.execute(
+        ctx.dockerSandboxSession.sessionId,
+        buildDockerSessionConfig(ctx, input, timeout),
+        command,
+        ctx.dockerSandboxSession.containerWorkdir ?? "/workspace",
+      );
+      const combined = run.result.stderr
+        ? `${run.result.stdout}\n[stderr]\n${run.result.stderr}`
+        : run.result.stdout;
+      const body = combined.length > 0 ? combined : "(no output)";
+      const suffix =
+        `\n[sandbox: docker-session; session=${run.session.sessionId}; ` +
+        `container=${run.session.containerId}; recreated=${run.recreated ? "yes" : "no"}]`;
+      if (run.result.exitCode === 0) return truncateOutput(`${body}${suffix}`, BASH_OUTPUT_LIMIT);
+      return truncateOutput(`[exit ${run.result.exitCode}] ${body}${suffix}`, BASH_OUTPUT_LIMIT);
+    }
+
+    if (ctx.sandboxCommands !== false) {
+      const result = await runSandboxedCommand(shell.file, shell.argv, {
+        workingDir: ctx.workingDir,
+        timeoutMs: timeout,
+        allowNetwork: input["allow_network"] === true || input["allowNetwork"] === true,
+      });
+      const combined = result.stderr ? `${result.stdout}\n[stderr]\n${result.stderr}` : result.stdout;
+      const body = combined.length > 0 ? combined : result.errorMessage ?? "(no output)";
+      const reason = result.unavailableReason ? `; reason=${result.unavailableReason}` : "";
+      const suffix = `\n[sandbox: ${result.sandbox}; backend=${result.backend}; enforced=${result.enforced ? "yes" : "no"}${reason}]`;
+      if (result.success) return truncateOutput(`${body}${suffix}`, BASH_OUTPUT_LIMIT);
+      return truncateOutput(`[exit ${result.exitCode ?? result.signal ?? "unknown"}] ${body}${suffix}`, BASH_OUTPUT_LIMIT);
+    }
     const { stdout, stderr } = await execFileAsync(shell.file, [...shell.argv], {
       cwd: ctx.workingDir,
       timeout,
@@ -329,6 +591,59 @@ async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): 
       BASH_OUTPUT_LIMIT,
     );
   }
+}
+
+function isDockerSessionRequested(input: Record<string, unknown>): boolean {
+  return input["sandbox_mode"] === "docker-session" || input["sandboxMode"] === "docker-session";
+}
+
+function buildDockerSessionConfig(
+  ctx: AgentToolContext,
+  input: Record<string, unknown>,
+  timeout: number,
+): SandboxConfig {
+  const session = ctx.dockerSandboxSession;
+  if (!session) {
+    throw new Error("docker sandbox session is not wired");
+  }
+  const networkPolicy =
+    input["allow_network"] === true || input["allowNetwork"] === true
+      ? "restricted"
+      : (asNetworkPolicy(input["network_policy"] ?? input["networkPolicy"]) ?? session.networkPolicy ?? "none");
+  const volumes = ensureWorkspaceVolume(session.volumes, ctx.workingDir);
+  return {
+    tier: "docker",
+    image: asNonEmptyString(input["image"]) ?? session.image ?? "node:20-slim",
+    memoryMb: asPositiveNumber(input["memory_mb"] ?? input["memoryMb"]) ?? session.memoryMb ?? 512,
+    cpuLimit: asPositiveNumber(input["cpu_limit"] ?? input["cpuLimit"]) ?? session.cpuLimit ?? 1,
+    timeoutMs: timeout || session.timeoutMs || DEFAULT_BASH_TIMEOUT_MS,
+    networkPolicy,
+    volumes,
+  };
+}
+
+function ensureWorkspaceVolume(
+  volumes: readonly VolumeMount[] | undefined,
+  workingDir: string,
+): readonly VolumeMount[] {
+  const provided = volumes ?? [];
+  if (provided.some((volume) => volume.containerPath === "/workspace")) return provided;
+  return [
+    { hostPath: workingDir, containerPath: "/workspace", readOnly: false },
+    ...provided,
+  ];
+}
+
+function asNetworkPolicy(value: unknown): SandboxConfig["networkPolicy"] | undefined {
+  return value === "none" || value === "restricted" || value === "full" ? value : undefined;
+}
+
+function asPositiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
 async function execRead(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
@@ -391,11 +706,106 @@ async function execNotebookRead(
 function execExitPlanMode(input: Record<string, unknown>): string {
   const plan = String(input["plan"] ?? "").trim();
   if (!plan) return "[Error] ExitPlanMode: plan is required";
+  const allowedPrompts = parseAllowedPrompts(input["allowedPrompts"]);
+  const grants =
+    allowedPrompts.length > 0
+      ? `\n\nAllowed prompts:\n${allowedPrompts
+          .map((grant) => `- ${grant.tool}: ${grant.prompt}`)
+          .join("\n")}`
+      : "";
   // Control tool: surface the plan so the loop owner can gate execution.
   // The model gets a real, non-empty acknowledgement (QB#3) instead of
   // "[Error] Unknown tool" — the actual plan-mode gating is a runtime
   // concern, not this executor's.
-  return `Plan acknowledged — ready to execute:\n${plan}`;
+  return `Plan acknowledged — ready to execute:\n${plan}${grants}`;
+}
+
+function parseAllowedPrompts(value: unknown): readonly { readonly tool: string; readonly prompt: string }[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const rec = item as Record<string, unknown>;
+      const tool = String(rec["tool"] ?? "").trim();
+      const prompt = String(rec["prompt"] ?? "").trim();
+      if (!tool || !prompt) return null;
+      return { tool, prompt };
+    })
+    .filter((item): item is { readonly tool: string; readonly prompt: string } => item !== null)
+    .slice(0, 8);
+}
+
+async function execAskUserQuestion(
+  input: Record<string, unknown>,
+  ctx: AgentToolContext,
+): Promise<string> {
+  const parsed = parseAskUserQuestionRequest(input);
+  if (typeof parsed === "string") return `[Error] AskUserQuestion: ${parsed}`;
+  if (!ctx.askUserQuestion) {
+    return "[Error] AskUserQuestion: no interactive question adapter is wired for this surface";
+  }
+  const response = await ctx.askUserQuestion(parsed);
+  return renderAskUserQuestionResponse(parsed, response);
+}
+
+function parseAskUserQuestionRequest(input: Record<string, unknown>): AskUserQuestionRequest | string {
+  const rawQuestions = input["questions"];
+  if (!Array.isArray(rawQuestions)) return "questions array is required";
+  if (rawQuestions.length < 1 || rawQuestions.length > 4) return "questions must contain 1-4 items";
+  const questions: AskUserQuestionItem[] = [];
+  for (const raw of rawQuestions) {
+    if (!raw || typeof raw !== "object") return "each question must be an object";
+    const rec = raw as Record<string, unknown>;
+    const id = String(rec["id"] ?? "").trim();
+    const question = String(rec["question"] ?? "").trim();
+    const rawOptions = rec["options"];
+    if (!id) return "question id is required";
+    if (!question) return `question text is required for ${id}`;
+    if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > 4) {
+      return `question ${id} must have 2-4 options`;
+    }
+    const options: AskUserQuestionOption[] = [];
+    for (const rawOption of rawOptions) {
+      if (!rawOption || typeof rawOption !== "object") return `question ${id} has invalid option`;
+      const optionRec = rawOption as Record<string, unknown>;
+      const optionId = String(optionRec["id"] ?? "").trim();
+      const label = String(optionRec["label"] ?? "").trim();
+      if (!optionId || !label) return `question ${id} options require id and label`;
+      const preview = String(optionRec["preview"] ?? "").trim();
+      options.push({ id: optionId, label, ...(preview ? { preview } : {}) });
+    }
+    const annotation = String(rec["annotation"] ?? "").trim();
+    questions.push({
+      id,
+      question,
+      options,
+      ...(rec["multiSelect"] === true ? { multiSelect: true } : {}),
+      ...(annotation ? { annotation } : {}),
+    });
+  }
+  return { questions };
+}
+
+function renderAskUserQuestionResponse(
+  request: AskUserQuestionRequest,
+  response: AskUserQuestionResponse,
+): string {
+  const questionById = new Map(request.questions.map((q) => [q.id, q]));
+  const lines = ["AskUserQuestion answered:"];
+  for (const answer of response.answers) {
+    const question = questionById.get(answer.questionId);
+    if (!question) {
+      lines.push(`- ${answer.questionId}: [unknown question] ${answer.optionIds.join(", ")}`);
+      continue;
+    }
+    const labels = answer.optionIds.map((id) => {
+      const option = question.options.find((o) => o.id === id);
+      return option ? `${option.label} (${id})` : id;
+    });
+    lines.push(`- ${question.question}: ${labels.join(", ") || "(no selection)"}`);
+    if (answer.annotation) lines.push(`  note: ${answer.annotation}`);
+  }
+  return lines.join("\n");
 }
 
 async function execNotebookEdit(
@@ -453,8 +863,21 @@ async function execTask(input: Record<string, unknown>, ctx: AgentToolContext): 
   if (!ctx.spawnTask) {
     return "[Error] Task: not available — no sub-agent runner is wired in this context";
   }
+  const isolationRaw = String(input["isolation"] ?? "none");
+  const isolation = isolationRaw === "worktree" ? "worktree" : "none";
+  const requestedMaxIterations = Number(input["max_iterations"]);
+  const maxIterations = Number.isFinite(requestedMaxIterations)
+    ? Math.max(1, Math.min(Math.floor(requestedMaxIterations), 20))
+    : undefined;
   try {
-    const out = await ctx.spawnTask(prompt);
+    const out = await ctx.spawnTask({
+      prompt,
+      subagentType: stringOrUndefined(input["subagent_type"] ?? input["subagentType"]),
+      provider: stringOrUndefined(input["provider"]),
+      model: stringOrUndefined(input["model"]),
+      isolation,
+      ...(maxIterations !== undefined ? { maxIterations } : {}),
+    });
     return out.trim() ? out : "[Error] Task: sub-agent produced no output";
   } catch (e) {
     return `[Error] Task failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -673,6 +1096,11 @@ function matchesGlob(relativeFile: string, pattern: string): boolean {
 
 function normalizeSlashes(value: string): string {
   return value.replace(/\\/g, "/");
+}
+
+function stringOrUndefined(value: unknown): string | undefined {
+  const text = String(value ?? "").trim();
+  return text ? text : undefined;
 }
 
 function globToRegExp(pattern: string): RegExp {

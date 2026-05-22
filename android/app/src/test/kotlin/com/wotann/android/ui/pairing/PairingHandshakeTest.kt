@@ -87,8 +87,8 @@ class PairingHandshakeTest {
         val serverPub = b64(ByteArray(65).also { it[0] = 0x04 })
         val client = RecordingRpcClient(
             responses = mapOf(
-                "pair.offer" to """{"requestId":"req-1","pin":"ABC123"}""",
-                "pair.local" to """{"success":true,"sessionId":"sess-1","authToken":"TOKEN-XYZ"}""",
+                "pair.offer" to """{"requestId":"req-1","pin":"ABC123","nonce":"NONCE-1"}""",
+                "pair.local" to """{"success":true,"sessionId":"sess-1","authToken":"TOKEN-XYZ","authTokenExpiresAt":"2026-05-22T00:00:00Z","authTokenRotationDueAt":"2026-05-21T00:00:00Z"}""",
                 "security.keyExchange" to """{"success":true,"serverPublicKey":"$serverPub"}""",
             ),
         )
@@ -107,6 +107,7 @@ class PairingHandshakeTest {
         val pairParams = JSONObject(client.calls.first { it.first == "pair.local" }.second)
         assertEquals("req-1", pairParams.getString("requestId"))
         assertEquals("ABC123", pairParams.getString("pin"))
+        assertEquals("NONCE-1", pairParams.getString("nonce"))
         assertEquals("Pixel-Test", pairParams.getString("deviceName"))
         assertTrue("deviceId must be present", pairParams.optString("deviceId").isNotEmpty())
         assertFalse(
@@ -125,6 +126,8 @@ class PairingHandshakeTest {
         val stored = keychain.readBridgeConfig()
         assertNotNull(stored)
         assertEquals("TOKEN-XYZ", stored!!.authToken)
+        assertEquals("2026-05-22T00:00:00Z", stored.authTokenExpiresAt)
+        assertEquals("2026-05-21T00:00:00Z", stored.authTokenRotationDueAt)
         assertTrue("ECDH succeeded → derived key stored", stored.derivedKeyBase64.isNotEmpty())
         assertTrue(outcome.encrypted)
         assertEquals("hint-pair", outcome.pairingId)
@@ -134,7 +137,7 @@ class PairingHandshakeTest {
     fun `pair_local rejection fails closed without setting or persisting token`() = runBlocking {
         val client = RecordingRpcClient(
             responses = mapOf(
-                "pair.offer" to """{"requestId":"r","pin":"p"}""",
+                "pair.offer" to """{"requestId":"r","pin":"p","nonce":"n"}""",
                 "pair.local" to """{"success":false,"error":"Invalid PIN"}""",
             ),
         )
@@ -153,7 +156,7 @@ class PairingHandshakeTest {
     fun `keyExchange failure is best-effort — pairing still succeeds over plaintext`() = runBlocking {
         val client = RecordingRpcClient(
             responses = mapOf(
-                "pair.offer" to """{"requestId":"r","pin":"p"}""",
+                "pair.offer" to """{"requestId":"r","pin":"p","nonce":"n"}""",
                 "pair.local" to """{"success":true,"sessionId":"s","authToken":"TK"}""",
             ),
             errorMethods = setOf("security.keyExchange"),
@@ -174,7 +177,7 @@ class PairingHandshakeTest {
     fun `pair_local without authToken fails closed`() = runBlocking {
         val client = RecordingRpcClient(
             responses = mapOf(
-                "pair.offer" to """{"requestId":"r","pin":"p"}""",
+                "pair.offer" to """{"requestId":"r","pin":"p","nonce":"n"}""",
                 "pair.local" to """{"success":true,"sessionId":"s"}""",
             ),
         )
@@ -190,7 +193,7 @@ class PairingHandshakeTest {
     fun `blank pairing hint falls back to the stable device id`() = runBlocking {
         val client = RecordingRpcClient(
             responses = mapOf(
-                "pair.offer" to """{"requestId":"r","pin":"p"}""",
+                "pair.offer" to """{"requestId":"r","pin":"p","nonce":"n"}""",
                 "pair.local" to """{"success":true,"sessionId":"s","authToken":"T"}""",
                 "security.keyExchange" to """{"success":false,"unencryptedAllowed":true}""",
             ),

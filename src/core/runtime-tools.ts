@@ -55,6 +55,8 @@ export interface ToolRegistryDeps {
    *  dispatch time — if neither backend is reachable the dispatcher returns a
    *  honest `{ok:false, error:"not_configured"}` envelope. */
   readonly browserToolsEnabled?: boolean;
+  /** External MCP tools discovered from enabled user MCP servers. */
+  readonly mcpTools?: readonly ToolDefinition[];
 }
 
 // ── Tool Definition Builders ────────────────────────────────
@@ -596,6 +598,9 @@ export function buildEffectiveTools(
   // minimal deployments (TUI-only, headless CI).
   if (deps.browserToolsEnabled !== false) {
     for (const t of buildBrowserTools()) tools.push(t);
+  }
+  for (const t of deps.mcpTools ?? []) {
+    tools.push(t);
   }
 
   return tools;

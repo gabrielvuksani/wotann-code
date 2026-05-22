@@ -1,30 +1,3 @@
-/*
- * Theme.kt — WOTANN Material 3 theme wrapper.
- *
- * WHAT: The top-level Composable that wraps every screen with the
- *   WOTANN MaterialTheme — color scheme + typography + shapes. Picks
- *   between light, dark, and dynamic-color schemes based on system
- *   settings.
- *
- * WHY: V9 §FT.3.3 mandates Material 3 with a brand override on top
- *   of Android 12+ dynamic color. Wrapping every screen in
- *   WotannTheme guarantees the brand cyan shows through where it
- *   should without us having to remember per-screen.
- *
- * WHERE: Called from MainActivity.setContent { WotannTheme { ... } }
- *   and from individual @Preview composables.
- *
- * HOW:
- *   - On Android 12+ with dynamic colors enabled, derive the color
- *     scheme from the user's wallpaper (`dynamicLightColorScheme`).
- *   - Otherwise, fall back to a hand-tuned static scheme built from
- *     the WOTANN brand palette in Color.kt.
- *   - Typography always comes from Type.kt (no dynamic typography).
- *
- * Honest stub: status-bar / nav-bar tinting is a TODO — Compose 1.7
- * deprecated `WindowCompat.setStatusBarColor`, so we'll need to use
- * the M3 expressive `Surface` color contract once it stabilises.
- */
 package com.wotann.android.ui.theme
 
 import android.os.Build

@@ -1,27 +1,10 @@
-/*
- * OfflineQueue.kt — V9 FT.3.3 offline command queue.
- *
- * WHAT: An offline-first queue that buffers user commands while the
- *   bridge is disconnected and drains them on reconnect. Backed by
- *   a Room table so the queue survives app death.
- *
- * WHY: Mobile networks drop. V9 §FT.3.3 specifies that the user
- *   should be able to type a chat message while in airplane mode and
- *   have it sent automatically when connectivity returns — without
- *   the user having to manually retry.
- *
- * WHERE: Used by ConversationRepository and AgentRepository when
- *   the bridge reports disconnected. WorkManager triggers the drain
- *   on connectivity-restored events.
- *
- * HOW: Repository pattern again — a clean interface here, a Room +
- *   WorkManager implementation under data/.
- *
- * Honest stub: interface + data classes only.
- */
 package com.wotann.android.domain.offline
 
+import com.wotann.android.data.db.QueuedCommandDao
+import com.wotann.android.data.db.QueuedCommandEntity
+import com.wotann.android.data.network.RpcClient
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONObject
 
 /**
  * Identifier for a queued command. Locally generated (UUID).
@@ -65,15 +48,6 @@ sealed interface QueuedCommand {
     ) : QueuedCommand
 }
 
-/**
- * Queue contract.
- *
- * TODO (V9 FT.3.3 implementation phase):
- *   - RoomOfflineQueue concrete impl
- *   - WorkManager Worker that drains the queue
- *   - Backoff policy: exponential up to 1 hour, capped attempts at 50
- *   - Per-command idempotency token so the desktop dedupes
- */
 interface OfflineQueue {
     /** Stream of queued commands (for the Settings "queued" badge). */
     fun observeQueueDepth(): Flow<Int>
@@ -91,3 +65,110 @@ interface OfflineQueue {
     /** Empty the queue (user-initiated, "abandon queued"). */
     suspend fun purge()
 }
+
+class RoomOfflineQueue(
+    private val dao: QueuedCommandDao,
+    private val rpcClient: RpcClient,
+) : OfflineQueue {
+    override fun observeQueueDepth(): Flow<Int> = dao.observeDepth()
+
+    override suspend fun enqueue(command: QueuedCommand) {
+        dao.upsert(command.toEntity())
+    }
+
+    override suspend fun drain(): Int {
+        var drained = 0
+        for (entity in dao.all()) {
+            val command = entity.toCommand()
+            val methodAndParams = command.toRpc()
+            try {
+                rpcClient.call(methodAndParams.first, methodAndParams.second)
+                dao.delete(entity.id)
+                drained += 1
+            } catch (error: Throwable) {
+                dao.incrementAttempts(entity.id)
+                break
+            }
+        }
+        return drained
+    }
+
+    override suspend fun purge() {
+        dao.purge()
+    }
+}
+
+private fun QueuedCommand.toEntity(): QueuedCommandEntity =
+    when (this) {
+        is QueuedCommand.SendMessage -> QueuedCommandEntity(
+            id = id.value,
+            kind = "send_message",
+            payloadJson = JSONObject()
+                .put("conversationId", conversationId)
+                .put("text", text)
+                .toString(),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+        )
+        is QueuedCommand.StartWorkshopTask -> QueuedCommandEntity(
+            id = id.value,
+            kind = "start_workshop_task",
+            payloadJson = JSONObject()
+                .put("title", title)
+                .put("prompt", prompt)
+                .toString(),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+        )
+        is QueuedCommand.CancelTask -> QueuedCommandEntity(
+            id = id.value,
+            kind = "cancel_task",
+            payloadJson = JSONObject()
+                .put("taskId", taskId)
+                .toString(),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+        )
+    }
+
+private fun QueuedCommandEntity.toCommand(): QueuedCommand {
+    val payload = JSONObject(payloadJson)
+    return when (kind) {
+        "send_message" -> QueuedCommand.SendMessage(
+            id = QueuedCommandId(id),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+            conversationId = payload.getString("conversationId"),
+            text = payload.getString("text"),
+        )
+        "start_workshop_task" -> QueuedCommand.StartWorkshopTask(
+            id = QueuedCommandId(id),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+            title = payload.getString("title"),
+            prompt = payload.getString("prompt"),
+        )
+        "cancel_task" -> QueuedCommand.CancelTask(
+            id = QueuedCommandId(id),
+            enqueuedAtMillis = enqueuedAtMillis,
+            attempts = attempts,
+            taskId = payload.getString("taskId"),
+        )
+        else -> error("Unknown queued command kind: $kind")
+    }
+}
+
+private fun QueuedCommand.toRpc(): Pair<String, String> =
+    when (this) {
+        is QueuedCommand.SendMessage -> "chat.send" to JSONObject()
+            .put("conversationId", conversationId)
+            .put("content", text)
+            .toString()
+        is QueuedCommand.StartWorkshopTask -> "agent.start" to JSONObject()
+            .put("title", title)
+            .put("prompt", prompt)
+            .toString()
+        is QueuedCommand.CancelTask -> "agent.cancel" to JSONObject()
+            .put("taskId", taskId)
+            .toString()
+    }

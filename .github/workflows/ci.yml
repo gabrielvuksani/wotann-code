@@ -126,6 +126,35 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
 
+  coverage:
+    name: Coverage gate
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Coverage gate
+        run: npm run coverage:ci
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          WOTANN_TEST_TRACE_LOAD: "0"
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: coverage-lcov
+          path: |
+            coverage/lcov.info
+            coverage/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 14
+
   # HIGH-7 audit fix (Windows compat, 2026-05-15): the macOS-only `test`
   # job above never exercises Windows-specific branches (paths, named-pipe
   # IPC, cmd.exe quoting, `.cmd` shim resolution, `existsSync` on pipe

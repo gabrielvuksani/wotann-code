@@ -17,7 +17,7 @@ struct VoiceInlineSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var voiceService = VoiceService()
+    @State private var duplexSession: DuplexVoiceSession
     @State private var waveform: [CGFloat] = Array(repeating: 0.1, count: 48)
     @State private var pulse: CGFloat = 1.0
     @State private var waveformTimer: Timer?
@@ -27,8 +27,17 @@ struct VoiceInlineSheet: View {
 
     let onSubmit: (String) -> Void
 
-    private var isRecording: Bool { voiceService.isRecording }
-    private var transcription: String { voiceService.transcription }
+    init(rpcClient: RPCClient? = nil, onSubmit: @escaping (String) -> Void) {
+        self.onSubmit = onSubmit
+        _duplexSession = State(initialValue: DuplexVoiceSession(rpcClient: rpcClient))
+    }
+
+    private var isRecording: Bool { duplexSession.isListening }
+    private var transcription: String {
+        let final = duplexSession.finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !final.isEmpty { return final }
+        return duplexSession.partialTranscript
+    }
 
     var body: some View {
         ZStack {
@@ -94,7 +103,7 @@ struct VoiceInlineSheet: View {
 
     private var transcriptArea: some View {
         Group {
-            if let error = permissionError ?? voiceService.error?.localizedDescription {
+            if let error = permissionError ?? duplexSession.errorMessage {
                 VStack(spacing: WTheme.Spacing.sm) {
                     Image(systemName: "mic.slash.fill")
                         .font(.wotannScaled(size: 32))
@@ -226,14 +235,14 @@ struct VoiceInlineSheet: View {
         permissionError = nil
         HapticService.shared.trigger(.voiceStart)
         Task {
-            let granted = await voiceService.requestPermissions()
+            let granted = await duplexSession.requestPermissions()
             guard granted else {
                 await MainActor.run {
                     permissionError = "Microphone and speech recognition permissions are required."
                 }
                 return
             }
-            do { try await voiceService.startRecording() } catch {
+            do { try await duplexSession.start() } catch {
                 await MainActor.run {
                     permissionError = error.localizedDescription
                 }
@@ -253,7 +262,7 @@ struct VoiceInlineSheet: View {
         }
         waveformTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { _ in
             Task { @MainActor in
-                let level = CGFloat(voiceService.audioLevel)
+                let level = normalizedDuplexLevel()
                 var next = waveform
                 for i in 0..<next.count {
                     let center = CGFloat(next.count / 2)
@@ -273,7 +282,7 @@ struct VoiceInlineSheet: View {
     }
 
     private func stopRecording() {
-        voiceService.stopRecording()
+        duplexSession.stop()
         HapticService.shared.trigger(.voiceStop)
         withAnimation(WTheme.Animation.smooth) {
             pulse = 1.0
@@ -303,7 +312,12 @@ struct VoiceInlineSheet: View {
     private func cleanup() {
         waveformTimer?.invalidate()
         durationTimer?.invalidate()
-        voiceService.stopRecording()
+        duplexSession.stop()
+    }
+
+    private func normalizedDuplexLevel() -> CGFloat {
+        let clamped = min(0, max(-60, duplexSession.inputLevel))
+        return CGFloat((clamped + 60) / 60)
     }
 
     private func openAppSettings() {

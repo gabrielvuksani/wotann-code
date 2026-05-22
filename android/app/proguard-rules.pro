@@ -1,21 +1,3 @@
-# WOTANN Android ProGuard rules — V9 FT.3.3 scaffold.
-#
-# WHAT: R8 / ProGuard rules for the release build. Keeps the classes
-#   that R8 cannot prove are reachable from the manifest, plus the
-#   classes that runtime reflection relies on (Moshi adapters, Hilt
-#   generated factories, Room generated DAOs, etc.).
-#
-# WHY: §FT.3.3 mandates `isMinifyEnabled = true` for release. Without
-#   these rules, R8 strips classes that Moshi and Hilt try to load
-#   reflectively, and the app crashes on first use.
-#
-# WHERE: Referenced from app/build.gradle.kts buildTypes.release
-#   block. Combined with proguard-android-optimize.txt at build time.
-#
-# HOW: Each rule documents the underlying library so future
-#   maintainers can drop a rule when the library version no longer
-#   needs it.
-
 # ── Kotlin metadata ──────────────────────────────────────────────
 # Required for Kotlin reflection (used by Moshi codegen + serialization).
 -keep class kotlin.Metadata { *; }

@@ -90,7 +90,7 @@ describe("dag-runner.computeExecutionPlan", () => {
 });
 
 describe("dag-runner.runDag", () => {
-  it("runs all tasks with the echo-fixture runner", async () => {
+  it("runs all tasks with the built-in pure runner", async () => {
     const r = await runDag(DIAMOND);
     expect(r.ok).toBe(true);
     expect(r.results.size).toBe(4);
@@ -98,6 +98,12 @@ describe("dag-runner.runDag", () => {
     for (const v of r.results.values()) {
       expect(v.ok).toBe(true);
     }
+  });
+
+  it("fails unsupported task types without a supplied runner", async () => {
+    const r = await runDag({ tasks: [{ id: "a", type: "external", deps: [] }] });
+    expect(r.ok).toBe(false);
+    expect(r.results.get("a")?.error).toContain("unsupported task type");
   });
 
   it("schedules independent tasks in parallel", async () => {

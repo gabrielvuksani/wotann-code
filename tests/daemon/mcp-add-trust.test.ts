@@ -92,4 +92,22 @@ describe("KairosRPCHandler mcp.add trust gate", () => {
     expect(responseResult(second)["ok"]).toBe(false);
     expect(String(responseResult(second)["error"])).toContain("already exists");
   });
+
+  it("adds allowlisted commands disabled until explicitly trusted", async () => {
+    const response = await handler.handleMessage(
+      makeRequest("mcp.add", {
+        name: "search",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-everything"],
+      }),
+    );
+    expect(responseResult(response)["ok"]).toBe(true);
+
+    const config = yamlParse(readFileSync(join(wotannHome, "wotann.yaml"), "utf8")) as {
+      mcpServers?: Record<string, { command?: string; enabled?: boolean; trusted?: boolean }>;
+    };
+    expect(config.mcpServers?.["search"]?.command).toBe("npx");
+    expect(config.mcpServers?.["search"]?.enabled).toBe(false);
+    expect(config.mcpServers?.["search"]?.trusted).toBe(false);
+  });
 });

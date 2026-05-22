@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { writeFileAtomic } from "../utils/atomic-io.js";
 import { basename, extname, join } from "node:path";
 import { dirname } from "node:path";
+import { parseGitSource, type GitMarketplaceSource } from "./marketplace-source-git.js";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -28,6 +29,11 @@ export interface PluginEntry {
   readonly tags: readonly string[];
   readonly installCommand: string;
   readonly homepage?: string;
+  readonly source?: string;
+  readonly gitSubdir?: string;
+  readonly ref?: string;
+  readonly sha?: string;
+  readonly zip?: string;
 }
 
 export interface SkillEntry {
@@ -52,17 +58,43 @@ export function loadManifest(path: string): MarketplaceManifest | null {
 
   try {
     const raw = readFileSync(path, "utf-8");
-    const parsed = JSON.parse(raw) as MarketplaceManifest;
-
-    // Minimal validation
-    if (!parsed.version || !Array.isArray(parsed.plugins) || !Array.isArray(parsed.skills)) {
-      return null;
-    }
-
-    return parsed;
+    return parseMarketplaceManifest(raw);
   } catch {
     return null;
   }
+}
+
+export function parseMarketplaceManifest(raw: string): MarketplaceManifest | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const version = typeof obj["version"] === "string" ? obj["version"] : undefined;
+  const rawPlugins = Array.isArray(obj["plugins"]) ? obj["plugins"] : undefined;
+  const rawSkills = Array.isArray(obj["skills"]) ? obj["skills"] : undefined;
+  if (!version || !rawPlugins || !rawSkills) return null;
+
+  const plugins = rawPlugins.map(toPluginEntry).filter((entry): entry is PluginEntry => entry !== null);
+  const skills = rawSkills.map(toSkillEntry).filter((entry): entry is SkillEntry => entry !== null);
+  return {
+    version,
+    plugins,
+    skills,
+    lastUpdated:
+      typeof obj["lastUpdated"] === "string" ? obj["lastUpdated"] : new Date(0).toISOString(),
+  };
+}
+
+export function pluginGitSource(entry: PluginEntry): GitMarketplaceSource | { readonly error: string } {
+  if (!entry.source) return { error: `plugin ${entry.id} has no git source` };
+  const suffix = entry.sha ? `#${entry.sha}` : entry.ref ? `@${entry.ref}` : "";
+  const parsed = parseGitSource(`${entry.source}${entry.source.includes("@") || entry.source.includes("#") ? "" : suffix}`);
+  if ("error" in parsed) return parsed;
+  return entry.gitSubdir ? { ...parsed, sparsePaths: [entry.gitSubdir] } : parsed;
 }
 
 /**
@@ -103,6 +135,84 @@ interface PluginPackageJson {
   readonly author?: string | { name?: string };
   readonly keywords?: readonly string[];
   readonly homepage?: string;
+}
+
+function toPluginEntry(value: unknown): PluginEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const id = readString(obj, "id", "name");
+  const name = readString(obj, "name", "id");
+  if (!id || !name) return null;
+  const source = readString(obj, "source");
+  const gitSubdir = readString(obj, "gitSubdir", "git-subdir", "subdir", "path");
+  const ref = readString(obj, "ref");
+  const sha = readString(obj, "sha");
+  const zip = readString(obj, "zip");
+  const installCommand =
+    readString(obj, "installCommand", "install-command") ??
+    (zip ? `wotann plugins install ${zip}` : source ? `wotann marketplace add-git ${source}` : "");
+  return {
+    id,
+    name,
+    description: readString(obj, "description") ?? "",
+    version: readString(obj, "version") ?? "0.0.0",
+    author: readAuthor(obj["author"]),
+    tags: readStringArray(obj["tags"], obj["keywords"]) ?? [],
+    installCommand,
+    homepage: readString(obj, "homepage"),
+    ...(source ? { source } : {}),
+    ...(gitSubdir ? { gitSubdir } : {}),
+    ...(ref ? { ref } : {}),
+    ...(sha ? { sha } : {}),
+    ...(zip ? { zip } : {}),
+  };
+}
+
+function toSkillEntry(value: unknown): SkillEntry | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const id = readString(obj, "id", "name");
+  const name = readString(obj, "name", "id");
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    description: readString(obj, "description") ?? "",
+    version: readString(obj, "version") ?? "0.0.0",
+    author: readAuthor(obj["author"]),
+    tags: readStringArray(obj["tags"], obj["keywords"]) ?? [],
+    installCommand: readString(obj, "installCommand", "install-command") ?? "",
+    homepage: readString(obj, "homepage"),
+  };
+}
+
+function readString(obj: Readonly<Record<string, unknown>>, ...keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return undefined;
+}
+
+function readStringArray(...values: readonly unknown[]): readonly string[] | undefined {
+  for (const value of values) {
+    if (!Array.isArray(value)) continue;
+    const out = value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (out.length > 0) return out;
+  }
+  return undefined;
+}
+
+function readAuthor(value: unknown): string {
+  if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const name = (value as Record<string, unknown>)["name"];
+    if (typeof name === "string" && name.trim().length > 0) return name.trim();
+  }
+  return "unknown";
 }
 
 function scanPlugins(pluginsDir: string): readonly PluginEntry[] {

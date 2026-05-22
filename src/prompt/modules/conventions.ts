@@ -1,6 +1,7 @@
 /**
  * Conventions prompt module -- injects project coding conventions
- * from .editorconfig, WOTANN.md (or CLAUDE.md fallback), and
+ * from .editorconfig, WOTANN.md / identity.md / soul.md (or CLAUDE.md
+ * fallback), and
  * .wotann/rules/ into the system prompt.
  */
 
@@ -32,11 +33,10 @@ function extractArchitectureRules(filePath: string): readonly string[] {
  * Extract coding conventions from the project configuration files.
  * Returns a compact summary suitable for system prompt injection.
  *
- * Source priority: WOTANN.md (canonical) → CLAUDE.md (cross-tool fallback).
- * The first file with an "## Architecture Rules" section wins; subsequent
- * files are skipped to avoid duplication. WOTANN.md is the project's own
- * brand file (matching the AGENTS.md / claude.md / hermes.md per-tool
- * naming convention).
+ * Source priority: WOTANN.md → identity.md → soul.md → CLAUDE.md fallback.
+ * Each file may contribute its own "## Architecture Rules" section. This
+ * keeps the conventions module aligned with the engine/budget-estimator
+ * personality triad loading path while avoiding duplicate rules.
  */
 function extractConventions(workingDir: string): readonly string[] {
   const conventions: string[] = [];
@@ -55,13 +55,14 @@ function extractConventions(workingDir: string): readonly string[] {
     }
   }
 
-  // WOTANN.md (canonical) → CLAUDE.md (fallback). First with architecture
-  // rules wins to prevent double-injecting the same rules into the prompt.
-  for (const candidate of ["WOTANN.md", "CLAUDE.md"] as const) {
+  // Full identity triad first, then CLAUDE.md as a cross-tool fallback.
+  const seen = new Set<string>();
+  for (const candidate of ["WOTANN.md", "identity.md", "soul.md", "CLAUDE.md"] as const) {
     const rules = extractArchitectureRules(join(workingDir, candidate));
-    if (rules.length > 0) {
-      conventions.push(...rules);
-      break;
+    for (const rule of rules) {
+      if (seen.has(rule)) continue;
+      seen.add(rule);
+      conventions.push(rule);
     }
   }
 

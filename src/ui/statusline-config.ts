@@ -31,9 +31,9 @@
  */
 
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 
 // ── Public types ─────────────────────────────────────────────────────
 
@@ -98,8 +98,9 @@ export interface StatuslineConfig {
 
 const CONFIG_FILE_NAME = "statusline.yaml";
 
-/** Resolve the YAML config path under `~/.wotann/`. */
-export function statuslineConfigPath(home: string = homedir() || process.cwd()): string {
+/** Resolve the YAML config path under `~/.wotann/` or `WOTANN_HOME`. */
+export function statuslineConfigPath(home?: string): string {
+  if (home === undefined) return resolveWotannHomeSubdir(CONFIG_FILE_NAME);
   return join(home, ".wotann", CONFIG_FILE_NAME);
 }
 

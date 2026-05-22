@@ -10,6 +10,7 @@ import {
   CompanionRPCHandler,
   generateSessionFingerprint,
 } from "../../src/desktop/companion-server.js";
+import { KairosRPCHandler } from "../../src/daemon/kairos-rpc.js";
 import { resetProviderService } from "../../src/providers/provider-service.js";
 
 describe("PairingManager", () => {
@@ -29,6 +30,8 @@ describe("PairingManager", () => {
       request.pin,
       "iPhone 16 Pro",
       "device-001",
+      undefined,
+      request.nonce,
     );
     expect(result.success).toBe(true);
     expect(result.sessionId).toBeTruthy();
@@ -47,19 +50,19 @@ describe("PairingManager", () => {
     // Pair two devices
     for (let i = 0; i < 2; i++) {
       const req = manager.generatePairingRequest();
-      manager.completePairing(req.requestId, req.pin, `Device ${i}`, `dev-${i}`);
+      manager.completePairing(req.requestId, req.pin, `Device ${i}`, `dev-${i}`, undefined, req.nonce);
     }
 
     // Third should fail — upsertDeviceSession throws when max devices exceeded
     const req = manager.generatePairingRequest();
-    expect(() => manager.completePairing(req.requestId, req.pin, "Extra", "dev-extra"))
+    expect(() => manager.completePairing(req.requestId, req.pin, "Extra", "dev-extra", undefined, req.nonce))
       .toThrow("Maximum");
   });
 
   it("should unpair devices", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1");
+    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, req.nonce);
 
     expect(manager.getPairedDevices()).toHaveLength(1);
     expect(manager.unpairDevice("dev-1")).toBe(true);
@@ -69,7 +72,7 @@ describe("PairingManager", () => {
   it("should track active sessions", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1");
+    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, req.nonce);
 
     const sessions = manager.getActiveSessions();
     expect(sessions).toHaveLength(1);
@@ -79,7 +82,7 @@ describe("PairingManager", () => {
   it("should validate sessions", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    const pairing = manager.completePairing(req.requestId, req.pin, "Phone", "dev-1");
+    const pairing = manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, req.nonce);
 
     const session = manager.validateSession(pairing.sessionId!);
     expect(session).not.toBeNull();
@@ -88,19 +91,40 @@ describe("PairingManager", () => {
     expect(manager.validateSession("nonexistent")).toBeNull();
   });
 
+  it("should reject reused pairing request IDs after successful nonce-bound pairing", () => {
+    const manager = new PairingManager();
+    const req = manager.generatePairingRequest();
+
+    const first = manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, req.nonce);
+    const second = manager.completePairing(req.requestId, req.pin, "Phone 2", "dev-2", undefined, req.nonce);
+
+    expect(first.success).toBe(true);
+    expect(second).toMatchObject({ success: false, error: "Pairing request already redeemed" });
+  });
+
+  it("should reject mismatched pairing nonces", () => {
+    const manager = new PairingManager();
+    const req = manager.generatePairingRequest();
+
+    const result = manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, "bad-nonce");
+
+    expect(result).toMatchObject({ success: false, error: "Invalid nonce" });
+  });
+
   it("should generate QR data", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    const qr = manager.generateQRData(req.requestId, req.pin, "192.168.1.100", 3849);
+    const qr = manager.generateQRData(req.requestId, req.pin, req.nonce, "192.168.1.100", 3849);
     expect(qr).toContain("wotann://pair");
     expect(qr).toContain(req.pin);
+    expect(qr).toContain(req.nonce);
     expect(qr).toContain("3849");
   });
 
   it("should embed remote access metadata in QR data when available", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    const qr = manager.generateQRData(req.requestId, req.pin, "192.168.1.100", 3849, {
+    const qr = manager.generateQRData(req.requestId, req.pin, req.nonce, "192.168.1.100", 3849, {
       status: "ready",
       mode: "configured-url",
       message: "Off-WiFi ready",
@@ -134,7 +158,7 @@ describe("PairingManager", () => {
   it("should update device last-seen", () => {
     const manager = new PairingManager();
     const req = manager.generatePairingRequest();
-    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1");
+    manager.completePairing(req.requestId, req.pin, "Phone", "dev-1", undefined, req.nonce);
 
     const before = manager.getPairedDevices()[0]?.lastSeen;
     manager.touchDevice("dev-1");
@@ -219,6 +243,35 @@ describe("AuthTokenStore", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("rotates tokens with a bounded grace period", async () => {
+    const store = new AuthTokenStore(10_000, undefined, 1, 25);
+    const token = store.issue("session-1", "device-1");
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(store.validate(token)?.rotationDue).toBe(true);
+
+    const rotated = store.rotate(token);
+    expect(rotated.success).toBe(true);
+    expect(rotated.authToken).toBeTruthy();
+    expect(rotated.authToken).not.toBe(token);
+    expect(store.validate(token)).toBeTruthy();
+
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(store.validate(token)).toBeNull();
+    expect(store.validate(rotated.authToken!)?.deviceId).toBe("device-1");
+  });
+
+  it("revokes both rotated and replacement tokens for a device", () => {
+    const store = new AuthTokenStore(10_000, undefined, 1, 1_000);
+    const token = store.issue("session-1", "device-1");
+    const rotated = store.rotate(token);
+
+    expect(rotated.success).toBe(true);
+    expect(store.revokeForDevice("device-1")).toBe(2);
+    expect(store.validate(token)).toBeNull();
+    expect(store.validate(rotated.authToken!)).toBeNull();
   });
 });
 
@@ -326,6 +379,748 @@ describe("CompanionServer", () => {
     );
   });
 
+  it("rejects bridged daemon RPC when a companion token impersonates another deviceId", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+
+    const phoneToken = server.getAuthTokens().issue("phone-session", "phone-1");
+    const desktopToken = server.getAuthTokens().issue("desktop-session", "desktop-1");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const created = await callViaCompanion(
+      phoneToken,
+      "computer.session.create",
+      {
+        creatorDeviceId: "phone-1",
+        taskSpec: { task: "inspect desktop state" },
+      },
+      "create-session",
+    );
+    const sessionId = (created.result as { id?: string } | undefined)?.id;
+    expect(sessionId).toMatch(/^cs-/);
+
+    const claimed = await callViaCompanion(
+      desktopToken,
+      "computer.session.claim",
+      {
+        sessionId,
+        deviceId: "desktop-1",
+      },
+      "claim-session",
+    );
+    expect((claimed.result as { claimedByDeviceId?: string } | undefined)?.claimedByDeviceId).toBe(
+      "desktop-1",
+    );
+
+    const impersonated = await callViaCompanion(
+      phoneToken,
+      "computer.session.step",
+      {
+        sessionId,
+        deviceId: "desktop-1",
+        step: { action: "noop" },
+      },
+      "impersonate-step",
+    );
+
+    expect(impersonated.error?.message).toMatch(/deviceId.*phone-1.*desktop-1|unauthorized/i);
+  });
+
+  it("scopes bridged computer sessions to the authenticated companion device", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+
+    const ownerToken = server.getAuthTokens().issue("owner-session", "phone-owner");
+    const desktopToken = server.getAuthTokens().issue("desktop-session", "desktop-owner");
+    const otherPhoneToken = server.getAuthTokens().issue("other-session", "phone-other");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const created = await callViaCompanion(
+      ownerToken,
+      "computer.session.create",
+      {
+        creatorDeviceId: "phone-owner",
+        taskSpec: { task: "private owner task" },
+      },
+      "create-owner-session",
+    );
+    const sessionId = (created.result as { id?: string } | undefined)?.id;
+    expect(sessionId).toMatch(/^cs-/);
+
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.claim",
+      {
+        sessionId,
+        deviceId: "desktop-owner",
+      },
+      "claim-owner-session",
+    );
+
+    const ownerList = await callViaCompanion(ownerToken, "computer.session.list", {}, "owner-list");
+    expect((ownerList.result as Array<{ id: string }> | undefined)?.map((s) => s.id)).toContain(
+      sessionId,
+    );
+
+    const unrelatedList = await callViaCompanion(
+      otherPhoneToken,
+      "computer.session.list",
+      {},
+      "other-list",
+    );
+    expect((unrelatedList.result as Array<{ id: string }> | undefined)?.map((s) => s.id)).not.toContain(
+      sessionId,
+    );
+
+    const unrelatedStream = await callViaCompanion(
+      otherPhoneToken,
+      "computer.session.stream",
+      { sessionId },
+      "other-stream",
+    );
+    expect(unrelatedStream.error?.message).toMatch(/unauthorized/i);
+
+    const unrelatedSubscribeAll = await callViaCompanion(
+      otherPhoneToken,
+      "computer.session.stream",
+      { subscribeAll: true },
+      "other-subscribe-all",
+    );
+    expect(unrelatedSubscribeAll.error?.message).toMatch(/unauthorized/i);
+
+    const unrelatedRelease = await callViaCompanion(
+      otherPhoneToken,
+      "computer.session.release",
+      { sessionId },
+      "other-release",
+    );
+    expect(unrelatedRelease.error?.message).toMatch(/unauthorized/i);
+  });
+
+  it("scopes bridged session adjunct data to the authenticated companion device", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+
+    const ownerToken = server.getAuthTokens().issue("owner-session", "phone-owner");
+    const desktopToken = server.getAuthTokens().issue("desktop-session", "desktop-owner");
+    const otherPhoneToken = server.getAuthTokens().issue("other-session", "phone-other");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const created = await callViaCompanion(
+      ownerToken,
+      "computer.session.create",
+      {
+        creatorDeviceId: "phone-owner",
+        taskSpec: { task: "private adjunct task" },
+      },
+      "create-adjunct-session",
+    );
+    const sessionId = (created.result as { id?: string } | undefined)?.id;
+    expect(sessionId).toMatch(/^cs-/);
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.claim",
+      { sessionId, deviceId: "desktop-owner" },
+      "claim-adjunct-session",
+    );
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.step",
+      { sessionId, deviceId: "desktop-owner", step: { action: "noop" } },
+      "step-adjunct-session",
+    );
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.requestApproval",
+      { sessionId, deviceId: "desktop-owner", summary: "approve private action" },
+      "request-adjunct-approval",
+    );
+    await callViaCompanion(
+      ownerToken,
+      "creations.save",
+      { sessionId, filename: "private.txt", content: "secret" },
+      "save-adjunct-creation",
+    );
+    await callViaCompanion(
+      ownerToken,
+      "delivery.notify",
+      { sessionId, filename: "private.txt" },
+      "notify-adjunct-delivery",
+    );
+    await callViaCompanion(
+      desktopToken,
+      "liveActivity.step",
+      { sessionId, title: "Private work", progress: 0.5 },
+      "live-adjunct-step",
+    );
+
+    const leakedCreation = await callViaCompanion(
+      otherPhoneToken,
+      "creations.list",
+      { sessionId },
+      "other-creations-list",
+    );
+    expect(leakedCreation.error?.message).toMatch(/unauthorized/i);
+
+    const leakedApproval = await callViaCompanion(
+      otherPhoneToken,
+      "approvals.pending",
+      { sessionId },
+      "other-approvals-pending",
+    );
+    expect(leakedApproval.error?.message).toMatch(/unauthorized/i);
+
+    const leakedDelivery = await callViaCompanion(
+      otherPhoneToken,
+      "delivery.pending",
+      { sessionId },
+      "other-delivery-pending",
+    );
+    expect(leakedDelivery.error?.message).toMatch(/unauthorized/i);
+
+    const leakedLiveActivity = await callViaCompanion(
+      otherPhoneToken,
+      "liveActivity.pending",
+      { sessionId },
+      "other-live-pending",
+    );
+    expect(leakedLiveActivity.error?.message).toMatch(/unauthorized/i);
+
+    const spoofedCursor = await callViaCompanion(
+      otherPhoneToken,
+      "cursor.emit",
+      { sessionId, deviceId: "phone-other", action: "move", x: 10, y: 20 },
+      "other-cursor-emit",
+    );
+    expect(spoofedCursor.error?.message).toMatch(/unauthorized/i);
+  });
+
+  it("scopes bridged device dispatch, fleet views, and handoff expiry", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+
+    const ownerToken = server.getAuthTokens().issue("owner-session", "phone-owner");
+    const desktopToken = server.getAuthTokens().issue("desktop-session", "desktop-owner");
+    const otherPhoneToken = server.getAuthTokens().issue("other-session", "phone-other");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const spoofedWatch = await callViaCompanion(
+      ownerToken,
+      "watch.dispatch",
+      {
+        templateId: "summarize.url",
+        slots: { url: "https://example.com" },
+        deviceId: "phone-other",
+      },
+      "spoof-watch-dispatch",
+    );
+    expect(spoofedWatch.error?.message).toMatch(/deviceId.*phone-owner.*phone-other|unauthorized/i);
+
+    const spoofedCarPlay = await callViaCompanion(
+      ownerToken,
+      "carplay.dispatch",
+      {
+        transcript: "navigate to the airport",
+        deviceId: "phone-other",
+      },
+      "spoof-carplay-dispatch",
+    );
+    expect(spoofedCarPlay.error?.message).toMatch(
+      /deviceId.*phone-owner.*phone-other|unauthorized/i,
+    );
+
+    const created = await callViaCompanion(
+      ownerToken,
+      "computer.session.create",
+      {
+        creatorDeviceId: "phone-owner",
+        taskSpec: { task: "private fleet task" },
+      },
+      "create-fleet-session",
+    );
+    const sessionId = (created.result as { id?: string } | undefined)?.id;
+    expect(sessionId).toMatch(/^cs-/);
+
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.claim",
+      { sessionId, deviceId: "desktop-owner" },
+      "claim-fleet-session",
+    );
+
+    const otherFleet = await callViaCompanion(otherPhoneToken, "fleet.list", {}, "other-fleet");
+    expect(
+      (otherFleet.result as { sessions?: Array<{ id: string }> } | undefined)?.sessions?.map(
+        (s) => s.id,
+      ),
+    ).not.toContain(sessionId);
+
+    const handoff = await callViaCompanion(
+      desktopToken,
+      "computer.session.handoff",
+      { sessionId, fromDeviceId: "desktop-owner", toDeviceId: "phone-owner" },
+      "handoff-fleet-session",
+    );
+    const handoffId = (
+      handoff.result as { handoff?: { id?: string } } | undefined
+    )?.handoff?.id;
+    expect(handoffId).toMatch(/^ho-/);
+
+    const expiredByOther = await callViaCompanion(
+      otherPhoneToken,
+      "computer.session.expireHandoff",
+      { sessionId, handoffId },
+      "other-expire-handoff",
+    );
+    expect(expiredByOther.error?.message).toMatch(/unauthorized/i);
+  });
+
+  it("scopes bridged continuity photos and APNs tokens to the authenticated companion", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+
+    const ownerToken = server.getAuthTokens().issue("owner-session", "phone-owner");
+    const desktopToken = server.getAuthTokens().issue("desktop-session", "desktop-owner");
+    const otherPhoneToken = server.getAuthTokens().issue("other-session", "phone-other");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const created = await callViaCompanion(
+      ownerToken,
+      "computer.session.create",
+      {
+        creatorDeviceId: "phone-owner",
+        taskSpec: { task: "private continuity task" },
+      },
+      "create-continuity-session",
+    );
+    const sessionId = (created.result as { id?: string } | undefined)?.id;
+    expect(sessionId).toMatch(/^cs-/);
+    await callViaCompanion(
+      desktopToken,
+      "computer.session.claim",
+      { sessionId, deviceId: "desktop-owner" },
+      "claim-continuity-session",
+    );
+
+    const spoofedPhoto = await callViaCompanion(
+      otherPhoneToken,
+      "continuity.photo",
+      {
+        data: Buffer.from("private image bytes").toString("base64"),
+        sessionId,
+        deviceId: "phone-owner",
+        metadata: { source: "camera" },
+      },
+      "spoof-continuity-photo",
+    );
+    expect(spoofedPhoto.error?.message).toMatch(/deviceId.*phone-other.*phone-owner|unauthorized/i);
+
+    const spoofedApns = await callViaCompanion(
+      ownerToken,
+      "device.registerAPNsToken",
+      { token: "apns-token-owner", kind: "apns", deviceId: "phone-other" },
+      "spoof-apns-token",
+    );
+    expect(spoofedApns.error?.message).toMatch(/deviceId.*phone-owner.*phone-other|unauthorized/i);
+
+    const ownerApns = await callViaCompanion(
+      ownerToken,
+      "device.registerAPNsToken",
+      { token: "apns-token-owner", kind: "apns", deviceId: "phone-owner" },
+      "owner-apns-token",
+    );
+    expect((ownerApns.result as { ok?: boolean } | undefined)?.ok).toBe(true);
+  });
+
+  it("rejects bridged local-admin daemon RPCs from companion devices", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    server.setBridgeRPCHandler(new KairosRPCHandler());
+    const authToken = server.getAuthTokens().issue("phone-session", "phone-admin-attempt");
+
+    async function callViaCompanion(
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const providerWrite = await callViaCompanion(
+      "providers.saveCredential",
+      { providerId: "openai", method: "apiKey", token: "sk-test" },
+      "provider-write",
+    );
+    expect(providerWrite.error?.message).toMatch(/local.*only|admin|unauthorized/i);
+
+    const configWrite = await callViaCompanion(
+      "config.set",
+      { key: "theme", value: "dark" },
+      "config-write",
+    );
+    expect(configWrite.error?.message).toMatch(/local.*only|admin|unauthorized/i);
+
+    const sandboxExec = await callViaCompanion(
+      "sandbox.exec",
+      { command: "true" },
+      "sandbox-exec",
+    );
+    expect(sandboxExec.error?.message).toMatch(/local.*only|admin|unauthorized/i);
+
+    const multiTierMemory = await callViaCompanion(
+      "memory.multiTierQuery",
+      { sessionId: "session-other", query: "private facts" },
+      "multi-tier-memory",
+    );
+    expect(multiTierMemory.error?.message).toMatch(/local.*only|admin|unauthorized/i);
+  });
+
+  it("scopes bridged companion management RPCs to the authenticated companion", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const bridge = new KairosRPCHandler();
+    const endedSessions: string[] = [];
+    const unpairedDevices: string[] = [];
+    bridge.setDaemon({
+      getCompanionServer: () => ({
+        isRunning: () => true,
+        getAuthTokens: () => ({
+          revokeForDevice: (deviceId: string) => (unpairedDevices.includes(deviceId) ? 1 : 0),
+        }),
+        getPairingManager: () => ({
+          getActiveSessions: () => [
+            {
+              id: "owner-session",
+              device: { id: "owner-device", name: "Owner Phone" },
+              establishedAt: new Date("2026-01-01T00:00:00Z").toISOString(),
+              messagesExchanged: 1,
+              status: "active",
+            },
+            {
+              id: "other-session",
+              device: { id: "other-device", name: "Other Phone" },
+              establishedAt: new Date("2026-01-01T00:00:00Z").toISOString(),
+              messagesExchanged: 2,
+              status: "active",
+            },
+          ],
+          getPairedDevices: () => [
+            {
+              id: "owner-device",
+              name: "Owner Phone",
+              platform: "ios",
+              lastSeen: new Date("2026-01-01T00:00:00Z").toISOString(),
+            },
+            {
+              id: "other-device",
+              name: "Other Phone",
+              platform: "ios",
+              lastSeen: new Date("2026-01-01T00:00:00Z").toISOString(),
+            },
+          ],
+          endSession: (sessionId: string) => {
+            endedSessions.push(sessionId);
+            return true;
+          },
+          unpairDevice: (deviceId: string) => {
+            unpairedDevices.push(deviceId);
+            return true;
+          },
+        }),
+      }),
+    } as any);
+    server.setBridgeRPCHandler(bridge);
+    const authToken = server.getAuthTokens().issue("owner-session", "owner-device");
+
+    async function callViaCompanion(
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const sessions = await callViaCompanion("companion.sessions", {}, "sessions");
+    expect(
+      (sessions.result as Array<{ id: string }> | undefined)?.map((session) => session.id),
+    ).toEqual(["owner-session"]);
+
+    const devices = await callViaCompanion("companion.devices", {}, "devices");
+    expect((devices.result as Array<{ id: string }> | undefined)?.map((device) => device.id)).toEqual(
+      ["owner-device"],
+    );
+
+    const endOther = await callViaCompanion(
+      "companion.session.end",
+      { sessionId: "other-session" },
+      "end-other",
+    );
+    expect(endOther.error?.message).toMatch(/unauthorized/i);
+    expect(endedSessions).toEqual([]);
+
+    const unpairOther = await callViaCompanion(
+      "companion.unpair",
+      { deviceId: "other-device" },
+      "unpair-other",
+    );
+    expect(unpairOther.error?.message).toMatch(/unauthorized/i);
+    expect(unpairedDevices).toEqual([]);
+  });
+
+  it("binds bridged voice streams to the authenticated companion device", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const bridge = new KairosRPCHandler();
+    bridge.setRuntime({
+      getStatus: () => ({
+        providers: [],
+        activeProvider: null,
+        hookCount: 0,
+        middlewareLayers: 0,
+        memoryEnabled: false,
+        sessionId: "voice-test",
+        totalTokens: 0,
+        totalCost: 0,
+        currentMode: "default",
+        traceEntries: 0,
+        semanticIndexSize: 0,
+        skillCount: 0,
+        contextPercent: 0,
+        messageCount: 0,
+      }),
+      query: async function* () {},
+    } as any);
+    server.setBridgeRPCHandler(bridge);
+
+    const ownerToken = server.getAuthTokens().issue("owner-session", "owner-device");
+    const otherToken = server.getAuthTokens().issue("other-session", "other-device");
+
+    async function callViaCompanion(
+      authToken: string,
+      method: string,
+      params: Record<string, unknown>,
+      id: string,
+    ): Promise<{ result?: unknown; error?: { message: string } }> {
+      const sent: string[] = [];
+      await (
+        server as unknown as {
+          handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+        }
+      ).handleWebSocketMessage(
+        { send: (payload: string) => sent.push(payload) },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method,
+          id,
+          params: { authToken, ...params },
+        }),
+      );
+      return JSON.parse(sent.at(-1) ?? "{}") as {
+        result?: unknown;
+        error?: { message: string };
+      };
+    }
+
+    const start = await callViaCompanion(
+      ownerToken,
+      "voice.stream.start",
+      { source: "ios-duplex" },
+      "voice-start",
+    );
+    const streamId = (start.result as { streamId?: string } | undefined)?.streamId;
+    expect(streamId).toMatch(/^vstream-/);
+
+    const appendOther = await callViaCompanion(
+      otherToken,
+      "voice.stream.append",
+      { streamId, text: "stolen partial" },
+      "voice-append-other",
+    );
+    expect(appendOther.error?.message).toMatch(/unauthorized/i);
+
+    const pollOther = await callViaCompanion(
+      otherToken,
+      "voice.stream.poll",
+      { streamId, cursor: 0 },
+      "voice-poll-other",
+    );
+    expect(pollOther.error?.message).toMatch(/unauthorized/i);
+
+    const appendOwner = await callViaCompanion(
+      ownerToken,
+      "voice.stream.append",
+      { streamId, text: "owner partial", isFinal: true },
+      "voice-append-owner",
+    );
+    expect((appendOwner.result as { ok?: boolean } | undefined)?.ok).toBe(true);
+
+    const pollOwner = await callViaCompanion(
+      ownerToken,
+      "voice.stream.poll",
+      { streamId, cursor: 0 },
+      "voice-poll-owner",
+    );
+    expect((pollOwner.result as { chunks?: Array<{ text: string }> } | undefined)?.chunks).toEqual([
+      expect.objectContaining({ text: "owner partial" }),
+    ]);
+  });
+
   it("mirrors iOS chat.send turns into persisted conversation sync", async () => {
     const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
     const authToken = server.getAuthTokens().issue("session-ios", "ios-device");
@@ -426,6 +1221,7 @@ describe("CompanionServer", () => {
     const values = new Map(records.map((record) => record.split("=", 2) as [string, string]));
     expect(values.get("requestId")).toBeTruthy();
     expect(values.get("pin")).toMatch(/^[0-9A-F]{6}$/);
+    expect(values.get("nonce")).toBeTruthy();
     expect(values.get("expiresAt")).toBeTruthy();
 
     const result = server
@@ -433,6 +1229,7 @@ describe("CompanionServer", () => {
       .completeLocalPairing(
         values.get("requestId")!,
         values.get("pin")!,
+        values.get("nonce")!,
         "iPhone",
         "device-1",
       );
@@ -537,6 +1334,7 @@ describe("CompanionServer", () => {
     const result = response.result as {
       requestId?: string;
       pin?: string;
+      nonce?: string;
       host?: string;
       port?: number;
       qrData?: string;
@@ -549,6 +1347,7 @@ describe("CompanionServer", () => {
 
     expect(result.requestId).toBeTruthy();
     expect(result.pin).toMatch(/^[0-9A-F]{6}$/);
+    expect(result.nonce).toBeTruthy();
     expect(result.host).not.toBe("0.0.0.0");
     expect(result.port).toBe(3888);
     expect(result.qrData).toContain(`id=${result.requestId}`);
@@ -558,10 +1357,78 @@ describe("CompanionServer", () => {
 
     const pairing = server
       .getPairingManager()
-      .completePairing(result.requestId!, result.pin!, "iPhone", "device-offer");
+      .completePairing(result.requestId!, result.pin!, "iPhone", "device-offer", undefined, result.nonce);
 
     expect(pairing.success).toBe(true);
     expect(pairing.sessionId).toBeTruthy();
+  });
+
+  it("accepts pair_local PIN-auth shape over WebSocket and rejects the removed clientPublicKey-only shape", async () => {
+    const server = new CompanionServer({ host: "0.0.0.0", port: 3888 });
+    const sent: string[] = [];
+    const ws = { send: (payload: string) => sent.push(payload) };
+    const offer = (await server.getRPCHandler().handle({
+      method: "pair.offer",
+      params: {},
+      id: "offer-android",
+    })).result as { requestId: string; pin: string; nonce: string };
+
+    await (
+      server as unknown as {
+        handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+      }
+    ).handleWebSocketMessage(
+      ws,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "pair.local",
+        id: "pair-android-ok",
+        params: {
+          requestId: offer.requestId,
+          pin: offer.pin,
+          nonce: offer.nonce,
+          deviceName: "Pixel",
+          deviceId: "android-device-1",
+        },
+      }),
+    );
+
+    const ok = JSON.parse(sent.pop() ?? "{}") as {
+      result?: { success?: boolean; sessionId?: string; authToken?: string };
+      error?: unknown;
+    };
+    expect(ok.error).toBeUndefined();
+    expect(ok.result).toMatchObject({ success: true });
+    expect(ok.result?.sessionId).toBeTruthy();
+    expect(ok.result?.authToken).toBeTruthy();
+
+    await (
+      server as unknown as {
+        handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+      }
+    ).handleWebSocketMessage(
+      ws,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "pair.local",
+        id: "pair-android-old-shape",
+        params: {
+          clientPublicKey: "legacy-shape",
+          deviceName: "Pixel",
+          deviceId: "android-device-2",
+        },
+      }),
+    );
+
+    const rejected = JSON.parse(sent.pop() ?? "{}") as {
+      result?: { success?: boolean; error?: string };
+      error?: { code?: number; message?: string };
+    };
+    expect(rejected.result).toMatchObject({
+      success: false,
+      error: "pair.local requires requestId, pin, nonce, deviceName, and deviceId",
+    });
+    expect(rejected.error).toMatchObject({ code: -32602, message: "invalid_params" });
   });
 
   it("includes configured remote endpoints in one-tap pairing offers", async () => {
@@ -741,13 +1608,17 @@ describe("CompanionServer", () => {
         mode: "unconfigured",
         endpoints: [],
       });
-      expect(result.remoteAccess?.message).toContain("No Tailscale or configured remote endpoint");
+      expect(result.remoteAccess?.message).toContain("No Tailscale or Cloudflare Tunnel endpoint");
       expect(result.remoteAccess?.setupOptions).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             id: "tailscale",
             recommended: true,
             url: "https://tailscale.com/download",
+          }),
+          expect.objectContaining({
+            id: "cloudflare-tunnel",
+            command: expect.stringContaining("cloudflareTunnelUrl"),
           }),
           expect.objectContaining({
             id: "configured-url",
@@ -765,6 +1636,81 @@ describe("CompanionServer", () => {
         delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
       } else {
         process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+    }
+  });
+
+  it("uses Cloudflare Tunnel config as the explicit off-WiFi fallback", async () => {
+    const previous = process.env.WOTANN_COMPANION_REMOTE_URL;
+    const previousDisableTailscale = process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+    const previousHome = process.env.WOTANN_HOME;
+    const home = mkdtempSync(join(tmpdir(), "wotann-cloudflare-access-"));
+
+    delete process.env.WOTANN_COMPANION_REMOTE_URL;
+    process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = "1";
+    process.env.WOTANN_HOME = home;
+    writeFileSync(
+      join(home, "remote-access.json"),
+      JSON.stringify({ cloudflareTunnelUrl: "https://desktop.trycloudflare.com/wotann" }),
+    );
+
+    try {
+      const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+      const response = await server.getRPCHandler().handle({
+        method: "pair.offer",
+        params: {},
+        id: "offer-cloudflare-remote",
+      });
+
+      const result = response.result as {
+        remoteEndpoints?: Array<{
+          kind?: string;
+          label?: string;
+          host?: string;
+          port?: number;
+          scheme?: string;
+          path?: string;
+          url?: string;
+        }>;
+        remoteAccess?: {
+          status?: string;
+          mode?: string;
+          endpoints?: unknown[];
+        };
+      };
+
+      expect(result.remoteEndpoints).toEqual([
+        {
+          kind: "cloudflare-tunnel",
+          label: "Cloudflare Tunnel",
+          host: "desktop.trycloudflare.com",
+          port: 443,
+          scheme: "wss",
+          path: "/wotann",
+          url: "https://desktop.trycloudflare.com/wotann",
+        },
+      ]);
+      expect(result.remoteAccess).toMatchObject({
+        status: "ready",
+        mode: "cloudflare-tunnel",
+        endpoints: result.remoteEndpoints,
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      if (previous === undefined) {
+        delete process.env.WOTANN_COMPANION_REMOTE_URL;
+      } else {
+        process.env.WOTANN_COMPANION_REMOTE_URL = previous;
+      }
+      if (previousDisableTailscale === undefined) {
+        delete process.env.WOTANN_DISABLE_TAILSCALE_DETECTION;
+      } else {
+        process.env.WOTANN_DISABLE_TAILSCALE_DETECTION = previousDisableTailscale;
+      }
+      if (previousHome === undefined) {
+        delete process.env.WOTANN_HOME;
+      } else {
+        process.env.WOTANN_HOME = previousHome;
       }
     }
   });

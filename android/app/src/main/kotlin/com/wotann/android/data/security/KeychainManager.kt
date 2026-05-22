@@ -137,6 +137,16 @@ class EncryptedKeychainManager(
         } else {
             editor.remove(KEY_AUTH_TOKEN)
         }
+        if (config.authTokenExpiresAt != null) {
+            editor.putString(KEY_AUTH_TOKEN_EXPIRES_AT, config.authTokenExpiresAt)
+        } else {
+            editor.remove(KEY_AUTH_TOKEN_EXPIRES_AT)
+        }
+        if (config.authTokenRotationDueAt != null) {
+            editor.putString(KEY_AUTH_TOKEN_ROTATION_DUE_AT, config.authTokenRotationDueAt)
+        } else {
+            editor.remove(KEY_AUTH_TOKEN_ROTATION_DUE_AT)
+        }
         val ok = editor.commit()
         if (!ok) {
             throw SecurityException("EncryptedSharedPreferences.commit returned false")
@@ -154,6 +164,8 @@ class EncryptedKeychainManager(
             pairingId = pid,
             pinnedCertSha256 = prefs.getString(KEY_PINNED_CERT, null),
             authToken = prefs.getString(KEY_AUTH_TOKEN, null),
+            authTokenExpiresAt = prefs.getString(KEY_AUTH_TOKEN_EXPIRES_AT, null),
+            authTokenRotationDueAt = prefs.getString(KEY_AUTH_TOKEN_ROTATION_DUE_AT, null),
         )
     }
 
@@ -168,6 +180,8 @@ class EncryptedKeychainManager(
             .remove(KEY_PAIRING_ID)
             .remove(KEY_PINNED_CERT)
             .remove(KEY_AUTH_TOKEN)
+            .remove(KEY_AUTH_TOKEN_EXPIRES_AT)
+            .remove(KEY_AUTH_TOKEN_ROTATION_DUE_AT)
             .apply()
         Unit
     }
@@ -194,6 +208,8 @@ class EncryptedKeychainManager(
         private const val KEY_PAIRING_ID = "pairing_id"
         private const val KEY_PINNED_CERT = "pinned_cert_sha256"
         private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_AUTH_TOKEN_EXPIRES_AT = "auth_token_expires_at"
+        private const val KEY_AUTH_TOKEN_ROTATION_DUE_AT = "auth_token_rotation_due_at"
         private const val KEY_DEVICE_ID = "device_id"
     }
 }

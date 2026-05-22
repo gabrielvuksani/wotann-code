@@ -1,10 +1,11 @@
 /**
- * Round 63 cli-anything tests — verify the scaffold-only port of
+ * Round 63 cli-anything tests — verify the 7-phase port of
  * HKUDS/CLI-Anything works end-to-end:
  *   - analyzeProject correctly parses package.json + detects TypeScript
  *   - emitScaffoldedCli produces valid Commander-shaped output
+ *   - generateCliHarness emits implementation, tests, docs, and publish patch
  *   - writeScaffold orchestrates analyze → emit → write
- *   - QB#3 honest stub: missing/invalid package.json returns ok:false
+ *   - QB#3 honest result: missing/invalid package.json returns ok:false
  */
 
 import { describe, it, expect } from "vitest";
@@ -14,7 +15,9 @@ import { join } from "node:path";
 import {
   analyzeProject,
   emitScaffoldedCli,
+  generateCliHarness,
   writeScaffold,
+  writeGeneratedCliHarness,
   type ProjectAnalysis,
 } from "../../src/skills/cli-anything.js";
 
@@ -128,12 +131,65 @@ describe("cli-anything — emitScaffoldedCli", () => {
     expect(body).not.toContain('.name("sample-pkg")');
   });
 
-  it("emits a stub CLI with no commands when scripts are empty", () => {
+  it("emits a help/version-only CLI with no commands when scripts are empty", () => {
     const empty: ProjectAnalysis = { ...sampleAnalysis, scripts: [] };
     const body = emitScaffoldedCli(empty);
     expect(body).toContain("No npm scripts found");
-    // The "no commands" stub also must not contain the npm-aware ternary.
     expect(body).not.toContain('"npm.cmd" : "npm"');
+  });
+});
+
+describe("cli-anything — 7-phase harness generation", () => {
+  it("generates implementation, test plan, tests, docs, and publish patch", () => {
+    const root = makeProject({
+      name: "seven-phase",
+      version: "1.0.0",
+      description: "Seven phase project",
+      scripts: { build: "tsc", test: "vitest run" },
+    });
+
+    const generation = generateCliHarness({ projectRoot: root, outputDir: "out", cliName: "seven" });
+
+    expect(generation.phases).toEqual([
+      "analyze",
+      "design",
+      "implement",
+      "test-plan",
+      "tests",
+      "document",
+      "publish",
+    ]);
+    expect(generation.files.map((file) => file.path).sort()).toEqual([
+      "out/HARNESS.md",
+      "out/README.md",
+      "out/TEST_PLAN.md",
+      "out/cli.test.ts",
+      "out/cli.ts",
+      "out/package.bin.patch.json",
+    ]);
+    expect(generation.files.find((file) => file.path.endsWith("TEST_PLAN.md"))?.content).toContain(
+      "seven build",
+    );
+  });
+
+  it("writes every generated harness artifact", () => {
+    const root = makeProject({
+      name: "write-phase",
+      version: "1.0.0",
+      scripts: { lint: "eslint ." },
+    });
+    const out = join(root, "generated-cli");
+
+    const result = writeGeneratedCliHarness({ projectRoot: root, outputDir: out });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.files).toHaveLength(6);
+      expect(existsSync(join(out, "cli.ts"))).toBe(true);
+      expect(existsSync(join(out, "README.md"))).toBe(true);
+      expect(existsSync(join(out, "HARNESS.md"))).toBe(true);
+      expect(readFileSync(join(out, "package.bin.patch.json"), "utf-8")).toContain('"bin"');
+    }
   });
 });
 

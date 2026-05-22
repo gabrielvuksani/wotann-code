@@ -54,11 +54,14 @@ export interface SkillInstallSource {
  *  - `verifyChecksum`: hex sha256 of the SKILL.md content the caller
  *                      expects. Mismatch -> install rejected, nothing
  *                      written. Same shape as `rules install`.
+ *  - `updateLockfile`: write/update wotann-skills.lock.json beside
+ *                      the skills directory. Defaults to true.
  */
 export interface SkillInstallOptions {
   readonly target?: "user" | "workspace";
   readonly force?: boolean;
   readonly verifyChecksum?: string;
+  readonly updateLockfile?: boolean;
 }
 
 /**
@@ -73,11 +76,14 @@ export interface SkillInstallOptions {
  *                      re-parsing the file.
  *  - `errors`:         never undefined; always an array. Empty on
  *                      success. Each entry is human-readable.
+ *  - `lockfilePath`:   absolute path to the updated skill lockfile when
+ *                      lockfile writing is enabled and succeeded.
  */
 export interface SkillInstallResult {
   readonly success: boolean;
   readonly installedPath?: string;
   readonly skillName?: string;
+  readonly lockfilePath?: string;
   readonly errors: readonly string[];
 }
 

@@ -28,6 +28,15 @@ final class PhoneSessionDelegate: NSObject, ObservableObject, WCSessionDelegate 
     @Published var lastError: String?
 
     private var session: WCSession?
+    private let watchDeviceId: String = {
+        let key = "wotann.watch.deviceId"
+        if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+            return existing
+        }
+        let created = "watch-\(UUID().uuidString)"
+        UserDefaults.standard.set(created, forKey: key)
+        return created
+    }()
 
     override init() {
         super.init()
@@ -126,6 +135,37 @@ final class PhoneSessionDelegate: NSObject, ObservableObject, WCSessionDelegate 
         sendToPhone(["action": "killAll"])
     }
 
+    func requestWatchTemplates(_ completion: @escaping (Result<[[String: Any]], Error>) -> Void) {
+        sendToPhoneWithReply(["action": "watch.templates"]) { reply in
+            if let error = reply["error"] as? String {
+                throw WatchPhoneError.message(error)
+            }
+            return reply["templates"] as? [[String: Any]] ?? []
+        } completion: { result in
+            completion(result)
+        }
+    }
+
+    func dispatchWatchTemplate(
+        templateId: String,
+        slots: [String: Any],
+        completion: @escaping (Result<[String: Any], Error>) -> Void
+    ) {
+        sendToPhoneWithReply([
+            "action": "watch.dispatch",
+            "templateId": templateId,
+            "deviceId": watchDeviceId,
+            "slots": slots,
+        ]) { reply in
+            if let error = reply["error"] as? String {
+                throw WatchPhoneError.message(error)
+            }
+            return reply["session"] as? [String: Any] ?? [:]
+        } completion: { result in
+            completion(result)
+        }
+    }
+
     private func sendToPhone(_ message: [String: Any]) {
         guard let session, session.isReachable else {
             lastError = "iPhone not reachable"
@@ -140,6 +180,47 @@ final class PhoneSessionDelegate: NSObject, ObservableObject, WCSessionDelegate 
                 self?.lastError = error.localizedDescription
             }
         })
+    }
+
+    private func sendToPhoneWithReply<T>(
+        _ message: [String: Any],
+        parse: @escaping ([String: Any]) throws -> T,
+        completion: @escaping (Result<T, Error>) -> Void
+    ) {
+        guard let session, session.isReachable else {
+            let error = WatchPhoneError.message("iPhone not reachable")
+            lastError = error.localizedDescription
+            completion(.failure(error))
+            return
+        }
+        session.sendMessage(message, replyHandler: { [weak self] reply in
+            DispatchQueue.main.async {
+                do {
+                    let parsed = try parse(reply)
+                    self?.lastError = nil
+                    completion(.success(parsed))
+                } catch {
+                    self?.lastError = error.localizedDescription
+                    completion(.failure(error))
+                }
+            }
+        }, errorHandler: { [weak self] error in
+            DispatchQueue.main.async {
+                self?.lastError = error.localizedDescription
+                completion(.failure(error))
+            }
+        })
+    }
+}
+
+enum WatchPhoneError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let message):
+            return message
+        }
     }
 }
 

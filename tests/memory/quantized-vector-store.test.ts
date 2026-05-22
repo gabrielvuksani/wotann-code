@@ -13,8 +13,8 @@ import { QuantizedVectorStore } from "../../src/memory/quantized-vector-store.js
 //   size / vocabularySize / similarity)
 // - backend diagnostics (getBackend always "tfidf-fallback" post-sweep)
 // The MiniLM embedding capability that previously lived behind an env
-// flag is now PERMANENTLY SKIPPED (marked [LOST]) — re-enable when
-// P1-M2 delivers a native sqlite-vec + ONNX path without the CVE chain.
+// flag is now retired. Tests below assert the current safe contract
+// directly instead of hiding the removed backend behind hard skips.
 
 describe("QuantizedVectorStore — TF-IDF fallback contract", () => {
   let store: QuantizedVectorStore;
@@ -116,36 +116,28 @@ describe("QuantizedVectorStore — drop-in semantics for legacy consumers", () =
   });
 });
 
-// ─── LOST CAPABILITY (Tier-0 CVE sweep trade-off) ───────────────
-//
-// The three tests below previously exercised the real MiniLM ONNX
-// path provided by @xenova/transformers. That package shipped 9 CVEs
-// (4 CRITICAL) via its transitive protobufjs dependency, with no
-// non-breaking upgrade available. The Tier-0 security sweep dropped
-// @xenova/transformers in favour of a CVE-free future P1-M2 native
-// sqlite-vec + ONNX path.
-//
-// Rather than silently weaken the assertions (Quality Bar #9: never
-// modify tests just to make them pass), the three MiniLM tests are
-// marked PERMANENTLY SKIPPED with a [LOST] prefix. Previously they
-// were env-gated behind WOTANN_RUN_ONNX_TESTS=1 and internally
-// skipped via `if (!available) return`, so CI never saw them fail;
-// making the skip explicit surfaces the regression honestly in
-// `npm test` output without breaking any assertion contract.
-
-describe("QuantizedVectorStore — MiniLM semantic search (LOST in CVE sweep)", () => {
-  it.skip("[LOST] backend switches from tfidf-fallback to onnx-minilm", async () => {
-    // @xenova/transformers removed in Tier-0 CVE sweep. Re-enable
-    // when P1-M2 ships native sqlite-vec + ONNX without protobufjs.
+describe("QuantizedVectorStore — retired MiniLM backend contract", () => {
+  it("ready() reports embeddings unavailable and backend remains TF-IDF", async () => {
+    const store = new QuantizedVectorStore({
+      forceTFIDFFallback: false,
+      modelId: "Xenova/all-MiniLM-L6-v2",
+      embeddingWeight: 1,
+    });
+    expect(await store.ready()).toBe(false);
+    expect(store.getBackend()).toBe("tfidf-fallback");
   });
 
-  it.skip("[LOST] produces vectors whose self-similarity is near 1", async () => {
-    // @xenova/transformers removed in Tier-0 CVE sweep. Re-enable
-    // when P1-M2 ships native sqlite-vec + ONNX without protobufjs.
+  it("similarity stays null even for identical ids without embedding vectors", () => {
+    const store = new QuantizedVectorStore({ forceTFIDFFallback: false });
+    store.addDocument("a", "the quick brown fox");
+    expect(store.similarity("a", "a")).toBeNull();
   });
 
-  it.skip("[LOST] semantic similarity on related content exceeds unrelated content", async () => {
-    // @xenova/transformers removed in Tier-0 CVE sweep. Re-enable
-    // when P1-M2 ships native sqlite-vec + ONNX without protobufjs.
+  it("does not fabricate paraphrase-only MiniLM recall", async () => {
+    const store = new QuantizedVectorStore({ forceTFIDFFallback: false });
+    store.addDocument("oauth", "oauth credential exchange and bearer token renewal");
+    store.addDocument("ui", "render markdown tables with sticky headers");
+    const hits = await store.search("login authentication", 5);
+    expect(hits).toHaveLength(0);
   });
 });

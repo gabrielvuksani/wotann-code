@@ -19,7 +19,7 @@
         <item name="postSplashScreenTheme">@style/Theme.Wotann</item>
     </style>
 
-    <style name="Theme.Wotann" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Wotann" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>

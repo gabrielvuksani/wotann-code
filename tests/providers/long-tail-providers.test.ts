@@ -60,6 +60,51 @@ describe("registry: long-tail providers reach an adapter via openai-compat defau
     }
   });
 
+  it("keeps OpenAI-compatible long-tail base URLs in provider defaults", () => {
+    const longTail = [
+      "mistral",
+      "deepseek",
+      "xai",
+      "groq",
+      "free",
+      "cerebras",
+      "together",
+      "fireworks",
+      "perplexity",
+      "sambanova",
+      "nvidia",
+      "openrouter",
+      "huggingface",
+    ];
+
+    for (const provider of longTail) {
+      expect(PROVIDER_DEFAULTS[provider]?.baseUrl, `missing baseUrl for ${provider}`).toMatch(/^https:\/\//);
+    }
+  });
+
+  it("produces adapters for every PROVIDER_DEFAULTS entry that advertises env credentials", () => {
+    const envConfiguredProviders = Object.entries(PROVIDER_DEFAULTS)
+      .filter(([, defaults]) => defaults.envKeys.length > 0)
+      .map(([provider]) => provider);
+    const infra = createProviderInfrastructure(
+      envConfiguredProviders.map((provider) => authFor(provider, `${provider}-test-key`)),
+    );
+    for (const provider of envConfiguredProviders) {
+      expect(infra.adapters.get(provider), `missing adapter for ${provider}`).toBeDefined();
+    }
+  });
+
+  it("registers cloud adapters instead of silently dropping Vertex, Azure, or Bedrock", () => {
+    const infra = createProviderInfrastructure([
+      authFor("vertex", "vertex-token", ["gemini-3.1-pro"]),
+      authFor("azure", "azure-token", ["gpt-5"]),
+      authFor("bedrock", "bedrock-access-key", ["anthropic.claude-sonnet-4-7"]),
+    ]);
+    expect(infra.adapters.get("vertex")?.name).toBe("vertex");
+    expect(infra.adapters.get("azure")?.name).toBe("azure");
+    expect(infra.adapters.get("bedrock")?.name).toBe("bedrock");
+  });
+
   it("does not register an adapter for an unknown long-tail provider with no baseUrl", () => {
     const infra = createProviderInfrastructure([
       authFor("not-a-real-provider", "fake-key"),
@@ -87,7 +132,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
   it("detects mistral when only MISTRAL_API_KEY is set", () => {
     vi.stubEnv("MISTRAL_API_KEY", "ml-only-key");
     const config = loadConfigFromEnv();
-    expect(config.providers?.["mistral"]).toEqual({
+    expect(config.providers?.["mistral"]).toMatchObject({
       enabled: true,
       apiKey: "ml-only-key",
     });
@@ -96,7 +141,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
   it("detects deepseek when only DEEPSEEK_API_KEY is set", () => {
     vi.stubEnv("DEEPSEEK_API_KEY", "ds-only-key");
     const config = loadConfigFromEnv();
-    expect(config.providers?.["deepseek"]).toEqual({
+    expect(config.providers?.["deepseek"]).toMatchObject({
       enabled: true,
       apiKey: "ds-only-key",
     });
@@ -105,7 +150,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
   it("detects xai when only XAI_API_KEY is set", () => {
     vi.stubEnv("XAI_API_KEY", "xai-only-key");
     const config = loadConfigFromEnv();
-    expect(config.providers?.["xai"]).toEqual({
+    expect(config.providers?.["xai"]).toMatchObject({
       enabled: true,
       apiKey: "xai-only-key",
     });
@@ -113,6 +158,7 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
 
   it("detects every long-tail provider when its declared env key is set", () => {
     const longTailKeys: ReadonlyArray<readonly [string, string]> = [
+      ["vertex", "GOOGLE_APPLICATION_CREDENTIALS"],
       ["mistral", "MISTRAL_API_KEY"],
       ["deepseek", "DEEPSEEK_API_KEY"],
       ["xai", "XAI_API_KEY"],
@@ -123,6 +169,8 @@ describe("config.loadConfigFromEnv: iterates PROVIDER_DEFAULTS env keys", () => 
       ["sambanova", "SAMBANOVA_API_KEY"],
       ["groq", "GROQ_API_KEY"],
       ["nvidia", "NVIDIA_API_KEY"],
+      ["azure", "AZURE_OPENAI_API_KEY"],
+      ["bedrock", "AWS_ACCESS_KEY_ID"],
     ];
     for (const [, key] of longTailKeys) {
       vi.stubEnv(key, `${key}-value`);

@@ -166,8 +166,10 @@ describe("default-OFF gates", () => {
   // PHASE E: AntiDistillation gate removed — see provider-gates.ts.
 
   it("AutoPopulateKG", () => {
-    expect(isAutoPopulateKGEnabled({}, env)).toBe(false);
+    expect(isAutoPopulateKGEnabled({}, env)).toBe(true);
     expect(isAutoPopulateKGEnabled({}, { WOTANN_AUTO_POPULATE_KG: "1" })).toBe(true);
+    expect(isAutoPopulateKGEnabled({}, { WOTANN_AUTO_POPULATE_KG: "0" })).toBe(false);
+    expect(isAutoPopulateKGEnabled({ autoPopulateKG: false }, env)).toBe(false);
   });
 
   it("Cove", () => {

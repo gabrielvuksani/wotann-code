@@ -1,54 +1,61 @@
-/*
- * LiveUpdateManager.kt — V9 FT.3.3 live activity / persistent
- * notification manager.
- *
- * WHAT: Renders a "live" notification while the agent is running —
- *   shows the current step, progress, and a tap-to-cancel action.
- *   Equivalent to iOS Live Activities, but using Android's persistent
- *   notification + Lockscreen notification + (Android 14+) Live
- *   Updates API.
- *
- * WHY: V9 §FT.3.3 wants the user to glance at the lockscreen and
- *   see "Agent is editing 3 files…" without unlocking. iOS has a
- *   first-class API; Android's analog is the persistent
- *   foreground-service notification, optionally promoted to a
- *   Live Update on Android 14+.
- *
- * WHERE: Owned by AgentForegroundService and updated as agent state
- *   changes flow through.
- *
- * HOW: Skeleton — builds nothing until the impl phase.
- *
- * Honest stub: methods are no-ops.
- */
 package com.wotann.android.services
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 
-/**
- * Live update facade. Lets the foreground service publish state
- * changes without coupling itself to NotificationCompat.Builder.
- *
- * TODO (V9 FT.3.3 implementation phase):
- *   - NotificationCompat.Builder with progress, action, deep-link
- *   - Notification channel setup
- *   - Android 14+ Live Update promotion via a ProgressStyle
- *   - Update batching (no more than 1 update per second to avoid
- *     getting throttled by the system)
- */
 class LiveUpdateManager(private val context: Context) {
+    private var lastStatus: LiveUpdateStatus? = null
 
     /**
      * Push a fresh status to the notification. Idempotent — repeated
      * calls with the same payload are no-ops.
      */
     fun publish(status: LiveUpdateStatus) {
-        // V9 FT.3.3 scaffold: no-op until NotificationCompat impl lands.
+        if (status == lastStatus) return
+        lastStatus = status
+        ensureChannel()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification(status))
     }
 
     /** Tear down the notification. */
     fun dismiss() {
-        // V9 FT.3.3 scaffold: no-op.
+        lastStatus = null
+        context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "WOTANN live updates",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(status: LiveUpdateStatus): Notification {
+        val builder = Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle(status.title)
+            .setContentText(status.subtitle)
+            .setOngoing(status.isCancellable)
+        val progress = status.progressPercent
+        if (progress == null) {
+            builder.setProgress(0, 0, true)
+        } else {
+            builder.setProgress(100, progress.coerceIn(0, 100), false)
+        }
+        return builder.build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "wotann_live_updates"
+        private const val NOTIFICATION_ID = 1003
     }
 }
 

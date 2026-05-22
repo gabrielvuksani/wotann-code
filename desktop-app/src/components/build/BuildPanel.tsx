@@ -171,14 +171,9 @@ export function BuildPanel(): ReactElement {
    * exists, but always retain it in the per-mount list so the user
    * sees their input even when persistence isn't wired (QB#3).
    *
-   * The daemon currently has NO `build.annotate` handler — neither
-   * a real implementation nor a honest-stub envelope (verified via
-   * grep on src/daemon/ at edit time). The expected outcome on every
-   * call is `Method not found` from JSON-RPC, which we treat as the
-   * "not yet persisted" state. TODO(daemon-team): register a
-   * `build.annotate` handler in src/daemon/kairos-rpc.ts and either
-   * persist the annotation to the active build run or return the
-   * not_implemented envelope so this UI can light up cleanly.
+   * The daemon registers `build.annotate` and stores annotations in the
+   * current daemon process so every surface sees an explicit persistence
+   * result instead of a method-missing fallback.
    */
   const handleAnnotate = useCallback(
     async (annotation: BrowserAnnotation): Promise<void> => {
@@ -824,15 +819,14 @@ export function BuildPanel(): ReactElement {
                 </h4>
                 {annotateStatus === "not-implemented" && (
                   <span
-                    data-testid="build-annotate-stub"
+                    data-testid="build-annotate-not-implemented"
                     style={{
                       fontSize: "var(--font-size-2xs, 10px)",
                       fontStyle: "italic",
                       color: "var(--color-text-secondary)",
                     }}
                   >
-                    Annotations not yet persisted to daemon
-                    (build.annotate handler missing).
+                    Daemon returned not_implemented for annotation persistence.
                   </span>
                 )}
                 {annotateStatus === "ok" && (

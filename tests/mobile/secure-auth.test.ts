@@ -54,6 +54,17 @@ describe("SecureAuthManager", () => {
       expect(desktopSecret).toBe(deviceSecret);
       expect(desktopSecret.length).toBeGreaterThan(0);
     });
+
+    it("should bind the derived key to the pairing nonce", () => {
+      const manager = new SecureAuthManager();
+      const desktopKeys = manager.generateKeyPair();
+      const deviceKeys = manager.generateKeyPair();
+
+      const first = manager.deriveSharedSecret(desktopKeys.privateKey, deviceKeys.publicKey, "nonce-1");
+      const second = manager.deriveSharedSecret(desktopKeys.privateKey, deviceKeys.publicKey, "nonce-2");
+
+      expect(first).not.toBe(second);
+    });
   });
 
   // ── QR Payload ───────────────────────────────────────
@@ -66,6 +77,7 @@ describe("SecureAuthManager", () => {
       expect(payload.port).toBe(3849);
       expect(payload.pin).toHaveLength(6);
       expect(payload.requestId).toBeTruthy();
+      expect(payload.nonce).toBeTruthy();
       expect(payload.publicKey).toBeTruthy();
       expect(new Date(payload.expiresAt).getTime()).toBeGreaterThan(Date.now());
     });
@@ -93,6 +105,7 @@ describe("SecureAuthManager", () => {
         devicePublicKey: deviceKeys.publicKey,
         pin: payload.pin,
         requestId: payload.requestId,
+        nonce: payload.nonce,
       };
 
       const result = manager.verifyPairing(request);
@@ -111,6 +124,7 @@ describe("SecureAuthManager", () => {
         devicePublicKey: "key",
         pin: "ABCDEF",
         requestId: "nonexistent-id",
+        nonce: "bad-nonce",
       };
       const result = manager.verifyPairing(request);
       expect(result.success).toBe(false);
@@ -127,6 +141,7 @@ describe("SecureAuthManager", () => {
         devicePublicKey: "key",
         pin: "WRONG1",
         requestId: payload.requestId,
+        nonce: payload.nonce,
       };
       const result = manager.verifyPairing(request);
       expect(result.success).toBe(false);
@@ -144,6 +159,7 @@ describe("SecureAuthManager", () => {
         devicePublicKey: deviceKeys.publicKey,
         pin: payload.pin,
         requestId: payload.requestId,
+        nonce: payload.nonce,
       };
 
       expect(manager.getDeviceCount()).toBe(0);
@@ -162,11 +178,91 @@ describe("SecureAuthManager", () => {
         devicePublicKey: deviceKeys.publicKey,
         pin: payload.pin,
         requestId: payload.requestId,
+        nonce: payload.nonce,
       };
 
       manager.verifyPairing(request);
       const second = manager.verifyPairing({ ...request, deviceId: "dev-2" });
       expect(second.success).toBe(false);
+      expect(second.error).toContain("already redeemed");
+    });
+
+    it("should reject a mismatched nonce", () => {
+      const manager = new SecureAuthManager();
+      const payload = manager.generateQRPayload("localhost", 3849);
+      const deviceKeys = generateDeviceKeyPair();
+
+      const result = manager.verifyPairing({
+        deviceId: "dev-1",
+        deviceName: "Phone",
+        devicePublicKey: deviceKeys.publicKey,
+        pin: payload.pin,
+        requestId: payload.requestId,
+        nonce: "wrong-nonce",
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain("Invalid nonce");
+    });
+  });
+
+  describe("approval challenges", () => {
+    it("creates single-use per-user approval codes", () => {
+      const manager = new SecureAuthManager();
+      const challenge = manager.createPairingApprovalChallenge({
+        userId: "user-1",
+        deviceName: "iPhone",
+        scopes: ["pair:device", "notify:push"],
+      });
+
+      expect(challenge.approvalCode).toHaveLength(8);
+      expect(challenge.attemptsRemaining).toBe(5);
+      expect(manager.getPendingApprovalCount()).toBe(1);
+
+      const approved = manager.approvePairingChallenge({
+        challengeId: challenge.challengeId,
+        approvalCode: challenge.approvalCode,
+        approverUserId: "user-1",
+      });
+      expect(approved).toMatchObject({
+        approved: true,
+        scopes: ["pair:device", "notify:push"],
+        error: null,
+      });
+      expect(manager.getPendingApprovalCount()).toBe(0);
+
+      const second = manager.approvePairingChallenge({
+        challengeId: challenge.challengeId,
+        approvalCode: challenge.approvalCode,
+        approverUserId: "user-1",
+      });
+      expect(second.approved).toBe(false);
+      expect(second.error).toContain("Unknown");
+    });
+
+    it("locks approval challenges after bounded failed attempts", () => {
+      const manager = new SecureAuthManager();
+      const challenge = manager.createPairingApprovalChallenge({
+        userId: "user-1",
+        deviceName: "iPad",
+        maxAttempts: 2,
+      });
+
+      expect(
+        manager.approvePairingChallenge({
+          challengeId: challenge.challengeId,
+          approvalCode: "BADCODE1",
+          approverUserId: "user-1",
+        }).attemptsRemaining,
+      ).toBe(1);
+      expect(
+        manager.approvePairingChallenge({
+          challengeId: challenge.challengeId,
+          approvalCode: "BADCODE2",
+          approverUserId: "user-1",
+        }).attemptsRemaining,
+      ).toBe(0);
+      expect(manager.getPendingApprovalCount()).toBe(0);
     });
   });
 
@@ -224,6 +320,7 @@ describe("SecureAuthManager", () => {
         devicePublicKey: deviceKeys.publicKey,
         pin: payload.pin,
         requestId: payload.requestId,
+        nonce: payload.nonce,
       };
       const pairingResult = manager.verifyPairing(request);
       expect(pairingResult.success).toBe(true);

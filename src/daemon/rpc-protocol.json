@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "protocolVersion": 2,
+  "wire": {
+    "jsonrpc": "2.0"
+  },
+  "transports": {
+    "companionWebSocket": {
+      "bootstrapExemptMethods": [
+        "pair",
+        "pair.offer",
+        "pair.local",
+        "security.keyExchange",
+        "ping"
+      ],
+      "methods": {
+        "auth.rotate": {
+          "authRequired": true,
+          "params": {
+            "required": ["authToken"]
+          },
+          "result": {
+            "required": ["success"],
+            "optional": ["authToken", "expiresAt", "rotationDueAt", "error"]
+          }
+        },
+        "pair.local": {
+          "params": {
+            "required": ["requestId", "pin", "nonce", "deviceName", "deviceId"]
+          },
+          "result": {
+            "required": ["success"],
+            "optional": ["sessionId", "authToken", "authTokenExpiresAt", "authTokenRotationDueAt", "protocolVersion", "handlerSetHash", "error"]
+          }
+        },
+        "security.keyExchange": {
+          "params": {
+            "required": ["publicKey"],
+            "optional": ["deviceId", "sessionId"]
+          },
+          "result": {
+            "required": ["success"],
+            "optional": ["publicKey", "serverPublicKey", "sessionId", "keyFingerprint", "algorithm", "error"]
+          }
+        },
+        "auth.handshake": {
+          "authRequired": true,
+          "params": {
+            "required": []
+          },
+          "result": {
+            "required": ["token", "protocolVersion", "handlerSetHash"],
+            "optional": ["expiresAt"]
+          },
+          "notes": "Deliberately not bootstrap-exempt. SB-5: token minting stays behind an authenticated, already-paired session."
+        }
+      },
+      "events": [
+        "stream.text",
+        "stream.thinking",
+        "stream.tool_use",
+        "stream.done",
+        "stream.error"
+      ]
+    }
+  },
+  "crypto": {
+    "ecdh": {
+      "curve": "P-256",
+      "hkdf": {
+        "hash": "SHA-256",
+        "salt": "wotann-v1",
+        "info": "wotann-pair-v2\\0<nonce>",
+        "keyByteCount": 32
+      }
+    }
+  }
+}

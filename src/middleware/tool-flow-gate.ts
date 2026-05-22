@@ -52,6 +52,7 @@ import {
   type AutoModeRuleset,
   type ToolCall as RulesetToolCall,
 } from "../security/auto-mode-ruleset.js";
+import { classifyAutoModeToolCall } from "../security/auto-mode-classifier.js";
 
 /**
  * Canonical name of the "auto" behavioral mode. Sourced from
@@ -159,6 +160,19 @@ export function createToolFlowGateMiddleware(options: ToolFlowGateOptions): Midd
       // verbatim (regression-safe additive integration).
       if (autoModeEnabled && ctx.behavioralMode === AUTO_MODE_NAME) {
         const wotannDir = ctx.workingDir ?? process.cwd();
+        const semanticDecision = classifyAutoModeToolCall({
+          toolName: result.toolName,
+          input: buildSemanticToolInput(ctx),
+        });
+        if (semanticDecision.decision === "soft_deny") {
+          const denial = `auto-mode semantic rule: ${semanticDecision.category} (${semanticDecision.ruleId}) — ${semanticDecision.reason}`;
+          const nudge = `tool-flow-gate: ${denial}`;
+          return {
+            ...result,
+            success: false,
+            followUp: result.followUp ? `${result.followUp}\n\n${nudge}` : nudge,
+          };
+        }
         const ruleset = getRulesetFor(wotannDir);
         const toolCall = buildRulesetToolCall(result.toolName, ctx);
         const decision = evaluateRuleset(ruleset, toolCall);
@@ -248,6 +262,23 @@ function buildRulesetToolCall(toolName: string, ctx: MiddlewareContext): Ruleset
   }
 
   return call;
+}
+
+function buildSemanticToolInput(ctx: MiddlewareContext): Readonly<Record<string, unknown>> {
+  const raw = ctx as unknown as {
+    readonly toolArgs?: Readonly<Record<string, unknown>>;
+    readonly toolCommand?: {
+      readonly argv0?: unknown;
+      readonly argv?: ReadonlyArray<unknown>;
+    };
+  };
+  const args = raw.toolArgs ?? {};
+  if (!raw.toolCommand || typeof raw.toolCommand.argv0 !== "string") return args;
+  const argv = Array.isArray(raw.toolCommand.argv)
+    ? raw.toolCommand.argv.filter((a): a is string => typeof a === "string")
+    : [];
+  const command = [raw.toolCommand.argv0, ...argv].join(" ").trim();
+  return { ...args, command };
 }
 
 /**

@@ -251,7 +251,7 @@ describe("crew.assemble", () => {
 });
 
 describe("dag.runDag", () => {
-  it("topologically schedules a small DAG with the echo fixture", async () => {
+  it("topologically schedules a small DAG with the built-in pure runner", async () => {
     const handler = makeHandlers().get("dag.runDag")!;
     const out = (await handler({
       dag: {

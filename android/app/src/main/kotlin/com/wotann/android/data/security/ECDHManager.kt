@@ -18,7 +18,7 @@
  *   - JCE's `ECDH` algorithm + `secp256r1` (P-256) curve. Standard
  *     since Android API 23; no BouncyCastle dependency needed.
  *   - HKDF-SHA256 expansion with the same salt as iOS
- *     ("wotann-v1") to produce a 32-byte SymmetricKey.
+ *     (from the shared RPC protocol manifest) to produce a 32-byte SymmetricKey.
  *   - X.509 SubjectPublicKeyInfo (DER) encoding for the public key,
  *     so the QR / PIN channel carries the same bytes the desktop
  *     expects.
@@ -35,6 +35,7 @@
  */
 package com.wotann.android.data.security
 
+import com.wotann.android.generated.RpcProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.math.BigInteger
@@ -156,7 +157,7 @@ class JceECDHManager(
                 throw SecurityException("Derived ECDH shared secret is weak or empty")
             }
 
-            // Cross-surface contract: HKDF-SHA256(salt="wotann-v1",
+            // Cross-surface contract: HKDF-SHA256(shared protocol salt,
             // info=EMPTY, len=32) → a SINGLE symmetric key used
             // bidirectionally. This MUST match, byte-for-byte:
             //   • daemon  src/daemon/kairos-rpc.ts:9870 (security.keyExchange)
@@ -292,8 +293,8 @@ class JceECDHManager(
         /** SECG / NIST P-256. Same curve iOS uses. */
         private const val EC_CURVE_NAME = "secp256r1"
 
-        /** HKDF salt matching iOS:48 (`"wotann-v1"`). Keep in sync. */
-        private val SALT = "wotann-v1".toByteArray()
+        /** HKDF salt shared through the cross-surface RPC protocol manifest. */
+        private val SALT = RpcProtocol.HKDF_SALT.toByteArray(Charsets.UTF_8)
 
         /**
          * ULID-shaped (Crockford base-32, 26 chars) random id.

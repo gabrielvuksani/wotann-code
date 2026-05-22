@@ -18,7 +18,9 @@
 package com.wotann.android.di
 
 import android.content.Context
+import androidx.room.migration.Migration
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.wotann.android.data.db.WotannDatabase
 import com.wotann.android.data.discovery.NsdDiscovery
 import com.wotann.android.data.discovery.NsdManagerNsdDiscovery
@@ -28,10 +30,18 @@ import com.wotann.android.data.security.ECDHManager
 import com.wotann.android.data.security.EncryptedKeychainManager
 import com.wotann.android.data.security.JceECDHManager
 import com.wotann.android.data.security.KeychainManager
+import com.wotann.android.domain.agents.AgentRepository
+import com.wotann.android.domain.agents.BridgeAgentRepository
+import com.wotann.android.domain.conversations.ConversationRepository
+import com.wotann.android.domain.conversations.RoomConversationRepository
+import com.wotann.android.domain.offline.OfflineQueue
+import com.wotann.android.domain.offline.RoomOfflineQueue
+import com.wotann.android.domain.providers.BridgeProviderRepository
+import com.wotann.android.domain.providers.ProviderRepository
+import com.wotann.android.services.AndroidHealthConnectService
+import com.wotann.android.services.AndroidNfcService
 import com.wotann.android.services.HealthConnectService
 import com.wotann.android.services.NfcService
-import com.wotann.android.services.StubHealthConnectService
-import com.wotann.android.services.StubNfcService
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -69,11 +79,13 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideHealthConnectService(): HealthConnectService = StubHealthConnectService()
+    fun provideHealthConnectService(
+        @ApplicationContext context: Context,
+    ): HealthConnectService = AndroidHealthConnectService(context)
 
     @Provides
     @Singleton
-    fun provideNfcService(): NfcService = StubNfcService()
+    fun provideNfcService(): NfcService = AndroidNfcService()
 
     @Provides
     @Singleton
@@ -87,6 +99,7 @@ object AppModule {
         // WAL journal mode is the Room default, but call it out for
         // clarity — concurrent reads while a chat message is being
         // written are core to the offline-first UX.
+        .addMigrations(MIGRATION_1_2)
         .build()
 
     @Provides
@@ -99,4 +112,53 @@ object AppModule {
     fun providePairedDeviceDao(
         db: WotannDatabase,
     ): com.wotann.android.data.db.PairedDeviceDao = db.pairedDeviceDao()
+
+    @Provides
+    fun provideQueuedCommandDao(
+        db: WotannDatabase,
+    ): com.wotann.android.data.db.QueuedCommandDao = db.queuedCommandDao()
+
+    @Provides
+    @Singleton
+    fun provideOfflineQueue(
+        dao: com.wotann.android.data.db.QueuedCommandDao,
+        rpcClient: RpcClient,
+    ): OfflineQueue = RoomOfflineQueue(dao, rpcClient)
+
+    @Provides
+    @Singleton
+    fun provideConversationRepository(
+        sessionDao: com.wotann.android.data.db.SessionDao,
+        rpcClient: RpcClient,
+        offlineQueue: OfflineQueue,
+    ): ConversationRepository = RoomConversationRepository(sessionDao, rpcClient, offlineQueue)
+
+    @Provides
+    @Singleton
+    fun provideAgentRepository(
+        rpcClient: RpcClient,
+        offlineQueue: OfflineQueue,
+    ): AgentRepository = BridgeAgentRepository(rpcClient, offlineQueue)
+
+    @Provides
+    @Singleton
+    fun provideProviderRepository(
+        rpcClient: RpcClient,
+    ): ProviderRepository = BridgeProviderRepository(rpcClient)
+
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS queued_commands (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    enqueued_at INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
+    }
 }

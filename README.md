@@ -162,6 +162,8 @@ $ wotann link
 
 25 providers via one router with automatic fallback chaining: `preferred → other paid → Gemini → Ollama → free`. **The model is never silently degraded** — if your chosen Opus is rate-limited, WOTANN tries Opus via another provider first; only when all paid paths exhaust does it fall back to Gemini/local.
 
+Runtime providers can be added without editing source: drop a strict `provider.json` under `.wotann/providers/<name>/` with an OpenAI-compatible `baseUrl`, model list, capabilities, and an `auth.envKey`. WOTANN validates the manifest, refuses token-bearing manifests, and routes it through the same provider registry as built-ins.
+
 ```
 Anthropic API    Anthropic Subscription   OpenAI    Codex (ChatGPT OAuth)
 GitHub Copilot   Ollama                   Gemini    HuggingFace
@@ -172,7 +174,7 @@ Fireworks        SambaNova                Groq      Cerebras
 
 ### The harness amplifies — even on a 3B local model
 
-`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking ("step by step" prompts) into providers that lack native support. Combined with hash-anchored editing, line-bucketed loop detection, and 43 forced-verification middleware layers in the PIPELINE, a **Qwen2.5-Coder:7B running locally gets the same forced verification, frustration detection, doom-loop guards, and memory system as Claude Opus**.
+`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking ("step by step" prompts) into providers that lack native support. Combined with hash-anchored editing, line-bucketed loop detection, and 41 forced-verification middleware layers in the PIPELINE, a **Qwen2.5-Coder:7B running locally gets the same forced verification, frustration detection, doom-loop guards, and memory system as Claude Opus**.
 
 ### Multi-surface, one agent, one memory
 
@@ -202,7 +204,7 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
 - **Guardian** post-response LLM-as-judge review (`WOTANN_GUARDIAN=1`)
 - **Self-consistency voting** — N parallel samples with confidence score
 - **Council deliberation** — 3-stage multi-provider peer review + chairman synthesis
-- **Unified knowledge fabric** — single search API across memory / context-tree / graph-RAG / vector / FTS5
+- **Unified knowledge fabric** — single search API across memory / context-tree / graph-RAG / vector / FTS5, with `wotann memory embeddings warmup` for local BGE embeddings that keep semantic memory usable offline after the model is cached
 - **Context replay** — priority-weighted reassembly under an explicit token budget
 - **Dream pipeline** — nightly consolidation 02:00-04:00, extracts skills from successful runs
 
@@ -226,7 +228,7 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
 ┌─────────────────────────────────────────────────────────────────────┐
 │  WotannRuntime (composition root)                                   │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
-│  │ 43-layer    │ │ 129 intel   │ │ 88 orch    │ │ 22-event hooks │  │
+│  │ 41-layer    │ │ 85 intel    │ │ 79 orch    │ │ 31-event hooks │  │
 │  │ middleware  │ │ modules     │ │ modules    │ │ + DoomLoop     │  │
 │  └─────────────┘ └─────────────┘ └────────────┘ └────────────────┘  │
 │  ┌─────────────┐ ┌─────────────┐ ┌────────────┐ ┌────────────────┐  │
@@ -247,16 +249,16 @@ See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.m
 
 |   |   |
 |---|---|
-| **Source** | 2,316 TypeScript files (1,234 `src` · 1,082 `tests`) |
+| **Source** | 2,551 TypeScript files in the current tree (1,380 `src` · 1,171 `tests`) |
 | **Middleware** | 41 PIPELINE layers (in `src/middleware/pipeline.ts`) |
 | **Providers** | 25 entries in `PROVIDER_DEFAULTS` (7 distinct adapter backends + capability augmentation) |
-| **Channels** | 35 messaging-adapter modules |
+| **Channels** | 41 modules in `src/channels/` |
 | **Surfaces** | 7 (CLI · TUI · Desktop · iOS · Watch · CarPlay · Channels) |
 | **Memory layers** | 8 (FTS5 · vector · graph-RAG · episodic · semantic · temporal · working · archival) |
-| **Intelligence modules** | 129 in `src/intelligence/` (auto-reviewer · verification-cascade · DAP · karpathy-principles · …) |
-| **Orchestration patterns** | 88 modules in `src/orchestration/` (coordinator · waves · PWR · Ralph · council · squads · canary · …) |
-| **Skills** | 126 curated markdown skills in `skills/` (+182 vendored imports; 18 `BUILT_IN` code-embedded guards) |
-| **Hook events** | 22 (10 producer-wired · 12 advisory) with 23 BUILT_IN guards |
+| **Intelligence modules** | 85 in `src/intelligence/` (auto-reviewer · verification-cascade · DAP · karpathy-principles · …) |
+| **Orchestration patterns** | 79 modules in `src/orchestration/` (coordinator · waves · PWR · Ralph · council · squads · canary · …) |
+| **Skills** | 138 `SKILL.md` entries under `skills/` + 18 `BUILT_IN` code-embedded guards |
+| **Hook events** | 31 (28 producer-wired · 3 advisory) with 23 BUILT_IN guards |
 
 ---
 
@@ -266,13 +268,13 @@ See [`docs/CAPABILITY_ADAPTATION_MATRIX.md`](docs/CAPABILITY_ADAPTATION_MATRIX.m
 src/
 ├── core/             Composition root (WotannRuntime) · agent bridge · types
 ├── providers/        25 entries in PROVIDER_DEFAULTS · router · rate limiter · format translator
-├── middleware/       43-layer PIPELINE in `pipeline.ts` + TTSR streaming
-├── intelligence/     129 modules that meaningfully affect model behavior
-├── orchestration/    88 modules — coordinator · waves · PWR · Ralph · council · squads · canary · ...
-├── memory/           SQLite + FTS5 · 8 layers · vector · graph-RAG · episodic
+├── middleware/       41-layer PIPELINE in `pipeline.ts` + TTSR streaming
+├── intelligence/     85 modules that meaningfully affect model behavior
+├── orchestration/    79 modules — coordinator · waves · PWR · Ralph · council · squads · canary · ...
+├── memory/           80 modules · SQLite + FTS5 · 8 layers · vector · graph-RAG · episodic
 ├── context/          5 compaction strategies · Ollama KV cache compression
 ├── prompt/           Engine · 18 prompt modules · instruction provenance
-├── hooks/            21 events (10 producer-wired · 11 advisory) · 23 guards · DoomLoop
+├── hooks/            31 events (28 producer-wired · 3 advisory) · 23 guards · DoomLoop
 ├── computer-use/     4-layer perception + action stack (text-mediated for any model)
 ├── channels/         25+ adapters + DM pairing + node registry
 ├── voice/            Push-to-talk · STT/TTS · WhisperKit · Edge TTS · faster-whisper
@@ -290,7 +292,7 @@ desktop-app/          Tauri 2 desktop (React + Rust) · ⌘K command palette
 ios/                  SwiftUI app (5 targets — main · Intents · Widgets · Watch · Share)
 docs/                 Architecture references (auth · surface parity · capability adaptation · build)
 design-brief/         Design system: tokens · brand identity · surface guidelines · reference shots
-skills/               126 curated markdown skills (progressive disclosure; +182 vendored imports, 18 BUILT_IN)
+skills/               138 SKILL.md entries (progressive disclosure; 18 BUILT_IN guards)
 ```
 
 ---

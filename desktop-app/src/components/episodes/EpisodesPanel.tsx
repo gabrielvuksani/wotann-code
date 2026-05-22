@@ -56,6 +56,12 @@ export interface EpisodeSummaryDto {
   readonly tags: readonly string[];
 }
 
+interface RecallResultDto {
+  readonly episode: EpisodeSummaryDto;
+  readonly hop: number;
+  readonly sharedTags: readonly string[];
+}
+
 type OutcomeFilter = "" | "success" | "failure" | "partial" | "abandoned" | "in-progress";
 
 const OUTCOME_STYLES: Readonly<
@@ -79,6 +85,10 @@ export function EpisodesPanel(props: EpisodesPanelProps = {}): ReactElement {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [recallKeyword, setRecallKeyword] = useState("");
+  const [recallResults, setRecallResults] = useState<readonly RecallResultDto[]>([]);
+  const [recallError, setRecallError] = useState<string | null>(null);
+  const [recalling, setRecalling] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -103,6 +113,25 @@ export function EpisodesPanel(props: EpisodesPanelProps = {}): ReactElement {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const runRecall = useCallback(async () => {
+    const keyword = recallKeyword.trim();
+    if (keyword.length === 0) return;
+    setRecalling(true);
+    setRecallError(null);
+    try {
+      const res = await callRpc<{ episodes: readonly RecallResultDto[] }>(
+        "episodes.recall",
+        { keyword, hops: 2 },
+      );
+      setRecallResults(res?.episodes ?? []);
+    } catch (err) {
+      setRecallError(err instanceof Error ? err.message : String(err));
+      setRecallResults([]);
+    } finally {
+      setRecalling(false);
+    }
+  }, [recallKeyword]);
 
   if (selectedId !== null) {
     return <EpisodeDetail id={selectedId} onClose={() => setSelectedId(null)} />;
@@ -146,6 +175,60 @@ export function EpisodesPanel(props: EpisodesPanelProps = {}): ReactElement {
           Refresh
         </button>
       </div>
+
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void runRecall();
+        }}
+        style={{ display: "flex", gap: 8, marginBottom: 12 }}
+      >
+        <input
+          value={recallKeyword}
+          onChange={(event) => setRecallKeyword(event.target.value)}
+          placeholder="Recall by keyword or tag"
+          aria-label="Recall episodes by keyword"
+          style={{ flex: 1, fontSize: 12, padding: "6px 8px" }}
+        />
+        <button type="submit" disabled={recalling || recallKeyword.trim().length === 0}>
+          {recalling ? "Recalling..." : "Recall"}
+        </button>
+      </form>
+
+      {recallError && (
+        <div style={{ color: "#dc2626", fontSize: 12, marginBottom: 12 }}>
+          Episode recall unavailable: {recallError}
+        </div>
+      )}
+
+      {recallResults.length > 0 && (
+        <section aria-label="Recalled episodes" style={{ marginBottom: 12 }}>
+          <strong style={{ display: "block", fontSize: 12, marginBottom: 6 }}>Recall results</strong>
+          {recallResults.map((result) => (
+            <button
+              key={`${result.episode.id}-${result.hop}`}
+              type="button"
+              onClick={() => setSelectedId(result.episode.id)}
+              style={{
+                display: "block",
+                width: "100%",
+                textAlign: "left",
+                padding: "6px 8px",
+                marginBottom: 4,
+                border: "1px solid rgba(0,0,0,0.05)",
+                borderRadius: 4,
+                background: "rgba(59,130,246,0.06)",
+              }}
+            >
+              <span style={{ fontWeight: 600 }}>{result.episode.title}</span>
+              <span style={{ color: "#6b7280", marginLeft: 8 }}>
+                hop {result.hop}
+                {result.sharedTags.length > 0 ? ` · ${result.sharedTags.join(", ")}` : ""}
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
 
       {episodes.length === 0 ? (
         <div style={{ color: "#6b7280", fontSize: 12 }}>

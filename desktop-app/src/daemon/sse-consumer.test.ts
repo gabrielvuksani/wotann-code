@@ -220,6 +220,31 @@ describe("mapServerFrame", () => {
     }
   });
 
+  it("maps cursor.emit session frames to cursor-move overlay events", () => {
+    const evt = mapServerFrame({
+      type: "cursor",
+      sessionId: "s1",
+      timestamp: 9200,
+      payload: {
+        x: 120,
+        y: 64,
+        action: "click",
+        screenId: "main",
+        button: "left",
+      },
+    });
+    expect(evt).toEqual({
+      kind: "cursor-move",
+      sessionId: "s1",
+      x: 120,
+      y: 64,
+      action: "click",
+      screenId: "main",
+      button: "left",
+      timestamp: 9200,
+    });
+  });
+
   it("drops unknown server frame types silently (returns null)", () => {
     expect(
       mapServerFrame({ type: "file_write", sessionId: "s1", timestamp: 1 }),

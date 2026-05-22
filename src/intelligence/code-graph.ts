@@ -42,10 +42,11 @@
  * (one parse throw does not abort the whole build).
  */
 
-import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, existsSync, mkdirSync } from "node:fs";
 import { extname, join, relative, basename } from "node:path";
 import { atomicWriteJson } from "../utils/atomic-write.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import Database from "better-sqlite3";
 
 // ── Public types ───────────────────────────────────────────────
 
@@ -76,6 +77,11 @@ export interface CodeGraph {
     builtAt: string;
     builder: "tree-sitter" | "grep";
   }>;
+}
+
+export interface CodeGraphQueryResult {
+  readonly node: CodeNode;
+  readonly edges: readonly CodeEdge[];
 }
 
 export interface BuildOptions {
@@ -649,4 +655,156 @@ export function loadCodeGraph(path?: string): CodeGraph | null {
   } catch {
     return null;
   }
+}
+
+// ── Query helpers ───────────────────────────────────────────────
+
+export function findCodeGraphNode(graph: CodeGraph, query: string): CodeNode | null {
+    const q = query.trim();
+    if (!q) return null;
+    return (
+      graph.nodes.find((node) => node.id === q) ??
+      graph.nodes.find((node) => node.name === q) ??
+      graph.nodes.find((node) => node.path === q) ??
+      graph.nodes.find((node) => node.id.includes(q) || node.name.includes(q)) ??
+      null
+    );
+}
+
+export function codegraphCallers(graph: CodeGraph, query: string): readonly CodeGraphQueryResult[] {
+    const node = findCodeGraphNode(graph, query);
+    if (!node) return [];
+    const out: CodeGraphQueryResult[] = [];
+    for (const edge of graph.edges) {
+      if (edge.to !== node.id && edge.to !== node.name && edge.to !== node.path) continue;
+      const source = findCodeGraphNode(graph, edge.from);
+      if (source) out.push({ node: source, edges: [edge] });
+    }
+    return out;
+}
+
+export function codegraphCallees(graph: CodeGraph, query: string): readonly CodeGraphQueryResult[] {
+    const node = findCodeGraphNode(graph, query);
+    if (!node) return [];
+    const out: CodeGraphQueryResult[] = [];
+    for (const edge of graph.edges) {
+      if (edge.from !== node.id && edge.from !== node.name && edge.from !== node.path) continue;
+      const target = findCodeGraphNode(graph, edge.to);
+      if (target) out.push({ node: target, edges: [edge] });
+    }
+    return out;
+}
+
+export function codegraphImpact(graph: CodeGraph, query: string): readonly CodeGraphQueryResult[] {
+    const seen = new Set<string>();
+    const out: CodeGraphQueryResult[] = [];
+    const queue = [...codegraphCallers(graph, query)];
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (!item || seen.has(item.node.id)) continue;
+      seen.add(item.node.id);
+      out.push(item);
+      queue.push(...codegraphCallers(graph, item.node.id));
+}
+    return out;
+  }
+
+export function codegraphExplore(
+    graph: CodeGraph,
+    query: string,
+    limit = 20,
+): readonly CodeGraphQueryResult[] {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return graph.nodes
+      .filter(
+        (node) =>
+          node.name.toLowerCase().includes(q) ||
+          node.path.toLowerCase().includes(q) ||
+          node.kind.toLowerCase().includes(q),
+      )
+      .slice(0, Math.max(1, limit))
+      .map((node) => ({ node, edges: graph.edges.filter((edge) => edge.from === node.id) }));
+}
+
+// ── SQLite/FTS5 persistence ────────────────────────────────────
+
+export function defaultGraphSqlitePath(): string {
+    return resolveWotannHomeSubdir("code-graph.sqlite");
+}
+
+export function saveCodeGraphSqlite(graph: CodeGraph, path = defaultGraphSqlitePath()): string {
+    mkdirSync(dirnameFor(path), { recursive: true });
+    const db = new Database(path);
+    try {
+      db.pragma("journal_mode = WAL");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS code_nodes (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          path TEXT NOT NULL,
+          line INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS code_edges (
+          rowid INTEGER PRIMARY KEY,
+          source TEXT NOT NULL,
+          target TEXT NOT NULL,
+          kind TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS code_nodes_fts
+          USING fts5(id, name, kind, path, content='code_nodes', content_rowid='rowid');
+      `);
+      const insertNode = db.prepare(
+        "INSERT OR REPLACE INTO code_nodes (id, name, kind, path, line) VALUES (?, ?, ?, ?, ?)",
+      );
+      const insertEdge = db.prepare(
+        "INSERT INTO code_edges (source, target, kind) VALUES (?, ?, ?)",
+      );
+      const tx = db.transaction(() => {
+        db.exec("DELETE FROM code_edges; DELETE FROM code_nodes; DELETE FROM code_nodes_fts;");
+        for (const node of graph.nodes) {
+          insertNode.run(node.id, node.name, node.kind, node.path, node.line);
+          db.prepare(
+            "INSERT INTO code_nodes_fts (id, name, kind, path) VALUES (?, ?, ?, ?)",
+          ).run(node.id, node.name, node.kind, node.path);
+}
+        for (const edge of graph.edges) insertEdge.run(edge.from, edge.to, edge.kind);
+      });
+      tx();
+    } finally {
+      db.close();
+    }
+    return path;
+  }
+
+export function loadCodeGraphSqlite(path = defaultGraphSqlitePath()): CodeGraph | null {
+    if (!existsSync(path)) return null;
+    const db = new Database(path, { readonly: true, fileMustExist: true });
+    try {
+      const nodes = db
+        .prepare("SELECT id, name, kind, path, line FROM code_nodes ORDER BY path, line")
+        .all() as CodeNode[];
+      const edges = db
+        .prepare("SELECT source as 'from', target as 'to', kind FROM code_edges ORDER BY rowid")
+        .all() as CodeEdge[];
+      return {
+        nodes,
+        edges,
+        stats: {
+          files: new Set(nodes.map((node) => node.path)).size,
+          nodes: nodes.length,
+          edges: edges.length,
+          builtAt: new Date(0).toISOString(),
+          builder: "grep",
+        },
+      };
+    } finally {
+      db.close();
+}
+  }
+
+function dirnameFor(path: string): string {
+    const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    return index === -1 ? "." : path.slice(0, index);
 }

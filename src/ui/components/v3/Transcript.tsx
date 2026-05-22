@@ -10,10 +10,9 @@
  * content rather than chrome. At `standard`/`wide` we add 1-2 cols of
  * indent for visual breathing room.
  *
- * Stub for inline image support (Tier A only): the `attachment` field
- * on `TranscriptMessageV3` is wired through but the actual kitty
- * graphics renderer lives in a separate module (`canvas.ts`). For
- * Tier B/C the attachment falls back to a `[image: path]` placeholder.
+ * Inline image support: image attachments with a data URI are mounted
+ * through KittyGraphics, which chooses kitty / iTerm2 / sixel / unicode
+ * fallback from the terminal capability probe.
  */
 
 import React from "react";
@@ -22,8 +21,10 @@ import { glyph } from "../../theme/tokens.js";
 import { useThemeTone } from "../../theme/context.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
 import { spacingForWidth } from "../../theme/tokens-v3.js";
+import type { TerminalCapabilities } from "../../terminal-capabilities.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
 import { parseSlashResultMessage, SystemMessageCard } from "./SystemMessageCard.js";
+import { KittyGraphics } from "./KittyGraphics.js";
 
 export type TranscriptRole = "user" | "assistant" | "system" | "tool";
 
@@ -45,6 +46,24 @@ export interface TranscriptMessageV3 {
 export interface TranscriptProps {
   readonly messages: readonly TranscriptMessageV3[];
   readonly profile: CapabilityProfile;
+  /**
+   * Maximum number of message rows to render in the live viewport.
+   * Undefined keeps the legacy full transcript for standalone renders.
+   */
+  readonly visibleCount?: number;
+  /**
+   * Message-count offset from the bottom of the transcript. `0` means
+   * newest messages; higher values page back into older turns.
+   */
+  readonly scrollOffset?: number;
+  readonly terminalCapabilities: TerminalCapabilities;
+}
+
+export interface TranscriptWindow {
+  readonly messages: readonly TranscriptMessageV3[];
+  readonly hiddenBefore: number;
+  readonly hiddenAfter: number;
+  readonly scrollOffset: number;
 }
 
 interface RoleStyle {
@@ -83,26 +102,53 @@ function formatTime(timestamp: number | undefined): string | null {
   return `${hh}:${mm}`;
 }
 
-function renderAttachment(attachment: TranscriptAttachmentV3, profile: CapabilityProfile): string {
-  // Tier A with kitty graphics could render dataUri inline — that
-  // path lives in `canvas.ts` and isn't part of the v3 shell scope.
-  // We always render a placeholder string so the transcript stays
-  // text-correct; the future graphics renderer will overlay on top.
-  if (profile.tier === "A" && profile.kittyGraphics && attachment.dataUri !== undefined) {
-    return `[image inline: ${attachment.path}]`;
+export function selectTranscriptWindow(
+  messages: readonly TranscriptMessageV3[],
+  visibleCount: number | undefined,
+  scrollOffset = 0,
+): TranscriptWindow {
+  const capacity =
+    typeof visibleCount === "number" && Number.isFinite(visibleCount)
+      ? Math.max(1, Math.floor(visibleCount))
+      : messages.length;
+  if (messages.length <= capacity) {
+    return {
+      messages,
+      hiddenBefore: 0,
+      hiddenAfter: 0,
+      scrollOffset: 0,
+    };
   }
-  return attachment.kind === "image" ? `[image: ${attachment.path}]` : `[file: ${attachment.path}]`;
+
+  const maxOffset = Math.max(0, messages.length - capacity);
+  const clampedOffset = Math.min(Math.max(0, Math.floor(scrollOffset)), maxOffset);
+  const end = messages.length - clampedOffset;
+  const start = Math.max(0, end - capacity);
+  return {
+    messages: messages.slice(start, end),
+    hiddenBefore: start,
+    hiddenAfter: messages.length - end,
+    scrollOffset: clampedOffset,
+  };
 }
 
-export function Transcript({ messages, profile }: TranscriptProps): React.ReactElement {
+export function Transcript({
+  messages,
+  profile,
+  visibleCount,
+  scrollOffset = 0,
+  terminalCapabilities,
+}: TranscriptProps): React.ReactElement {
   const { tone } = useThemeTone();
   const { breakpoint } = useTerminalWidth();
   const spacing = spacingForWidth(breakpoint);
   const styles = profile.tier === "C" ? ROLE_STYLES_C : ROLE_STYLES_AB;
+  const window = selectTranscriptWindow(messages, visibleCount, scrollOffset);
 
   return (
     <Box flexDirection="column" paddingX={spacing.transcriptRowPaddingX}>
-      {messages.map((msg) => {
+      {window.hiddenBefore > 0 && <Text color={tone.muted}>↑ {window.hiddenBefore} earlier</Text>}
+      {window.messages.map((msg) => {
         // Route slash-command results to the richer SystemMessageCard so
         // a `/model` dispatch reads as a harness response rather than a
         // user message. The marker-based handshake keeps the Transcript
@@ -118,7 +164,7 @@ export function Transcript({ messages, profile }: TranscriptProps): React.ReactE
         const gutterColor = tone[style.gutterTone];
         const timeString = formatTime(msg.timestamp);
         const lines = msg.content.length === 0 ? [""] : msg.content.split("\n");
-        const attachmentLines = (msg.attachments ?? []).map((a) => renderAttachment(a, profile));
+        const attachments = msg.attachments ?? [];
 
         const hasHeader = style.badge !== "" || style.label !== "" || timeString !== null;
         return (
@@ -140,14 +186,30 @@ export function Transcript({ messages, profile }: TranscriptProps): React.ReactE
                 {line.length === 0 ? " " : line}
               </Text>
             ))}
-            {attachmentLines.map((line, i) => (
-              <Text key={`msg-${msg.id}-att-${i}`} color={tone.muted} italic>
-                {line}
-              </Text>
-            ))}
+            {attachments.map((attachment, i) => {
+              if (attachment.kind === "image" && attachment.dataUri !== undefined) {
+                return (
+                  <KittyGraphics
+                    key={`msg-${msg.id}-att-${i}`}
+                    source={attachment.dataUri}
+                    capabilities={terminalCapabilities}
+                    rows={profile.tier === "C" ? 3 : 5}
+                    columns={profile.tier === "C" ? 28 : 40}
+                    caption={attachment.path}
+                  />
+                );
+              }
+              const label = attachment.kind === "image" ? "image" : "file";
+              return (
+                <Text key={`msg-${msg.id}-att-${i}`} color={tone.muted} italic>
+                  [{label}: {attachment.path}]
+                </Text>
+              );
+            })}
           </Box>
         );
       })}
+      {window.hiddenAfter > 0 && <Text color={tone.muted}>↓ {window.hiddenAfter} newer</Text>}
     </Box>
   );
 }

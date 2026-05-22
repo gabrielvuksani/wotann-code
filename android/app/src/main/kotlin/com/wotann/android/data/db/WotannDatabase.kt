@@ -3,7 +3,7 @@
  *
  * WHAT: The Room database for the WOTANN Android app. Holds tables
  *   for: conversation summaries, messages, locally-saved memory
- *   entries, and paired-device metadata.
+ *   entries, paired-device metadata, and offline queued commands.
  *
  * WHY: V9 §FT.3.3 mandates an offline-first experience. Room is the
  *   official Android SQLite ORM and integrates cleanly with Hilt and
@@ -92,6 +92,19 @@ data class PairedDeviceEntity(
     @ColumnInfo(name = "last_used_at") val lastUsedAtMillis: Long,
 )
 
+/**
+ * Offline command waiting for bridge connectivity. Payload is JSON so
+ * command-specific fields can evolve without a schema bump per command kind.
+ */
+@Entity(tableName = "queued_commands")
+data class QueuedCommandEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "kind") val kind: String,
+    @ColumnInfo(name = "payload_json") val payloadJson: String,
+    @ColumnInfo(name = "enqueued_at") val enqueuedAtMillis: Long,
+    @ColumnInfo(name = "attempts") val attempts: Int,
+)
+
 // ── DAOs ────────────────────────────────────────────────────────────
 
 @Dao
@@ -148,6 +161,30 @@ interface PairedDeviceDao {
     suspend fun delete(id: String)
 }
 
+@Dao
+interface QueuedCommandDao {
+    @Query("SELECT * FROM queued_commands ORDER BY enqueued_at ASC")
+    fun observeAll(): Flow<List<QueuedCommandEntity>>
+
+    @Query("SELECT COUNT(*) FROM queued_commands")
+    fun observeDepth(): Flow<Int>
+
+    @Query("SELECT * FROM queued_commands ORDER BY enqueued_at ASC")
+    suspend fun all(): List<QueuedCommandEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(command: QueuedCommandEntity)
+
+    @Query("UPDATE queued_commands SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun incrementAttempts(id: String)
+
+    @Query("DELETE FROM queued_commands WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM queued_commands")
+    suspend fun purge()
+}
+
 // ── Database ────────────────────────────────────────────────────────
 
 /**
@@ -162,14 +199,16 @@ interface PairedDeviceDao {
         MessageEntity::class,
         MemoryEntity::class,
         PairedDeviceEntity::class,
+        QueuedCommandEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class WotannDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
     abstract fun memoryDao(): MemoryDao
     abstract fun pairedDeviceDao(): PairedDeviceDao
+    abstract fun queuedCommandDao(): QueuedCommandDao
 
     companion object {
         const val DB_NAME = "wotann.db"

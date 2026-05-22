@@ -24,6 +24,8 @@ export interface PromptFile {
   readonly source: string;
   /** Frontmatter key-value pairs the loader didn't consume. */
   readonly metadata: Readonly<Record<string, string>>;
+  /** Prompt-local assets/images referenced by frontmatter. */
+  readonly assets: readonly string[];
 }
 
 export interface PromptFileFs {
@@ -85,13 +87,15 @@ export function buildPromptFile(source: string, defaultName: string, raw: string
   const name = fields["name"] ?? defaultName;
   const description = fields["description"] ?? `Run the ${name} prompt`;
   // Strip name + description from the metadata bag — they're hoisted.
-  const { name: _n, description: _d, ...rest } = fields;
+  const assets = readAssetList(fields);
+  const { name: _n, description: _d, asset: _a, assets: _as, image: _i, images: _is, ...rest } = fields;
   return Object.freeze({
     name,
     description,
     body,
     source,
     metadata: Object.freeze({ ...rest }),
+    assets: Object.freeze(assets),
   });
 }
 
@@ -99,6 +103,15 @@ export function buildPromptFile(source: string, defaultName: string, raw: string
 
 function deriveName(filename: string): string {
   return filename.replace(/\.(md|prompt|txt)$/i, "");
+}
+
+function readAssetList(fields: Readonly<Record<string, string>>): readonly string[] {
+  const raw = fields["assets"] ?? fields["asset"] ?? fields["images"] ?? fields["image"];
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
 }
 
 /**

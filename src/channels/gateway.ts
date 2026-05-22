@@ -72,6 +72,41 @@ export interface GatewayResponse {
   readonly timestamp: number;
 }
 
+export interface AgentOutboundMessageRequest {
+  readonly channelType: ChannelType;
+  readonly channelId: string;
+  readonly content: string;
+  readonly recipientId?: string;
+  readonly replyTo?: string;
+}
+
+export type AgentOutboundMessageResult =
+  | {
+      readonly ok: true;
+      readonly channelType: ChannelType;
+      readonly channelId: string;
+      readonly messageId: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "channel_not_allowed"
+        | "adapter_not_connected"
+        | "missing_recipient_for_pairing"
+        | "pairing_required";
+      readonly pairingCode?: string;
+    };
+
+export type AgentMessageToolSender = (
+  request: {
+    readonly content: string;
+    readonly channelType?: ChannelType | string;
+    readonly channelId?: string;
+    readonly recipientId?: string;
+    readonly replyTo?: string;
+  },
+) => Promise<AgentOutboundMessageResult>;
+
 export interface ChannelAdapter {
   readonly type: ChannelType;
   readonly name: string;
@@ -358,6 +393,61 @@ export class ChannelGateway {
   }
 
   /**
+   * Send an agent-initiated outbound message through the same trust policy
+   * as inbound DMs. Unknown non-local recipients receive a pairing code
+   * instead of the actual content.
+   */
+  async sendAgentMessage(
+    request: AgentOutboundMessageRequest,
+  ): Promise<AgentOutboundMessageResult> {
+    if (!this.config.allowedChannels.includes(request.channelType)) {
+      return { ok: false, reason: "channel_not_allowed" };
+    }
+
+    const adapter = this.adapters.get(request.channelType);
+    if (!adapter?.connected) return { ok: false, reason: "adapter_not_connected" };
+
+    const locallyTrusted = request.channelType === "cli" || request.channelType === "webchat";
+    if (this.config.requirePairing && !locallyTrusted) {
+      if (!request.recipientId) return { ok: false, reason: "missing_recipient_for_pairing" };
+      if (!this.verifiedSenders.has(request.recipientId)) {
+        const pairing = this.generatePairingCode(request.recipientId, request.channelType);
+        await adapter.send(
+          request.channelId,
+          `Unknown sender. Enter this pairing code in the WOTANN CLI to verify: ${pairing.code}`,
+          request.replyTo,
+        );
+        return { ok: false, reason: "pairing_required", pairingCode: pairing.code };
+      }
+    }
+
+    const sent = await adapter.send(request.channelId, request.content, request.replyTo);
+    if (!sent) return { ok: false, reason: "adapter_not_connected" };
+    return {
+      ok: true,
+      channelType: request.channelType,
+      channelId: request.channelId,
+      messageId: randomUUID(),
+    };
+  }
+
+  /**
+   * Build a Message-tool adapter bound to the conversation that triggered
+   * the current turn. Tool input may override the route, but the safe default
+   * is "message the user on the channel already chatting with WOTANN".
+   */
+  createMessageToolSender(current: ChannelMessage): AgentMessageToolSender {
+    return (request) =>
+      this.sendAgentMessage({
+        channelType: normalizeChannelOverride(request.channelType) ?? current.channelType,
+        channelId: request.channelId ?? current.channelId,
+        content: request.content,
+        recipientId: request.recipientId ?? current.senderId,
+        replyTo: request.replyTo ?? current.id,
+      });
+  }
+
+  /**
    * Broadcast a message to all connected channels.
    */
   async broadcast(content: string): Promise<readonly ChannelType[]> {
@@ -515,4 +605,8 @@ export class ChannelGateway {
     }
     this.messageQueue.push(message);
   }
+}
+
+function normalizeChannelOverride(value: ChannelType | string | undefined): ChannelType | undefined {
+  return typeof value === "string" ? (value as ChannelType) : undefined;
 }

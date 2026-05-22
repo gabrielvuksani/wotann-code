@@ -4,7 +4,7 @@
  * lifecycle dispatch logic. Wave DH-3: tier helper.
  */
 import { describe, it, expect } from "vitest";
-import { PluginLifecycle, PromptQueue } from "../../src/plugins/lifecycle.js";
+import { LIFECYCLE_EVENTS, PluginLifecycle, PromptQueue } from "../../src/plugins/lifecycle.js";
 import type { LifecycleContext, PreLLMCallPayload } from "../../src/plugins/lifecycle.js";
 import { getTierModel } from "../_helpers/model-tier.js";
 
@@ -114,6 +114,17 @@ describe("PluginLifecycle", () => {
     expect(stats.pre_llm_call).toBe(2);
     expect(stats.on_error).toBe(1);
     expect(stats.post_llm_call).toBe(0);
+  });
+
+  it("exposes the OpenCode-compatible 30+ event surface in stats", () => {
+    const lifecycle = new PluginLifecycle();
+    const stats = lifecycle.getStats();
+
+    expect(LIFECYCLE_EVENTS.length).toBeGreaterThanOrEqual(30);
+    expect(Object.keys(stats).sort()).toEqual([...LIFECYCLE_EVENTS].sort());
+    expect(stats.on_permission_request).toBe(0);
+    expect(stats.on_mcp_tool).toBe(0);
+    expect(stats.on_checkpoint).toBe(0);
   });
 
   it("clears all hooks", () => {

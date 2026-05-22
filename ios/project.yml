@@ -79,6 +79,7 @@ targets:
         SUPPORTED_PLATFORMS: "iphonesimulator iphoneos"
         SUPPORTS_MACCATALYST: false
         PRODUCT_BUNDLE_IDENTIFIER: com.wotann.ios
+        CODE_SIGN_ENTITLEMENTS: WOTANN/WOTANN.entitlements
         INFOPLIST_GENERATION_MODE: GeneratedByXcode
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: 1
@@ -99,6 +100,9 @@ targets:
         INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: "WOTANN needs reminders access to create task reminders"
         INFOPLIST_KEY_NSNFCReaderUsageDescription: "WOTANN uses NFC for quick device pairing"
         INFOPLIST_KEY_NSHealthShareUsageDescription: "WOTANN reads step count, sleep, and active energy data to correlate health trends with your coding sessions"
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: WOTANN/WOTANN-Release.entitlements
     info:
       path: WOTANN/Info.plist
       properties:
