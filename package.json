@@ -89,7 +89,7 @@
     "commander": "^14.0.3",
     "ink": "^6.8.0",
     "ink-text-input": "^6.0.0",
-    "isomorphic-dompurify": "^3.10.0",
+    "isomorphic-dompurify": "^3.14.0",
     "magic-bytes.js": "^1.13.0",
     "react": "^19.2.4",
     "shell-quote": "^1.8.3",
