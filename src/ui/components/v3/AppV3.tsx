@@ -426,10 +426,20 @@ function AppV3Inner({
           context live in the single bottom statusline. */}
       {showSplash ? (
         <Box flexDirection="column">
-          <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
-          <ModeCycle profile={profile} currentMode={currentMode} />
+          {/* Minimal welcome chrome (2026-05-22): the gradient banner + mode-
+              cycle stepper + persistent ProviderStrip are gated behind
+              WOTANN_TUI_HEAVY=1. Default is Claude-Code-/Codex-/OpenCode-style
+              minimal — a single brand line + one-line ready hint + composer.
+              Per feedback 2026-05-17: "the UI isnt quite what I like…
+              Minimal yet powerful. It's just a bit too much." */}
+          {process.env["WOTANN_TUI_HEAVY"] === "1" ? (
+            <>
+              <GradientBanner profile={profile} state={bannerState} variant={bannerVariant} />
+              <ModeCycle profile={profile} currentMode={currentMode} />
+            </>
+          ) : null}
           {showTour ? (
-            <Box marginTop={1}>
+            <Box marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}>
               <OnboardingTour
                 profile={profile}
                 authChoices={tourAuthChoices}
@@ -439,17 +449,31 @@ function AppV3Inner({
               />
             </Box>
           ) : (
-            <Box flexDirection="column" marginTop={1} marginBottom={1} paddingLeft={2}>
+            <Box
+              flexDirection="column"
+              marginTop={process.env["WOTANN_TUI_HEAVY"] === "1" ? 1 : 0}
+              marginBottom={1}
+              paddingLeft={2}
+            >
+              {process.env["WOTANN_TUI_HEAVY"] !== "1" && (
+                <Box marginBottom={1}>
+                  <Text color={tone.primary} bold>
+                    WOTANN
+                  </Text>
+                </Box>
+              )}
               <Text color={tone.muted}>
                 Ready. Type to begin, / for commands, @ to reference files.
               </Text>
-              <Box marginTop={1}>
-                {providers.length === 0 ? (
+              {providers.length === 0 ? (
+                <Box marginTop={1}>
                   <NoProviderHint />
-                ) : (
+                </Box>
+              ) : process.env["WOTANN_TUI_HEAVY"] === "1" ? (
+                <Box marginTop={1}>
                   <ProviderStrip providers={providers} profile={profile} />
-                )}
-              </Box>
+                </Box>
+              ) : null}
             </Box>
           )}
         </Box>

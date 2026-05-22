@@ -38,8 +38,10 @@ export function ProviderStrip({ providers, profile }: ProviderStripProps): React
   return (
     <Box flexDirection="column" paddingLeft={2}>
       <Box flexDirection="row">
-        <Text color={noColor ? undefined : tone.muted}>providers </Text>
-        {providers.map((p, idx) => (
+        <Text key="strip-label" color={noColor ? undefined : tone.muted}>
+          providers{" "}
+        </Text>
+        {providers.map((p) => (
           <Box key={p.provider} marginRight={3}>
             <Text color={noColor ? undefined : p.available ? tone.text : tone.muted}>
               {p.provider}{" "}
@@ -50,7 +52,6 @@ export function ProviderStrip({ providers, profile }: ProviderStripProps): React
             >
               {dotGlyph(profile.tier, p.available)}
             </Text>
-            {idx === providers.length - 1 ? null : null}
           </Box>
         ))}
       </Box>
