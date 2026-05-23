@@ -6,10 +6,15 @@ import { execFileSync } from "node:child_process";
 // on Windows so the shell resolves the extension. (Tradeoff: shell mode
 // is slower but the test runtime is dominated by tsx startup, not exec.)
 const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
+// On Windows, execFileSync with .cmd files sometimes errors with EINVAL
+// unless shell mode is enabled. Set the option globally for affordances
+// command shell-outs.
+const EXEC_OPTS_WIN = process.platform === "win32" ? { shell: true } : {};
 
 describe("wotann affordances list", () => {
   it("prints the registered CLI affordance table", () => {
     const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "list", "--surface", "cli"], {
+      ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
@@ -22,10 +27,11 @@ describe("wotann affordances list", () => {
 
   it("prints JSON for TUI slash affordances", () => {
     const output = execFileSync(
-      "npx",
+      NPX,
       ["tsx", "src/index.ts", "affordances", "list", "--surface", "tui", "--kind", "slash", "--json"],
       {
-        cwd: process.cwd(),
+        ...EXEC_OPTS_WIN,
+      cwd: process.cwd(),
         encoding: "utf8",
         timeout: 20_000,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
@@ -39,6 +45,7 @@ describe("wotann affordances list", () => {
 
   it("prints registered agent tool affordances", () => {
     const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "list", "--kind", "tool", "--json"], {
+      ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
@@ -52,10 +59,11 @@ describe("wotann affordances list", () => {
 
   it("prints registered desktop palette affordances", () => {
     const output = execFileSync(
-      "npx",
+      NPX,
       ["tsx", "src/index.ts", "affordances", "list", "--surface", "desktop", "--kind", "palette", "--json"],
       {
-        cwd: process.cwd(),
+        ...EXEC_OPTS_WIN,
+      cwd: process.cwd(),
         encoding: "utf8",
         timeout: 20_000,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
@@ -69,10 +77,11 @@ describe("wotann affordances list", () => {
 
   it("prints generated daemon RPC affordances", () => {
     const output = execFileSync(
-      "npx",
+      NPX,
       ["tsx", "src/index.ts", "affordances", "list", "--surface", "daemon", "--kind", "rpc", "--json"],
       {
-        cwd: process.cwd(),
+        ...EXEC_OPTS_WIN,
+      cwd: process.cwd(),
         encoding: "utf8",
         timeout: 20_000,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
@@ -86,6 +95,7 @@ describe("wotann affordances list", () => {
 
   it("checks registered affordances for handler drift", () => {
     const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "check"], {
+      ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,

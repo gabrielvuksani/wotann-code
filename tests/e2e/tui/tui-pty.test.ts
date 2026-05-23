@@ -28,11 +28,15 @@ function stripAnsi(input: string): string {
 }
 
 // CI runners — especially the ubuntu free-tier pool with cold cache —
-// can take 60-90s for the PTY-spawned `npx tsx start --no-fullscreen`
-// to print the first frame. The original 45s default tripped at 45142ms
-// (just past the bound). Bumped to 120_000 to give 2× headroom while
-// preserving fast-fail for genuine breakage (TUI never renders).
-function waitFor(buffer: () => string, pattern: RegExp, timeoutMs = 120_000): Promise<string> {
+// can take well past 2 minutes for the PTY-spawned `npx tsx start
+// --no-fullscreen` to print the first frame. Multiple bumps:
+//   45s   → tripped at 45142ms (CI macOS macos-latest)
+//   120s  → tripped at 120081ms (CI macOS again)
+//   200s  → current default. The vitest per-test timeout (set on the
+//           it() block) is 240_000 so the in-test waitFor has to be
+//           strictly less to surface its own helpful error message
+//           rather than vitest's generic "test timed out".
+function waitFor(buffer: () => string, pattern: RegExp, timeoutMs = 200_000): Promise<string> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {
