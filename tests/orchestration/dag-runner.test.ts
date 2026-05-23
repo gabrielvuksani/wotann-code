@@ -101,23 +101,25 @@ describe("dag-runner.runDag", () => {
   });
 
   it("schedules independent tasks in parallel", async () => {
-    // Per-task delay bumped to 50ms (was 20ms) so the parallel-vs-serial
-    // gap is wider and resilient to macos-latest CI variance:
-    //   parallel:   3 sequential waves × 50ms = 150ms
-    //   serialised: 4 tasks × 50ms = 200ms
-    // 180ms threshold catches serialization (≥200ms) while tolerating
-    // up to ~10% wave-overhead. Previously 20ms/75ms — too tight.
+    // Per-task delay bumped to 100ms (was 50ms) so the parallel-vs-serial
+    // gap is wider and resilient to macos-latest CI variance. Empirical:
+    // 50ms+180ms tripped at 181ms (1ms over → flake on PR #10 CI).
+    // Widen to:
+    //   parallel:   3 sequential waves × 100ms = 300ms
+    //   serialised: 4 tasks × 100ms = 400ms
+    // 350ms threshold still catches serialization (≥400ms) with 50ms
+    // of CI scheduler jitter headroom.
     const startTimes = new Map<string, number>();
     const runner: TaskRunner = async (input) => {
       startTimes.set(input.task.id, Date.now());
-      await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 100));
       return { ok: true, output: input.task.id };
     };
     const t0 = Date.now();
     const r = await runDag(DIAMOND, { runner });
     const t1 = Date.now();
     expect(r.ok).toBe(true);
-    expect(t1 - t0).toBeLessThan(180);
+    expect(t1 - t0).toBeLessThan(350);
     // left and right should start within a small window — bumped 15→40ms
     // for the same reason (CI scheduler jitter).
     const leftStart = startTimes.get("left");

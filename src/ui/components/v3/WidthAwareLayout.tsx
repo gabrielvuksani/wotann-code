@@ -32,11 +32,14 @@ import { classifyWidth, type WidthBreakpoint } from "../../capability-tier.js";
 export interface TerminalWidthState {
   /** Live column count. Updates on resize, debounced to 16ms. */
   readonly columns: number;
+  /** Live row count — added 2026-05-22 for sticky header/composer layout. */
+  readonly rows: number;
   /** Classified breakpoint — coarse `wide`/`standard`/`narrow`/`tight`. */
   readonly breakpoint: WidthBreakpoint;
 }
 
 const FALLBACK_WIDTH = 80;
+const FALLBACK_HEIGHT = 24;
 const DEBOUNCE_MS = 16;
 
 function readWidth(): number {
@@ -47,14 +50,25 @@ function readWidth(): number {
   return FALLBACK_WIDTH;
 }
 
-function buildState(columns: number): TerminalWidthState {
+function readHeight(): number {
+  const live = process.stdout?.rows;
+  if (typeof live === "number" && Number.isFinite(live) && live > 0) {
+    return Math.floor(live);
+  }
+  return FALLBACK_HEIGHT;
+}
+
+function buildState(columns: number, rows: number = readHeight()): TerminalWidthState {
   return Object.freeze({
     columns,
+    rows,
     breakpoint: classifyWidth(columns),
   });
 }
 
-const TerminalWidthContext = createContext<TerminalWidthState>(buildState(FALLBACK_WIDTH));
+const TerminalWidthContext = createContext<TerminalWidthState>(
+  buildState(FALLBACK_WIDTH, FALLBACK_HEIGHT),
+);
 
 export interface WidthAwareLayoutProps {
   readonly children: React.ReactNode;
@@ -64,25 +78,41 @@ export interface WidthAwareLayoutProps {
    * are deterministic without monkey-patching `process.stdout`.
    */
   readonly overrideColumns?: number;
+  /**
+   * Optional height override — same intent as overrideColumns, pin
+   * `rows` for deterministic test snapshots.
+   */
+  readonly overrideRows?: number;
 }
 
 export function WidthAwareLayout({
   children,
   overrideColumns,
+  overrideRows,
 }: WidthAwareLayoutProps): React.ReactElement {
-  // Initial width — read once at mount so the first paint is correct.
-  // If an override is supplied, pin to it and skip the subscription.
+  // Initial width + rows — read once at mount so the first paint is
+  // correct. If overrides are supplied, pin to them and skip the stdout
+  // subscription so tests can render deterministic snapshots.
   const initial = useMemo(
-    () => buildState(typeof overrideColumns === "number" ? overrideColumns : readWidth()),
-    [overrideColumns],
+    () =>
+      buildState(
+        typeof overrideColumns === "number" ? overrideColumns : readWidth(),
+        typeof overrideRows === "number" ? overrideRows : readHeight(),
+      ),
+    [overrideColumns, overrideRows],
   );
   const [state, setState] = useState<TerminalWidthState>(initial);
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    if (typeof overrideColumns === "number") {
-      // Pinned mode — no subscription. Update only if the override changes.
-      setState(buildState(overrideColumns));
+    if (typeof overrideColumns === "number" || typeof overrideRows === "number") {
+      // Pinned mode — no subscription. Update only if overrides change.
+      setState(
+        buildState(
+          typeof overrideColumns === "number" ? overrideColumns : readWidth(),
+          typeof overrideRows === "number" ? overrideRows : readHeight(),
+        ),
+      );
       return undefined;
     }
     const handler = (): void => {
@@ -90,11 +120,16 @@ export function WidthAwareLayout({
         clearTimeout(debounceRef.current);
       }
       debounceRef.current = setTimeout(() => {
-        const next = readWidth();
-        // Only update state when the width actually changed — avoids
+        const nextCols = readWidth();
+        const nextRows = readHeight();
+        // Only update state when geometry actually changed — avoids
         // re-render storms when stdout fires a resize event without a
         // real geometry change (some terminals do this on focus).
-        setState((prev) => (prev.columns === next ? prev : buildState(next)));
+        setState((prev) =>
+          prev.columns === nextCols && prev.rows === nextRows
+            ? prev
+            : buildState(nextCols, nextRows),
+        );
       }, DEBOUNCE_MS);
     };
     const stdout = process.stdout;
@@ -112,7 +147,7 @@ export function WidthAwareLayout({
         stdout.off("resize", handler);
       }
     };
-  }, [overrideColumns]);
+  }, [overrideColumns, overrideRows]);
 
   return <TerminalWidthContext.Provider value={state}>{children}</TerminalWidthContext.Provider>;
 }
