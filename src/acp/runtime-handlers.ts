@@ -35,14 +35,25 @@ import {
   type AcpImplementation,
   type AcpInitializeParams,
   type AcpInitializeResult,
+  type AcpLoadSessionParams,
+  type AcpLoadSessionResult,
   type AcpNewSessionParams,
   type AcpNewSessionResult,
   type AcpPromptParams,
   type AcpPromptResult,
+  type AcpSessionSummary,
   type AcpSessionUpdate,
   type AcpSessionUpdateNotification,
   type AcpStopReason,
   type AcpCancelParams,
+  type WotannSessionCloseParams,
+  type WotannSessionCloseResult,
+  type WotannSessionInspectParams,
+  type WotannSessionInspectResult,
+  type WotannSessionListParams,
+  type WotannSessionListResult,
+  type WotannSessionMessageParams,
+  type WotannSessionMessageResult,
 } from "./protocol.js";
 import type { AcpHandlers } from "./server.js";
 
@@ -72,6 +83,11 @@ interface SessionRecord {
   readonly cwd: string;
   readonly providerHint?: string;
   readonly modelHint?: string;
+  readonly parentSessionId?: string;
+  readonly createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  closed: boolean;
   cancelled: boolean;
   toolCallCounter: number;
 }
@@ -94,6 +110,13 @@ const DEFAULT_CAPABILITIES: AcpAgentCapabilities = {
     // Advertise WOTANN-specific thread ops to hosts that speak the
     // extended surface (Workshop, Goose fork of ACP, etc.).
     "wotann/thread-ops": ["thread/fork", "thread/rollback", "thread/list", "thread/switch"],
+    "wotann/session-ops": [
+      "session/load",
+      "wotann/session.list",
+      "wotann/session.close",
+      "wotann/session.inspect",
+      "wotann/session.message",
+    ],
   },
 };
 
@@ -130,11 +153,21 @@ export function createRuntimeAcpHandlers(options: RuntimeAcpHandlersOptions): Ac
     async sessionNew(params: AcpNewSessionParams): Promise<AcpNewSessionResult> {
       counter += 1;
       const sessionId = `${SESSION_PREFIX}${counter}`;
+      const now = Date.now();
+      const parentSessionId =
+        params._meta && typeof params._meta["wotann/parentSessionId"] === "string"
+          ? params._meta["wotann/parentSessionId"]
+          : undefined;
       const record: SessionRecord = {
         sessionId,
         cwd: params.cwd,
         ...(params.providerHint !== undefined ? { providerHint: params.providerHint } : {}),
         ...(params.modelHint !== undefined ? { modelHint: params.modelHint } : {}),
+        ...(parentSessionId !== undefined ? { parentSessionId } : {}),
+        createdAt: now,
+        updatedAt: now,
+        messageCount: 0,
+        closed: false,
         cancelled: false,
         toolCallCounter: 0,
       };
@@ -146,15 +179,25 @@ export function createRuntimeAcpHandlers(options: RuntimeAcpHandlersOptions): Ac
       return { sessionId };
     },
 
+    async sessionLoad(params: AcpLoadSessionParams): Promise<AcpLoadSessionResult> {
+      const record = sessions.get(params.sessionId);
+      if (!record || record.closed) {
+        return { sessionId: params.sessionId, loaded: false };
+      }
+      record.updatedAt = Date.now();
+      return { sessionId: record.sessionId, loaded: true };
+    },
+
     async sessionPrompt(
       params: AcpPromptParams,
       onUpdate: (n: AcpSessionUpdateNotification) => void,
     ): Promise<AcpPromptResult> {
       const record = sessions.get(params.sessionId);
-      if (!record) {
+      if (!record || record.closed) {
         return { stopReason: "error" };
       }
       record.cancelled = false;
+      record.updatedAt = Date.now();
 
       const promptText = flattenPromptText(params.prompt);
       const queryOptions: WotannQueryOptions = {
@@ -222,12 +265,139 @@ export function createRuntimeAcpHandlers(options: RuntimeAcpHandlersOptions): Ac
         send({ sessionUpdate: "agent_message_chunk", content });
       }
 
+      record.updatedAt = Date.now();
+      record.messageCount += 1;
+
       return { stopReason };
     },
 
     async sessionCancel(params: AcpCancelParams): Promise<void> {
       const record = sessions.get(params.sessionId);
-      if (record) record.cancelled = true;
+      if (record) {
+        record.cancelled = true;
+        record.updatedAt = Date.now();
+      }
+    },
+
+    async wotannSessionList(params: WotannSessionListParams): Promise<WotannSessionListResult> {
+      const summaries = Array.from(sessions.values())
+        .filter((record) => params.includeClosed || !record.closed)
+        .filter((record) =>
+          params.parentSessionId === undefined ? true : record.parentSessionId === params.parentSessionId,
+        )
+        .map((record) => summarizeSession(record, sessions));
+      return { sessions: summaries };
+    },
+
+    async wotannSessionClose(params: WotannSessionCloseParams): Promise<WotannSessionCloseResult> {
+      const record = sessions.get(params.sessionId);
+      if (!record) {
+        return { sessionId: params.sessionId, closed: false };
+      }
+      record.cancelled = true;
+      record.closed = true;
+      record.updatedAt = Date.now();
+      return { sessionId: params.sessionId, closed: true };
+    },
+
+    async wotannSessionInspect(
+      params: WotannSessionInspectParams,
+    ): Promise<WotannSessionInspectResult> {
+      const record = sessions.get(params.sessionId);
+      return { session: record ? summarizeSession(record, sessions) : null };
+    },
+
+    async wotannSessionMessage(
+      params: WotannSessionMessageParams,
+    ): Promise<WotannSessionMessageResult> {
+      const from = sessions.get(params.fromSessionId);
+      const target = sessions.get(params.targetSessionId);
+      if (!from || from.closed) {
+        return {
+          targetSessionId: params.targetSessionId,
+          stopReason: "error",
+          content: "",
+          refused: "from session is missing or closed",
+        };
+      }
+      if (!target || target.closed) {
+        return {
+          targetSessionId: params.targetSessionId,
+          stopReason: "error",
+          content: "",
+          refused: "target session is missing or closed",
+        };
+      }
+      if (!isAncestorSession(from.sessionId, target, sessions)) {
+        return {
+          targetSessionId: target.sessionId,
+          stopReason: "error",
+          content: "",
+          refused: "only ancestor sessions can message descendant sessions",
+        };
+      }
+
+      target.updatedAt = Date.now();
+      let stopReason: AcpStopReason = "end_turn";
+      let content = "";
+      try {
+        for await (const chunk of options.runtime.query({
+          prompt: flattenPromptText(params.prompt),
+          ...(target.providerHint
+            ? { provider: target.providerHint as WotannQueryOptions["provider"] }
+            : {}),
+          ...(target.modelHint ? { model: target.modelHint } : {}),
+        })) {
+          if (chunk.type === "text") content += chunk.content;
+          if (chunk.type === "error") {
+            stopReason = "error";
+            content += chunk.content;
+          }
+        }
+      } catch (err) {
+        stopReason = "error";
+        content += err instanceof Error ? err.message : String(err);
+      }
+      target.updatedAt = Date.now();
+      target.messageCount += 1;
+      return { targetSessionId: target.sessionId, stopReason, content };
     },
   };
+}
+
+function summarizeSession(
+  record: SessionRecord,
+  sessions: ReadonlyMap<string, SessionRecord>,
+): AcpSessionSummary {
+  const childSessionIds = Array.from(sessions.values())
+    .filter((candidate) => candidate.parentSessionId === record.sessionId)
+    .map((candidate) => candidate.sessionId);
+  return {
+    sessionId: record.sessionId,
+    cwd: record.cwd,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    closed: record.closed,
+    messageCount: record.messageCount,
+    childSessionIds,
+    ...(record.parentSessionId ? { parentSessionId: record.parentSessionId } : {}),
+    ...(record.providerHint ? { providerHint: record.providerHint } : {}),
+    ...(record.modelHint ? { modelHint: record.modelHint } : {}),
+  };
+}
+
+function isAncestorSession(
+  ancestorSessionId: string,
+  target: SessionRecord,
+  sessions: ReadonlyMap<string, SessionRecord>,
+): boolean {
+  let current: SessionRecord | undefined = target;
+  let depth = 0;
+  while (current.parentSessionId && depth < 8) {
+    if (current.parentSessionId === ancestorSessionId) return true;
+    current = sessions.get(current.parentSessionId);
+    if (!current) return false;
+    depth += 1;
+  }
+  return false;
 }

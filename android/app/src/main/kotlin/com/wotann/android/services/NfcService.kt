@@ -1,36 +1,10 @@
-/*
- * NfcService.kt — V9 FT.3.3 tap-to-pair via NFC.
- *
- * WHAT: Optional NFC integration. On phones with NFC, tapping the
- *   phone against an NFC sticker on the desktop machine triggers
- *   a pairing flow.
- *
- * WHY: V9 §FT.3.3 lists tap-to-pair as a delight feature for new
- *   users. Saves them from the QR-or-PIN pairing flow.
- *
- * WHERE: Wired into MainActivity's intent filter (new intent in
- *   onNewIntent) and routed to PairingScreen.
- *
- * HOW: Skeleton. The 12-week impl:
- *     - Read NDEF record from the tag
- *     - Validate the format (wotann:// URL with pairing payload)
- *     - Hand off to PairingScreen with the parsed payload
- *
- * Honest stub: returns null on read.
- */
 package com.wotann.android.services
 
 import android.content.Intent
+import android.nfc.NdefMessage
+import android.nfc.NfcAdapter
+import java.nio.charset.Charset
 
-/**
- * NFC facade.
- *
- * TODO (V9 FT.3.3 implementation phase):
- *   - Manifest: <intent-filter> for NDEF_DISCOVERED
- *   - Reader-mode API (NfcAdapter.enableReaderMode) for active scan
- *   - NDEF record parser
- *   - Sanity-check: only accept `wotann://pair?…` URIs
- */
 interface NfcService {
     /**
      * Parse a pairing payload out of an incoming NFC intent. Returns
@@ -39,9 +13,28 @@ interface NfcService {
     fun extractPairingPayload(intent: Intent): String?
 }
 
-/**
- * Stub — returns null until the impl lands.
- */
-class StubNfcService : NfcService {
-    override fun extractPairingPayload(intent: Intent): String? = null
+class AndroidNfcService : NfcService {
+    @Suppress("DEPRECATION")
+    override fun extractPairingPayload(intent: Intent): String? {
+        if (intent.action != NfcAdapter.ACTION_NDEF_DISCOVERED) return null
+        val messages: List<NdefMessage> = intent.getParcelableArrayExtra(NfcAdapter.EXTRA_NDEF_MESSAGES)
+            ?.filterIsInstance<NdefMessage>()
+            ?: emptyList()
+        for (message in messages) {
+            for (record in message.records) {
+                val text = decodeNdefPayload(record.payload) ?: continue
+                if (text.startsWith("wotann://pair")) return text
+            }
+        }
+        return intent.dataString?.takeIf { it.startsWith("wotann://pair") }
+    }
+
+    private fun decodeNdefPayload(payload: ByteArray): String? {
+        if (payload.isEmpty()) return null
+        val status = payload[0].toInt()
+        val languageLength = status and 0x3F
+        val encoding = if ((status and 0x80) == 0) Charsets.UTF_8 else Charset.forName("UTF-16")
+        if (payload.size <= languageLength + 1) return null
+        return payload.copyOfRange(languageLength + 1, payload.size).toString(encoding)
+    }
 }

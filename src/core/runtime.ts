@@ -104,6 +104,7 @@ import type { ProviderAdapter, ReasoningEffort, StreamChunk } from "../providers
 import { discoverProviders } from "../providers/discovery.js";
 import { discoverModelsForProvider } from "../providers/model-discovery.js";
 import type { ProviderAuth } from "./types.js";
+import type { VerifierCheckName, VerifierConfig } from "../verification/types.js";
 
 /**
  * Fire-and-forget cache warmup. Runs every available provider's live
@@ -143,16 +144,12 @@ export function selectVerifierJudgeAdapter(input: {
   if (requested) {
     const provider = requested as ProviderName;
     const adapter = input.adapters.get(provider);
-    if (adapter) {
+    if (adapter && provider !== input.responseProvider) {
       return {
         provider,
         adapter,
-        model:
-          input.requestedModel ??
-          (provider === input.responseProvider ? input.responseModel : undefined),
-        selfJudging:
-          provider === input.responseProvider &&
-          (input.requestedModel ?? input.responseModel) === input.responseModel,
+        ...(input.requestedModel ? { model: input.requestedModel } : {}),
+        selfJudging: false,
       };
     }
   }
@@ -162,10 +159,13 @@ export function selectVerifierJudgeAdapter(input: {
       return {
         provider,
         adapter,
-        ...(input.requestedModel ? { model: input.requestedModel } : {}),
         selfJudging: false,
-        ...(requested
+        ...(requested && !input.adapters.has(requested as ProviderName)
           ? { fallbackReason: `requested verifier provider unavailable: ${requested}` }
+          : requested === input.responseProvider
+            ? {
+                fallbackReason: `requested verifier provider matches response provider: ${requested}; using distinct verifier provider ${provider}`,
+              }
           : {}),
       };
     }
@@ -173,15 +173,52 @@ export function selectVerifierJudgeAdapter(input: {
 
   const responseAdapter = input.adapters.get(input.responseProvider);
   if (!responseAdapter) return null;
+  const requestedProviderAvailable =
+    requested !== undefined && input.adapters.has(requested as ProviderName);
+  const selfFallbackModel =
+    requested !== undefined && !requestedProviderAvailable
+      ? input.responseModel
+      : input.requestedModel ?? input.responseModel;
   return {
     provider: input.responseProvider,
     adapter: responseAdapter,
-    model: input.requestedModel ?? input.responseModel,
-    selfJudging: (input.requestedModel ?? input.responseModel) === input.responseModel,
-    ...(requested
+    model: selfFallbackModel,
+    selfJudging: selfFallbackModel === input.responseModel,
+    ...(requested && !requestedProviderAvailable
       ? { fallbackReason: `requested verifier provider unavailable: ${requested}` }
-      : {}),
+      : requested === input.responseProvider
+        ? {
+            fallbackReason: `requested verifier provider matches response provider: ${requested}; no distinct verifier provider is configured`,
+          }
+        : {}),
   };
+}
+
+const RUNTIME_VERIFIER_CHECKS = [
+  "faithfulness",
+  "safety",
+  "format",
+  "plan-action-match",
+  "hallucination",
+  "guardian",
+  "four-perspective",
+  "cove",
+] as const satisfies readonly VerifierCheckName[];
+
+export function resolveRuntimeVerifierConfig(config?: VerifierConfig): VerifierConfig {
+  const strictDefaults: VerifierConfig = {
+    enabled: true,
+    mode: "deep",
+    checks: RUNTIME_VERIFIER_CHECKS,
+    samplingRate: 1,
+    riskGate: "off",
+    threshold: 0.6,
+    actionOnReject: "block",
+    maxRevisions: 1,
+    perStrategyTimeoutMs: 8000,
+  };
+
+  return config ? { ...strictDefaults, ...config, enabled: config.enabled !== false } : strictDefaults;
 }
 import { resolveDefaultProvider } from "./default-provider.js";
 import {
@@ -278,6 +315,13 @@ import {
   runDreamPipelineWithPersistence,
 } from "../learning/autodream.js";
 import { runWorkspaceDreamIfDue } from "../learning/dream-runner.js";
+import { registerDefaultRuntimeToolPlugins } from "../tools/default-runtime-tool-plugins.js";
+import { runtimeToolPluginRegistry } from "../tools/runtime-tool-plugin-registry.js";
+import {
+  applySkillCapabilityToolFilter,
+  checkSkillToolCall,
+  formatSkillCapabilityPolicyPrompt,
+} from "../skills/runtime-capabilities.js";
 import {
   applyStage0Truncation,
   buildContextBudgetPrompt,
@@ -315,6 +359,11 @@ import type { BuiltLspTools } from "../lsp/agent-tools.js";
 import { AGENT_LSP_TOOL_NAMES } from "../lsp/agent-tools.js";
 import { buildLspToolsForAgent } from "./runtime-tools.js";
 import { loadToolsWithOptions, type McpTier, type LoadToolsResult } from "../mcp/tool-loader.js";
+import {
+  callMcpRuntimeTool,
+  loadEnabledMcpRuntimeTools,
+  type ExternalMcpRuntimeTool,
+} from "../mcp/client.js";
 import { VisualDiffTheater, type FileChange } from "../testing/visual-diff-theater.js";
 import {
   hybridSearchV2,
@@ -358,6 +407,7 @@ import type {
   SelfConsistencyOptions,
 } from "../orchestration/council.js";
 import { PIIRedactor } from "../security/pii-redactor.js";
+import { scrubPiiForProvider } from "../security/pii-scrubber.js";
 import { VectorStore, HybridMemorySearch } from "../memory/vector-store.js";
 import { RulesOfEngagement } from "../security/rules-of-engagement.js";
 import { TrainingPipeline } from "../training/pipeline.js";
@@ -616,6 +666,7 @@ export interface RuntimeConfig {
   readonly enableHooks?: boolean;
   readonly enableWasmBypass?: boolean;
   readonly enableMemory?: boolean;
+  readonly enablePlugins?: boolean;
   readonly enableSemanticSearch?: boolean;
   readonly enableTraceAnalysis?: boolean;
   readonly enableTTSR?: boolean;
@@ -651,7 +702,8 @@ export interface RuntimeConfig {
    * via a strategy plugin set (safety / faithfulness / format /
    * plan-action-match / hallucination / guardian-wrapper /
    * four-perspective-wrapper / cove-wrapper). Defaults to
-   * `process.env.WOTANN_VERIFIER === "1"` (opt-in).
+   * `process.env.WOTANN_VERIFIER === "1"` (opt-in at feature gate), then
+   * verifies every primary turn with a cross-provider judge when enabled.
    *
    * When undefined, the engine is NOT instantiated. The legacy
    * Guardian / CoVe blocks (gated by WOTANN_GUARDIAN / WOTANN_COVE)
@@ -668,8 +720,9 @@ export interface RuntimeConfig {
    */
   readonly enableTrajectoryReplan?: boolean;
   /**
-   * Round 63 — verifier engine config. Optional; defaults to "fast"
-   * mode + samplingRate 0.3 + riskGate "high-only" when enabled.
+   * Round 63 — verifier engine config. Optional; defaults to strict
+   * per-turn deep verification when enabled. Explicit config can tune
+   * checks/timeout/action while the runtime keeps the engine enabled.
    */
   readonly verifierConfig?: import("../verification/types.js").VerifierConfig;
   readonly verifierProvider?: string;
@@ -1078,6 +1131,7 @@ export class WotannRuntime {
   private readonly messageIndex: Map<string, AgentMessage> = new Map();
   private config: RuntimeConfig;
   private systemPrompt: string = "";
+  private cacheStableSystemPrompt: string = "";
 
   /**
    * Read accessor for the assembled session-level system prompt
@@ -1292,6 +1346,7 @@ export class WotannRuntime {
   // ── Newly wired lib.ts-only modules (32→37, 86%→100%) ──
   private flowTracker: FlowTracker;
   private idleDetector: IdleDetector;
+  private teammateIdleHookFired = false;
   private decisionLedger: DecisionLedger;
   // S2-9: neverStopExecutor field removed — superseded by autonomousExecutor.
 
@@ -1347,6 +1402,7 @@ export class WotannRuntime {
   // honours env var, with a config override path later.
   private mcpTools: readonly LoadToolsResult["tools"][number][] = [];
   private mcpTier: McpTier | null = null;
+  private externalMcpTools: readonly ExternalMcpRuntimeTool[] = [];
 
   // ── Session-13: per-session Visual Diff Theater ──
   // Owns diff sessions for hunk-level accept/reject. Populated via
@@ -1462,6 +1518,12 @@ export class WotannRuntime {
     // silently returns false).
     this.shadowGit = new ShadowGit(config.workingDir);
     registerBuiltinHooks(this.hookEngine, this.shadowGit);
+    this.hookEngine.fireSync({
+      event: "Setup",
+      content: `Runtime setup for ${config.workingDir}`,
+      timestamp: Date.now(),
+      cwd: config.workingDir,
+    });
 
     // Initialize middleware pipeline. Threads an activeModelResolver
     // into the verifier middleware so the small-model amplifier
@@ -1730,7 +1792,28 @@ export class WotannRuntime {
 
     // Notification manager: surface task-complete / error / budget-alert
     // / channel-message / companion-paired events to desktop + iOS.
-    this.notificationManager = new NotificationManager();
+    this.notificationManager = new NotificationManager(undefined, {
+      onNotification: (notification) => {
+        if (!isHooksEnabled(this.config)) return;
+        void this.hookEngine
+          .fire({
+            event: "Notification",
+            content: `${notification.title}\n${notification.body}`,
+            sessionId: this.session.id,
+            timestamp: Date.now(),
+            hookSpecificInput: {
+              id: notification.id,
+              type: notification.type,
+              title: notification.title,
+              body: notification.body,
+              actionUrl: notification.actionUrl ?? null,
+            },
+          })
+          .catch((err) => {
+            console.warn(`[WOTANN] Notification hook failed: ${(err as Error).message}`);
+          });
+      },
+    });
 
     // Context source inspector: shows exactly what's in the context window (Ctrl+X)
     this.contextInspector = new ContextSourceInspector();
@@ -2362,14 +2445,18 @@ export class WotannRuntime {
       console.warn(`[WOTANN] persona-manager refresh failed: ${(err as Error).message}`);
     }
 
-    const pluginManager = new PluginManager(join(this.config.workingDir, ".wotann", "plugins"));
-    const plugins = await pluginManager.loadInstalled();
-    for (const plugin of plugins) {
-      for (const hook of plugin.hooks) {
-        this.hookEngine.register(hook);
+    if (this.config.enablePlugins !== false) {
+      const pluginManager = new PluginManager(join(this.config.workingDir, ".wotann", "plugins"));
+      const plugins = await pluginManager.loadInstalled();
+      for (const plugin of plugins) {
+        for (const hook of plugin.hooks) {
+          this.hookEngine.register(hook);
+        }
       }
+      this.pluginPanels = plugins.flatMap((plugin) => plugin.panels);
+    } else {
+      this.pluginPanels = [];
     }
-    this.pluginPanels = plugins.flatMap((plugin) => plugin.panels);
 
     // Session-13 Serena parity — LSP agent tools. Opt-in via
     // WOTANN_LSP_TOOLS=1. Creates a LanguageServerRegistry and the 6-tool
@@ -2404,6 +2491,12 @@ export class WotannRuntime {
       console.warn(`[WOTANN] mcp tool-loader init failed: ${(err as Error).message}`);
       this.mcpTools = [];
       this.mcpTier = null;
+    }
+    try {
+      this.externalMcpTools = await loadEnabledMcpRuntimeTools();
+    } catch (err) {
+      console.warn(`[WOTANN] external MCP tool discovery failed: ${(err as Error).message}`);
+      this.externalMcpTools = [];
     }
 
     // Session-13 Provider Brain — unified provider intelligence for
@@ -2677,6 +2770,10 @@ export class WotannRuntime {
     const stablePrefixSegments = buildStablePrefix(this.memoryStore, {
       sessionId: this.session.id,
     });
+
+    this.cacheStableSystemPrompt = [basePrompt.cachedPrefix, stablePrefixSegments.stablePrefix]
+      .filter(Boolean)
+      .join("\n\n");
 
     this.systemPrompt = [
       basePrompt.cachedPrefix,
@@ -3031,6 +3128,21 @@ export class WotannRuntime {
           streamInterruptedReason = `Blocked by hook: ${hookResult.message ?? ""}`;
           yield { type: "error", content: streamInterruptedReason, provider: attributedProvider };
           return;
+        }
+        if (hookResult.action === "modify" && typeof hookResult.modifiedContent === "string") {
+          const originalPrompt = options.prompt;
+          options = { ...options, prompt: hookResult.modifiedContent };
+          await this.hookEngine.fire({
+            event: "UserPromptExpansion",
+            content: options.prompt,
+            sessionId: this.session.id,
+            timestamp: Date.now(),
+            hookSpecificInput: {
+              originalLength: originalPrompt.length,
+              expandedLength: options.prompt.length,
+              hookName: hookResult.hookName,
+            },
+          });
         }
       }
 
@@ -3436,21 +3548,9 @@ export class WotannRuntime {
       });
       const effectiveTools: ToolDefinition[] = [...substitutedTools, computerUseTool];
 
-      // ── Tier 2B: Web Fetch Tool ──
-      effectiveTools.push({
-        name: "web_fetch",
-        description:
-          "Fetch a URL and return its text content (HTML stripped). Use for documentation, APIs, or web research. " +
-          "Output is truncated to `maxLength` characters (default 10000); truncated responses end with a `[...truncated]` marker — do not treat such output as the complete page.",
-        inputSchema: {
-          type: "object",
-          properties: {
-            url: { type: "string", description: "The URL to fetch" },
-            maxLength: { type: "number", description: "Max characters to return (default 10000)" },
-          },
-          required: ["url"],
-        },
-      });
+      // ── Uniform runtime-tool plugins (Hermes-style registry pattern) ──
+      registerDefaultRuntimeToolPlugins();
+      effectiveTools.push(...runtimeToolPluginRegistry.availableDefinitions());
 
       // ── Tier 2B: Plan/Task Tool ──
       if (this.planStore) {
@@ -3500,6 +3600,9 @@ export class WotannRuntime {
         // Aux-tools is optional — if its module fails to load we just
         // omit those tool defs so the runtime keeps working.
       }
+      for (const def of this.externalMcpTools) {
+        effectiveTools.push(def);
+      }
 
       // F8: in test mode, truncate every tool description to keep prompts
       // deterministic and small. The flag is opt-in (WOTANN_TEST_MODE=1) so it
@@ -3518,14 +3621,26 @@ export class WotannRuntime {
         }
       }
 
+      const skillCapabilityFilter = applySkillCapabilityToolFilter(
+        effectiveTools,
+        skillActivation.capabilities,
+      );
+      const skillCapabilityPrompt = formatSkillCapabilityPolicyPrompt(skillCapabilityFilter);
       const filteredTools = applyBoundToolFilter(effectiveTools, middlewareCtx?.boundToolNames);
+
+      const baseSystemPrompt =
+        options.systemPrompt ??
+        (options.excludeDynamicSystemPromptSections
+          ? this.cacheStableSystemPrompt || this.systemPrompt
+          : this.systemPrompt);
 
       this.refreshContextTelemetry({
         conversationContext,
         systemParts: [
-          options.systemPrompt ?? this.systemPrompt,
-          memoryActivation.prompt,
-          skillActivation.prompt,
+          baseSystemPrompt,
+          ...(options.excludeDynamicSystemPromptSections
+            ? []
+            : [memoryActivation.prompt, skillActivation.prompt, skillCapabilityPrompt]),
         ],
         tools: filteredTools,
       });
@@ -3607,10 +3722,10 @@ export class WotannRuntime {
       this.refreshContextTelemetry({
         conversationContext,
         systemParts: [
-          options.systemPrompt ?? this.systemPrompt,
-          memoryActivation.prompt,
-          skillActivation.prompt,
-          qmdPrompt,
+          baseSystemPrompt,
+          ...(options.excludeDynamicSystemPromptSections
+            ? []
+            : [memoryActivation.prompt, skillActivation.prompt, skillCapabilityPrompt, qmdPrompt]),
         ],
         tools: effectiveTools,
       });
@@ -3660,20 +3775,23 @@ export class WotannRuntime {
       }
 
       // Build the full system prompt with mode instructions + reasoning guidance
-      const fullSystemPrompt = [
-        policyPrefix,
-        reflectionBlock,
-        securityPrompt,
-        options.systemPrompt ?? this.systemPrompt,
-        memoryActivation.prompt,
-        skillActivation.prompt,
-        qmdPrompt,
-        proactiveContext,
-        budgetPrompt,
-        ...activeReminders,
-        reasoning.promptInjection,
-        ...overrideDirective.systemPromptFragments,
-      ]
+      const dynamicSystemPromptParts = options.excludeDynamicSystemPromptSections
+        ? []
+        : [
+            policyPrefix,
+            reflectionBlock,
+            securityPrompt,
+            memoryActivation.prompt,
+            skillActivation.prompt,
+            skillCapabilityPrompt,
+            qmdPrompt,
+            proactiveContext,
+            budgetPrompt,
+            ...activeReminders,
+            reasoning.promptInjection,
+            ...overrideDirective.systemPromptFragments,
+          ];
+      const fullSystemPrompt = [baseSystemPrompt, ...dynamicSystemPromptParts]
         .filter(Boolean)
         .join("\n\n");
 
@@ -3792,6 +3910,10 @@ export class WotannRuntime {
         };
       }
 
+      const privacyProvider = String(arbitrageProvider ?? options.provider ?? this.session.provider);
+      const privacyPrompt = scrubPiiForProvider(sanitizedPrompt, privacyProvider);
+      const privacySystemPrompt = scrubPiiForProvider(fullSystemPrompt, privacyProvider);
+
       const queryOptions: WotannQueryOptions = {
         ...options,
         ...(arbitrageModel ? { model: arbitrageModel } : {}),
@@ -3802,8 +3924,8 @@ export class WotannRuntime {
         // caller opted back in.
         allowProviderFallback: options.allowProviderFallback ?? !options.provider,
         context: conversationContext,
-        prompt: sanitizedPrompt,
-        systemPrompt: fullSystemPrompt,
+        prompt: privacyPrompt.content,
+        systemPrompt: privacySystemPrompt.content,
         tools: effectiveTools,
         reasoningEffort: reasoningEffortHint,
         ...(turboQuantOllamaParams ? { ollamaParams: turboQuantOllamaParams } : {}),
@@ -3965,6 +4087,24 @@ export class WotannRuntime {
               }
             }
 
+            if (chunk.toolName) {
+              const capabilityCheck = checkSkillToolCall(
+                chunk.toolName,
+                chunk.toolInput as Record<string, unknown> | undefined,
+                skillCapabilityFilter.policy,
+                this.config.workingDir,
+              );
+              if (!capabilityCheck.allowed) {
+                yield {
+                  type: "error" as const,
+                  content: `[SkillCapabilityPolicy] ${capabilityCheck.reason ?? "Tool call blocked by active skill capability declarations."}`,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                break;
+              }
+            }
+
             // PreToolUse hook firing — the Opus adversarial audit on
             // 2026-04-15 found that prior WOTANN versions never fired
             // PreToolUse anywhere in the runtime, so 16+ registered
@@ -3999,9 +4139,29 @@ export class WotannRuntime {
               });
               if (preResult.action === "block") {
                 const hookLabel = preResult.hookName ?? "PreToolUse";
+                const deniedResult = await this.hookEngine.fire({
+                  event: "PermissionDenied",
+                  toolName: chunk.toolName,
+                  toolInput: chunk.toolInput as Record<string, unknown> | undefined,
+                  filePath:
+                    extractTrackedFilePath(chunk.toolInput as Record<string, unknown> | undefined) ??
+                    undefined,
+                  content: preResult.message ?? "Tool call blocked",
+                  sessionId: this.session.id,
+                  timestamp: Date.now(),
+                  hookSpecificInput: {
+                    sourceEvent: "PreToolUse",
+                    hookName: hookLabel,
+                    retry: preResult.retry === true,
+                  },
+                });
+                const retryHint =
+                  deniedResult.retry === true || preResult.retry === true
+                    ? " Retry is allowed after correcting the tool request."
+                    : "";
                 yield {
                   type: "error" as const,
-                  content: `[Hook ${hookLabel}] ${preResult.message ?? "Tool call blocked"}`,
+                  content: `[Hook ${hookLabel}] ${preResult.message ?? "Tool call blocked"}${retryHint}`,
                   provider: chunk.provider ?? responseProvider,
                   model: chunk.model ?? responseModel,
                 };
@@ -4033,6 +4193,24 @@ export class WotannRuntime {
               actionApproval.requiresApproval &&
               !this.confirmAction.isPreApproved(actionApproval)
             ) {
+              if (isHooksEnabled(this.config)) {
+                await this.hookEngine.fire({
+                  event: "PermissionRequest",
+                  toolName: chunk.toolName,
+                  toolInput: chunk.toolInput as Record<string, unknown> | undefined,
+                  filePath:
+                    extractTrackedFilePath(chunk.toolInput as Record<string, unknown> | undefined) ??
+                    undefined,
+                  content: `Action "${chunk.toolName}" requires approval (${actionApproval.category}, ${actionApproval.risk} risk).`,
+                  sessionId: this.session.id,
+                  timestamp: Date.now(),
+                  hookSpecificInput: {
+                    category: actionApproval.category,
+                    risk: actionApproval.risk,
+                    description: actionApproval.description,
+                  },
+                });
+              }
               yield {
                 type: "text" as const,
                 content: `\n[Safety Gate] Action "${chunk.toolName}" (${actionApproval.category}, ${actionApproval.risk} risk) requires approval.\n`,
@@ -4248,12 +4426,13 @@ export class WotannRuntime {
             //  - `plan_list` requires `planStore` only (no toolInput needed)
             if (
               toolName === "web_fetch" ||
+              toolName === "x_search" ||
               toolName === "plan_create" ||
               toolName === "plan_list" ||
               toolName === "plan_advance"
             ) {
               const requiresInput = toolName !== "plan_list";
-              const requiresPlanStore = toolName !== "web_fetch";
+              const requiresPlanStore = toolName !== "web_fetch" && toolName !== "x_search";
               const hasInput = chunk.toolInput !== undefined && chunk.toolInput !== null;
               if ((!requiresInput || hasInput) && (!requiresPlanStore || this.planStore !== null)) {
                 const sanitised = await this.dispatchAndSanitizeRuntimeTool(
@@ -4272,6 +4451,30 @@ export class WotannRuntime {
                     provider: chunk.provider ?? responseProvider,
                     model: chunk.model ?? responseModel,
                   };
+                  if (isHooksEnabled(this.config)) {
+                    if (toolName === "plan_create" && sanitised.content.includes("Created plan")) {
+                      await this.hookEngine.fire({
+                        event: "TaskCreated",
+                        toolName,
+                        toolInput: (chunk.toolInput ?? {}) as Record<string, unknown>,
+                        content: sanitised.content,
+                        sessionId: this.session.id,
+                        timestamp: Date.now(),
+                      });
+                    } else if (
+                      toolName === "plan_advance" &&
+                      sanitised.content.includes("→ completed")
+                    ) {
+                      await this.hookEngine.fire({
+                        event: "TaskCompleted",
+                        toolName,
+                        toolInput: (chunk.toolInput ?? {}) as Record<string, unknown>,
+                        content: sanitised.content,
+                        sessionId: this.session.id,
+                        timestamp: Date.now(),
+                      });
+                    }
+                  }
                 }
               }
             }
@@ -4340,6 +4543,47 @@ export class WotannRuntime {
                 provider: chunk.provider ?? responseProvider,
                 model: chunk.model ?? responseModel,
               };
+            }
+
+            const externalMcpTool =
+              toolName !== undefined
+                ? this.externalMcpTools.find((tool) => tool.name === toolName)
+                : undefined;
+            if (externalMcpTool && chunk.toolInput) {
+              let resultContent: string;
+              let success = true;
+              try {
+                const mcpResult = await callMcpRuntimeTool(
+                  externalMcpTool,
+                  chunk.toolInput as Record<string, unknown>,
+                );
+                success = mcpResult.isError !== true;
+                const text = mcpResult.content
+                  .map((part) => (part.type === "text" ? part.text : JSON.stringify(part)))
+                  .join("\n");
+                resultContent = `\n[${toolName}] ${text}\n`;
+              } catch (err) {
+                success = false;
+                resultContent = `\n[${toolName}] Error: ${
+                  err instanceof Error ? err.message : String(err)
+                }\n`;
+              }
+              const sanitised = await this.fireToolResultReceivedHook(toolName, resultContent);
+              yield {
+                type: "text" as const,
+                content: sanitised.content,
+                provider: chunk.provider ?? responseProvider,
+                model: chunk.model ?? responseModel,
+              };
+              attemptContentParts.push(sanitised.content);
+              streamCheckpointStore.appendText(
+                streamCheckpoint.id,
+                sanitised.content,
+                chunk.provider ?? responseProvider,
+                chunk.model ?? responseModel,
+              );
+              recordToolTiming(success, success ? undefined : sanitised.content);
+              continue;
             }
 
             // ── Session-13: Serena-parity LSP agent tools ──
@@ -4735,10 +4979,16 @@ export class WotannRuntime {
               const judge = createJudgeAdapter(judgeSelection.adapter, {
                 ...(judgeSelection.model ? { model: judgeSelection.model } : {}),
               });
-              // Round 63 turn-10: respect WOTANN_VERIFIER_MODE env var
-              // (set by the CLI --verify flag) to pick the strategy
-              // preset. Falls through to BALANCED on unknown values.
-              const mode = (process.env["WOTANN_VERIFIER_MODE"] ?? "balanced").toLowerCase();
+              const cfg = resolveRuntimeVerifierConfig(this.config.verifierConfig);
+              // Respect explicit config first, then WOTANN_VERIFIER_MODE
+              // (set by the CLI --verify flag). The no-config runtime
+              // default is "deep" so the enabled verifier audits every
+              // primary turn with the complete strategy set.
+              const mode = (
+                this.config.verifierConfig?.mode ??
+                process.env["WOTANN_VERIFIER_MODE"] ??
+                cfg.mode
+              ).toLowerCase();
               const strategies = (() => {
                 switch (mode) {
                   case "fast":
@@ -4755,10 +5005,6 @@ export class WotannRuntime {
                     return verifierMod.BALANCED_STRATEGIES;
                 }
               })();
-              const cfg = this.config.verifierConfig ?? {
-                ...verifierMod.DEFAULT_VERIFIER_CONFIG,
-                enabled: true,
-              };
               this.verifierEngine = createVerifierEngine({
                 config: cfg,
                 judge,
@@ -4772,6 +5018,7 @@ export class WotannRuntime {
               primaryResponse: fullContent,
               sessionId: this.session.id,
               turnId: this.session.id,
+              modelId: responseModel,
             });
             // Round 63 turn-9: append to history ring buffer for daemon
             // RPC surface (verifier.history / verifier.lastVerdict).
@@ -4831,12 +5078,25 @@ export class WotannRuntime {
                   model: responseModel,
                 };
               } else if (action.kind === "block") {
+                const replan = this.generatePlan(
+                  options.prompt,
+                  [
+                    "The secondary verifier hard-blocked the previous primary response.",
+                    `Block reason: ${action.reason}`,
+                    `Provider/model that produced the blocked response: ${responseProvider}/${responseModel}`,
+                    "Create a corrected plan before attempting any further answer or tool action.",
+                  ].join("\n"),
+                );
                 yield {
                   type: "text" as const,
-                  content: `\n[Verifier blocked] ${action.reason}\n`,
+                  content:
+                    `\n[Verifier blocked] ${action.reason}\n` +
+                    "[Verifier replan required]\n" +
+                    `${replan.prompt}\n`,
                   provider: responseProvider,
                   model: responseModel,
                 };
+                return;
               }
               // action.kind === "noop" → no chunk emitted
             }
@@ -4991,6 +5251,7 @@ export class WotannRuntime {
 
       // IdleDetector: record activity (resets idle timer)
       this.idleDetector.recordActivity();
+      this.teammateIdleHookFired = false;
 
       // Track errors for intelligence amplifier context
       // Use stronger indicators than just the word "error" to avoid false positives
@@ -5057,11 +5318,37 @@ export class WotannRuntime {
       }
 
       if (isHooksEnabled(this.config)) {
+        if (hasErrorIndicators && turnToolCalls > 0) {
+          await this.hookEngine.fire({
+            event: "PostToolUseFailure",
+            content: fullContent,
+            sessionId: this.session.id,
+            timestamp: Date.now(),
+            hookSpecificInput: {
+              toolCallCount: turnToolCalls,
+              responseProvider,
+              responseModel,
+            },
+          });
+        }
         await this.hookEngine.fire({
           event: "PostToolUse",
           content: fullContent,
           sessionId: this.session.id,
         });
+        if (turnToolCalls > 0) {
+          await this.hookEngine.fire({
+            event: "PostToolBatch",
+            content: fullContent,
+            sessionId: this.session.id,
+            timestamp: Date.now(),
+            hookSpecificInput: {
+              toolCallCount: turnToolCalls,
+              responseProvider,
+              responseModel,
+            },
+          });
+        }
       }
 
       // ── Step 9: Memory capture with domain/topic inference (R1 integration) ──
@@ -5501,6 +5788,9 @@ export class WotannRuntime {
       this.bootstrapPrompt,
       this.localContextPrompt,
     ]
+      .filter(Boolean)
+      .join("\n\n");
+    this.cacheStableSystemPrompt = [basePrompt.cachedPrefix, stablePrefixSegments.stablePrefix]
       .filter(Boolean)
       .join("\n\n");
 
@@ -6958,7 +7248,21 @@ export class WotannRuntime {
 
   /** Check if user is idle and get away summary if so. */
   getAwaySummary() {
-    return this.idleDetector.checkIdle();
+    const idle = this.idleDetector.checkIdle();
+    if (idle && !this.teammateIdleHookFired && isHooksEnabled(this.config)) {
+      this.teammateIdleHookFired = true;
+      this.hookEngine.fireSync({
+        event: "TeammateIdle",
+        content: "User idle threshold reached",
+        sessionId: this.session.id,
+        timestamp: Date.now(),
+        cwd: this.config.workingDir,
+        hookSpecificInput: {
+          idleDurationMs: this.idleDetector.getIdleDurationMs(),
+        },
+      });
+    }
+    return idle;
   }
 
   // ── Phase 2: Competitive Parity Accessors ──
@@ -7228,8 +7532,19 @@ export class WotannRuntime {
    */
   async loadAgentOverrides(directory?: string): Promise<void> {
     const { loadAgentSpecsFromDir } = await import("../orchestration/agent-registry.js");
-    const dir = directory ?? join(this.config.workingDir, ".wotann", "agents");
-    this.agentRegistryInstance = await loadAgentSpecsFromDir(this.agentRegistryInstance, dir);
+    if (directory) {
+      this.agentRegistryInstance = await loadAgentSpecsFromDir(this.agentRegistryInstance, directory);
+      return;
+    }
+    const { homedir } = await import("node:os");
+    const dirs = [
+      join(this.config.workingDir, ".wotann", "agents"),
+      join(this.config.workingDir, ".claude", "agents"),
+      join(homedir(), ".claude", "agents"),
+    ];
+    for (const dir of dirs) {
+      this.agentRegistryInstance = await loadAgentSpecsFromDir(this.agentRegistryInstance, dir);
+    }
   }
 
   // ── Wired Orphan Public Methods ───────────────────────────
@@ -7726,6 +8041,16 @@ export class WotannRuntime {
       console.error(
         `[WOTANN] ${hookLabel} blocked Stop but close() proceeded: ${stopResult.message ?? "no message"}`,
       );
+      this.hookEngine.fireSync({
+        event: "StopFailure",
+        sessionId: this.session.id,
+        content: stopResult.message ?? "Stop hook blocked close",
+        timestamp: Date.now(),
+        hookSpecificInput: {
+          hookName: hookLabel,
+          stopReason: stopResult.stopReason,
+        },
+      });
     }
     if (stopResult.warnings && stopResult.warnings.length > 0) {
       for (const w of stopResult.warnings) console.warn(`[WOTANN Stop] ${w}`);
@@ -8257,6 +8582,7 @@ export class WotannRuntime {
 export async function createRuntime(
   workingDir: string = process.cwd(),
   initialMode?: WotannMode,
+  overrides: Partial<RuntimeConfig> = {},
 ): Promise<WotannRuntime> {
   const wotannConfig = loadConfig(workingDir);
   const runtime = new WotannRuntime({
@@ -8264,6 +8590,7 @@ export async function createRuntime(
     hookProfile: wotannConfig.hooks.profile,
     enableMemory: wotannConfig.memory.enabled,
     initialMode,
+    ...overrides,
   });
   await runtime.initialize();
   return runtime;

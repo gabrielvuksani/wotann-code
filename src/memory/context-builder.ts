@@ -1,11 +1,11 @@
 /**
  * MemoryContextBuilder — unified context-injection pack assembler.
  *
- * Round 63 Lane D — turn three orphan modules into a single wired pipeline.
- * Before this module:
- *   - `block-memory` → wired (used by GuidanceWhisper)
- *   - `folded-context` → ORPHAN (only the test file imported it)
- *   - `spaces` → ORPHAN (CRUD existed, no caller assembled it)
+ * Round 63 Lane D — keep the memory assembly pipeline wired in one place.
+ * Cross-audit reversal note: `folded-context` is not a phantom file; this
+ * builder imports it directly and uses it for Space file signatures.
+ * Before this module, `spaces` had CRUD but no caller assembled it with
+ * block memory and folded context.
  * After: a single `buildMemoryContext(...)` call returns a bounded
  * `<memory_context>` block that combines all three layers in priority
  * order under one shared char budget. The runtime can now ask the

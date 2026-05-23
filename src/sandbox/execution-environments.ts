@@ -18,8 +18,10 @@
  * layer so the agent can route before dispatch.
  */
 
-import { createRequire } from "node:module";
-const require = createRequire(import.meta.url);
+import {
+  EXTENDED_EXECUTION_ENVIRONMENTS,
+  detectAvailableBackends,
+} from "./extended-backends.js";
 
 export type ExecutionEnvName = "local" | "worktree" | "docker";
 
@@ -215,33 +217,12 @@ export function listAvailableBackends(
     availabilityReason: "built-in",
   }));
 
-  // Lazy-require extended-backends so listAllEnvironments remains a
-  // cheap zero-deps call. Honest: if extended module fails to load we
-  // return only the core list plus a warn, never throw up.
-  try {
-    const ext = require("./extended-backends.js") as {
-      EXTENDED_EXECUTION_ENVIRONMENTS: Record<
-        string,
-        {
-          name: string;
-          label: string;
-          description: string;
-          isolation: "none" | "filesystem" | "full";
-          startupCostMs: number;
-          supportsRollback: boolean;
-        }
-      >;
-      detectAvailableBackends: (
-        env: NodeJS.ProcessEnv,
-      ) => readonly { name: string; available: boolean; reason: string }[];
-    };
-    const availabilityMap = new Map<string, { available: boolean; reason: string }>();
-    for (const probe of ext.detectAvailableBackends(env)) {
-      availabilityMap.set(probe.name, { available: probe.available, reason: probe.reason });
-    }
-    const extendedListings: BackendListing[] = Object.values(
-      ext.EXTENDED_EXECUTION_ENVIRONMENTS,
-    ).map((envDesc) => {
+  const availabilityMap = new Map<string, { available: boolean; reason: string }>();
+  for (const probe of detectAvailableBackends(env)) {
+    availabilityMap.set(probe.name, { available: probe.available, reason: probe.reason });
+  }
+  const extendedListings: BackendListing[] = Object.values(EXTENDED_EXECUTION_ENVIRONMENTS).map(
+    (envDesc) => {
       const probe = availabilityMap.get(envDesc.name) ?? {
         available: false,
         reason: "no probe registered",
@@ -256,10 +237,7 @@ export function listAvailableBackends(
         available: probe.available,
         availabilityReason: probe.reason,
       };
-    });
-    return [...coreListings, ...extendedListings];
-  } catch (err) {
-    console.warn(`[WOTANN] extended-backends load failed: ${(err as Error).message}`);
-    return coreListings;
-  }
+    },
+  );
+  return [...coreListings, ...extendedListings];
 }

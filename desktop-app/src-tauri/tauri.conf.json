@@ -40,7 +40,14 @@
     "security": {
       "csp": "default-src 'self'; script-src 'self' blob:; worker-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:* http://localhost:* https://localhost:* https://cdn.jsdelivr.net; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self'"
     },
-    "trayIcon": null
+    "trayIcon": {
+      "id": "main",
+      "iconPath": "icons/32x32.png",
+      "iconAsTemplate": true,
+      "showMenuOnLeftClick": true,
+      "tooltip": "WOTANN — AI Agent Harness"
+    },
+    "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,

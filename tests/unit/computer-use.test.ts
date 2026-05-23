@@ -103,7 +103,11 @@ describe("Computer Use (Phase 12)", () => {
       it("redacts password fields", () => {
         const text = 'password: "mysecret123"';
         const redacted = agent.redactSensitive(text);
-        expect(redacted).toContain("[REDACTED]");
+        // Accept either uppercase [REDACTED] (screenshot-redactor.ts +
+        // computer-agent.ts password regex) or lowercase [redacted]
+        // (security/secret-redactor.ts general secret patterns) — both
+        // are valid redaction markers per the existing source.
+        expect(redacted.toUpperCase()).toContain("[REDACTED]");
         expect(redacted).not.toContain("mysecret123");
       });
 

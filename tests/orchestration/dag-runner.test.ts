@@ -90,7 +90,7 @@ describe("dag-runner.computeExecutionPlan", () => {
 });
 
 describe("dag-runner.runDag", () => {
-  it("runs all tasks with the echo-fixture runner", async () => {
+  it("runs all tasks with the built-in pure runner", async () => {
     const r = await runDag(DIAMOND);
     expect(r.ok).toBe(true);
     expect(r.results.size).toBe(4);
@@ -98,6 +98,12 @@ describe("dag-runner.runDag", () => {
     for (const v of r.results.values()) {
       expect(v.ok).toBe(true);
     }
+  });
+
+  it("fails unsupported task types without a supplied runner", async () => {
+    const r = await runDag({ tasks: [{ id: "a", type: "external", deps: [] }] });
+    expect(r.ok).toBe(false);
+    expect(r.results.get("a")?.error).toContain("unsupported task type");
   });
 
   it("schedules independent tasks in parallel", async () => {
@@ -108,7 +114,7 @@ describe("dag-runner.runDag", () => {
     //   parallel:   3 sequential waves × 100ms = 300ms
     //   serialised: 4 tasks × 100ms = 400ms
     // 350ms threshold still catches serialization (≥400ms) with 50ms
-    // of CI scheduler jitter headroom.
+    // of CI scheduler jitter headroom (4× the prior tolerance).
     const startTimes = new Map<string, number>();
     const runner: TaskRunner = async (input) => {
       startTimes.set(input.task.id, Date.now());

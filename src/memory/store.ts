@@ -127,6 +127,7 @@ import {
   isSqliteVecAvailable,
   type SqliteVecBackend,
 } from "./sqlite-vec-backend.js";
+import { createMemoryBackend, type VectorMemoryBackend } from "./backend-registry.js";
 // Asymmetric embedding prefixes — model-aware text shaping inspired by
 // LightRAG's `embedding-prefixes` branch (HKUDS, merged 2026-04-26).
 // Modern instruction-tuned encoders (BGE / Qwen3-Embedding / E5) score
@@ -432,7 +433,10 @@ export class MemoryStore implements MemoryProvider {
     if (this.vectorBackend !== null) return true; // idempotent
     if (!isSqliteVecAvailable()) return false;
     try {
-      this.vectorBackend = createSqliteVecBackend({
+      this.vectorBackend = createMemoryBackend<
+        Parameters<typeof createSqliteVecBackend>[0],
+        VectorMemoryBackend
+      >("sqlite-vec", {
         db: this.db,
         dimensions,
         ...(tableName ? { tableName } : {}),

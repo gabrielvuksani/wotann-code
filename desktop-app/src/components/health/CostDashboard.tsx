@@ -5,7 +5,7 @@
 import { useState, useEffect } from "react";
 import { useStore } from "../../store";
 import { getCostDetails, getLifetimeTokenStats } from "../../store/engine";
-import type { DayUsage, ProviderCostBreakdown } from "../../hooks/useTauriCommand";
+import { commands, type DayUsage, type ProviderCostBreakdown, type TaskCostSnapshot } from "../../hooks/useTauriCommand";
 import { ArbitrageDashboard } from "./ArbitrageDashboard";
 import { color } from "../../design/tokens.generated";
 
@@ -48,6 +48,7 @@ export function CostDashboard() {
   const cost = useStore((s) => s.cost);
   const [dailyUsage, setDailyUsage] = useState<readonly DayUsage[]>([]);
   const [providerCosts, setProviderCosts] = useState<readonly ProviderCostBreakdown[]>([]);
+  const [taskCosts, setTaskCosts] = useState<readonly TaskCostSnapshot[]>([]);
   const [weekTokens, setWeekTokens] = useState(0);
   const [weekConversations, setWeekConversations] = useState(0);
   const [avgCostPerMessage, setAvgCostPerMessage] = useState(0);
@@ -81,6 +82,10 @@ export function CostDashboard() {
         const lifetime = await getLifetimeTokenStats();
         if (!cancelled && lifetime) {
           setLifetimeStats(lifetime);
+        }
+        const activeTasks = await commands.listTaskCosts();
+        if (!cancelled) {
+          setTaskCosts(activeTasks);
         }
       } catch {
         if (!cancelled) setLoadError("Failed to load cost data. Check engine connection.");
@@ -152,6 +157,22 @@ export function CostDashboard() {
             value={cost.budgetRemaining ?? 0}
             alert={cost.budgetRemaining !== null && cost.budgetRemaining < 10}
           />
+        </div>
+
+        {/* Daily usage chart */}
+        <div style={{ background: color("surface"), border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-lg)", padding: "var(--space-md)" }}>
+          <h3 style={{ fontSize: "var(--font-size-sm)", fontWeight: 600, color: "var(--color-text-secondary)", letterSpacing: "-0.1px", marginBottom: "var(--space-md)" }}>Active Task Spend Caps</h3>
+          {loading ? (
+            <div style={{ fontSize: "var(--font-size-xs)", textAlign: "center", padding: "var(--space-md) 0", color: "var(--color-text-muted)" }}>Loading task meters...</div>
+          ) : taskCosts.length === 0 ? (
+            <div style={{ fontSize: "var(--font-size-xs)", textAlign: "center", padding: "var(--space-md) 0", color: "var(--color-text-muted)" }}>No active task cost meters</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {taskCosts.map((task) => (
+                <TaskCostRow key={task.taskId} task={task} />
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Daily usage chart */}
@@ -340,6 +361,50 @@ export function CostDashboard() {
         )}
       </div>
       )}
+    </div>
+  );
+}
+
+function TaskCostRow({ task }: { readonly task: TaskCostSnapshot }) {
+  const tokenTotal = task.inputTokens + task.outputTokens;
+  const pct = task.capUsd && task.capUsd > 0 ? Math.min(100, (task.totalUsd / task.capUsd) * 100) : 0;
+  const capLabel = task.capUsd === null ? "No cap" : `$${task.capUsd.toFixed(2)} cap`;
+  const isNearCap = task.capUsd !== null && task.capUsd > 0 && task.totalUsd >= task.capUsd * 0.8;
+  return (
+    <div style={{ border: "1px solid var(--border-subtle)", borderRadius: "var(--radius-md)", padding: "12px 14px", background: "var(--surface-2)" }}>
+      <div className="flex items-center justify-between" style={{ gap: 12, marginBottom: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: "var(--font-size-sm)", fontWeight: 600, color: "var(--color-text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {task.label || task.taskId}
+          </div>
+          <div style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)", fontFamily: "var(--font-mono)" }}>
+            {task.taskId}
+          </div>
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <div style={{ fontSize: "var(--font-size-lg)", fontWeight: 700, color: isNearCap ? "var(--color-warning)" : "var(--color-text-primary)" }}>
+            ${task.totalUsd.toFixed(4)}
+          </div>
+          <div style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)" }}>{capLabel}</div>
+        </div>
+      </div>
+      {task.capUsd !== null && (
+        <div className="overflow-hidden" style={{ height: 6, borderRadius: "var(--radius-pill)", background: "var(--surface-3)", marginBottom: 8 }}>
+          <div
+            style={{
+              height: "100%",
+              width: `${pct}%`,
+              borderRadius: "var(--radius-pill)",
+              background: isNearCap ? "var(--color-warning)" : "var(--color-primary)",
+              transition: "width 400ms var(--ease-expo)",
+            }}
+          />
+        </div>
+      )}
+      <div className="flex items-center justify-between" style={{ fontSize: "var(--font-size-2xs)", color: "var(--color-text-muted)" }}>
+        <span>{task.turns} turns</span>
+        <span>{tokenTotal.toLocaleString()} tokens</span>
+      </div>
     </div>
   );
 }

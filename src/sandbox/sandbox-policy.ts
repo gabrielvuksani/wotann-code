@@ -16,6 +16,7 @@
  */
 
 import { isAbsolute, normalize, resolve } from "node:path";
+import { sandboxReadDirsForPolicy } from "./user-policy-config.js";
 
 // ── Public types ───────────────────────────────────────
 
@@ -261,9 +262,10 @@ function isValidEndpoint(endpoint: string): boolean {
  * tests and "just give me sane defaults" callers.
  */
 export function defaultPolicy(workingDirectory: string): KernelSandboxPolicy {
+  const allowedReadPaths = [...new Set([workingDirectory, ...sandboxReadDirsForPolicy()])];
   return {
     name: "default",
-    allowedReadPaths: [workingDirectory],
+    allowedReadPaths,
     allowedWritePaths: [],
     network: "none",
     workingDirectory,

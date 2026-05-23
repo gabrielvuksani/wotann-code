@@ -28,6 +28,7 @@ import {
 } from "../core/handoff.js";
 import type { RequiredReadingItem } from "../agents/required-reading.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { buildNamedIdentityAgents } from "./agent-identity-catalog.js";
 
 /**
  * Capability tier — provider-neutral name describing the *role* of the model
@@ -729,6 +730,15 @@ interface ParsedAgentSpec {
   readonly requiredReading?: readonly RequiredReadingItem[];
 }
 
+interface ParsedClaudeAgentSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly systemPrompt: string;
+  readonly allowedTools: readonly string[];
+  readonly modelOverride?: AgentModelOverride;
+}
+
 /**
  * Parse an agent-spec YAML string. Supports:
  *   - flat `name: <string>` key
@@ -770,6 +780,7 @@ export function parseAgentSpecYaml(source: string): ParsedAgentSpec | null {
       } else if (key === "required_reading" && value === "") {
         inRequiredReadingBlock = true;
       }
+
       continue;
     }
 
@@ -811,6 +822,69 @@ export function parseAgentSpecYaml(source: string): ParsedAgentSpec | null {
     ...(model ? { model } : {}),
     ...(requiredReading.length > 0 ? { requiredReading } : {}),
   };
+}
+
+export function parseClaudeAgentMarkdown(
+  source: string,
+  fallbackId: string,
+): ParsedClaudeAgentSpec | null {
+  const match = source.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+  if (!match) return null;
+  const frontmatter = parseFlatAgentFrontmatter(match[1] ?? "");
+  const body = (match[2] ?? "").trim();
+  const id = sanitizeAgentId(frontmatter["name"] ?? fallbackId);
+  if (!id) return null;
+  const description = frontmatter["description"];
+  const tools = parseTools(
+    frontmatter["tools"] ?? frontmatter["allowed_tools"] ?? frontmatter["allowed-tools"],
+  );
+  const modelOverride = parseMarkdownModelOverride(frontmatter["model"]);
+  return {
+    id,
+    name: description ?? id,
+    ...(description ? { description } : {}),
+    systemPrompt: body || description || id,
+    allowedTools: tools,
+    ...(modelOverride ? { modelOverride } : {}),
+  };
+}
+
+function parseFlatAgentFrontmatter(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "").trim();
+    if (line === "") continue;
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/);
+    if (!match) continue;
+    out[match[1]!] = stripQuotes(match[2]!.trim());
+  }
+  return out;
+}
+
+function parseTools(raw: string | undefined): readonly string[] {
+  if (!raw) return [];
+  const value = raw.trim();
+  const inner = value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
+  return inner
+    .split(",")
+    .map((part) => stripQuotes(part.trim()))
+    .filter((part) => part.length > 0);
+}
+
+function parseMarkdownModelOverride(raw: string | undefined): AgentModelOverride | undefined {
+  if (!raw) return undefined;
+  const [provider, ...rest] = raw.split("/");
+  const name = rest.join("/");
+  if (!provider || !name) return undefined;
+  return { provider, name };
+}
+
+function sanitizeAgentId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9:_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 /**
@@ -927,6 +1001,31 @@ export async function loadAgentSpecsFromDir(
   }
 
   for (const entry of entries) {
+    if (entry.endsWith(".md")) {
+      try {
+        const source = readFileSync(join(directory, entry), "utf-8");
+        const parsed = parseClaudeAgentMarkdown(source, entry.replace(/\.md$/i, ""));
+        if (!parsed) continue;
+        next = next.withAgent(
+          defineAgent({
+            id: parsed.id,
+            name: parsed.name,
+            model: "fast",
+            systemPrompt: parsed.systemPrompt,
+            allowedTools: parsed.allowedTools,
+            deniedTools: [],
+            availableSkills: [],
+            ...(parsed.modelOverride ? { modelOverride: parsed.modelOverride } : {}),
+          }),
+        );
+      } catch (err) {
+        console.error(
+          `[AgentRegistry] Failed to parse ${entry}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      continue;
+    }
     if (!entry.endsWith(".yaml") && !entry.endsWith(".yml")) continue;
     try {
       const source = readFileSync(join(directory, entry), "utf-8");
@@ -966,6 +1065,7 @@ const ALL_AGENTS: readonly AgentDefinition[] = [
   simplifier,
   verifier,
   computerUse,
+  ...buildNamedIdentityAgents(),
 ];
 
 export const agentRegistry = new AgentRegistry(ALL_AGENTS);

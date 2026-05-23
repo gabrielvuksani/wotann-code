@@ -539,7 +539,7 @@ private struct RemoteAccessScreen: View {
                     .tracking(WTheme.Tracking.displaySmall)
                     .foregroundStyle(WTheme.Colors.textPrimary)
 
-                Text("Same Wi-Fi works automatically. Away from Wi-Fi, WOTANN uses a private Tailscale address or a remote URL your daemon advertises.")
+                Text("Same Wi-Fi works automatically. Away from Wi-Fi, WOTANN uses a private Tailscale address, Cloudflare Tunnel, or a remote URL your daemon advertises.")
                     .font(.wotannScaled(size: 15, weight: .regular, design: .rounded))
                     .foregroundStyle(WTheme.Colors.textSecondary)
                     .multilineTextAlignment(.center)
@@ -558,7 +558,7 @@ private struct RemoteAccessScreen: View {
                 RemoteSetupRow(
                     icon: "terminal.fill",
                     title: "Advanced",
-                    detail: "Save a trusted free tunnel or reverse-proxy URL to ~/.wotann/remote-access.json on the Mac."
+                    detail: "Save a Cloudflare Tunnel or trusted reverse-proxy URL to ~/.wotann/remote-access.json on the Mac."
                 )
             }
             .padding(.horizontal, WTheme.Spacing.lg)

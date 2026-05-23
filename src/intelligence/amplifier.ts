@@ -306,6 +306,55 @@ export interface CompletionIssue {
   readonly severity: "warning" | "error";
 }
 
+export interface DoomLoopState {
+  readonly signature: string;
+  readonly count: number;
+}
+
+export interface DoomLoopCheck {
+  readonly triggered: boolean;
+  readonly state: DoomLoopState;
+  readonly message?: string;
+}
+
+export function updateDoomLoopState(
+  previous: DoomLoopState | undefined,
+  signature: string,
+  threshold = 3,
+): DoomLoopCheck {
+  const count = previous?.signature === signature ? previous.count + 1 : 1;
+  const state = { signature, count };
+  if (count >= threshold) {
+    return {
+      triggered: true,
+      state,
+      message: `Doom-loop detected: repeated the same action ${count} times (${signature}). Stop repeating and choose a different approach.`,
+    };
+  }
+  return { triggered: false, state };
+}
+
+export interface EnvironmentBootstrapInfo {
+  readonly workingDir: string;
+  readonly platform: NodeJS.Platform;
+  readonly gitRoot?: string;
+  readonly gitStatus?: string;
+  readonly packageManager?: string;
+}
+
+export function buildEnvironmentBootstrap(info: EnvironmentBootstrapInfo): string {
+  return [
+    "[Environment Bootstrap]",
+    `cwd: ${info.workingDir}`,
+    `platform: ${info.platform}`,
+    info.gitRoot ? `gitRoot: ${info.gitRoot}` : undefined,
+    info.gitStatus ? `gitStatus:\n${info.gitStatus}` : undefined,
+    info.packageManager ? `packageManager: ${info.packageManager}` : undefined,
+  ]
+    .filter((line): line is string => typeof line === "string" && line.length > 0)
+    .join("\n");
+}
+
 // ── Complexity Classification ──────────────────────────────
 
 function classifyComplexity(prompt: string, context?: AmplifyContext): TaskComplexity {

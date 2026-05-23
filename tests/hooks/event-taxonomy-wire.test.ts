@@ -39,12 +39,18 @@ describe("isCanonicalEvent / toCanonicalEvent — V9 ZW-5 wire", () => {
     expect(toCanonicalEvent("TaskCompleted")).toBe("task-completed");
   });
 
-  it("returns null for non-canonical event names", () => {
-    expect(toCanonicalEvent("Notification")).toBeNull();
-    expect(toCanonicalEvent("ConfigChange")).toBeNull();
-    expect(toCanonicalEvent("VerifierGate")).toBeNull();
+  it("maps live WOTANN synonyms into the canonical vocabulary", () => {
+    expect(toCanonicalEvent("ToolResultReceived")).toBe("post-tool-use");
+    expect(toCanonicalEvent("PostToolFailure")).toBe("post-tool-failure");
+    expect(toCanonicalEvent("Compact")).toBe("pre-compact");
+    expect(toCanonicalEvent("Notification")).toBe("diagnostics");
+    expect(toCanonicalEvent("PermissionRequest")).toBe("diagnostics");
+    expect(toCanonicalEvent("ConfigChange")).toBe("diagnostics");
+    expect(toCanonicalEvent("VerifierGate")).toBe("diagnostics");
+  });
+
+  it("returns null for unmapped advisory event names", () => {
     expect(toCanonicalEvent("PostCompact")).toBeNull();
-    expect(toCanonicalEvent("ToolResultReceived")).toBeNull();
     expect(toCanonicalEvent("CustomPluginEvent")).toBeNull();
   });
 
@@ -71,7 +77,7 @@ describe("isCanonicalEvent / toCanonicalEvent — V9 ZW-5 wire", () => {
     // Custom plugin events stay outside the taxonomy — hooks still fire,
     // but the agentmemory backend skips them.
     const payload = {
-      event: "VerifierGate",
+      event: "CustomPluginEvent",
       sessionId: "s1",
     } as unknown as HookPayload;
     expect(isCanonicalEvent(payload)).toBe(false);

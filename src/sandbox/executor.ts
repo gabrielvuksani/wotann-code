@@ -1,15 +1,17 @@
 /**
  * Live sandboxed command execution.
  *
- * On macOS, verification commands run inside Seatbelt via `sandbox-exec` with
- * writes restricted to the workspace. Other platforms degrade gracefully to
- * unsandboxed execution until a kernel-backed wrapper is available.
+ * Async callers route through the platform kernel-sandbox facade (Seatbelt,
+ * Landlock, Windows Job Objects) before falling back to the legacy sync runner.
+ * The sync runner is kept for older verification hooks that cannot await.
  */
 
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { detectSandbox, type PlatformSandbox } from "./security.js";
+import { createKernelSandboxSync, type KernelSandbox } from "./kernel-sandbox.js";
+import { defaultPolicy, type KernelSandboxPolicy, type KernelSandboxRunResult } from "./sandbox-policy.js";
 import { getTimeoutForCommand } from "../intelligence/forgecode-techniques.js";
 
 const SEATBELT_BINARY = "/usr/bin/sandbox-exec";
@@ -20,6 +22,8 @@ export interface SandboxedCommandOptions {
   readonly allowNetwork?: boolean;
   readonly allowWritePaths?: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
+  readonly requireSandbox?: boolean;
+  readonly kernelSandbox?: KernelSandbox;
 }
 
 export interface SandboxedCommandResult {
@@ -31,6 +35,8 @@ export interface SandboxedCommandResult {
   readonly signal: NodeJS.Signals | null;
   readonly sandbox: PlatformSandbox;
   readonly enforced: boolean;
+  readonly backend: string;
+  readonly unavailableReason?: string;
   readonly command: readonly string[];
   readonly errorMessage?: string;
 }
@@ -38,6 +44,46 @@ export interface SandboxedCommandResult {
 interface SeatbeltProfileOptions {
   readonly allowNetwork: boolean;
   readonly writePaths: readonly string[];
+}
+
+export async function runSandboxedCommand(
+  binary: string,
+  args: readonly string[],
+  options: SandboxedCommandOptions,
+): Promise<SandboxedCommandResult> {
+  const workingDir = normalizePath(options.workingDir);
+  const sandbox = detectSandbox();
+  const command = [binary, ...args];
+  const nestedSandbox =
+    (options.env?.["WOTANN_SANDBOX_ACTIVE"] ?? process.env["WOTANN_SANDBOX_ACTIVE"]) === "1";
+
+  if (!nestedSandbox) {
+    const kernelSandbox = options.kernelSandbox ?? createKernelSandboxSync();
+    const available = await kernelSandbox.isAvailable();
+    if (available) {
+      const kernelResult = await kernelSandbox.run(command, buildKernelPolicy(binary, workingDir, options));
+      return fromKernelResult(command, sandbox, kernelResult);
+    }
+
+    const reason = kernelSandbox.unavailableReason ?? `${kernelSandbox.backendName} unavailable`;
+    if (options.requireSandbox) {
+      return sandboxUnavailableResult(command, sandbox, kernelSandbox.backendName, reason);
+    }
+
+    const fallback = runSandboxedCommandSync(binary, args, options);
+    return {
+      ...fallback,
+      backend: fallback.backend === "unsandboxed" ? `legacy-unsandboxed:${kernelSandbox.backendName}` : fallback.backend,
+      unavailableReason: reason,
+    };
+  }
+
+  const fallback = runSandboxedCommandSync(binary, args, options);
+  return {
+    ...fallback,
+    backend: fallback.backend === "unsandboxed" ? "nested-sandbox-pass-through" : fallback.backend,
+    unavailableReason: "already inside a WOTANN sandbox",
+  };
 }
 
 export function runSandboxedCommandSync(
@@ -98,8 +144,75 @@ export function runSandboxedCommandSync(
     signal: result.signal,
     sandbox,
     enforced: enforceSeatbelt,
+    backend: enforceSeatbelt ? "seatbelt-legacy" : "unsandboxed",
     command: [binary, ...args],
     errorMessage,
+  };
+}
+
+function buildKernelPolicy(
+  binary: string,
+  workingDir: string,
+  options: SandboxedCommandOptions,
+): KernelSandboxPolicy {
+  const writePaths = collectWritePaths(workingDir, options.allowWritePaths);
+  const base = defaultPolicy(workingDir);
+  const binaryDir = dirname(normalizePath(binary));
+  const processDir = dirname(normalizePath(process.execPath));
+  return {
+    ...base,
+    name: "agent-bash",
+    allowedReadPaths: [...new Set([...base.allowedReadPaths, workingDir, binaryDir, processDir])],
+    allowedWritePaths: writePaths,
+    network: options.allowNetwork === true ? "full" : "none",
+    allowChildProcesses: true,
+    timeoutSeconds: Math.max(1, Math.ceil((options.timeoutMs ?? getTimeoutForCommand([binary].join(" "))) / 1000)),
+    env: filterStringEnv(buildSandboxEnv(workingDir, options.env)),
+    workingDirectory: workingDir,
+  };
+}
+
+function fromKernelResult(
+  command: readonly string[],
+  sandbox: PlatformSandbox,
+  result: KernelSandboxRunResult,
+): SandboxedCommandResult {
+  const output = [result.stdout, result.stderr, result.reason].filter(Boolean).join(result.stdout && result.stderr ? "\n" : "");
+  return {
+    success: result.ok,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    output,
+    exitCode: result.exitCode,
+    signal: null,
+    sandbox,
+    enforced: result.enforced,
+    backend: result.backend,
+    unavailableReason: result.enforced ? undefined : result.reason,
+    command,
+    errorMessage: result.reason,
+  };
+}
+
+function sandboxUnavailableResult(
+  command: readonly string[],
+  sandbox: PlatformSandbox,
+  backend: string,
+  reason: string,
+): SandboxedCommandResult {
+  return {
+    success: false,
+    stdout: "",
+    stderr: "",
+    output: reason,
+    exitCode: null,
+    signal: null,
+    sandbox,
+    enforced: false,
+    backend,
+    unavailableReason: reason,
+    command,
+    errorMessage: reason,
   };
 }
 
@@ -151,6 +264,11 @@ function buildSandboxEnv(
     npm_config_fund: "false",
     WOTANN_SANDBOX_ACTIVE: "1",
   };
+}
+
+function filterStringEnv(env: NodeJS.ProcessEnv): Readonly<Record<string, string>> {
+  const entries = Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return Object.freeze(Object.fromEntries(entries));
 }
 
 function collectWritePaths(

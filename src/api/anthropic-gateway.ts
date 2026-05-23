@@ -98,7 +98,7 @@ interface OpenAIChatResponse {
   readonly choices: ReadonlyArray<{
     readonly index: number;
     readonly message: { readonly role: "assistant"; readonly content: string | null };
-    readonly finish_reason: "stop" | "length" | "tool_calls" | null;
+    readonly finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
   }>;
   readonly usage: {
     readonly prompt_tokens: number;
@@ -110,8 +110,12 @@ interface OpenAIChatResponse {
 
 interface OpenAIStreamChunk {
   readonly choices: ReadonlyArray<{
-    readonly delta: { readonly content?: string; readonly role?: "assistant" };
-    readonly finish_reason: "stop" | "length" | null;
+    readonly delta: {
+      readonly content?: string;
+      readonly role?: "assistant";
+      readonly tool_calls?: readonly unknown[];
+    };
+    readonly finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
   }>;
 }
 

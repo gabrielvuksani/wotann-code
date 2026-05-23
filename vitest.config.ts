@@ -26,5 +26,25 @@ export default defineConfig({
     // `[wotann-load] <iso-ts> <file>` to stderr so a hung CI run can
     // be diagnosed by reading the LAST line before the cancel marker.
     setupFiles: ["./tests/_helpers/load-tracer.ts"],
+    coverage: {
+      provider: "v8",
+      reportsDirectory: "coverage",
+      reporter: ["text", "text-summary", "lcov", "json-summary"],
+      include: [
+        "src/computer-use/screenshot-redactor.ts",
+        "src/security/secret-redactor.ts",
+        "src/security/pii-redactor.ts",
+        "src/security/redact-overlapping-spans.ts",
+        "src/security/secret-scanner.ts",
+        "src/middleware/secret-redactor.ts",
+        "src/middleware/file-type-gate.ts",
+      ],
+      thresholds: {
+        lines: 70,
+        branches: 60,
+        functions: 70,
+        statements: 70,
+      },
+    },
   },
 });

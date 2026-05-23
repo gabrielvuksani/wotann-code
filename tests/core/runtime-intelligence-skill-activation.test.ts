@@ -125,4 +125,27 @@ describe("buildSkillActivationPrompt — candidates field", () => {
     const result = buildSkillActivationPrompt(reg, "foo bar", "/tmp");
     expect(Object.isFrozen(result.candidates)).toBe(true);
   });
+
+  it("returns runtime capability declarations for loaded active skills", () => {
+    const constrained = {
+      ...meta("docs", "documentation editing"),
+      allowedTools: ["Read"],
+      pathsRead: ["docs"],
+      networkEndpoints: ["docs.example.com"],
+    };
+    const reg = fakeRegistry([constrained]);
+
+    const result = buildSkillActivationPrompt(reg, "documentation", "/tmp");
+
+    expect(result.capabilities).toEqual([
+      {
+        name: "docs",
+        allowedTools: ["Read"],
+        pathsRead: ["docs"],
+        pathsWrite: undefined,
+        networkEndpoints: ["docs.example.com"],
+      },
+    ]);
+    expect(Object.isFrozen(result.capabilities)).toBe(true);
+  });
 });

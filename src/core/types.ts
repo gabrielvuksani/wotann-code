@@ -98,6 +98,7 @@ export type RiskLevel = "low" | "medium" | "high";
 export interface AgentMessage {
   readonly role: "user" | "assistant" | "system" | "tool";
   readonly content: string;
+  readonly attachments?: readonly AgentMessageAttachment[];
   readonly toolName?: string;
   readonly toolCallId?: string;
   readonly model?: string;
@@ -106,6 +107,12 @@ export interface AgentMessage {
   readonly cost?: number;
   /** Stable identifier for O(1) lookup via the runtime's message index. */
   readonly id?: string;
+}
+
+export interface AgentMessageAttachment {
+  readonly kind: "image" | "file";
+  readonly path: string;
+  readonly dataUri?: string;
 }
 
 export interface WotannQueryOptions {
@@ -208,6 +215,18 @@ export interface WotannQueryOptions {
    * Honest default (QB #3): undefined → no attachments.
    */
   readonly images?: readonly string[];
+  /**
+   * SDK pipe mode: keep the system prompt cache-stable by omitting volatile
+   * per-turn sections (retrieved memory, active skill snippets, QMD context,
+   * context-budget reminders, reasoning sandwich, override directives).
+   */
+  readonly excludeDynamicSystemPromptSections?: boolean;
+  /**
+   * SDK pipe mode structured output contract. The CLI validates the final
+   * assistant output against this JSON Schema subset and exits non-zero when
+   * the model returns malformed JSON or a shape mismatch.
+   */
+  readonly jsonSchema?: Readonly<Record<string, unknown>>;
 }
 
 // ── Tool Types ──────────────────────────────────────────────
@@ -221,18 +240,14 @@ export interface ToolDefinition {
 // ── Hook Types ──────────────────────────────────────────────
 
 /**
- * All hook events the engine recognises. Session-10 audit: 9 of 19
- * variants are actually fired by the runtime / daemon (PreToolUse,
- * PostToolUse, ToolResultReceived, UserPromptSubmit, Stop, PreCompact,
- * PostCompact, SessionStart, SessionEnd). The remaining 10 —
- * `PostToolUseFailure`, `SubagentStart`, `SubagentStop`,
- * `Notification`, `PermissionRequest`, `Setup`, `TeammateIdle`,
- * `TaskCompleted`, `ConfigChange`, `WorktreeCreate`, `WorktreeRemove`
- * — are NEVER dispatched by any producer. They remain in the union so
- * external plugins that register handlers against them typecheck, but
- * are explicitly marked advisory-only: handlers registered against
- * them will not fire unless / until a producer is wired. See
- * `src/hooks/engine.ts` for the live dispatch table.
+ * All hook events the engine recognises: 31 variants, with 28 wired to
+ * real producers and 3 explicitly advisory pending producer owners
+ * (`InstructionsLoaded`, `CwdChanged`, `Elicitation`). The lifecycle
+ * audit in #142 moved formerly dead-letter variants onto real producers:
+ * runtime setup/idling/permission/notification/tool-failure paths,
+ * agent-tool subagent start/stop, plan task completion, hook-profile
+ * config changes, FileChanged, VerifierGate, and worktree create/remove
+ * now dispatch.
  *
  * Rule of thumb: if you are adding a new feature and reach for one of
  * the ADVISORY events, you must ALSO add the producer call site in
@@ -242,13 +257,19 @@ export type HookEvent =
   // ── Fired by runtime.ts ──
   | "PreToolUse"
   | "PostToolUse"
+  | "PostToolBatch"
   | "ToolResultReceived"
   | "UserPromptSubmit"
+  | "UserPromptExpansion"
   | "Stop"
+  | "StopFailure"
   | "PreCompact"
   | "PostCompact"
   | "SessionStart"
   | "SessionEnd"
+  | "PermissionDenied"
+  | "TaskCreated"
+  | "TaskCompleted"
   // ── Fired by src/mcp/mcp-server.ts ──
   // mcp_tool — fired when an MCP server tool is invoked, distinguishing
   // from native tools. Lets hook configs apply different policies (auto-
@@ -256,20 +277,21 @@ export type HookEvent =
   // affecting native PreToolUse semantics. Mirrors Claude Code v2.1.118
   // / V14.43 hook taxonomy. Producer wire is in mcp-server.ts tools/call.
   | "mcp_tool"
-  // ── ADVISORY ONLY — no producer wired; handlers never fire ──
-  // Session-10 audit dead-letter list. Keep the variants so external
-  // plugins typecheck, but do not treat as real event surfaces.
-  | "PostToolUseFailure" // advisory — no producer
-  | "SubagentStop" // advisory — no producer
-  | "Notification" // advisory — no producer
-  | "SubagentStart" // advisory — no producer
-  | "PermissionRequest" // advisory — no producer
-  | "Setup" // advisory — no producer
-  | "TeammateIdle" // advisory — no producer
-  | "TaskCompleted" // advisory — no producer
-  | "ConfigChange" // advisory — no producer
-  | "WorktreeCreate" // advisory — no producer
-  | "WorktreeRemove" // advisory — no producer
+  // ── Lifecycle and orchestration producers ──
+  | "PostToolUseFailure"
+  | "SubagentStop"
+  | "Notification"
+  | "SubagentStart"
+  | "PermissionRequest"
+  | "Setup"
+  | "TeammateIdle"
+  | "InstructionsLoaded" // advisory — prompt engine emits provenance but has no HookEngine dependency
+  | "ConfigChange"
+  | "FileChanged"
+  | "CwdChanged" // advisory — CLI cwd-change producer pending
+  | "Elicitation" // advisory — elicitation registry producer pending
+  | "WorktreeCreate"
+  | "WorktreeRemove"
   // Round 63 / M4 — VerifierEngine surface. Producer wire lives in
   // src/core/runtime.ts in the post-stream verifier block (fires when
   // WOTANN_VERIFIER=1 OR config.enableVerifier is true) immediately

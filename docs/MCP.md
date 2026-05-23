@@ -6,7 +6,7 @@ WOTANN speaks MCP in **both directions**:
    chrome-devtools, your own) and expose their tools to the agent.
 2. **As a server** — run WOTANN itself as a stdio MCP server so another
    tool (Cursor, Claude Code, Zed, …) can call WOTANN's memory, skills,
-   and orchestration as first-class tools in *its* agent loop.
+   and orchestration as first-class tools in _its_ agent loop.
 
 This document describes what is actually implemented in `src/mcp/`. It
 is not aspirational.
@@ -90,11 +90,11 @@ Every external MCP tool the agent sees costs context tokens (name +
 description + JSON-schema). `src/mcp/tool-loader.ts` supports **tiered
 loading** via `WOTANN_MCP_TIER`:
 
-| Tier | Tools | When |
-|---|---|---|
-| `core` (default) | ~7 — the daily workflow | always safe |
-| `standard` | ~14 — common ops | most sessions |
-| `all` | the full catalogue (42+) | when nothing less works |
+| Tier             | Tools                    | When                    |
+| ---------------- | ------------------------ | ----------------------- |
+| `core` (default) | ~7 — the daily workflow  | always safe             |
+| `standard`       | ~14 — common ops         | most sessions           |
+| `all`            | the full catalogue (42+) | when nothing less works |
 
 ```bash
 WOTANN_MCP_TIER=standard wotann run "…"
@@ -113,9 +113,16 @@ wotann mcp serve
 ```
 
 This boots a `WotannMcpServer` bound to **stdio** and exposes WOTANN's
-runtime as MCP tools so a host (e.g. a spawned `claude` subprocess via
-`--mcp-config`, Cursor, Zed) can call into the same memory, skills, and
-orchestration WOTANN uses standalone.
+runtime as MCP tools so MCP-aware hosts (Claude Code, Cursor, Cline,
+Zed, etc.) can call into the same memory, skills, and orchestration
+WOTANN uses standalone.
+
+The server binds to the current directory by default. Hosts that launch
+MCP servers outside the project can pass `--workspace <dir>` or set
+`WOTANN_PROJECT_DIR`; WOTANN also honors `CLAUDE_PROJECT_DIR` for
+compatibility with host-managed MCP launches. Additional plugin skill
+roots can be surfaced through `WOTANN_PLUGIN_ROOT` or
+`CLAUDE_PLUGIN_ROOT`.
 
 The server implements:
 
@@ -135,13 +142,37 @@ The server implements:
 - `shutdown`
 
 The `wotann mcp serve` adapter wires real WOTANN collaborators where
-they are exposed (e.g. unified-knowledge memory search, shadow-git
-status); tools whose runtime dependency isn't yet exposed return an
-**honest "unavailable" envelope**, never a fabricated success.
+they are exposed: unified-knowledge memory search, skills/prompts, the
+Memory tool shim, session end, and workspace git status. Tools whose
+runtime dependency isn't yet exposed return an **honest "unavailable"
+envelope**, never a fabricated success.
 
 Security model: the server trusts the calling MCP client (it runs in
 the user's own process) — there is no auth on this surface. Tool
 execution permissions are the host's responsibility.
+
+### Host config
+
+Most MCP hosts accept a JSON server map shaped like this:
+
+```json
+{
+  "mcpServers": {
+    "wotann": {
+      "command": "wotann",
+      "args": ["mcp", "serve"],
+      "env": {
+        "WOTANN_PROJECT_DIR": "/absolute/path/to/project"
+      }
+    }
+  }
+}
+```
+
+When WOTANN is installed through npm, the `command` can stay `wotann`.
+For source checkouts, use `npx tsx /path/to/wotann/src/index.ts` as the
+command and `["mcp", "serve", "--workspace", "/absolute/path/to/project"]`
+as the args.
 
 ### Embedding the server programmatically
 
@@ -151,12 +182,12 @@ import { createWotannMcpAdapter } from "wotann/mcp/servers/wotann-tools.js";
 
 const adapter = createWotannMcpAdapter({
   searchMemory: async (q) => /* … */ [],
-  // shadowGitStatus, skill_load, session_end, approval_request — inject
-  // the deps you have; unwired ones return an honest "unavailable".
+  // Inject the deps you have; unwired ones return an honest
+  // "unavailable" envelope.
 });
 
 const server = new WotannMcpServer({
-  info: { name: "wotann", version: "0.6.0" },
+  info: { name: "wotann", version: "0.5.73" },
   adapter,
   // optional: skillRegistry (enables prompts/*), tier, env,
   // onMcpToolCall hook, custom stdin/stdout/stderr.
@@ -197,10 +228,10 @@ A request looks like:
       "name": "get_current_weather",
       "description": "Get the current weather for a city",
       "inputSchema": {
-        "city": { "type": "string", "required": true, "description": "City name" }
-      }
-    }
-  ]
+        "city": { "type": "string", "required": true, "description": "City name" },
+      },
+    },
+  ],
 }
 ```
 
@@ -224,10 +255,10 @@ wherever you run it).
 
 ## Where MCP config lives
 
-| File | Purpose |
-|---|---|
-| `~/.wotann/wotann.yaml` | servers added via `wotann mcp add` (under an `mcpServers` block) |
-| `~/.wotann/mcp.json` | merged registry written by `wotann mcp import`; consumed by the daemon, ACP handlers, and TUI |
+| File                    | Purpose                                                                                       |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `~/.wotann/wotann.yaml` | servers added via `wotann mcp add` (under an `mcpServers` block)                              |
+| `~/.wotann/mcp.json`    | merged registry written by `wotann mcp import`; consumed by the daemon, ACP handlers, and TUI |
 
 Imported sources are read from each tool's native location
 (`~/.claude/settings.json`, `~/.cursor/mcp.json`,

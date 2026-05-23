@@ -22,7 +22,7 @@ import org.junit.Test
  * NOTE: We deliberately avoid wiring MockWebServer here because adding
  * it would expand the test classpath (and we run in an environment
  * without an Android SDK). Instead we test:
- *   1. StubRpcClient surface — every call throws a typed RpcError
+ *   1. UnavailableRpcClient surface — every call throws a typed RpcError
  *   2. The JSON envelope helpers via the public client surface
  *   3. The auth-token augmentation logic by exercising bootstrap-exempt
  *      methods (a pure-Kotlin check)
@@ -33,13 +33,13 @@ import org.junit.Test
 class OkHttpRpcClientTest {
 
     /**
-     * StubRpcClient surfaces every operation with a typed RpcError so
-     * production code wiring through the stub fails loudly instead
+     * UnavailableRpcClient surfaces every operation with a typed RpcError so
+     * production code wiring through it fails loudly instead
      * of silently hanging — the QB#6 honest fallback guarantee.
      */
     @Test
-    fun `stub client throws RpcError on connect`() = runBlocking {
-        val client = StubRpcClient()
+    fun `unavailable client throws RpcError on connect`() = runBlocking {
+        val client = UnavailableRpcClient()
         try {
             client.connect(
                 BridgeConfig(
@@ -52,17 +52,17 @@ class OkHttpRpcClientTest {
             fail("Expected RpcError")
         } catch (e: RpcError) {
             assertEquals(-32000, e.code)
-            assertTrue(e.message.contains("stub", ignoreCase = true))
+            assertTrue(e.message.contains("unavailable", ignoreCase = true))
         }
     }
 
     /**
-     * Stub `call` carries the method name into the error so debugging
+     * Unavailable `call` carries the method name into the error so debugging
      * "which call hung" is one log-line away.
      */
     @Test
-    fun `stub client call surfaces method name`() = runBlocking {
-        val client = StubRpcClient()
+    fun `unavailable client call surfaces method name`() = runBlocking {
+        val client = UnavailableRpcClient()
         try {
             client.call("chat.send", "{}")
             fail("Expected RpcError")
@@ -72,13 +72,13 @@ class OkHttpRpcClientTest {
     }
 
     /**
-     * `disconnect()` is idempotent on the stub — calling it twice in
+     * `disconnect()` is idempotent — calling it twice in
      * a row is the path the UI takes when re-entering the pairing
      * screen.
      */
     @Test
-    fun `stub client disconnect is idempotent`() = runBlocking {
-        val client = StubRpcClient()
+    fun `unavailable client disconnect is idempotent`() = runBlocking {
+        val client = UnavailableRpcClient()
         client.disconnect()
         client.disconnect()
         // No throw = pass.
@@ -90,8 +90,8 @@ class OkHttpRpcClientTest {
      * waiting for a network round-trip.
      */
     @Test
-    fun `stub client observes Disconnected on first collect`() = runBlocking {
-        val client = StubRpcClient()
+    fun `unavailable client observes Disconnected on first collect`() = runBlocking {
+        val client = UnavailableRpcClient()
         val first = withTimeout(1_000L) {
             client.observeConnectionState().first()
         }
@@ -107,8 +107,8 @@ class OkHttpRpcClientTest {
      */
     @Test
     fun `RpcError is a RuntimeException`() {
-        val err = RpcError(code = -32000, message = "boom", data = null)
-        assertTrue("RpcError should be Throwable", err is Throwable)
+        val err: Throwable = RpcError(code = -32000, message = "boom", data = null)
+        assertTrue("RpcError should be RuntimeException", err is RuntimeException)
         assertEquals("boom", err.message)
     }
 

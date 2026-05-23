@@ -153,6 +153,7 @@ export interface CompanionDevice {
   readonly platform: "ios" | "android";
   readonly lastSeen: string; // ISO timestamp
   readonly paired: boolean;
+  readonly revokedAt?: string;
   readonly capabilities: readonly CompanionCapability[];
 }
 
@@ -169,7 +170,9 @@ export interface PairingRequest {
   readonly deviceName: string;
   readonly platform: "ios" | "android";
   readonly publicKey: string;
+  readonly privateKey?: string;
   readonly pin: string;
+  readonly nonce: string;
   readonly timestamp: string;
   readonly expiresAt: string;
 }

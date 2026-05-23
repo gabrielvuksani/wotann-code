@@ -18,35 +18,11 @@ import { PropertyPanel } from "./PropertyPanel";
 import { commands } from "../../hooks/useTauriCommand";
 import { color } from "../../design/tokens.generated";
 
-// ── RPC Helper ──────────────────────────────────────────
-
-interface JsonRpcResponse {
-  readonly id?: number;
-  readonly result?: unknown;
-  readonly error?: { readonly message: string };
-}
-
 async function workflowRpc(
   method: string,
   params: Readonly<Record<string, unknown>>,
 ): Promise<unknown> {
-  const payload = JSON.stringify({
-    jsonrpc: "2.0",
-    method,
-    params,
-    id: Date.now(),
-  });
-  const response = await commands.sendMessage(payload);
-  if (!response) return null;
-  try {
-    const parsed = JSON.parse(response) as JsonRpcResponse;
-    if (parsed.error) {
-      throw new Error(parsed.error.message);
-    }
-    return parsed.result ?? parsed;
-  } catch {
-    return null;
-  }
+  return commands.rpcCall(method, { ...params });
 }
 
 // ── Node Palette Config ─────────────────────────────────
@@ -142,7 +118,22 @@ export function WorkflowBuilder({
   // ── Workflow Actions ────────────────────────────────────
 
   const handleRun = useCallback(async () => {
-    setStatusMessage("Starting workflow...");
+    setStatusMessage("Running DAG...");
+    setRunningWorkflowId("dag");
+    const dag = {
+      tasks: nodes.map((n) => ({
+        id: n.id,
+        type: n.type,
+        deps: n.dependencies,
+        params: {
+          prompt: n.prompt ?? "",
+          ...(n.maxIterations !== undefined ? { maxIterations: n.maxIterations } : {}),
+          ...(n.exitCondition ? { exitCondition: n.exitCondition } : {}),
+          ...(n.command ? { command: n.command } : {}),
+          ...(n.approvalPrompt ? { approvalPrompt: n.approvalPrompt } : {}),
+        },
+      })),
+    };
     const nodePayload = nodes.map((n) => ({
       id: n.id,
       type: n.type,
@@ -155,64 +146,35 @@ export function WorkflowBuilder({
     }));
 
     try {
-      const result = await workflowRpc("workflow.start", {
-        name: workflowName,
-        nodes: nodePayload,
-      });
-      if (result && typeof result === "object" && "id" in result) {
-        const typed = result as { readonly id: string };
-        setRunningWorkflowId(typed.id);
-        setStatusMessage(`Running: ${typed.id}`);
-        // Initialize all nodes as pending
+      const result = await workflowRpc("dag.runDag", { name: workflowName, dag });
+      if (result && typeof result === "object" && "results" in result) {
+        const typed = result as {
+          readonly ok?: boolean;
+          readonly executedWaves?: readonly (readonly string[])[];
+          readonly results?: Readonly<Record<string, { readonly ok?: boolean }>>;
+          readonly error?: string;
+        };
         const statuses: Record<string, WorkflowNodeStatus> = {};
         for (const n of nodes) {
-          statuses[n.id] = "pending";
+          statuses[n.id] = typed.results?.[n.id]?.ok === false ? "failed" : typed.results?.[n.id] ? "completed" : "pending";
         }
         setNodeStatuses(statuses);
-        // Start polling
-        pollStatus(typed.id);
+        setRunningWorkflowId(null);
+        const waveCount = typed.executedWaves?.length ?? 0;
+        setStatusMessage(typed.ok ? `DAG completed in ${waveCount} waves` : `DAG failed: ${typed.error ?? "task failure"}`);
       } else {
-        setStatusMessage("Workflow started (no tracking ID)");
+        await workflowRpc("workflow.start", {
+          name: workflowName,
+          nodes: nodePayload,
+        });
+        setRunningWorkflowId(null);
+        setStatusMessage("Workflow submitted");
       }
     } catch (err) {
+      setRunningWorkflowId(null);
       setStatusMessage(`Failed: ${String(err)}`);
     }
   }, [nodes, workflowName]);
-
-  const pollStatus = useCallback(
-    async (workflowId: string) => {
-      const poll = async () => {
-        try {
-          const result = await workflowRpc("workflow.status", { id: workflowId });
-          if (result && typeof result === "object" && "nodeStates" in result) {
-            const typed = result as {
-              readonly status: string;
-              readonly nodeStates: Readonly<Record<string, { readonly status: string }>>;
-            };
-            const newStatuses: Record<string, WorkflowNodeStatus> = {};
-            for (const [nodeId, state] of Object.entries(typed.nodeStates)) {
-              newStatuses[nodeId] = state.status as WorkflowNodeStatus;
-            }
-            setNodeStatuses(newStatuses);
-            setStatusMessage(`Status: ${typed.status}`);
-
-            if (typed.status === "completed" || typed.status === "failed") {
-              setRunningWorkflowId(null);
-              return; // Stop polling
-            }
-          }
-        } catch {
-          // Polling failure is non-fatal
-        }
-        // Continue polling if still running
-        if (runningWorkflowId === workflowId) {
-          setTimeout(poll, 2000);
-        }
-      };
-      setTimeout(poll, 1000);
-    },
-    [runningWorkflowId],
-  );
 
   const handleSave = useCallback(async () => {
     setStatusMessage("Saving...");
@@ -490,4 +452,3 @@ function EmptyCanvas() {
     </div>
   );
 }
-

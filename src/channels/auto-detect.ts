@@ -9,12 +9,14 @@
  * 1. ~/.wotann/channels.json credentials (if file exists and channel is configured)
  * 2. Environment variables (fallback)
  *
- * COVERAGE (13 adapters, all implementing the `ChannelAdapter` contract from
+ * COVERAGE (19 adapters, all implementing the `ChannelAdapter` contract from
  * adapter.ts so they can be wrapped by `wrapLegacyAdapter` for gateway use):
  *   - Telegram, Discord, Slack, WhatsApp (original four)
  *   - Matrix, Teams, SMS (already implemented in src/channels, previously
  *     undetected — now wired here so Lane 8 audit reports them correctly)
- *   - Mastodon, WeChat (Work), LINE, Viber, DingTalk, Feishu (new in Phase D)
+ *   - Mastodon, WeChat (Work), LINE, Viber, DingTalk, Feishu (Phase D)
+ *   - BlueBubbles, QQ Bot, WeCom, Weixin Official Account, Mattermost,
+ *     Home Assistant (Hermes Wave 2)
  *
  * ENV VAR MAPPING:
  * - Telegram:  TELEGRAM_BOT_TOKEN
@@ -26,6 +28,12 @@
  * - SMS:       TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_PHONE_NUMBER
  * - Mastodon:  MASTODON_INSTANCE_URL + MASTODON_ACCESS_TOKEN
  * - WeChat:    WECHAT_WEBHOOK_URL *or* (WECHAT_CORP_ID + WECHAT_CORP_SECRET + WECHAT_AGENT_ID)
+ * - WeCom:     WECOM_WEBHOOK_URL *or* (WECOM_CORP_ID + WECOM_CORP_SECRET + WECOM_AGENT_ID)
+ * - Weixin:    WEIXIN_APP_ID + WEIXIN_APP_SECRET
+ * - BlueBubbles: BLUEBUBBLES_BASE_URL + BLUEBUBBLES_PASSWORD
+ * - QQ Bot:    QQ_BOT_ACCESS_TOKEN
+ * - Mattermost: MATTERMOST_BASE_URL + MATTERMOST_TOKEN
+ * - Home Assistant: HOME_ASSISTANT_BASE_URL + HOME_ASSISTANT_TOKEN
  * - LINE:      LINE_CHANNEL_ACCESS_TOKEN (+ optional LINE_CHANNEL_SECRET)
  * - Viber:     VIBER_AUTH_TOKEN
  * - DingTalk:  DINGTALK_WEBHOOK_URL (+ optional DINGTALK_SECRET)
@@ -47,11 +55,16 @@ import { MatrixAdapter } from "./matrix.js";
 import { TeamsAdapter } from "./teams.js";
 import { SMSAdapter } from "./sms.js";
 import { MastodonAdapter } from "./mastodon.js";
-import { WeChatAdapter } from "./wechat.js";
+import { WeChatAdapter, WeComAdapter } from "./wechat.js";
 import { LineAdapter } from "./line.js";
 import { ViberAdapter } from "./viber.js";
 import { DingTalkAdapter } from "./dingtalk.js";
 import { FeishuAdapter } from "./feishu.js";
+import { BlueBubblesAdapter } from "./bluebubbles.js";
+import { QQBotAdapter } from "./qq.js";
+import { MattermostAdapter } from "./mattermost.js";
+import { HomeAssistantAdapter } from "./home-assistant.js";
+import { WeixinOfficialAccountAdapter } from "./weixin.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -110,6 +123,21 @@ export interface ChannelsConfig {
     readonly agentId?: string;
     readonly webhookUrl?: string;
   };
+  readonly wecom?: {
+    readonly corpId?: string;
+    readonly corpSecret?: string;
+    readonly agentId?: string;
+    readonly webhookUrl?: string;
+  };
+  readonly weixin?: { readonly appId: string; readonly appSecret: string };
+  readonly bluebubbles?: {
+    readonly baseUrl: string;
+    readonly password: string;
+    readonly method?: "apple-script" | "private-api";
+  };
+  readonly qq?: { readonly accessToken: string; readonly sandbox?: boolean };
+  readonly mattermost?: { readonly baseUrl: string; readonly token: string };
+  readonly homeAssistant?: { readonly baseUrl: string; readonly token: string };
   readonly line?: {
     readonly channelAccessToken: string;
     readonly channelSecret?: string;
@@ -179,10 +207,16 @@ const DETECTORS: readonly ChannelDetector[] = [
   smsDetector(),
   mastodonDetector(),
   wechatDetector(),
+  wecomDetector(),
+  weixinDetector(),
   lineDetector(),
   viberDetector(),
   dingtalkDetector(),
   feishuDetector(),
+  blueBubblesDetector(),
+  qqBotDetector(),
+  mattermostDetector(),
+  homeAssistantDetector(),
 ];
 
 // ── Public API ────────────────────────────────────────────
@@ -1072,6 +1106,180 @@ function feishuDetector(): ChannelDetector {
             : eId && eSec
               ? "Credentials loaded from FEISHU_APP_ID + FEISHU_APP_SECRET"
               : "Not configured (need both app id and secret)",
+      };
+    },
+  };
+}
+
+function wecomDetector(): ChannelDetector {
+  const type: ChannelType = "wecom";
+  const envVars = [
+    "WECOM_WEBHOOK_URL",
+    "WECOM_CORP_ID",
+    "WECOM_CORP_SECRET",
+    "WECOM_AGENT_ID",
+  ] as const;
+  const setupHint =
+    "Set WECOM_WEBHOOK_URL or WECOM_CORP_ID + WECOM_CORP_SECRET + WECOM_AGENT_ID";
+
+  function resolve(config: ChannelsConfig | null) {
+    const webhookUrl = config?.wecom?.webhookUrl ?? process.env["WECOM_WEBHOOK_URL"];
+    const corpId = config?.wecom?.corpId ?? process.env["WECOM_CORP_ID"];
+    const corpSecret = config?.wecom?.corpSecret ?? process.env["WECOM_CORP_SECRET"];
+    const agentId = config?.wecom?.agentId ?? process.env["WECOM_AGENT_ID"];
+    return webhookUrl || (corpId && corpSecret && agentId)
+      ? { webhookUrl, corpId, corpSecret, agentId }
+      : null;
+  }
+
+  return credentialDetector({
+    type,
+    envVars,
+    setupHint,
+    hasEnv: () =>
+      Boolean(process.env["WECOM_WEBHOOK_URL"]) ||
+      Boolean(process.env["WECOM_CORP_ID"] && process.env["WECOM_CORP_SECRET"] && process.env["WECOM_AGENT_ID"]),
+    hasConfig: (config) =>
+      Boolean(config?.wecom?.webhookUrl) ||
+      Boolean(config?.wecom?.corpId && config?.wecom?.corpSecret && config?.wecom?.agentId),
+    resolveAdapter(config) {
+      const creds = resolve(config);
+      return creds ? new WeComAdapter(creds) : null;
+    },
+    configuredReason: "WeCom credentials resolved",
+    missingReason: "No WeCom credentials found",
+  });
+}
+
+function weixinDetector(): ChannelDetector {
+  return credentialDetector({
+    type: "weixin",
+    envVars: ["WEIXIN_APP_ID", "WEIXIN_APP_SECRET"],
+    setupHint: "Set WEIXIN_APP_ID and WEIXIN_APP_SECRET",
+    hasEnv: () => Boolean(process.env["WEIXIN_APP_ID"] && process.env["WEIXIN_APP_SECRET"]),
+    hasConfig: (config) => Boolean(config?.weixin?.appId && config?.weixin?.appSecret),
+    resolveAdapter(config) {
+      const appId = config?.weixin?.appId ?? process.env["WEIXIN_APP_ID"];
+      const appSecret = config?.weixin?.appSecret ?? process.env["WEIXIN_APP_SECRET"];
+      return appId && appSecret ? new WeixinOfficialAccountAdapter({ appId, appSecret }) : null;
+    },
+    configuredReason: "Weixin credentials resolved",
+    missingReason: "No Weixin credentials found",
+  });
+}
+
+function blueBubblesDetector(): ChannelDetector {
+  return credentialDetector({
+    type: "bluebubbles",
+    envVars: ["BLUEBUBBLES_BASE_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_METHOD"],
+    setupHint: "Set BLUEBUBBLES_BASE_URL and BLUEBUBBLES_PASSWORD",
+    hasEnv: () => Boolean(process.env["BLUEBUBBLES_BASE_URL"] && process.env["BLUEBUBBLES_PASSWORD"]),
+    hasConfig: (config) => Boolean(config?.bluebubbles?.baseUrl && config?.bluebubbles?.password),
+    resolveAdapter(config) {
+      const baseUrl = config?.bluebubbles?.baseUrl ?? process.env["BLUEBUBBLES_BASE_URL"];
+      const password = config?.bluebubbles?.password ?? process.env["BLUEBUBBLES_PASSWORD"];
+      const method =
+        config?.bluebubbles?.method ??
+        (process.env["BLUEBUBBLES_METHOD"] as "apple-script" | "private-api" | undefined);
+      return baseUrl && password ? new BlueBubblesAdapter({ baseUrl, password, method }) : null;
+    },
+    configuredReason: "BlueBubbles credentials resolved",
+    missingReason: "No BlueBubbles credentials found",
+  });
+}
+
+function qqBotDetector(): ChannelDetector {
+  return credentialDetector({
+    type: "qq",
+    envVars: ["QQ_BOT_ACCESS_TOKEN", "QQ_BOT_SANDBOX"],
+    setupHint: "Set QQ_BOT_ACCESS_TOKEN",
+    hasEnv: () => Boolean(process.env["QQ_BOT_ACCESS_TOKEN"]),
+    hasConfig: (config) => Boolean(config?.qq?.accessToken),
+    resolveAdapter(config) {
+      const accessToken = config?.qq?.accessToken ?? process.env["QQ_BOT_ACCESS_TOKEN"];
+      const sandbox = config?.qq?.sandbox ?? process.env["QQ_BOT_SANDBOX"] === "1";
+      return accessToken ? new QQBotAdapter({ accessToken, sandbox }) : null;
+    },
+    configuredReason: "QQ Bot credentials resolved",
+    missingReason: "No QQ Bot credentials found",
+  });
+}
+
+function mattermostDetector(): ChannelDetector {
+  return credentialDetector({
+    type: "mattermost",
+    envVars: ["MATTERMOST_BASE_URL", "MATTERMOST_TOKEN"],
+    setupHint: "Set MATTERMOST_BASE_URL and MATTERMOST_TOKEN",
+    hasEnv: () => Boolean(process.env["MATTERMOST_BASE_URL"] && process.env["MATTERMOST_TOKEN"]),
+    hasConfig: (config) => Boolean(config?.mattermost?.baseUrl && config?.mattermost?.token),
+    resolveAdapter(config) {
+      const baseUrl = config?.mattermost?.baseUrl ?? process.env["MATTERMOST_BASE_URL"];
+      const token = config?.mattermost?.token ?? process.env["MATTERMOST_TOKEN"];
+      return baseUrl && token ? new MattermostAdapter({ baseUrl, token }) : null;
+    },
+    configuredReason: "Mattermost credentials resolved",
+    missingReason: "No Mattermost credentials found",
+  });
+}
+
+function homeAssistantDetector(): ChannelDetector {
+  return credentialDetector({
+    type: "home-assistant",
+    envVars: ["HOME_ASSISTANT_BASE_URL", "HOME_ASSISTANT_TOKEN"],
+    setupHint: "Set HOME_ASSISTANT_BASE_URL and HOME_ASSISTANT_TOKEN",
+    hasEnv: () => Boolean(process.env["HOME_ASSISTANT_BASE_URL"] && process.env["HOME_ASSISTANT_TOKEN"]),
+    hasConfig: (config) => Boolean(config?.homeAssistant?.baseUrl && config?.homeAssistant?.token),
+    resolveAdapter(config) {
+      const baseUrl = config?.homeAssistant?.baseUrl ?? process.env["HOME_ASSISTANT_BASE_URL"];
+      const token = config?.homeAssistant?.token ?? process.env["HOME_ASSISTANT_TOKEN"];
+      return baseUrl && token ? new HomeAssistantAdapter({ baseUrl, token }) : null;
+    },
+    configuredReason: "Home Assistant credentials resolved",
+    missingReason: "No Home Assistant credentials found",
+  });
+}
+
+function credentialDetector(options: {
+  readonly type: ChannelType;
+  readonly envVars: readonly string[];
+  readonly setupHint: string;
+  readonly hasEnv: () => boolean;
+  readonly hasConfig: (config: ChannelsConfig | null) => boolean;
+  readonly resolveAdapter: (config: ChannelsConfig | null) => ChannelAdapter | null;
+  readonly configuredReason: string;
+  readonly missingReason: string;
+}): ChannelDetector {
+  return {
+    type: options.type,
+    envVars: options.envVars,
+    setupHint: options.setupHint,
+    detect(): DetectedChannel {
+      const available = options.hasEnv();
+      return {
+        type: options.type,
+        available,
+        reason: available ? `${options.envVars[0]} is set` : options.setupHint,
+        envVars: options.envVars,
+      };
+    },
+    resolve(config) {
+      const adapter = options.resolveAdapter(config);
+      return adapter
+        ? { type: options.type, adapter, reason: options.configuredReason }
+        : { type: options.type, adapter: null, reason: options.missingReason };
+    },
+    status(config) {
+      const fromConfig = options.hasConfig(config);
+      const fromEnv = options.hasEnv();
+      return {
+        type: options.type,
+        configured: fromConfig || fromEnv,
+        credentialSource: fromConfig ? "config-file" : fromEnv ? "env-var" : "none",
+        reason: fromConfig
+          ? "Credentials loaded from channels.json"
+          : fromEnv
+            ? "Credentials loaded from environment"
+            : "Not configured",
       };
     },
   };

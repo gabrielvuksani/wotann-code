@@ -253,8 +253,8 @@ const handleCrewAssemble: Handler = async (params) => {
   };
 };
 
-// dag.runDag — uses the echo fixture when no runner supplied (honest:
-// tasks visible, topological waves reported, no fake completion).
+// dag.runDag — uses the built-in pure runner when no external runner is
+// supplied: noop/constant/join execute; unsupported task types fail honestly.
 const handleDagRun: Handler = async (params) => {
   const dagRaw = asObject(params["dag"]);
   const dag: Dag = {

@@ -83,6 +83,9 @@ import { resolveHaptic } from "../mobile/haptic-feedback.js";
 import type { HapticPattern } from "../mobile/haptic-feedback.js";
 import { isWithinWorkspace } from "../sandbox/security.js";
 import { getProviderService } from "../providers/provider-service.js";
+import { AUTH_EXEMPT_METHODS as SHARED_AUTH_EXEMPT_METHODS } from "../daemon/auth-handshake-config.js";
+import { ecdhHkdfSaltBuffer } from "../daemon/ecdh-protocol.js";
+import { RPC_DAEMON_METHOD_SET_HASH, RPC_PROTOCOL_VERSION } from "../daemon/rpc-protocol.js";
 
 // ── Types ───────────────────────────────────────────────
 
@@ -105,17 +108,24 @@ export interface CompanionMessage {
 export interface CompanionResponse {
   readonly result?: unknown;
   readonly error?: { code: number; message: string };
+  readonly meta?: {
+    readonly auth?: {
+      readonly rotationDue?: boolean;
+      readonly rotationDueAt?: string;
+    };
+  };
   readonly id: string | number;
 }
 
 interface BonjourPairingOffer {
   readonly requestId: string;
+  readonly nonce: string;
   readonly pin: string;
   readonly expiresAt: string;
 }
 
 interface CompanionRemoteEndpoint {
-  readonly kind: "configured" | "tailnet";
+  readonly kind: "configured" | "tailnet" | "cloudflare-tunnel";
   readonly label: string;
   readonly host: string;
   readonly port: number;
@@ -126,7 +136,7 @@ interface CompanionRemoteEndpoint {
 }
 
 interface CompanionRemoteSetupOption {
-  readonly id: "tailscale" | "configured-url";
+  readonly id: "tailscale" | "cloudflare-tunnel" | "configured-url";
   readonly label: string;
   readonly detail: string;
   readonly command?: string;
@@ -136,7 +146,7 @@ interface CompanionRemoteSetupOption {
 
 interface CompanionRemoteAccessStatus {
   readonly status: "ready" | "missing-endpoint";
-  readonly mode: "tailscale" | "configured-url" | "unconfigured";
+  readonly mode: "tailscale" | "cloudflare-tunnel" | "configured-url" | "unconfigured";
   readonly message: string;
   readonly endpoints: CompanionRemoteEndpoint[];
   readonly setupOptions: CompanionRemoteSetupOption[];
@@ -235,10 +245,19 @@ interface BridgeRPCStreamEvent {
 }
 
 interface BridgeRPCHandler {
-  handleMessage(raw: string): Promise<BridgeRPCResponse | AsyncGenerator<BridgeRPCStreamEvent>>;
+  handleMessage(
+    raw: string,
+    context?: {
+      readonly companionAuth?: {
+        readonly sessionId: string;
+        readonly deviceId: string;
+      };
+    },
+  ): Promise<BridgeRPCResponse | AsyncGenerator<BridgeRPCStreamEvent>>;
 }
 
 export type CompanionRPCMethod =
+  | "auth.rotate" // Rotate session auth token
   | "pair" // Complete pairing handshake
   | "pair.offer" // Issue one-time pairing offer for Bonjour-detected clients
   | "pair.local" // Direct local pairing via Bonjour/manual connect
@@ -297,6 +316,7 @@ export class PairingManager {
   private readonly devices: Map<string, CompanionDevice> = new Map();
   private readonly pendingPairings: Map<string, PairingRequest> = new Map();
   private readonly sessions: Map<string, PairingSession> = new Map();
+  private readonly consumedPairingRequests: Map<string, number> = new Map();
   private readonly maxDevices: number;
   private readonly secureAuth: SecureAuthManager;
   // Wave 6-KK / H-24 — instance-level SQLite handle (QB #7) so the
@@ -330,12 +350,32 @@ export class PairingManager {
     }
   }
 
+  private getActiveDeviceCount(): number {
+    return [...this.devices.values()].filter((device) => device.paired && !device.revokedAt).length;
+  }
+
+  private rememberConsumedPairingRequest(requestId: string): void {
+    const now = Date.now();
+    this.consumedPairingRequests.set(requestId, now + 10 * 60_000);
+    if (this.consumedPairingRequests.size > 1024) {
+      const oldest = this.consumedPairingRequests.keys().next().value as string | undefined;
+      if (oldest) this.consumedPairingRequests.delete(oldest);
+    }
+  }
+
+  private pruneConsumedPairingRequests(): void {
+    const now = Date.now();
+    for (const [requestId, expiresAt] of this.consumedPairingRequests) {
+      if (expiresAt <= now) this.consumedPairingRequests.delete(requestId);
+    }
+  }
+
   private upsertDeviceSession(
     deviceName: string,
     deviceId: string,
   ): { device: CompanionDevice; sessionId: string } {
     const existingDevice = this.devices.get(deviceId);
-    if (!existingDevice && this.devices.size >= this.maxDevices) {
+    if (!existingDevice && this.getActiveDeviceCount() >= this.maxDevices) {
       throw new Error(`Maximum ${this.maxDevices} devices allowed`);
     }
 
@@ -345,6 +385,7 @@ export class PairingManager {
       platform: "ios",
       lastSeen: new Date().toISOString(),
       paired: true,
+      revokedAt: undefined,
       capabilities: ["voice-input", "push-notify", "file-share", "sync-history", "remote-control"],
     };
     this.devices.set(deviceId, device);
@@ -375,11 +416,13 @@ export class PairingManager {
    */
   generatePairingRequest(): {
     pin: string;
+    nonce: string;
     requestId: string;
     expiresAt: string;
     publicKey: string;
   } {
     const pin = randomBytes(3).toString("hex").toUpperCase(); // 6-char hex PIN
+    const nonce = randomBytes(16).toString("base64url");
     const requestId = randomUUID();
     const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString(); // 5 min expiry
 
@@ -391,12 +434,14 @@ export class PairingManager {
       deviceName: "",
       platform: "ios",
       publicKey: keyPair.publicKey,
+      privateKey: keyPair.privateKey,
       pin,
+      nonce,
       timestamp: new Date().toISOString(),
       expiresAt,
     });
 
-    return { pin, requestId, expiresAt, publicKey: keyPair.publicKey };
+    return { pin, nonce, requestId, expiresAt, publicKey: keyPair.publicKey };
   }
 
   /**
@@ -409,9 +454,14 @@ export class PairingManager {
     deviceName: string,
     deviceId: string,
     devicePublicKey?: string,
+    nonce?: string,
   ): { success: boolean; sessionId?: string; error?: string } {
+    this.pruneConsumedPairingRequests();
     const request = this.pendingPairings.get(requestId);
     if (!request) {
+      if (this.consumedPairingRequests.has(requestId)) {
+        return { success: false, error: "Pairing request already redeemed" };
+      }
       return { success: false, error: "Invalid or expired pairing request" };
     }
 
@@ -437,22 +487,29 @@ export class PairingManager {
       return { success: false, error: "Invalid PIN" };
     }
 
-    // Use SecureAuthManager for real ECDH pairing when device provides a public key
-    if (devicePublicKey && request.publicKey) {
-      const pairingResult = this.secureAuth.verifyPairing({
-        deviceId,
-        deviceName,
-        devicePublicKey,
-        pin: request.pin,
-        requestId,
-      });
-      if (!pairingResult.success) {
+    if (!nonce || typeof nonce !== "string") {
+      return { success: false, error: "Pairing request requires nonce" };
+    }
+    const providedNonceBuf = Buffer.from(nonce, "utf8");
+    const expectedNonceBuf = Buffer.from(request.nonce, "utf8");
+    if (
+      providedNonceBuf.length !== expectedNonceBuf.length ||
+      !timingSafeEqual(providedNonceBuf, expectedNonceBuf)
+    ) {
+      return { success: false, error: "Invalid nonce" };
+    }
+
+    if (devicePublicKey && request.privateKey) {
+      try {
+        this.secureAuth.deriveSharedSecret(request.privateKey, devicePublicKey, request.nonce);
+      } catch {
         return { success: false, error: "ECDH key exchange failed" };
       }
     }
 
     const { sessionId } = this.upsertDeviceSession(deviceName, deviceId);
     this.pendingPairings.delete(requestId);
+    this.rememberConsumedPairingRequest(requestId);
 
     return { success: true, sessionId };
   }
@@ -477,15 +534,20 @@ export class PairingManager {
   completeLocalPairing(
     requestId: string,
     pin: string,
+    nonce: string,
     deviceName: string,
     deviceId: string,
   ): { success: boolean; sessionId?: string; error?: string } {
+    this.pruneConsumedPairingRequests();
     // Reject empty/non-string inputs early (fail-CLOSED, QB#6).
     if (!requestId || typeof requestId !== "string") {
       return { success: false, error: "Local pairing requires a valid requestId" };
     }
     if (!pin || typeof pin !== "string") {
       return { success: false, error: "Local pairing requires a valid PIN" };
+    }
+    if (!nonce || typeof nonce !== "string") {
+      return { success: false, error: "Local pairing requires a valid nonce" };
     }
     if (!deviceName || typeof deviceName !== "string") {
       return { success: false, error: "Local pairing requires a deviceName" };
@@ -496,6 +558,9 @@ export class PairingManager {
 
     const request = this.pendingPairings.get(requestId);
     if (!request) {
+      if (this.consumedPairingRequests.has(requestId)) {
+        return { success: false, error: "Pairing request already redeemed" };
+      }
       return { success: false, error: "Invalid or expired pairing request" };
     }
 
@@ -514,9 +579,19 @@ export class PairingManager {
       return { success: false, error: "Invalid PIN" };
     }
 
+    const providedNonceBuf = Buffer.from(nonce, "utf8");
+    const expectedNonceBuf = Buffer.from(request.nonce, "utf8");
+    if (
+      providedNonceBuf.length !== expectedNonceBuf.length ||
+      !timingSafeEqual(providedNonceBuf, expectedNonceBuf)
+    ) {
+      return { success: false, error: "Invalid nonce" };
+    }
+
     try {
       const { sessionId } = this.upsertDeviceSession(deviceName, deviceId);
       this.pendingPairings.delete(requestId);
+      this.rememberConsumedPairingRequest(requestId);
       return { success: true, sessionId };
     } catch (error) {
       return {
@@ -530,9 +605,17 @@ export class PairingManager {
    * Remove a paired device.
    */
   unpairDevice(deviceId: string): boolean {
-    const removed = this.devices.delete(deviceId);
-    // Wave 6-KK / H-24: also drop persisted row.
-    this.persistence?.delete(deviceId);
+    const existing = this.devices.get(deviceId);
+    const removed = Boolean(existing?.paired && !existing.revokedAt);
+    if (existing) {
+      const revoked: CompanionDevice = {
+        ...existing,
+        paired: false,
+        revokedAt: new Date().toISOString(),
+      };
+      this.devices.set(deviceId, revoked);
+      this.persistence?.put(deviceId, revoked);
+    }
     // Also remove associated sessions
     for (const [sessionId, session] of this.sessions) {
       if (session.device.id === deviceId) {
@@ -546,7 +629,7 @@ export class PairingManager {
    * Get all paired devices.
    */
   getPairedDevices(): readonly CompanionDevice[] {
-    return [...this.devices.values()];
+    return [...this.devices.values()].filter((device) => device.paired && !device.revokedAt);
   }
 
   /**
@@ -580,7 +663,7 @@ export class PairingManager {
    */
   touchDevice(deviceId: string): void {
     const device = this.devices.get(deviceId);
-    if (device) {
+    if (device && device.paired && !device.revokedAt) {
       const updated: CompanionDevice = { ...device, lastSeen: new Date().toISOString() };
       this.devices.set(deviceId, updated);
       // Wave 6-KK / H-24: mirror lastSeen so doctor / diagnostics can
@@ -598,6 +681,7 @@ export class PairingManager {
   generateQRData(
     requestId: string,
     pin: string,
+    nonce: string,
     host: string,
     port: number,
     remoteAccess?: CompanionRemoteAccessStatus,
@@ -605,6 +689,7 @@ export class PairingManager {
     const params = new URLSearchParams({
       id: requestId,
       pin,
+      nonce,
       host,
       port: String(port),
     });
@@ -635,7 +720,10 @@ export class CompanionRPCHandler {
   /**
    * Process an incoming RPC message.
    */
-  async handle(message: CompanionMessage): Promise<CompanionResponse> {
+  async handle(
+    message: CompanionMessage,
+    context: CompanionRPCContext = {},
+  ): Promise<CompanionResponse> {
     const handler = this.handlers.get(message.method);
     if (!handler) {
       return {
@@ -645,7 +733,7 @@ export class CompanionRPCHandler {
     }
 
     try {
-      const result = await handler(message.params);
+      const result = await handler(message.params, context);
       return { result, id: message.id };
     } catch (error) {
       return {
@@ -666,7 +754,28 @@ export class CompanionRPCHandler {
   }
 }
 
-type RPCHandler = (params: Record<string, unknown>) => Promise<unknown>;
+interface CompanionRPCContext {
+  readonly authRecord?: AuthTokenRecord | null;
+}
+
+type RPCHandler = (
+  params: Record<string, unknown>,
+  context?: CompanionRPCContext,
+) => Promise<unknown>;
+
+function assertCompanionRpcDeviceParam(
+  context: CompanionRPCContext | undefined,
+  field: string,
+  value: unknown,
+): void {
+  const callerDeviceId = context?.authRecord?.deviceId;
+  if (!callerDeviceId || typeof value !== "string") return;
+  if (value !== callerDeviceId) {
+    throw new Error(
+      `${field} unauthorized: authenticated companion device ${callerDeviceId} cannot act as ${value}`,
+    );
+  }
+}
 
 function normalizeP256PublicKey(publicKey: Buffer): Buffer {
   if (publicKey.length === 65 && publicKey[0] === 0x04) return publicKey;
@@ -689,6 +798,10 @@ export interface AuthTokenRecord {
   readonly deviceId: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
+  readonly rotationDueAt: number;
+  readonly rotatedAt?: number;
+  readonly replacedByHash?: string;
+  readonly rotationDue?: boolean;
 }
 
 interface PersistedAuthTokenRecord {
@@ -697,6 +810,17 @@ interface PersistedAuthTokenRecord {
   readonly deviceId: string;
   readonly issuedAt: number;
   readonly expiresAt: number;
+  readonly rotationDueAt?: number;
+  readonly rotatedAt?: number;
+  readonly replacedByHash?: string;
+}
+
+export interface AuthTokenRotationResult {
+  readonly success: boolean;
+  readonly authToken?: string;
+  readonly expiresAt?: string;
+  readonly rotationDueAt?: string;
+  readonly error?: string;
 }
 
 /**
@@ -704,21 +828,24 @@ interface PersistedAuthTokenRecord {
  * (to obtain a token in the first place), health-check, or the ECDH key
  * exchange that establishes an encrypted channel before pairing.
  */
-export const AUTH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
-  "pair",
-  "pair.offer",
-  "pair.local",
-  "security.keyExchange",
-  "ping",
-]);
+export const AUTH_EXEMPT_METHODS: ReadonlySet<string> = SHARED_AUTH_EXEMPT_METHODS;
 
 export class AuthTokenStore {
   private readonly tokens: Map<string, AuthTokenRecord> = new Map();
   private readonly sessionTimeoutMs: number;
+  private readonly rotationIntervalMs: number;
+  private readonly rotationGraceMs: number;
   private readonly persistence: SQLiteKvStore | null;
 
-  constructor(sessionTimeoutMs: number = 24 * 60 * 60_000, persistPath?: string) {
+  constructor(
+    sessionTimeoutMs: number = 7 * 24 * 60 * 60_000,
+    persistPath?: string,
+    rotationIntervalMs: number = 24 * 60 * 60_000,
+    rotationGraceMs: number = 5 * 60_000,
+  ) {
     this.sessionTimeoutMs = sessionTimeoutMs;
+    this.rotationIntervalMs = rotationIntervalMs;
+    this.rotationGraceMs = rotationGraceMs;
     const store = persistPath ? createSqliteKvStore(persistPath, "tokens") : null;
     this.persistence = store?.usable ? store : null;
 
@@ -753,6 +880,9 @@ export class AuthTokenStore {
           deviceId: value.deviceId,
           issuedAt: value.issuedAt,
           expiresAt: value.expiresAt,
+          rotationDueAt: value.rotationDueAt ?? value.issuedAt + this.rotationIntervalMs,
+          rotatedAt: value.rotatedAt,
+          replacedByHash: value.replacedByHash,
         });
       }
     }
@@ -769,6 +899,9 @@ export class AuthTokenStore {
       deviceId: record.deviceId,
       issuedAt: record.issuedAt,
       expiresAt: record.expiresAt,
+      rotationDueAt: record.rotationDueAt,
+      rotatedAt: record.rotatedAt,
+      replacedByHash: record.replacedByHash,
     } satisfies PersistedAuthTokenRecord);
   }
 
@@ -787,6 +920,7 @@ export class AuthTokenStore {
       deviceId,
       issuedAt: now,
       expiresAt: now + this.sessionTimeoutMs,
+      rotationDueAt: now + this.rotationIntervalMs,
     };
     this.tokens.set(key, record);
     this.persist(key, record);
@@ -807,7 +941,59 @@ export class AuthTokenStore {
       this.persistence?.delete(key);
       return null;
     }
-    return { ...record, token };
+    const now = Date.now();
+    if (record.rotatedAt && now > record.rotatedAt + this.rotationGraceMs) {
+      this.tokens.delete(key);
+      this.persistence?.delete(key);
+      return null;
+    }
+    return {
+      ...record,
+      token,
+      rotationDue: !record.rotatedAt && now >= record.rotationDueAt,
+    };
+  }
+
+  rotate(token: string | undefined | null): AuthTokenRotationResult {
+    if (!token || typeof token !== "string") {
+      return { success: false, error: "authToken required" };
+    }
+    const key = AuthTokenStore.tokenHash(token);
+    const record = this.validate(token);
+    if (!record) {
+      return { success: false, error: "invalid or expired authToken" };
+    }
+    if (record.rotatedAt) {
+      return { success: false, error: "token already rotated" };
+    }
+
+    const now = Date.now();
+    const authToken = randomBytes(32).toString("hex");
+    const newKey = AuthTokenStore.tokenHash(authToken);
+    const replacement: AuthTokenRecord = {
+      token: authToken,
+      sessionId: record.sessionId,
+      deviceId: record.deviceId,
+      issuedAt: now,
+      expiresAt: now + this.sessionTimeoutMs,
+      rotationDueAt: now + this.rotationIntervalMs,
+    };
+    const rotated: AuthTokenRecord = {
+      ...record,
+      rotatedAt: now,
+      replacedByHash: newKey,
+      rotationDue: false,
+    };
+    this.tokens.set(key, rotated);
+    this.persist(key, rotated);
+    this.tokens.set(newKey, replacement);
+    this.persist(newKey, replacement);
+    return {
+      success: true,
+      authToken,
+      expiresAt: new Date(replacement.expiresAt).toISOString(),
+      rotationDueAt: new Date(replacement.rotationDueAt).toISOString(),
+    };
   }
 
   /** Revoke a specific token (e.g. on unpair). */
@@ -952,7 +1138,7 @@ export class CompanionServer {
       port: resolveCompanionPort(),
       host: envResolvedHost,
       maxDevices: 3,
-      sessionTimeoutMs: 24 * 60 * 60_000, // 24 hours
+      sessionTimeoutMs: 7 * 24 * 60 * 60_000, // 7-day lifetime; tokens rotate every 24h
       enableTLS: true,
       ...config,
     };
@@ -1334,12 +1520,29 @@ export class CompanionServer {
       try {
         if (this.runtimeReady) await this.runtimeReady;
         let collected = "";
-        for await (const chunk of runtime.query({ prompt })) {
-          if (typeof chunk === "string") collected += chunk;
-          else if (chunk && typeof chunk === "object" && "content" in chunk) {
-            const c = (chunk as { content?: string }).content;
-            if (typeof c === "string") collected += c;
-          }
+        for await (const ev of runAgent({
+          prompt,
+          context: [],
+          tools: AGENT_TOOL_DEFINITIONS,
+          query: (o) => runtime.query(o),
+          executeTool: (name, input) =>
+            executeAgentTool(
+              name,
+              input,
+              buildAgentToolContext(runtime, {
+                workingDir: runtime.getWorkingDir(),
+                permissionMode: runtime.getPermissionMode() as
+                  | "ask-always"
+                  | "smart"
+                  | "auto-approve"
+                  | "autonomous"
+                  | undefined,
+              }),
+            ),
+        })) {
+          if ("kind" in ev) continue;
+          if (ev.type === "text") collected += ev.content;
+          if (ev.type === "error") return { success: false, result: ev.content };
         }
         return { success: true, result: collected };
       } catch (err) {
@@ -1435,12 +1638,15 @@ export class CompanionServer {
   private getRemoteAccessStatus(): CompanionRemoteAccessStatus {
     const endpoints = this.getRemoteEndpoints();
     const hasConfiguredEndpoint = endpoints.some((endpoint) => endpoint.kind === "configured");
+    const hasCloudflareTunnel = endpoints.some((endpoint) => endpoint.kind === "cloudflare-tunnel");
     const hasTailnetEndpoint = endpoints.some((endpoint) => endpoint.kind === "tailnet");
     const mode = hasConfiguredEndpoint
       ? "configured-url"
-      : hasTailnetEndpoint
-        ? "tailscale"
-        : "unconfigured";
+      : hasCloudflareTunnel
+        ? "cloudflare-tunnel"
+        : hasTailnetEndpoint
+          ? "tailscale"
+          : "unconfigured";
     const status = endpoints.length > 0 ? "ready" : "missing-endpoint";
     const setupOptions: CompanionRemoteSetupOption[] = [
       {
@@ -1450,6 +1656,16 @@ export class CompanionServer {
           "Install Tailscale on the Mac and iPhone, sign into the same tailnet, then reopen WOTANN link. WOTANN will advertise the 100.x tailnet address automatically.",
         url: "https://tailscale.com/download",
         recommended: true,
+      },
+      {
+        id: "cloudflare-tunnel",
+        label: "Cloudflare Tunnel",
+        detail:
+          "Run a named Cloudflare Tunnel or quick tunnel to the companion WebSocket port, then save its HTTPS URL. WOTANN converts it to WSS for iOS.",
+        command:
+          'printf \'{"cloudflareTunnelUrl":"https://your-tunnel.trycloudflare.com"}\\n\' > ~/.wotann/remote-access.json',
+        url: "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/",
+        recommended: false,
       },
       {
         id: "configured-url",
@@ -1470,7 +1686,7 @@ export class CompanionServer {
       message:
         status === "ready"
           ? "Off-WiFi access is ready through a remote endpoint advertised by this daemon."
-          : "No Tailscale or configured remote endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
+          : "No Tailscale or Cloudflare Tunnel endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
     };
   }
 
@@ -1485,7 +1701,8 @@ export class CompanionServer {
     }
     const configPath = resolveWotannHomeSubdir("remote-access.json");
     mkdirSync(resolveWotannHomeSubdir(), { recursive: true });
-    writeFileAtomic(configPath, `${JSON.stringify({ remoteUrl: rawUrl.trim() }, null, 2)}\n`, {
+    const key = endpoint.kind === "cloudflare-tunnel" ? "cloudflareTunnelUrl" : "remoteUrl";
+    writeFileAtomic(configPath, `${JSON.stringify({ [key]: rawUrl.trim() }, null, 2)}\n`, {
       mode: 0o600,
     });
     return this.getRemoteAccessStatus();
@@ -1548,8 +1765,12 @@ export class CompanionServer {
       const path = url.pathname && url.pathname !== "/" ? url.pathname : undefined;
       const query = url.search ? url.search.slice(1) : undefined;
       return {
-        kind: "configured",
-        label: "Remote Bridge",
+        kind: CompanionServer.isCloudflareTunnelHost(url.hostname)
+          ? "cloudflare-tunnel"
+          : "configured",
+        label: CompanionServer.isCloudflareTunnelHost(url.hostname)
+          ? "Cloudflare Tunnel"
+          : "Remote Bridge",
         host: url.hostname,
         port,
         scheme,
@@ -1575,6 +1796,10 @@ export class CompanionServer {
       if (!existsSync(configPath)) return null;
       const parsed = JSON.parse(readFileSync(configPath, "utf-8")) as unknown;
       return CompanionServer.firstConfigString(parsed, [
+        ["cloudflareTunnelUrl"],
+        ["cloudflare_tunnel_url"],
+        ["cloudflare", "tunnelUrl"],
+        ["cloudflare", "tunnel_url"],
         ["remoteUrl"],
         ["url"],
         ["endpoint"],
@@ -1593,6 +1818,10 @@ export class CompanionServer {
       if (!existsSync(configPath)) return null;
       const parsed = yamlParse(readFileSync(configPath, "utf-8")) as unknown;
       return CompanionServer.firstConfigString(parsed, [
+        ["cloudflareTunnelUrl"],
+        ["cloudflare_tunnel_url"],
+        ["cloudflare", "tunnelUrl"],
+        ["cloudflare", "tunnel_url"],
         ["remoteAccess", "url"],
         ["remote_access", "url"],
         ["remote", "url"],
@@ -1636,6 +1865,15 @@ export class CompanionServer {
     return first === 100 && second >= 64 && second <= 127;
   }
 
+  private static isCloudflareTunnelHost(hostname: string): boolean {
+    const normalized = hostname.toLowerCase();
+    return (
+      normalized.endsWith(".trycloudflare.com") ||
+      normalized.endsWith(".cfargotunnel.com") ||
+      normalized.endsWith(".cloudflareaccess.com")
+    );
+  }
+
   getBonjourTxtRecords(): string[] {
     const offer = this.getOrCreateBonjourPairingOffer();
     return [
@@ -1644,6 +1882,7 @@ export class CompanionServer {
       "scheme=ws",
       `requestId=${offer.requestId}`,
       `pin=${offer.pin}`,
+      `nonce=${offer.nonce}`,
       `expiresAt=${offer.expiresAt}`,
     ];
   }
@@ -1660,6 +1899,7 @@ export class CompanionServer {
     const request = this.pairingManager.generatePairingRequest();
     this.bonjourPairingOffer = {
       requestId: request.requestId,
+      nonce: request.nonce,
       pin: request.pin,
       expiresAt: request.expiresAt,
     };
@@ -1732,6 +1972,7 @@ export class CompanionServer {
   generatePairingQR(): {
     qrData: string;
     requestId: string;
+    nonce: string;
     pin: string;
     expiresAt: string;
     host: string;
@@ -1739,13 +1980,14 @@ export class CompanionServer {
     remoteEndpoints: CompanionRemoteEndpoint[];
     remoteAccess: CompanionRemoteAccessStatus;
   } {
-    const { pin, requestId, expiresAt } = this.pairingManager.generatePairingRequest();
-    this.setBonjourPairingOffer({ requestId, pin, expiresAt });
+    const { pin, nonce, requestId, expiresAt } = this.pairingManager.generatePairingRequest();
+    this.setBonjourPairingOffer({ requestId, nonce, pin, expiresAt });
     const remoteAccess = this.getRemoteAccessStatus();
     const host = this.getAdvertisedHost();
     const qrData = this.pairingManager.generateQRData(
       requestId,
       pin,
+      nonce,
       host,
       this.config.port,
       remoteAccess,
@@ -1753,6 +1995,7 @@ export class CompanionServer {
     return {
       qrData,
       requestId,
+      nonce,
       pin,
       expiresAt,
       host,
@@ -1920,6 +2163,7 @@ export class CompanionServer {
     const params = parsed.params ?? {};
     const requestId = typeof params["requestId"] === "string" ? params["requestId"] : "";
     const pin = typeof params["pin"] === "string" ? params["pin"] : "";
+    const nonce = typeof params["nonce"] === "string" ? params["nonce"] : "";
     const deviceName = typeof params["deviceName"] === "string" ? params["deviceName"] : "";
     const deviceId = typeof params["deviceId"] === "string" ? params["deviceId"] : "";
 
@@ -1938,24 +2182,37 @@ export class CompanionServer {
     }
 
     // Argument shape check.
-    if (!requestId || !pin || !deviceName || !deviceId) {
+    if (!requestId || !pin || !nonce || !deviceName || !deviceId) {
       this.logPairLocalAttempt(sourceIp, deviceId || "<missing>", "missing_args");
       return {
         result: {
           success: false,
-          error: "pair.local requires requestId, pin, deviceName, and deviceId",
+          error: "pair.local requires requestId, pin, nonce, deviceName, and deviceId",
         },
         error: { code: -32602, message: "invalid_params" },
         id: parsed.id,
       };
     }
 
-    const result = this.pairingManager.completeLocalPairing(requestId, pin, deviceName, deviceId);
+    const result = this.pairingManager.completeLocalPairing(requestId, pin, nonce, deviceName, deviceId);
 
     if (result.success && result.sessionId) {
       const authToken = this.authTokens.issue(result.sessionId, deviceId);
+      const authRecord = this.authTokens.validate(authToken);
       this.logPairLocalAttempt(sourceIp, deviceId, "ok");
-      return { result: { ...result, authToken }, id: parsed.id };
+      return {
+        result: {
+          ...result,
+          authToken,
+          authTokenExpiresAt: authRecord ? new Date(authRecord.expiresAt).toISOString() : undefined,
+          authTokenRotationDueAt: authRecord
+            ? new Date(authRecord.rotationDueAt).toISOString()
+            : undefined,
+          protocolVersion: RPC_PROTOCOL_VERSION,
+          handlerSetHash: RPC_DAEMON_METHOD_SET_HASH,
+        },
+        id: parsed.id,
+      };
     }
 
     // Map error string back to an outcome code for the audit log.
@@ -1990,16 +2247,17 @@ export class CompanionServer {
     }
 
     // SECURITY (B1): enforce session-token auth on all non-exempt RPC methods.
-    // Exempt methods are the bootstrapping/health endpoints (pair, pair.local,
-    // security.keyExchange, ping). Every other method must include a valid
+    // Exempt methods are generated from the shared companion WebSocket
+    // protocol manifest. Every other method must include a valid
     // `authToken` in params, otherwise we reject with { ok: false, error: "unauthorized" }.
+    let authRecord: AuthTokenRecord | null = null;
     if (!AUTH_EXEMPT_METHODS.has(parsed.method)) {
       const token =
         typeof parsed.params?.["authToken"] === "string"
           ? (parsed.params["authToken"] as string)
           : "";
-      const record = this.authTokens.validate(token);
-      if (!record) {
+      authRecord = this.authTokens.validate(token);
+      if (!authRecord) {
         this.sendRPCResponse(ws, parsed.method, {
           result: { ok: false, error: "unauthorized" },
           error: { code: -32001, message: "unauthorized" },
@@ -2011,7 +2269,7 @@ export class CompanionServer {
 
     if (parsed.method === "chat.send") {
       if (this.bridgeRpcHandler) {
-        await this.handleBridgeRPC(ws, raw, parsed);
+        await this.handleBridgeRPC(ws, raw, parsed, authRecord);
         return;
       }
       await this.handleChatSend(ws, parsed);
@@ -2029,13 +2287,13 @@ export class CompanionServer {
     }
 
     if (this.rpcHandler.has(parsed.method)) {
-      const response = await this.rpcHandler.handle(parsed);
-      this.sendRPCResponse(ws, parsed.method, response);
+      const response = await this.rpcHandler.handle(parsed, { authRecord });
+      this.sendRPCResponse(ws, parsed.method, this.withAuthRotationMeta(response, authRecord));
       return;
     }
 
     if (this.bridgeRpcHandler) {
-      await this.handleBridgeRPC(ws, raw, parsed);
+      await this.handleBridgeRPC(ws, raw, parsed, authRecord);
       return;
     }
 
@@ -2049,6 +2307,7 @@ export class CompanionServer {
     ws: WebSocketLike,
     raw: string,
     parsed: CompanionMessage,
+    authRecord: AuthTokenRecord | null,
   ): Promise<void> {
     const isChatSend = parsed.method === "chat.send";
     const chatConversationId = this.conversationIdFromChatParams(parsed.params);
@@ -2071,7 +2330,25 @@ export class CompanionServer {
       );
     }
 
-    const result = await this.bridgeRpcHandler?.handleMessage(raw);
+    const { authToken: _authToken, ...bridgeParams } = parsed.params;
+    const bridgeRaw = JSON.stringify({
+      jsonrpc: "2.0",
+      method: parsed.method,
+      id: parsed.id,
+      params: bridgeParams,
+    });
+
+    const result = await this.bridgeRpcHandler?.handleMessage(
+      bridgeRaw,
+      authRecord
+        ? {
+            companionAuth: {
+              sessionId: authRecord.sessionId,
+              deviceId: authRecord.deviceId,
+            },
+          }
+        : undefined,
+    );
     if (!result) {
       this.sendRPCResponse(ws, parsed.method, {
         error: { code: -32603, message: "Bridge RPC unavailable" },
@@ -2165,6 +2442,24 @@ export class CompanionServer {
       : { jsonrpc: "2.0", ...response };
 
     ws.send(JSON.stringify(enrichedResponse));
+  }
+
+  private withAuthRotationMeta(
+    response: CompanionResponse,
+    record: AuthTokenRecord | null,
+  ): CompanionResponse {
+    if (!record?.rotationDue) return response;
+    return {
+      ...response,
+      meta: {
+        ...response.meta,
+        auth: {
+          ...response.meta?.auth,
+          rotationDue: true,
+          rotationDueAt: new Date(record.rotationDueAt).toISOString(),
+        },
+      },
+    };
   }
 
   private sendStreamEvent(ws: WebSocketLike, event: StreamEvent): void {
@@ -2482,7 +2777,7 @@ export class CompanionServer {
     // iOS sends its public key as base64-encoded raw representation (65 bytes
     // uncompressed SEC 1 for P-256). We generate a server key pair on the same
     // curve, derive a shared secret via ECDH, then derive an AES-256 symmetric
-    // key using HKDF-SHA256 with salt "wotann-v1" — matching the iOS CryptoKit
+    // key using the shared manifest's HKDF-SHA256 salt — matching iOS CryptoKit
     // ECDHManager implementation exactly.
     this.rpcHandler.register("security.keyExchange", async (params) => {
       const clientPublicKeyB64 = (params["publicKey"] as string | undefined) ?? "";
@@ -2506,10 +2801,10 @@ export class CompanionServer {
         // Derive the shared secret using the client's public key
         const sharedSecret = ecdh.computeSecret(clientPubRaw);
 
-        // Derive AES-256 symmetric key via HKDF-SHA256 with salt "wotann-v1"
-        // This matches iOS: HKDF<SHA256>(salt: "wotann-v1", sharedInfo: empty, outputByteCount: 32)
-        const salt = Buffer.from("wotann-v1", "utf8");
-        const derivedKey = Buffer.from(hkdfSync("sha256", sharedSecret, salt, Buffer.alloc(0), 32));
+        // Derive AES-256 symmetric key via the shared cross-surface HKDF salt.
+        const derivedKey = Buffer.from(
+          hkdfSync("sha256", sharedSecret, ecdhHkdfSaltBuffer(), Buffer.alloc(0), 32),
+        );
 
         // Store the derived key for this device/connection for message encryption
         this.storeDeviceEncryptionKey(deviceId, derivedKey);
@@ -2602,8 +2897,12 @@ export class CompanionServer {
     // ── iOS Surface Handlers ────────────────────────────
 
     // node.register — register a companion node's capabilities
-    this.rpcHandler.register("node.register", async (params) => {
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+    this.rpcHandler.register("node.register", async (params, context) => {
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       const capabilities = Array.isArray(params["capabilities"])
         ? (params["capabilities"] as string[])
         : [];
@@ -2621,10 +2920,14 @@ export class CompanionServer {
     });
 
     // node.result — receive a task result from a companion node
-    this.rpcHandler.register("node.result", async (params) => {
+    this.rpcHandler.register("node.result", async (params, context) => {
       const taskId = (params["taskId"] as string | undefined) ?? "";
       const result = (params["result"] as string | undefined) ?? "";
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       console.info(
         `[companion] Node result for task ${taskId} from ${deviceId}: ${result.slice(0, 100)}`,
       );
@@ -2637,10 +2940,14 @@ export class CompanionServer {
     });
 
     // node.error — receive an error report from a companion node
-    this.rpcHandler.register("node.error", async (params) => {
+    this.rpcHandler.register("node.error", async (params, context) => {
       const taskId = (params["taskId"] as string | undefined) ?? "";
       const error = (params["error"] as string | undefined) ?? "Unknown error";
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       console.error(`[companion] Node error for task ${taskId} from ${deviceId}: ${error}`);
       return {
         success: true,
@@ -2682,10 +2989,14 @@ export class CompanionServer {
     });
 
     // continuity.photo — receive a photo from iOS Continuity Camera and save to disk
-    this.rpcHandler.register("continuity.photo", async (params) => {
+    this.rpcHandler.register("continuity.photo", async (params, context) => {
       const format = (params["format"] as string | undefined) ?? "jpeg";
       const sizeBytes = (params["sizeBytes"] as number | undefined) ?? 0;
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       const base64Data = (params["data"] as string | undefined) ?? "";
 
       // Save photo to ~/.wotann/captures/ for context injection
@@ -2726,8 +3037,12 @@ export class CompanionServer {
     });
 
     // notifications.configure — update push notification preferences
-    this.rpcHandler.register("notifications.configure", async (params) => {
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+    this.rpcHandler.register("notifications.configure", async (params, context) => {
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       const enabled = params["enabled"] !== false;
       const categories = Array.isArray(params["categories"])
         ? (params["categories"] as string[])
@@ -2745,18 +3060,22 @@ export class CompanionServer {
     });
 
     // quickAction — execute a quick action from iOS widget/shortcut
-    this.rpcHandler.register("quickAction", async (params) => {
+    this.rpcHandler.register("quickAction", async (params, context) => {
       const action = (params["action"] as string | undefined) ?? "unknown";
-      const context = (params["context"] as string | undefined) ?? "";
-      const deviceId = (params["deviceId"] as string | undefined) ?? "unknown";
+      const actionContext = (params["context"] as string | undefined) ?? "";
+      assertCompanionRpcDeviceParam(context, "deviceId", params["deviceId"]);
+      const deviceId =
+        (params["deviceId"] as string | undefined) ??
+        context?.authRecord?.deviceId ??
+        "unknown";
       console.info(
-        `[companion] Quick action '${action}' from ${deviceId}${context ? `: ${context.slice(0, 80)}` : ""}`,
+        `[companion] Quick action '${action}' from ${deviceId}${actionContext ? `: ${actionContext.slice(0, 80)}` : ""}`,
       );
       return {
         success: true,
         action,
         deviceId,
-        context: context || undefined,
+        context: actionContext || undefined,
         receivedAt: new Date().toISOString(),
       };
     });
@@ -3271,10 +3590,16 @@ export class CompanionServer {
     // and return it to the client. The client includes this token as `authToken`
     // on every subsequent RPC call; requests without it (or with an expired
     // token) are rejected as unauthorized.
+    this.rpcHandler.register("auth.rotate" as CompanionRPCMethod, async (params) => {
+      const authToken = typeof params["authToken"] === "string" ? params["authToken"] : "";
+      return this.authTokens.rotate(authToken);
+    });
+
     this.rpcHandler.register("pair.offer" as CompanionRPCMethod, async () => {
       const pairing = this.generatePairingQR();
       return {
         requestId: pairing.requestId,
+        nonce: pairing.nonce,
         pin: pairing.pin,
         expiresAt: pairing.expiresAt,
         host: pairing.host,
@@ -3288,6 +3613,7 @@ export class CompanionServer {
     this.rpcHandler.register("pair" as CompanionRPCMethod, async (params) => {
       const requestId = params["requestId"] as string;
       const pin = params["pin"] as string;
+      const nonce = params["nonce"] as string | undefined;
       const deviceName = params["deviceName"] as string;
       const deviceId = params["deviceId"] as string;
       const devicePublicKey = params["devicePublicKey"] as string | undefined;
@@ -3297,10 +3623,21 @@ export class CompanionServer {
         deviceName,
         deviceId,
         devicePublicKey,
+        nonce,
       );
       if (result.success && result.sessionId) {
         const authToken = this.authTokens.issue(result.sessionId, deviceId);
-        return { ...result, authToken };
+        const authRecord = this.authTokens.validate(authToken);
+        return {
+          ...result,
+          authToken,
+          authTokenExpiresAt: authRecord ? new Date(authRecord.expiresAt).toISOString() : undefined,
+          authTokenRotationDueAt: authRecord
+            ? new Date(authRecord.rotationDueAt).toISOString()
+            : undefined,
+          protocolVersion: RPC_PROTOCOL_VERSION,
+          handlerSetHash: RPC_DAEMON_METHOD_SET_HASH,
+        };
       }
       return result;
     });
@@ -3310,9 +3647,9 @@ export class CompanionServer {
     // limiting and audit logging — the generic RPC handler signature does not
     // expose the WebSocket. The dispatch in handleWebSocketMessage special-
     // cases the method name BEFORE this generic dispatch fires. We still
-    // register a stub here to keep `rpcHandler.has("pair.local")` true so
+    // register a guard handler here to keep `rpcHandler.has("pair.local")` true so
     // legacy callers that introspect available methods continue to see it,
-    // but this stub will never execute via the WebSocket transport.
+    // but this guard will never execute via the WebSocket transport.
     this.rpcHandler.register("pair.local" as CompanionRPCMethod, async () => {
       return {
         success: false,
@@ -3391,11 +3728,32 @@ export class CompanionServer {
       const input = params["input"] as string;
 
       const chunks: string[] = [];
-      for await (const chunk of this.runtime.query({ prompt: input })) {
-        if (chunk.type === "text") {
-          chunks.push(chunk.content);
-        } else if (chunk.type === "error") {
-          return { error: chunk.content };
+      const rt = this.runtime;
+      for await (const ev of runAgent({
+        prompt: input,
+        context: [],
+        tools: AGENT_TOOL_DEFINITIONS,
+        query: (o) => rt.query(o),
+        executeTool: (name, toolInput) =>
+          executeAgentTool(
+            name,
+            toolInput,
+            buildAgentToolContext(rt, {
+              workingDir: rt.getWorkingDir(),
+              permissionMode: rt.getPermissionMode() as
+                | "ask-always"
+                | "smart"
+                | "auto-approve"
+                | "autonomous"
+                | undefined,
+            }),
+          ),
+      })) {
+        if ("kind" in ev) continue;
+        if (ev.type === "text") {
+          chunks.push(ev.content);
+        } else if (ev.type === "error") {
+          return { error: ev.content };
         }
       }
       return { result: chunks.join("") };

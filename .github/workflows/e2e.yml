@@ -1,0 +1,140 @@
+name: E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tui-and-desktop-renderer:
+    name: TUI + Desktop renderer E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Rebuild native modules
+        run: npm rebuild better-sqlite3 @lydell/node-pty
+
+      - name: Install desktop dependencies
+        working-directory: desktop-app
+        run: npm ci --ignore-scripts
+
+      - name: Install Playwright browser
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
+
+      - name: Install Playwright browser + Linux deps
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+
+      - name: Build CLI
+        run: npm run build:clean
+
+      - name: TUI E2E
+        run: npm run e2e:tui
+        env:
+          WOTANN_TEST_TRACE_LOAD: "0"
+
+      - name: Desktop renderer E2E
+        run: npm run e2e:desktop
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: playwright-report-${{ matrix.os }}
+          path: playwright-report
+          if-no-files-found: ignore
+          retention-days: 14
+
+  desktop-native-webdriver:
+    name: Desktop native WebDriver (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Tauri v2 WebDriver supports Linux and Windows desktop. macOS
+        # WKWebView has no native WebDriver tool, so macOS coverage is the
+        # renderer-level Playwright job above.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Linux WebKit dependencies + Xvfb
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
+          # Start a virtual display on :99 — tauri GTK app needs one.
+          # The Tauri WebDriver test would otherwise fail with
+          # "Failed to initialize gtk backend!".
+          Xvfb :99 -screen 0 1280x1024x24 &
+          sleep 1
+          echo "DISPLAY=:99" >> $GITHUB_ENV
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Rebuild native modules
+        run: npm rebuild better-sqlite3 @lydell/node-pty
+
+      - name: Install desktop dependencies
+        working-directory: desktop-app
+        run: npm ci --ignore-scripts
+
+      - name: Build root TS bundle for Tauri daemon bundling
+        # bundle-daemon-for-tauri.mjs (called by tauri's beforeBuildCommand)
+        # copies <repo>/dist/ into the Tauri build. Without root build,
+        # dist/ doesn't exist and Tauri build fails. This step builds it.
+        run: npm run build
+
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+
+      - name: Install Microsoft Edge driver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo install --git https://github.com/chippers/msedgedriver-tool
+          & "$env:USERPROFILE\.cargo\bin\msedgedriver-tool.exe"
+          $driver = Get-ChildItem -Path . -Recurse -Filter msedgedriver.exe | Select-Object -First 1
+          if ($null -eq $driver) { throw "msedgedriver.exe not found" }
+          Copy-Item $driver.FullName "$env:USERPROFILE\.cargo\bin\msedgedriver.exe" -Force
+
+      - name: Native Tauri WebDriver E2E
+        run: npm run e2e:desktop:native
+        env:
+          WOTANN_SKIP_CLI_CHECK: "1"
+          WOTANN_DISABLE_PUBLIC: "1"

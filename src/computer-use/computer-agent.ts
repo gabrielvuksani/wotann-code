@@ -14,10 +14,16 @@ import { routePerception } from "../runtime-hooks/dead-code-hooks.js";
 import { safeExecute, type SafeExecuteRequest, type SafeExecuteOutcome } from "./safe-execute.js";
 import {
   allAtomicActionTypes,
+  validateAction,
   type AtomicAction,
   type AtomicActionType,
   type Coordinate,
 } from "./action-repertoire.js";
+import {
+  ParallelSafetyClassifier,
+  type SafetyVerdict,
+} from "./parallel-safety-classifier.js";
+import type { ComputerAction, ObservationFrame } from "./driver-contract.js";
 import {
   startRecording,
   type ActionExecutor,
@@ -60,6 +66,7 @@ import {
   type LookupRegionQuery,
   type Rect,
 } from "../intelligence/perception/screenshot-anchored-memory.js";
+import { redactComputerUseText } from "./screenshot-redactor.js";
 
 // ── API Route Table (40+ fast-path routes) ──────────────────
 
@@ -175,6 +182,62 @@ export interface HumanizeOptions {
  */
 export const DEFAULT_HISTORY_COMPACTION_THRESHOLD = 50;
 
+function atomicToComputerAction(action: AtomicAction): ComputerAction | null {
+  switch (action.type) {
+    case "click":
+      return { type: "click", x: action.at.x, y: action.at.y, button: action.button ?? "left" };
+    case "double_click":
+      return { type: "double_click", x: action.at.x, y: action.at.y };
+    case "right_click":
+      return { type: "click", x: action.at.x, y: action.at.y, button: "right" };
+    case "type":
+      return { type: "type", text: action.text };
+    case "key":
+      return { type: "keypress", keys: action.keys };
+    case "scroll":
+      return {
+        type: "scroll_at",
+        x: action.at.x,
+        y: action.at.y,
+        direction: action.direction,
+        amount: action.amount,
+      };
+    case "drag": {
+      if (action.path.length === 0) return null;
+      return { type: "drag_path", path: action.path };
+    }
+    case "mouse_move":
+      return { type: "move", x: action.to.x, y: action.to.y };
+    case "screenshot":
+    case "take_screenshot":
+      return { type: "screenshot" };
+    case "wait":
+      return { type: "wait", ms: action.ms };
+    case "screen_size":
+      return { type: "screen_size" };
+    case "cursor_position":
+    case "zoom":
+      return null;
+  }
+}
+
+function shouldRejectSafetyVerdict(
+  verdict: SafetyVerdict,
+  failurePolicy: "fail-open" | "fail-closed",
+  blockSuspiciousActions: boolean,
+): boolean {
+  if (!verdict.ok) return failurePolicy === "fail-closed";
+  if (verdict.riskLevel === "prompt-injection") return true;
+  return blockSuspiciousActions && verdict.riskLevel === "suspicious";
+}
+
+function safetyVerdictReason(verdict: SafetyVerdict): string {
+  if (!verdict.ok) {
+    return `safety-classifier-unavailable:${verdict.kind}: ${verdict.error}`;
+  }
+  return `safety-classifier:${verdict.riskLevel}: ${verdict.reason}`;
+}
+
 /**
  * Snapshot of the action surface exposed by `getRepertoire()`. Pairs
  * the static AtomicAction catalogue from `action-repertoire.ts` with
@@ -214,6 +277,9 @@ export class ComputerUseAgent {
   private readonly enableLocateElement: boolean;
   /** Feature flag for the anchored-memory wire (default ON). */
   private readonly enableAnchoredMemory: boolean;
+  private readonly safetyClassifier: ParallelSafetyClassifier | null;
+  private readonly safetyFailurePolicy: "fail-open" | "fail-closed";
+  private readonly blockSuspiciousActions: boolean;
   /**
    * Threshold (in recorded steps) above which `dispatch()` folds older
    * action-history entries into a summary instead of passing them
@@ -273,6 +339,9 @@ export class ComputerUseAgent {
      * exercise both branches.
      */
     historyCompactionThreshold?: number;
+    safetyClassifier?: ParallelSafetyClassifier | null;
+    safetyFailurePolicy?: "fail-open" | "fail-closed";
+    blockSuspiciousActions?: boolean;
   }) {
     this.perception = options?.perception ?? new PerceptionEngine();
     this.perceptionAdapter = options?.perceptionAdapter ?? new PerceptionAdapter();
@@ -284,6 +353,9 @@ export class ComputerUseAgent {
     this.llmResolver = options?.llmResolver ?? null;
     this.enableLocateElement = options?.enableLocateElement !== false;
     this.enableAnchoredMemory = options?.enableAnchoredMemory !== false;
+    this.safetyClassifier = options?.safetyClassifier ?? new ParallelSafetyClassifier({ judge: null });
+    this.safetyFailurePolicy = options?.safetyFailurePolicy ?? "fail-open";
+    this.blockSuspiciousActions = options?.blockSuspiciousActions === true;
     this.anchoredIndex = options?.anchoredIndex ?? emptyIndex();
     // QB#5 — honest defaults. Non-finite or negative thresholds fall
     // back to the module default so a caller passing 0 / -1 can't
@@ -319,6 +391,10 @@ export class ComputerUseAgent {
       apiRoutes: this.apiRoutes,
       historyCompactionThreshold: this.historyCompactionThreshold,
     });
+  }
+
+  getSafetyClassifier(): ParallelSafetyClassifier | null {
+    return this.safetyClassifier;
   }
 
   /** Public read of humanization state — useful for tests + UI. */
@@ -571,9 +647,7 @@ export class ComputerUseAgent {
   redactSensitive(screenText: string): string {
     if (!this.guardrails.redactPasswords) return screenText;
 
-    return screenText
-      .replace(/(password|secret|token|api.?key)\s*[:=]\s*["'][^"']*["']/gi, "$1: [REDACTED]")
-      .replace(/type "password".*?\[.*?\]/gi, 'type "password" [REDACTED]');
+    return redactComputerUseText(screenText).replace(/type "password".*?\[.*?\]/gi, 'type "password" [REDACTED]');
   }
 
   getGuardrails(): CUGuardrails {
@@ -1204,11 +1278,41 @@ export class ComputerUseAgent {
   async executeWithGuardrails(
     request: Omit<SafeExecuteRequest, "session"> & {
       readonly session?: ReplaySession;
+      readonly safetyFrame?: ObservationFrame;
     },
   ): Promise<SafeExecuteOutcome> {
     const session = request.session ?? startRecording(`cu-${Date.now()}`);
+    const safetyRejection = await this.maybeRejectUnsafeAction({
+      action: request.action,
+      frame: request.safetyFrame,
+      session,
+    });
+    if (safetyRejection !== null) return safetyRejection;
     const executor = this.wrapExecutorWithHumanization(request.executor);
     return safeExecute({ ...request, executor, session });
+  }
+
+  private async maybeRejectUnsafeAction(args: {
+    readonly action: unknown;
+    readonly frame?: ObservationFrame;
+    readonly session: ReplaySession;
+  }): Promise<SafeExecuteOutcome | null> {
+    if (this.safetyClassifier === null || args.frame === undefined) return null;
+
+    const validated = validateAction(args.action);
+    if (!validated.ok) return null;
+    const computerAction = atomicToComputerAction(validated.action);
+    if (computerAction === null) return null;
+
+    const verdict = await this.safetyClassifier.classify(args.frame, computerAction);
+    if (shouldRejectSafetyVerdict(verdict, this.safetyFailurePolicy, this.blockSuspiciousActions)) {
+      return {
+        status: "rejected",
+        reason: safetyVerdictReason(verdict),
+        session: args.session,
+      };
+    }
+    return null;
   }
 
   // ── Perception-cluster wires ──────────────────────────────────────

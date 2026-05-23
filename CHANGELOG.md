@@ -6,15 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-393 commits since `v0.5.0` (2026-05-02 → 2026-05-17), released
-incrementally as `v0.5.1` … `v0.5.53`. The dominant themes: the
+1419 commits since `v0.5.0` (2026-05-02 → 2026-05-20), released
+incrementally as `v0.5.1` … `v0.5.73`. `src/lib.ts` changed in
+78 commits across that range. The dominant themes: the
 **small-model amplifier** stack (a 4B local model gets exemplars,
 summarization, iterative revision, and verifier sampling at the same
 rate Opus gets), a **comprehensive Windows hardening pass**, the
 **secret-redactor** middleware (always-on `result.content` scrubbing),
 **TUI v3** (full revamp), the **MCP install malware pre-flight**, and a
 large **zombie-module resurrection** wave (dead-but-written modules wired
-into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor.
+into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor,
+the shared runtime agent loop, real tool-surface expansion, and the
+post-`v0.5.53` TUI/provider-auth hardening pass.
 
 ### Added — Small-model amplifier
 
@@ -84,6 +87,13 @@ into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor.
 
 - **`wotann mcp serve`** — run WOTANN as a stdio MCP server (5 tools)
   so a spawned `claude` subprocess can call back into WOTANN.
+- **Shared runtime agent loop** — `runAgent` now owns caller-agnostic
+  loop execution and emits iteration/tool-result control events. CLI,
+  TUI, daemon `chat.send`, companion query, and companion streaming chat
+  all call the same runtime path instead of duplicating loop behavior.
+- **Real tool surface expansion** — NotebookRead, NotebookEdit,
+  ExitPlanMode, WebSearch, Task, `wotann models`, and `wotann upgrade`
+  were added with injectable backends and shared agent-tool context.
 - Desktop: SkillsTab + Add Skill modal, LSPEditorPanel + ComposerPanel
   modals, ExploitView wire, ModelTierBadge in the status bar.
 - iOS: SkillsBrowserView Add Skill flow, ModelAmplifierService Swift
@@ -101,6 +111,10 @@ into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor.
   `MODEL_PROFILES`, `MODEL_FAMILY_PREFIXES`, and `MODEL_PAIRS` now
   derive from a single `PROVIDER_DEFAULTS` source of truth.
 - **Full runtime is now the CLI default**; thin mode is opt-in.
+- **TUI shell consolidation** — legacy `App.tsx` and v2 shell were
+  removed; `AppV3` is now the single TUI shell, with banner/stepper
+  scoped to welcome-only and the conversation viewport/composer cleaned
+  up to the minimal contract.
 - **provider-gates v2 + Phase 2** — 5 new helpers, warmup-semantic
   flip, and 23+ gate sites migrated to the helpers.
 - `agent-tools` relocated out of `src/ui`; 7 tool dispatches migrated
@@ -124,6 +138,19 @@ into real code paths) plus a `PROVIDER_DEFAULTS` consolidation refactor.
 
 - **`npx wotann` hang** — TTY guard on the no-args wizard launch;
   `wotann init` / `onboard` wizards gated on TTY support.
+- **TUI startup/rendering** — raw-mode stdin guards, renderable viewport
+  guarantees, React JSX runtime interop shims, and desktop build pinning
+  removed the major `npx wotann` crash/hang paths through `v0.5.73`.
+- **Provider-auth honesty** — removed silent Anthropic/Codex
+  subscription auto-detection and sibling `CLAUDE_CODE_OAUTH_TOKEN`
+  fallbacks; Claude subscription login is now explicit opt-in and
+  Anthropic API-key resolution stays API-key only.
+- **Android encrypted-framing parity** — fixed HKDF info-parameter
+  divergence so Android pairing matches the daemon contract.
+- **Release pipeline** — decoupled npm publish from macOS GUI DMG,
+  pinned the desktop JSX import source, and corrected dependency
+  overrides (`yaml`, `brace-expansion`, `bx`/`minimatch`) that blocked
+  publish/audit gates.
 - Restored 7 wrongly-deleted RPC handlers (audit); iOS provider /
   remote-control / daemon-health / voice surfaces repaired across
   multiple passes.

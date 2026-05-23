@@ -235,6 +235,70 @@ export interface AcpNewSessionResult {
   readonly _meta?: Record<string, unknown>;
 }
 
+// ── session/load + WOTANN session extensions ─────────────────
+
+export interface AcpLoadSessionParams {
+  readonly sessionId: string;
+}
+
+export interface AcpLoadSessionResult {
+  readonly sessionId: string;
+  readonly loaded: boolean;
+  readonly _meta?: Record<string, unknown>;
+}
+
+export interface AcpSessionSummary {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly closed: boolean;
+  readonly messageCount: number;
+  readonly childSessionIds: readonly string[];
+  readonly parentSessionId?: string;
+  readonly providerHint?: string;
+  readonly modelHint?: string;
+}
+
+export interface WotannSessionListParams {
+  readonly includeClosed?: boolean;
+  readonly parentSessionId?: string;
+}
+
+export interface WotannSessionListResult {
+  readonly sessions: readonly AcpSessionSummary[];
+}
+
+export interface WotannSessionCloseParams {
+  readonly sessionId: string;
+}
+
+export interface WotannSessionCloseResult {
+  readonly sessionId: string;
+  readonly closed: boolean;
+}
+
+export interface WotannSessionInspectParams {
+  readonly sessionId: string;
+}
+
+export interface WotannSessionInspectResult {
+  readonly session: AcpSessionSummary | null;
+}
+
+export interface WotannSessionMessageParams {
+  readonly fromSessionId: string;
+  readonly targetSessionId: string;
+  readonly prompt: readonly AcpContentBlock[];
+}
+
+export interface WotannSessionMessageResult {
+  readonly targetSessionId: string;
+  readonly stopReason: AcpStopReason;
+  readonly content: string;
+  readonly refused?: string;
+}
+
 // ── session/prompt ───────────────────────────────────────────
 
 /**
@@ -373,6 +437,7 @@ export const ACP_METHODS = {
   Initialize: "initialize",
   Authenticate: "authenticate",
   SessionNew: "session/new",
+  SessionLoad: "session/load",
   SessionPrompt: "session/prompt",
   SessionCancel: "session/cancel", // notification
   SessionUpdate: "session/update", // notification (agent→client)
@@ -393,6 +458,12 @@ export const ACP_METHODS = {
   ThreadRollback: "thread/rollback",
   ThreadList: "thread/list",
   ThreadSwitch: "thread/switch",
+  // WOTANN namespaced ACP extensions. Kept out of the standard session/*
+  // namespace so future ACP revisions can add methods without collision.
+  WotannSessionList: "wotann/session.list",
+  WotannSessionClose: "wotann/session.close",
+  WotannSessionInspect: "wotann/session.inspect",
+  WotannSessionMessage: "wotann/session.message",
 } as const;
 
 // ── tools/list + tools/invoke (Zed 0.3 reference parity) ─────

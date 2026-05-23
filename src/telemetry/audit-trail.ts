@@ -5,9 +5,10 @@
  */
 
 import Database from "better-sqlite3";
-import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createDecipheriv, createHash, createCipheriv, randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
 import type { ProviderName, RiskLevel } from "../core/types.js";
 import { ensureColumnExists } from "../utils/schema-drift.js";
 
@@ -38,6 +39,22 @@ export interface AuditQuery {
   readonly limit?: number;
 }
 
+export interface AuditTrailOptions {
+  readonly encryption?: AuditTrailEncryptionOptions;
+}
+
+export interface AuditTrailEncryptionOptions {
+  readonly enabled?: boolean;
+  readonly key?: string | Buffer;
+  readonly onWarning?: (message: string) => void;
+}
+
+export interface AuditTrailEncryptionStatus {
+  readonly enabled: boolean;
+  readonly source: "provided" | "env" | "keychain" | "file" | "disabled";
+  readonly warning?: string;
+}
+
 /**
  * Genesis "previous hash" for the very first entry in a fresh chain.
  * 64 hex chars of zero — distinguishable from any real sha256 digest
@@ -45,9 +62,16 @@ export interface AuditQuery {
  * parent). Wave 4-V hash-chain.
  */
 const GENESIS_PREV_HASH = "0".repeat(64);
+const ENCRYPTED_FIELD_PREFIX = "enc:v1:";
+const AUDIT_KEY_SERVICE = "WOTANN";
+const AUDIT_KEY_ACCOUNT = "audit-trail-key";
+const AUDIT_ENCRYPTION_AAD = Buffer.from("wotann:audit-trail:v1", "utf8");
+const requireOptional = createRequire(import.meta.url);
 
 export class AuditTrail {
   private readonly db: Database.Database;
+  private readonly encryptionKey: Buffer | null;
+  private readonly encryptionStatus: AuditTrailEncryptionStatus;
   /**
    * Wave 4-V (V9 audit-trail residual) — per-instance cache of the most
    * recent entry's contentHash. Used to chain the next record() call's
@@ -66,13 +90,17 @@ export class AuditTrail {
    */
   private previousHash: string | null = null;
 
-  constructor(dbPath: string) {
-    const dir = join(dbPath, "..");
+  constructor(dbPath: string, options: AuditTrailOptions = {}) {
+    const dir = dirname(dbPath);
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
 
     this.db = new Database(dbPath);
+    const keyResult = resolveAuditTrailKey(dbPath, options.encryption);
+    this.encryptionKey = keyResult.key;
+    this.encryptionStatus = keyResult.status;
+    if (keyResult.status.warning) options.encryption?.onWarning?.(keyResult.status.warning);
     // Wave 6.5-UU (H-21) standard PRAGMA bundle. busy_timeout = 5000 lets
     // concurrent CLI readers wait instead of throwing SQLITE_BUSY against
     // the daemon's audit writer. synchronous = NORMAL is durable across
@@ -89,6 +117,11 @@ export class AuditTrail {
     // table is touched. Idempotent — only fires when the table exists.
     this.migrateLegacy();
     this.initialize();
+    this.migratePlaintextPayloads();
+  }
+
+  getEncryptionStatus(): AuditTrailEncryptionStatus {
+    return this.encryptionStatus;
   }
 
   /**
@@ -134,6 +167,22 @@ export class AuditTrail {
     `);
   }
 
+  private migratePlaintextPayloads(): void {
+    if (!this.encryptionKey) return;
+    const rows = this.db
+      .prepare("SELECT id, input, output FROM audit_trail WHERE input IS NOT NULL OR output IS NOT NULL")
+      .all() as Array<{ id: string; input: string | null; output: string | null }>;
+    const stmt = this.db.prepare("UPDATE audit_trail SET input = ?, output = ? WHERE id = ?");
+    const tx = this.db.transaction((items: typeof rows) => {
+      for (const row of items) {
+        const input = this.encryptField(row.input);
+        const output = this.encryptField(row.output);
+        if (input !== row.input || output !== row.output) stmt.run(input, output, row.id);
+      }
+    });
+    tx(rows);
+  }
+
   /**
    * Record an action in the audit trail. Append-only — entries are never modified.
    *
@@ -164,8 +213,8 @@ export class AuditTrail {
       entry.model ?? null,
       entry.provider ?? null,
       entry.riskLevel,
-      entry.input ?? null,
-      entry.output ?? null,
+      this.encryptField(entry.input ?? null),
+      this.encryptField(entry.output ?? null),
       entry.tokensUsed ?? null,
       entry.costUsd ?? null,
       entry.durationMs ?? null,
@@ -335,8 +384,8 @@ export class AuditTrail {
       model: row["model"] as string | undefined,
       provider: row["provider"] as ProviderName | undefined,
       riskLevel: row["risk_level"] as RiskLevel,
-      input: row["input"] as string | undefined,
-      output: row["output"] as string | undefined,
+      input: this.decryptField(row["input"] as string | undefined | null) ?? undefined,
+      output: this.decryptField(row["output"] as string | undefined | null) ?? undefined,
       tokensUsed: row["tokens_used"] as number | undefined,
       costUsd: row["cost_usd"] as number | undefined,
       durationMs: row["duration_ms"] as number | undefined,
@@ -345,7 +394,163 @@ export class AuditTrail {
     };
   }
 
+  private encryptField(value: string | undefined | null): string | null {
+    if (value === undefined || value === null) return null;
+    if (isEncryptedAuditField(value)) return value;
+    if (!this.encryptionKey) return value;
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", this.encryptionKey, iv);
+    cipher.setAAD(AUDIT_ENCRYPTION_AAD);
+    const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `${ENCRYPTED_FIELD_PREFIX}${iv.toString("base64url")}.${tag.toString("base64url")}.${ciphertext.toString("base64url")}`;
+  }
+
+  private decryptField(value: string | undefined | null): string | null {
+    if (value === undefined || value === null) return null;
+    if (!isEncryptedAuditField(value)) return value;
+    if (!this.encryptionKey) return "[encrypted:audit-trail-key-unavailable]";
+    const payload = value.slice(ENCRYPTED_FIELD_PREFIX.length);
+    const [ivB64, tagB64, ciphertextB64] = payload.split(".");
+    if (!ivB64 || !tagB64 || !ciphertextB64) return "[encrypted:audit-trail-corrupt]";
+    try {
+      const decipher = createDecipheriv(
+        "aes-256-gcm",
+        this.encryptionKey,
+        Buffer.from(ivB64, "base64url"),
+      );
+      decipher.setAAD(AUDIT_ENCRYPTION_AAD);
+      decipher.setAuthTag(Buffer.from(tagB64, "base64url"));
+      return Buffer.concat([
+        decipher.update(Buffer.from(ciphertextB64, "base64url")),
+        decipher.final(),
+      ]).toString("utf8");
+    } catch {
+      return "[encrypted:audit-trail-decrypt-failed]";
+    }
+  }
+
   close(): void {
     this.db.close();
+  }
+}
+
+function isEncryptedAuditField(value: string): boolean {
+  return value.startsWith(ENCRYPTED_FIELD_PREFIX);
+}
+
+function resolveAuditTrailKey(
+  dbPath: string,
+  options: AuditTrailEncryptionOptions = {},
+): { readonly key: Buffer | null; readonly status: AuditTrailEncryptionStatus } {
+  if (options.enabled === false) {
+    return { key: null, status: { enabled: false, source: "disabled" } };
+  }
+  if (options.key) {
+    return {
+      key: normalizeAuditKey(options.key),
+      status: { enabled: true, source: "provided" },
+    };
+  }
+  const envKey = process.env["WOTANN_AUDIT_TRAIL_KEY"];
+  if (envKey && envKey.trim().length > 0) {
+    return {
+      key: normalizeAuditKey(envKey),
+      status: { enabled: true, source: "env" },
+    };
+  }
+
+  const keychain = loadNapiKeyringSync();
+  if (keychain) {
+    try {
+      const entry = new keychain.Entry(AUDIT_KEY_SERVICE, AUDIT_KEY_ACCOUNT);
+      const existing = entry.getPassword();
+      const material = existing && existing.length > 0 ? existing : randomBytes(32).toString("base64url");
+      if (!existing) entry.setPassword(material);
+      return {
+        key: normalizeAuditKey(material),
+        status: { enabled: true, source: "keychain" },
+      };
+    } catch (error) {
+      const fallback = loadOrCreateFileKey(dbPath);
+      return {
+        key: fallback.key,
+        status: {
+          enabled: true,
+          source: "file",
+          warning: `OS keychain unavailable for audit trail encryption; using 0600 file key: ${error instanceof Error ? error.message : String(error)}`,
+        },
+      };
+    }
+  }
+
+  const fallback = loadOrCreateFileKey(dbPath);
+  return {
+    key: fallback.key,
+    status: {
+      enabled: true,
+      source: "file",
+      warning: "OS keychain package unavailable for audit trail encryption; using 0600 file key",
+    },
+  };
+}
+
+function normalizeAuditKey(value: string | Buffer): Buffer {
+  const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value, detectKeyEncoding(value));
+  if (bytes.length === 32) return Buffer.from(bytes);
+  return createHash("sha256").update(bytes).digest();
+}
+
+function detectKeyEncoding(value: string): BufferEncoding {
+  if (/^[A-Fa-f0-9]{64}$/.test(value)) return "hex";
+  if (/^[A-Za-z0-9_-]{43,44}$/.test(value)) return "base64url";
+  return "utf8";
+}
+
+function loadOrCreateFileKey(dbPath: string): { readonly key: Buffer } {
+  const keyPath = join(dirname(dbPath), ".audit-trail.key");
+  if (existsSync(keyPath)) {
+    return { key: normalizeAuditKey(readFileSync(keyPath, "utf8").trim()) };
+  }
+  const material = randomBytes(32).toString("base64url");
+  writeFileSync(keyPath, `${material}\n`, { mode: 0o600 });
+  chmodSync(keyPath, 0o600);
+  return { key: normalizeAuditKey(material) };
+}
+
+function loadNapiKeyringSync():
+  | {
+      readonly Entry: new (
+        service: string,
+        account: string,
+      ) => {
+        getPassword(): string | null;
+        setPassword(password: string): void;
+      };
+    }
+  | null {
+  try {
+    const mod = requireOptional("@napi-rs/keyring") as {
+      readonly Entry?: new (
+        service: string,
+        account: string,
+      ) => {
+        getPassword(): string | null;
+        setPassword(password: string): void;
+      };
+      readonly default?: {
+        readonly Entry?: new (
+          service: string,
+          account: string,
+        ) => {
+          getPassword(): string | null;
+          setPassword(password: string): void;
+        };
+      };
+    };
+    const Entry = mod.Entry ?? mod.default?.Entry;
+    return Entry ? { Entry } : null;
+  } catch {
+    return null;
   }
 }

@@ -1,26 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  WOTANN Android manifest — V9 FT.3.3 scaffold.
-
-  WHAT: Declares the WotannApplication, MainActivity, foreground
-    services (agent + voice), Glance widgets, the Quick Settings
-    Tile, and the share intent.
-
-  WHY: The manifest is the contract between the app and the OS. All
-    of the V9 §FT.3.3 features — agent foreground service, three
-    Glance widgets, QS tile, share-target intent, biometric unlock —
-    require explicit declarations here.
-
-  WHERE: Read by AGP at build time. Merged into the final APK
-    manifest (with manifest from any aar deps) by the manifest merger.
-
-  HOW:
-    - permission declarations are minimal — every permission must
-      justify itself in code comments below
-    - foreground-service types declared per Android 14 rules
-      (MEDIA_PLAYBACK for voice, DATA_SYNC for the agent loop)
-    - exported flags explicit on all components (Android 12+ rule)
--->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -72,9 +50,9 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@drawable/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Wotann.Splash"
         tools:targetApi="34">

@@ -90,7 +90,7 @@ describe("emitOverlaySessions", () => {
   });
 
   it("returns false when Tauri event API is unavailable", async () => {
-    // No Tauri runtime in jsdom → dynamic import fails → returns false
+    // No Tauri runtime in jsdom/node → skip dynamic import and return false.
     const result = await emitOverlaySessions(["a", "b"]);
     expect(result).toBe(false);
   });

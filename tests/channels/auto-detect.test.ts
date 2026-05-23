@@ -68,6 +68,13 @@ const EXPECTED_TYPES: readonly ChannelType[] = [
   "viber",
   "dingtalk",
   "feishu",
+  // 2026-05-22 Codex Phase 17 — expanded detector set (+6):
+  "weixin",
+  "bluebubbles",
+  "qq",
+  "mattermost",
+  "home-assistant",
+  "wecom",
 ];
 
 describe("auto-detect detector table", () => {
@@ -80,9 +87,9 @@ describe("auto-detect detector table", () => {
     vi.restoreAllMocks();
   });
 
-  it("covers all 13 channels", () => {
+  it("covers all 19 channels", () => {
     const result = detectPriorityChannels();
-    expect(result.channels).toHaveLength(13);
+    expect(result.channels).toHaveLength(19);
     const types = result.channels.map((c) => c.type);
     for (const expected of EXPECTED_TYPES) {
       expect(types).toContain(expected);
@@ -101,7 +108,13 @@ describe("auto-detect detector table", () => {
     expect(result.availableTypes).toContain("telegram");
   });
 
-  it("detects all 13 channels when every credential is set", () => {
+  it("detects the legacy 13 channels when their original credentials are set", () => {
+    // 2026-05-22: This test asserts the ORIGINAL pre-Codex-Phase-17 13
+    // channels still detect correctly with only their env vars set. The
+    // 6 newer channels (weixin, bluebubbles, qq, mattermost, home-
+    // assistant, wecom) have their own coverage via the broader
+    // "covers all 19 channels" test above; their credential envs are
+    // not set here, so they remain unavailable as expected.
     process.env["TELEGRAM_BOT_TOKEN"] = "t";
     process.env["DISCORD_BOT_TOKEN"] = "d";
     process.env["SLACK_BOT_TOKEN"] = "sb";
@@ -125,14 +138,29 @@ describe("auto-detect detector table", () => {
 
     const result = detectPriorityChannels();
     expect(result.availableCount).toBe(13);
-    for (const expected of EXPECTED_TYPES) {
+    const LEGACY_13: readonly ChannelType[] = [
+      "telegram",
+      "discord",
+      "slack",
+      "whatsapp",
+      "matrix",
+      "teams",
+      "sms",
+      "mastodon",
+      "wechat",
+      "line",
+      "viber",
+      "dingtalk",
+      "feishu",
+    ];
+    for (const expected of LEGACY_13) {
       expect(result.availableTypes).toContain(expected);
     }
   });
 
   it("createAvailableAdapters returns null adapters when nothing configured", () => {
     const results = createAvailableAdapters("/nonexistent/path.json");
-    expect(results).toHaveLength(13);
+    expect(results).toHaveLength(19);
     for (const r of results) {
       expect(r.adapter).toBeNull();
       expect(r.reason).toMatch(/No .* credentials found/);
@@ -194,7 +222,7 @@ describe("auto-detect detector table", () => {
 
   it("getChannelStatus reports 'none' for all channels with empty env", () => {
     const status = getChannelStatus("/nonexistent/path.json");
-    expect(status.channels).toHaveLength(13);
+    expect(status.channels).toHaveLength(19);
     for (const ch of status.channels) {
       expect(ch.configured).toBe(false);
       expect(ch.credentialSource).toBe("none");

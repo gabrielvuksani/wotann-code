@@ -32,6 +32,10 @@ export interface NotificationStats {
   readonly byType: Readonly<Record<NotificationType, number>>;
 }
 
+export interface NotificationManagerHooks {
+  readonly onNotification?: (notification: AppNotification) => void | Promise<void>;
+}
+
 // ── Defaults ───────────────────────────────────────────
 
 export const DEFAULT_PREFERENCES: NotificationPreferences = {
@@ -82,9 +86,11 @@ export function createNotification(
 export class NotificationManager {
   private notifications: readonly AppNotification[] = [];
   private preferences: NotificationPreferences;
+  private readonly hooks: NotificationManagerHooks;
 
-  constructor(preferences?: Partial<NotificationPreferences>) {
+  constructor(preferences?: Partial<NotificationPreferences>, hooks: NotificationManagerHooks = {}) {
     this.preferences = { ...DEFAULT_PREFERENCES, ...preferences };
+    this.hooks = hooks;
   }
 
   /**
@@ -101,6 +107,7 @@ export class NotificationManager {
 
     const notification = createNotification(type, title, body, actionUrl);
     this.notifications = [...this.notifications, notification];
+    void this.hooks.onNotification?.(notification);
     return notification;
   }
 

@@ -64,6 +64,33 @@ export interface AgentSkillFrontmatter {
   readonly models?: readonly string[];
   readonly outputs?: readonly string[];
   readonly compatibility?: SkillCompatibility;
+  readonly paths?: SkillPathPolicy;
+  readonly effort?: "low" | "medium" | "high" | "max";
+  readonly shell?: SkillShellPolicy;
+  readonly disableModelInvocation?: boolean;
+  readonly userInvocable?: boolean;
+  readonly agent?: string;
+  readonly hooks?: SkillHooksPolicy;
+}
+
+export interface SkillPathPolicy {
+  readonly read?: readonly string[];
+  readonly write?: readonly string[];
+}
+
+export interface SkillShellPolicy {
+  readonly allow?: readonly string[];
+  readonly deny?: readonly string[];
+}
+
+export interface SkillHooksPolicy {
+  readonly once?: readonly string[];
+}
+
+export interface SkillShellInjection {
+  readonly command: string;
+  readonly source: "inline" | "fenced";
+  readonly line: number;
 }
 
 export interface SkillCompatibility {
@@ -130,6 +157,18 @@ export function parseAgentSkillFrontmatter(raw: string): AgentSkillFrontmatter |
     models: readStringArray(fields, "models"),
     outputs: readStringArray(fields, "outputs"),
     compatibility,
+    paths: toPathPolicy(readUnknown(fields, "paths")),
+    effort: toEffort(readUnknown(fields, "effort")),
+    shell: toShellPolicy(readUnknown(fields, "shell")),
+    disableModelInvocation: readBoolean(
+      fields,
+      "disableModelInvocation",
+      "disable_model_invocation",
+      "disable-model-invocation",
+    ),
+    userInvocable: readBoolean(fields, "userInvocable", "user_invocable", "user-invocable"),
+    agent: readString(fields, "agent"),
+    hooks: toHooksPolicy(readUnknown(fields, "hooks")),
   };
 }
 
@@ -159,6 +198,19 @@ function readString(
   return typeof value === "string" ? value.trim() : undefined;
 }
 
+function readBoolean(
+  fields: Readonly<Record<string, unknown>>,
+  ...keys: readonly string[]
+): boolean | undefined {
+  const value = readUnknown(fields, ...keys);
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    if (value.toLowerCase() === "true") return true;
+    if (value.toLowerCase() === "false") return false;
+  }
+  return undefined;
+}
+
 function toSkillTier(value: unknown): SkillTier | undefined {
   if (value === "system" || value === "curated" || value === "experimental") return value;
   return undefined;
@@ -173,6 +225,40 @@ function toAuthor(value: unknown): SkillAuthor | undefined {
     email: typeof obj["email"] === "string" ? (obj["email"] as string) : undefined,
     url: typeof obj["url"] === "string" ? (obj["url"] as string) : undefined,
   };
+}
+
+function toEffort(value: unknown): "low" | "medium" | "high" | "max" | undefined {
+  if (value === "low" || value === "medium" || value === "high" || value === "max") return value;
+  return undefined;
+}
+
+function toPathPolicy(value: unknown): SkillPathPolicy | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Readonly<Record<string, unknown>>;
+  const paths: SkillPathPolicy = {
+    read: toStringArray(obj["read"]),
+    write: toStringArray(obj["write"]),
+  };
+  return paths.read || paths.write ? paths : undefined;
+}
+
+function toShellPolicy(value: unknown): SkillShellPolicy | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Readonly<Record<string, unknown>>;
+  const shell: SkillShellPolicy = {
+    allow: toStringArray(obj["allow"]),
+    deny: toStringArray(obj["deny"]),
+  };
+  return shell.allow || shell.deny ? shell : undefined;
+}
+
+function toHooksPolicy(value: unknown): SkillHooksPolicy | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const obj = value as Readonly<Record<string, unknown>>;
+  const hooks: SkillHooksPolicy = {
+    once: toStringArray(obj["once"]),
+  };
+  return hooks.once ? hooks : undefined;
 }
 
 function readStringArray(
@@ -239,6 +325,7 @@ export function validateAgentSkill(skill: AgentSkill): readonly string[] {
       "name must be non-empty and start+end with alphanumerics; hyphens allowed internally",
     );
   }
+
   if (!skill.description || skill.description.length < 5) {
     problems.push("description must be at least 5 characters");
   }
@@ -249,6 +336,50 @@ export function validateAgentSkill(skill: AgentSkill): readonly string[] {
     problems.push("body must be non-empty — the skill needs content to inject");
   }
   return problems;
+}
+
+export function extractSkillShellInjections(body: string): readonly SkillShellInjection[] {
+  const injections: SkillShellInjection[] = [];
+  const lines = body.split(/\r?\n/);
+  let inCommandFence = false;
+  let fenceStartLine = 0;
+  let fenceLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    const lineNo = i + 1;
+
+    if (inCommandFence) {
+      if (trimmed === "```") {
+        const command = fenceLines.join("\n").trim();
+        if (command.length > 0) {
+          injections.push({ command, source: "fenced", line: fenceStartLine });
+        }
+        inCommandFence = false;
+        fenceLines = [];
+      } else {
+        fenceLines.push(line);
+      }
+      continue;
+    }
+
+    if (trimmed === "```!") {
+      inCommandFence = true;
+      fenceStartLine = lineNo;
+      fenceLines = [];
+      continue;
+    }
+
+    if (trimmed.startsWith("!cmd ")) {
+      const command = trimmed.slice("!cmd ".length).trim();
+      if (command.length > 0) {
+        injections.push({ command, source: "inline", line: lineNo });
+      }
+    }
+  }
+
+  return injections;
 }
 
 /**
@@ -301,8 +432,47 @@ export function renderAgentSkillFile(skill: AgentSkill): string {
   if (skill.outputs && skill.outputs.length > 0) {
     fm.push(`outputs: [${skill.outputs.map((t) => JSON.stringify(t)).join(", ")}]`);
   }
+  if (skill.effort) fm.push(`effort: ${skill.effort}`);
+  if (skill.disableModelInvocation !== undefined) {
+    fm.push(`disable-model-invocation: ${skill.disableModelInvocation ? "true" : "false"}`);
+  }
+  if (skill.userInvocable !== undefined) {
+    fm.push(`user-invocable: ${skill.userInvocable ? "true" : "false"}`);
+  }
+  if (skill.agent) fm.push(`agent: ${skill.agent}`);
+  if (skill.paths) renderPathPolicy(skill.paths, fm);
+  if (skill.shell) renderShellPolicy(skill.shell, fm);
+  if (skill.hooks) renderHooksPolicy(skill.hooks, fm);
   fm.push("---", "");
   return `${fm.join("\n")}\n${skill.body}\n`;
+}
+
+function renderPathPolicy(paths: SkillPathPolicy, fm: string[]): void {
+  const rows: string[] = [];
+  if (paths.read && paths.read.length > 0) {
+    rows.push(`  read: [${paths.read.map((path) => JSON.stringify(path)).join(", ")}]`);
+  }
+  if (paths.write && paths.write.length > 0) {
+    rows.push(`  write: [${paths.write.map((path) => JSON.stringify(path)).join(", ")}]`);
+  }
+  if (rows.length > 0) fm.push("paths:", ...rows);
+}
+
+function renderShellPolicy(shell: SkillShellPolicy, fm: string[]): void {
+  const rows: string[] = [];
+  if (shell.allow && shell.allow.length > 0) {
+    rows.push(`  allow: [${shell.allow.map((cmd) => JSON.stringify(cmd)).join(", ")}]`);
+  }
+  if (shell.deny && shell.deny.length > 0) {
+    rows.push(`  deny: [${shell.deny.map((cmd) => JSON.stringify(cmd)).join(", ")}]`);
+  }
+  if (rows.length > 0) fm.push("shell:", ...rows);
+}
+
+function renderHooksPolicy(hooks: SkillHooksPolicy, fm: string[]): void {
+  if (hooks.once && hooks.once.length > 0) {
+    fm.push("hooks:", `  once: [${hooks.once.map((hook) => JSON.stringify(hook)).join(", ")}]`);
+  }
 }
 
 function renderCompatibility(compatibility: SkillCompatibility, fm: string[]): void {

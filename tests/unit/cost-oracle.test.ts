@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { CostOracle } from "../../src/telemetry/cost-oracle.js";
+import { getProviderDefaults } from "../../src/providers/model-defaults.js";
 
 describe("CostOracle", () => {
   const oracle = new CostOracle();
@@ -56,6 +57,18 @@ describe("CostOracle", () => {
       );
 
       expect(estimate.estimatedCostUsd).toBe(0);
+    });
+
+    it("returns zero cost for public, groq, and huggingface free tiers", () => {
+      for (const provider of ["public", "groq", "huggingface"] as const) {
+        const estimate = oracle.estimateTaskCost(
+          "classify this text",
+          provider,
+          getProviderDefaults(provider).defaultModel,
+        );
+
+        expect(estimate.estimatedCostUsd).toBe(0);
+      }
     });
 
     it("returns higher cost for opus than sonnet", () => {

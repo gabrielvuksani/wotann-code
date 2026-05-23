@@ -18,6 +18,7 @@ import {
   WorktreeManager,
   validateTaskId,
 } from "../../src/orchestration/worktree-manager.js";
+import type { HookPayload } from "../../src/hooks/engine.js";
 
 // ── Mock git ──────────────────────────────────────────────
 
@@ -114,6 +115,33 @@ describe("WorktreeManager — create", () => {
     expect(addCall).toBeDefined();
     expect(addCall?.args).toContain("-b");
     expect(addCall?.args).toContain("wotann/wt/task-1");
+  });
+
+  it("fires WorktreeCreate after the isolated checkout is registered", async () => {
+    const seen: HookPayload[] = [];
+    const git = scriptedGit(
+      new Map([
+        ["rev-parse --verify HEAD", { stdout: "abc1234\n" }],
+        ["worktree add -b", { stdout: "", stderr: "" }],
+      ]),
+      [],
+    );
+    const mgr = new WorktreeManager({
+      repoRoot: tmpDir,
+      worktreesDir: join(tmpDir, "wts-hooks"),
+      gitExec: git,
+      hookEngine: {
+        async fire(payload) {
+          seen.push(payload);
+        },
+      },
+    });
+
+    await mgr.create("task-hook");
+
+    expect(seen.map((payload) => payload.event)).toEqual(["WorktreeCreate"]);
+    expect(seen[0]?.hookSpecificInput?.["taskId"]).toBe("task-hook");
+    expect(seen[0]?.filePath).toBe(join(tmpDir, "wts-hooks", "task-hook"));
   });
 
   it("fails on invalid base ref with WorktreeError", async () => {
@@ -247,6 +275,37 @@ describe("WorktreeManager — abandon", () => {
     const all = mgr.list();
     expect(all).toHaveLength(1);
     expect(all[0]?.status).toBe("abandoned");
+  });
+
+  it("fires WorktreeRemove after abandon removes the checkout", async () => {
+    const seen: HookPayload[] = [];
+    const git = scriptedGit(
+      new Map([
+        ["rev-parse --verify", { stdout: "c1\n" }],
+        ["worktree add -b", { stdout: "" }],
+        ["worktree remove", { stdout: "" }],
+        ["worktree prune", { stdout: "" }],
+        ["branch -D", { stdout: "" }],
+      ]),
+      [],
+    );
+    const mgr = new WorktreeManager({
+      repoRoot: tmpDir,
+      worktreesDir: join(tmpDir, "wts-remove-hooks"),
+      gitExec: git,
+      hookEngine: {
+        async fire(payload) {
+          seen.push(payload);
+        },
+      },
+    });
+
+    await mgr.create("task-remove");
+    await mgr.abandon("task-remove");
+
+    expect(seen.map((payload) => payload.event)).toEqual(["WorktreeCreate", "WorktreeRemove"]);
+    expect(seen[1]?.hookSpecificInput?.["reason"]).toBe("abandon");
+    expect(seen[1]?.hookSpecificInput?.["status"]).toBe("abandoned");
   });
 
   it("is idempotent on already-abandoned taskId", async () => {

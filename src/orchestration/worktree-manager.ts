@@ -27,6 +27,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import type { HookPayload } from "../hooks/engine.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -70,6 +71,9 @@ export interface WorktreeManagerConfig {
    * argv exactly as it would be passed to execFile.
    */
   readonly gitExec?: (args: readonly string[]) => Promise<{ stdout: string; stderr: string }>;
+  readonly hookEngine?: {
+    fire(payload: HookPayload): Promise<unknown>;
+  };
 }
 
 // ── Errors ─────────────────────────────────────────────────
@@ -121,12 +125,14 @@ export class WorktreeManager {
   private readonly gitImpl: (
     args: readonly string[],
   ) => Promise<{ stdout: string; stderr: string }>;
+  private readonly hookEngine?: WorktreeManagerConfig["hookEngine"];
 
   constructor(config: WorktreeManagerConfig = {}) {
     this.repoRoot = config.repoRoot ?? process.cwd();
     this.worktreesDir = config.worktreesDir ?? join(this.repoRoot, ".wotann", "worktrees");
     this.branchPrefix = config.branchPrefix ?? "wotann/wt/";
     this.timeoutMs = config.timeoutMs ?? 30_000;
+    this.hookEngine = config.hookEngine;
     this.gitImpl =
       config.gitExec ??
       ((args) =>
@@ -194,6 +200,7 @@ export class WorktreeManager {
       createdAt: new Date().toISOString(),
     };
     this.entries.set(taskId, entry);
+    await this.fireWorktreeHook("WorktreeCreate", entry, { baseRef: resolvedBase });
     return entry;
   }
 
@@ -245,6 +252,7 @@ export class WorktreeManager {
 
     const next: WorktreeEntry = { ...entry, status: "abandoned" };
     this.entries.set(taskId, next);
+    await this.fireWorktreeHook("WorktreeRemove", next, { reason: "abandon" });
     return next;
   }
 
@@ -350,6 +358,28 @@ export class WorktreeManager {
     // Delete the feature branch if it still exists. Safe-harmless if
     // it was already cleaned up by `worktree remove`.
     await this.gitSafe(["branch", "-D", entry.branch]);
+  }
+
+  private async fireWorktreeHook(
+    event: "WorktreeCreate" | "WorktreeRemove",
+    entry: WorktreeEntry,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    if (!this.hookEngine) return;
+    await this.hookEngine.fire({
+      event,
+      cwd: this.repoRoot,
+      filePath: entry.workspaceRoot,
+      content: `${event}: ${entry.taskId} (${entry.branch})`,
+      timestamp: Date.now(),
+      hookSpecificInput: {
+        taskId: entry.taskId,
+        branch: entry.branch,
+        workspaceRoot: entry.workspaceRoot,
+        status: entry.status,
+        ...extra,
+      },
+    });
   }
 }
 

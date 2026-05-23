@@ -22,8 +22,8 @@ Three sources are merged at registry init (`src/skills/loader.ts`):
 
 | Source | Where | Count today |
 |---|---|---|
-| **Curated** | `skills/*.md` in the repo | 126 individually-authored skills |
-| **Vendored imports** | `skills/<subdir>/...` (e.g. `anthropic-imports/`, `wotann-imports/`, `scientific/`) | +182 imported skills |
+| **Filesystem skills** | `skills/**/SKILL.md` in the repo | 138 entries in the current tree |
+| **Vendored imports** | `skills/<subdir>/...` (for example `scientific/`) | Included in the 138 filesystem entries |
 | **`BUILT_IN`** | `BUILT_IN_SKILLS` array, code-embedded in `src/skills/loader.ts` | 18 always-available guards |
 
 Counts are computed (not hand-maintained) by
@@ -88,9 +88,30 @@ WOTANN also loads the `agentskills.io` SKILL.md standard verbatim
 (`system | curated | experimental`), `author` (`{name,email,url}`),
 `tags`/`keywords`, `triggers`, `requires`/`requirements`,
 `allowedTools`, `inputModes`/`outputModes`, `mcpServers`, `providers`,
-`models`, `outputs`, and a nested `compatibility:` block. A directory
-is treated as a skill when it contains a `SKILL.md` file, or when the
-path itself ends in `SKILL.md`.
+`models`, `outputs`, `effort` (`low | medium | high | max`),
+`disable-model-invocation`, `user-invocable`, `agent`, nested `paths:`
+(`read` / `write`), nested `shell:` (`allow` / `deny`), nested `hooks:`
+(`once`), and a nested `compatibility:` block. A directory is treated as
+a skill when it contains a `SKILL.md` file, or when the path itself ends
+in `SKILL.md`.
+
+```yaml
+---
+name: repo-map
+description: Build a source map before changing a large repository
+effort: high
+user-invocable: true
+disable-model-invocation: false
+paths:
+  read: ["src/**", "tests/**"]
+  write: ["docs/**"]
+shell:
+  allow: ["rg", "git status", "npm test"]
+  deny: ["git push", "rm -rf"]
+hooks:
+  once: ["PostToolUse"]
+---
+```
 
 ---
 
@@ -169,6 +190,23 @@ Hard limits (`src/skills/limits.ts`):
   skills at once (`SkillDescriptionsTooBigError`).
 - **`SKILL_IO_CONCURRENCY` = 16** — bounded parallelism for skill file
   I/O.
+
+Shell injection syntax is explicit and parse-only until a caller chooses
+to execute it (`extractSkillShellInjections`, `skill-standard.ts`):
+
+- Inline command: `!cmd npm test`
+- Fenced command block:
+
+  ````markdown
+  ```!
+  npm run typecheck
+  npm run lint -- --quiet
+  ```
+  ````
+
+The parser records the command text, source (`inline` or `fenced`), and
+line number. Execution policy is controlled separately by `shell.allow`
+/ `shell.deny` and the host's tool permissions.
 
 ---
 

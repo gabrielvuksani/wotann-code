@@ -18,7 +18,8 @@
  */
 
 import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import react from "@vitejs/plugin-react-swc";
+import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   // Pin jsxImportSource to React explicitly. desktop-app has no
@@ -31,7 +32,7 @@ export default defineConfig({
   // gates the entire "WOTANN Release v2" workflow → npm publish is
   // skipped. Vite/Rollup resolve React's own jsx-runtime natively, so
   // the shim is neither needed nor wanted here.
-  plugins: [react({ jsxImportSource: "react" })],
+  plugins: [tailwindcss(), react({ jsxImportSource: "react" })],
   clearScreen: false,
   build: {
     // External `.map` files — Tauri's webview loads them on demand when

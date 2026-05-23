@@ -148,23 +148,16 @@ final class RPCClient: ObservableObject {
     /// Default timeout in seconds for RPC calls.
     private static let defaultTimeout: UInt64 = 30
 
-    private static let bootstrapExemptMethods: Set<String> = [
-        "pair",
-        "pair.offer",
-        "pair.local",
-        "security.keyExchange",
-        "ping",
-        "auth.handshake",
-    ]
+    private static let bootstrapExemptMethods = RPCProtocol.companionBootstrapExemptMethods
 
     private func sendOnce(_ method: String, params: [String: RPCValue]? = nil) async throws -> RPCResponse {
         let id = nextId
         nextId += 1
 
         // SECURITY (B1): attach authToken to every non-exempt request so the
-        // desktop CompanionServer accepts it. Methods that run before the
-        // handshake (pair, pair.offer, pair.local, security.keyExchange, ping, auth.handshake)
-        // skip injection since they bootstrap the session.
+        // desktop CompanionServer accepts it. Methods that run before
+        // session auth exists are generated from the shared RPC protocol
+        // manifest and skip injection since they bootstrap the session.
         var augmentedParams = params ?? [:]
         if let token = authToken, !Self.bootstrapExemptMethods.contains(method), augmentedParams["authToken"] == nil {
             augmentedParams["authToken"] = .string(token)
@@ -317,11 +310,30 @@ final class RPCClient: ObservableObject {
     @discardableResult
     func fetchSessionToken() async throws -> String {
         let response = try await send("auth.handshake")
-        guard let token = response.result?.objectValue?["token"]?.stringValue else {
+        guard let result = response.result?.objectValue,
+              let token = result["token"]?.stringValue else {
             throw RPCError(code: -32001, message: "auth.handshake returned no token")
         }
+        try validateGeneratedProtocolMetadata(result)
         self.authToken = token
         return token
+    }
+
+    private func validateGeneratedProtocolMetadata(_ result: [String: RPCValue]) throws {
+        if let version = result["protocolVersion"]?.intValue,
+           version != RPCProtocol.protocolVersion {
+            throw RPCError(
+                code: -32002,
+                message: "RPC protocol version mismatch: client \(RPCProtocol.protocolVersion), daemon \(version)"
+            )
+        }
+        if let hash = result["handlerSetHash"]?.stringValue,
+           hash != RPCProtocol.daemonMethodSetHash {
+            throw RPCError(
+                code: -32003,
+                message: "RPC handler-set hash mismatch; update the mobile app or daemon"
+            )
+        }
     }
 
     // MARK: Convenience Methods
@@ -566,6 +578,121 @@ final class RPCClient: ObservableObject {
 
     func memoryDelete(id: String) async throws {
         _ = try await send("memory.delete", params: ["id": .string(id)])
+    }
+
+    // MARK: - Mem0 v3
+
+    func mem0Extract(
+        userMessage: String,
+        assistantMessage: String,
+        sourceTurn: Int = 0,
+        persist: Bool = true
+    ) async throws -> [Mem0Fact] {
+        let response = try await send("mem0.extract", params: [
+            "userMessage": .string(userMessage),
+            "assistantMessage": .string(assistantMessage),
+            "sourceTurn": .int(sourceTurn),
+            "persist": .bool(persist),
+        ])
+        guard let body = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "mem0.extract returned non-object")
+        }
+        if body["ok"]?.boolValue == false {
+            throw RPCError(code: -32000, message: body["error"]?.stringValue ?? "mem0.extract failed")
+        }
+        let factValues: [RPCValue] = body["facts"]?.arrayValue ?? []
+        return factValues.compactMap { (value: RPCValue) -> Mem0Fact? in
+            guard let object = value.objectValue else { return nil }
+            return Mem0Fact(rpcObject: object)
+        }
+    }
+
+    func mem0Retrieve(query: String, limit: Int = 10) async throws -> [Mem0Retrieval] {
+        let response = try await send("mem0.retrieve", params: [
+            "query": .string(query),
+            "k": .int(limit),
+        ])
+        let values = response.result?.objectValue?["results"]?.arrayValue ?? []
+        return values.compactMap { value in
+            guard let object = value.objectValue else { return nil }
+            return Mem0Retrieval(rpcObject: object)
+        }
+    }
+
+    func mem0FactsList(limit: Int = 50) async throws -> (facts: [Mem0Fact], count: Int) {
+        let response = try await send("mem0.facts.list", params: ["limit": .int(limit)])
+        let body = response.result?.objectValue ?? [:]
+        let factValues: [RPCValue] = body["facts"]?.arrayValue ?? []
+        let facts: [Mem0Fact] = factValues.compactMap { (value: RPCValue) -> Mem0Fact? in
+            guard let object = value.objectValue else { return nil }
+            return Mem0Fact(rpcObject: object)
+        }
+        return (facts, body["count"]?.intValue ?? facts.count)
+    }
+
+    // MARK: - Watch Dispatch
+
+    func watchDispatchTemplates() async throws -> [WatchDispatchTemplate] {
+        let response = try await send("watch.templates")
+        let templateValues: [RPCValue] = response.result?.objectValue?["templates"]?.arrayValue ?? []
+        return templateValues.compactMap { value -> WatchDispatchTemplate? in
+            guard let object = value.objectValue else { return nil }
+            return WatchDispatchTemplate(rpcObject: object)
+        }
+    }
+
+    func dispatchWatchTemplate(
+        templateId: String,
+        deviceId: String,
+        slots: [String: RPCValue]
+    ) async throws -> [String: RPCValue] {
+        let response = try await send("watch.dispatch", params: [
+            "templateId": .string(templateId),
+            "deviceId": .string(deviceId),
+            "slots": .object(slots),
+        ])
+        return response.result?.objectValue?["session"]?.objectValue ?? [:]
+    }
+
+    // MARK: - Episode lifecycle
+
+    func startEpisode(title: String, taskDescription: String) async throws -> String {
+        let response = try await send("episodes.start", params: [
+            "title": .string(title),
+            "taskDescription": .string(taskDescription),
+        ])
+        guard let id = response.result?.objectValue?["id"]?.stringValue else {
+            throw RPCError(code: -32603, message: "episodes.start returned no id")
+        }
+        return id
+    }
+
+    func recordEpisodeEvent(
+        episodeId: String,
+        type: String,
+        description: String,
+        file: String? = nil,
+        tokensUsed: Int? = nil,
+        cost: Double? = nil
+    ) async throws {
+        var params: [String: RPCValue] = [
+            "episodeId": .string(episodeId),
+            "type": .string(type),
+            "description": .string(description),
+        ]
+        if let file, !file.isEmpty { params["file"] = .string(file) }
+        if let tokensUsed { params["tokensUsed"] = .int(tokensUsed) }
+        if let cost { params["cost"] = .double(cost) }
+        _ = try await send("episodes.recordEvent", params: params)
+    }
+
+    @discardableResult
+    func completeEpisode(id: String, outcome: String) async throws -> [String: RPCValue]? {
+        let response = try await send("episodes.complete", params: [
+            "id": .string(id),
+            "outcome": .string(outcome),
+        ])
+        return response.result?.objectValue?["episode"]?.objectValue
     }
 
     func dispatchTask(_ request: DispatchRequest) async throws -> AgentTask {
@@ -881,6 +1008,58 @@ final class RPCClient: ObservableObject {
     func getVoiceStatus() async throws -> [String: RPCValue] {
         let response = try await send("voice.status")
         return response.result?.objectValue ?? [:]
+    }
+
+    func startVoiceStream(
+        source: String,
+        localeIdentifier: String? = nil,
+        conversationId: UUID? = nil
+    ) async throws -> String {
+        var params: [String: RPCValue] = ["source": .string(source)]
+        if let localeIdentifier { params["locale"] = .string(localeIdentifier) }
+        if let conversationId { params["conversationId"] = .string(conversationId.uuidString) }
+        let response = try await send("voice.stream.start", params: params)
+        guard let body = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "voice.stream.start returned non-object")
+        }
+        if body["ok"]?.boolValue == false {
+            throw RPCError(code: -32000, message: body["error"]?.stringValue ?? "voice.stream.start failed")
+        }
+        guard let streamId = body["streamId"]?.stringValue else {
+            throw RPCError(code: -32603, message: "voice.stream.start returned no streamId")
+        }
+        return streamId
+    }
+
+    @discardableResult
+    func appendVoiceStreamTranscript(streamId: String, text: String, isFinal: Bool) async throws -> Int {
+        let response = try await send("voice.stream.append", params: [
+            "streamId": .string(streamId),
+            "text": .string(text),
+            "isFinal": .bool(isFinal),
+        ])
+        guard let body = response.result?.objectValue else {
+            throw RPCError(code: -32603, message: "voice.stream.append returned non-object")
+        }
+        if body["ok"]?.boolValue == false {
+            throw RPCError(code: -32000, message: body["error"]?.stringValue ?? "voice.stream.append failed")
+        }
+        return body["seq"]?.intValue ?? 0
+    }
+
+    func pollVoiceStream(streamId: String, cursor: Int) async throws -> [String: RPCValue] {
+        let response = try await send("voice.stream.poll", params: [
+            "streamId": .string(streamId),
+            "cursor": .int(cursor),
+        ])
+        return response.result?.objectValue ?? [:]
+    }
+
+    @discardableResult
+    func cancelVoiceStream(streamId: String) async throws -> Bool {
+        let response = try await send("voice.stream.cancel", params: ["streamId": .string(streamId)])
+        let body = response.result?.objectValue ?? [:]
+        return body["cancelled"]?.boolValue ?? false
     }
 
     func getWorkerStatus() async throws -> [String: RPCValue] {

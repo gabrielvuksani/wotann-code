@@ -3,6 +3,8 @@
  * `wotann loop 5m "run tests"` → runs every 5 minutes via KAIROS cron.
  */
 
+import { shepherdMemoryFile } from "../memory/memory-shepherd.js";
+
 // ── Types ────────────────────────────────────────────────
 
 export interface LoopConfig {
@@ -165,4 +167,22 @@ export class LoopManager {
       }
     }
   }
+}
+
+export function startMemoryShepherdLoop(
+  manager: LoopManager,
+  memoryPath: string,
+  interval = "3h",
+): LoopState {
+  return manager.start(
+    {
+      interval,
+      command: `memory-shepherd:${memoryPath}`,
+      stopOnFailure: false,
+    },
+    async () => {
+      await shepherdMemoryFile(memoryPath);
+      return true;
+    },
+  );
 }

@@ -76,6 +76,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
+    initialPrompt: String? = null,
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -120,6 +121,7 @@ fun ChatScreen(
                     .weight(1f),
             )
             ChatInputBar(
+                initialPrompt = initialPrompt,
                 enabled = !state.isSending,
                 showProgress = state.isSending,
                 onSend = viewModel::send,
@@ -179,11 +181,17 @@ private fun MessageBubble(message: MessageEntity) {
 
 @Composable
 private fun ChatInputBar(
+    initialPrompt: String?,
     enabled: Boolean,
     showProgress: Boolean,
     onSend: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(initialPrompt) {
+        if (!initialPrompt.isNullOrBlank() && text.isBlank()) {
+            text = initialPrompt
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

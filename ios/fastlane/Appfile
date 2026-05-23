@@ -1,0 +1,3 @@
+app_identifier("com.wotann.ios")
+apple_id(ENV.fetch("WOTANN_APPLE_ID", ""))
+team_id(ENV.fetch("WOTANN_APPLE_TEAM_ID", ""))

@@ -8,7 +8,15 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { agentRegistry, AgentRegistry } from "../../src/orchestration/agent-registry.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  agentRegistry,
+  AgentRegistry,
+  loadAgentSpecsFromDir,
+  parseClaudeAgentMarkdown,
+} from "../../src/orchestration/agent-registry.js";
 import {
   installedAcpAgentToDefinition,
   type InstalledAcpAgent,
@@ -89,5 +97,49 @@ describe("AgentRegistry.withAgent (Wave 4E)", () => {
     };
     const next = agentRegistry.withAgent(extra);
     expect(next).toBeInstanceOf(AgentRegistry);
+  });
+
+  it("parses Claude Code markdown subagent frontmatter", () => {
+    const parsed = parseClaudeAgentMarkdown(
+      `---
+name: code-auditor
+description: Audits code for correctness
+tools: Read, Grep, Bash
+model: openai/gpt-5.5
+---
+You are a precise code auditor.`,
+      "fallback",
+    );
+
+    expect(parsed).toMatchObject({
+      id: "code-auditor",
+      name: "Audits code for correctness",
+      allowedTools: ["Read", "Grep", "Bash"],
+      systemPrompt: "You are a precise code auditor.",
+      modelOverride: { provider: "openai", name: "gpt-5.5" },
+    });
+  });
+
+  it("loads .claude/agents markdown definitions as registry agents", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-claude-agents-"));
+    try {
+      writeFileSync(
+        join(dir, "reviewer.md"),
+        `---
+name: portable-reviewer
+description: Portable reviewer
+tools: [Read, Grep]
+---
+Review code carefully.`,
+      );
+
+      const next = await loadAgentSpecsFromDir(agentRegistry, dir);
+      const loaded = next.get("portable-reviewer");
+      expect(loaded?.systemPrompt).toBe("Review code carefully.");
+      expect(loaded?.allowedTools).toEqual(["Read", "Grep"]);
+      expect(agentRegistry.has("portable-reviewer")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

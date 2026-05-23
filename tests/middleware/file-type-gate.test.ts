@@ -95,7 +95,7 @@ describe("file-type-gate — byte-signature detection (env-gated)", () => {
   // by default, but keeping the gate avoids test-name churn.
   const ENABLE = process.env["WOTANN_RUN_MAGIKA_TESTS"] === "1";
 
-  (ENABLE ? it : it.skip)(
+  it.skipIf(!ENABLE)(
     "detects extension mismatch: binary disguised as .txt",
     { timeout: 60_000 },
     async () => {
@@ -106,35 +106,19 @@ describe("file-type-gate — byte-signature detection (env-gated)", () => {
         0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x00,
       ]);
       const result = await detectFileType(peBytes, "disguised.txt");
-      if (!result.fromModel) return; // detector didn't fire — skip silently
+      expect(result.fromModel).toBe(true);
       expect(result.handler).toBe("binary");
       expect(result.extensionMismatch).toBe(true);
     },
   );
 
-  // LOST CAPABILITY (Tier-0 CVE sweep trade-off):
-  //
-  // The previous test "classifies Python source by content even with
-  // wrong extension" asserted that magika's LEARNED model could
-  // identify `.xyz`-named Python source as "code" by reading the
-  // bytes. magic-bytes.js is a byte-SIGNATURE detector — it has no
-  // signature for plain-text source because plain-text files have no
-  // magic number. This is a real behaviour regression, knowingly
-  // accepted when we dropped @xenova/transformers + magika for the
-  // CVE sweep.
-  //
-  // Rather than silently weaken the assertion (Quality Bar #9 bans
-  // modifying tests just to make them pass), the test is PERMANENTLY
-  // skipped with a reason. Re-enable when P1-M2 delivers a native
-  // (non-protobufjs) embedding path capable of content-based source
-  // classification.
-  it.skip(
-    "[LOST] classifies Python source by content even with wrong extension",
-    async () => {
-      // intentionally empty — behaviour no longer provided by the
-      // byte-signature detector. See banner comment above.
-    },
-  );
+  it("does not pretend byte-signature detection can classify extensionless Python", async () => {
+    const bytes = new TextEncoder().encode("def hello():\n    return 'world'\n");
+    const result = await detectFileType(bytes, "script.qqzxy");
+    expect(result.fromModel).toBe(false);
+    expect(result.handler).toBe("unknown");
+    expect(result.confidence).toBe(0);
+  });
 });
 
 describe("file-type-gate middleware — layer 3.5 wiring", () => {

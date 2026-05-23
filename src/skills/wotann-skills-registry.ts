@@ -15,6 +15,8 @@
  * inject those concerns via the existing loader.
  */
 
+import { SCIENTIFIC_AGENT_SKILLS } from "./scientific-skills.generated.js";
+
 /**
  * Coarse category for skill grouping in the palette / docs.
  *
@@ -894,14 +896,9 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     category: "operations",
   },
   // ── K-Dense scientific-agent-skills imports (Port: scientific) ─────
-  // Ten stack-agnostic skills cherry-picked from K-Dense-AI/scientific-
-  // agent-skills (135+ source skills). Selection prioritises broadly-
-  // useful research / writing / evaluation patterns over narrow domain
-  // science (no protein-folding, no quantum simulators, no Python-only
-  // analytical packages). Each lives under skills/scientific/<dir>/
-  // SKILL.md so the loader can follow relative references/, scripts/,
-  // and assets/ paths inside the SKILL.md body. Frontmatter `name:` is
-  // rewritten to `sci-<slug>` so the `name === registry.id` test passes.
+  // Broad, stack-agnostic aliases kept stable from the original WOTANN
+  // cherry-pick. The remaining upstream K-Dense skills are appended from
+  // the generated registry slice below, preserving their upstream names.
   {
     id: "sci-database-lookup",
     file: "skills/scientific/database-lookup/SKILL.md",
@@ -1073,6 +1070,7 @@ export const WOTANN_SKILLS: readonly WotannSkillEntry[] = [
     ],
     category: "analysis",
   },
+  ...SCIENTIFIC_AGENT_SKILLS,
 ];
 
 /**

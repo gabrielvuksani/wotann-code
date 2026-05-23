@@ -95,6 +95,8 @@ interface OpenAICompatConfig {
   readonly capabilities: ProviderCapabilities;
   readonly transport?: TransportType;
   readonly headers?: Record<string, string>;
+  readonly authHeader?: "bearer" | { readonly name: string };
+  readonly resolveAuthToken?: () => Promise<string>;
 }
 
 interface ChatCompletionToolCallDelta {
@@ -299,12 +301,18 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
         // either be rejected outright or interpreted as a malformed
         // credential — so we omit the header entirely when there's no
         // token. Any provider that needs auth still gets the bearer.
+        const tokenForRequest = config.resolveAuthToken ? await config.resolveAuthToken() : currentToken;
         const baseHeaders: Record<string, string> = {
           "Content-Type": "application/json",
           ...config.headers,
         };
-        if (currentToken) {
-          baseHeaders["Authorization"] = `Bearer ${currentToken}`;
+        const authHeader = config.authHeader ?? "bearer";
+        if (tokenForRequest) {
+          if (authHeader === "bearer") {
+            baseHeaders["Authorization"] = `Bearer ${tokenForRequest}`;
+          } else {
+            baseHeaders[authHeader.name] = tokenForRequest;
+          }
         }
         const response = await fetch(url, {
           method: "POST",
@@ -353,7 +361,7 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
           }
 
           try {
-            getProviderService().markCredentialExpired(config.provider, currentToken);
+            getProviderService().markCredentialExpired(config.provider, tokenForRequest);
           } catch {
             /* provider-service init is best-effort */
           }
@@ -361,7 +369,9 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
           if (attempt === 1) {
             const alt = (() => {
               try {
-                return getProviderService().getAlternateCredential(config.provider, currentToken);
+                return config.resolveAuthToken
+                  ? null
+                  : getProviderService().getAlternateCredential(config.provider, currentToken);
               } catch {
                 return null;
               }
@@ -565,13 +575,22 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
 
   async function isAvailable(): Promise<boolean> {
     try {
+      const authHeader = config.authHeader ?? "bearer";
+      const token = config.resolveAuthToken ? await config.resolveAuthToken() : config.apiKey;
+      const headers: Record<string, string> = {
+        ...config.headers,
+      };
+      if (token) {
+        if (authHeader === "bearer") {
+          headers["Authorization"] = `Bearer ${token}`;
+        } else {
+          headers[authHeader.name] = token;
+        }
+      }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
       const response = await fetch(appendPath(config.baseUrl, "/models"), {
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          ...config.headers,
-        },
+        headers,
         signal: controller.signal,
       });
       clearTimeout(timeout);

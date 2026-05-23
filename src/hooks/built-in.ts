@@ -1445,6 +1445,8 @@ import { ShadowGit as ShadowGitClass } from "../utils/shadow-git.js";
 import { validateArchive } from "../security/archive-preflight.js";
 import { makeLoopDetector } from "../orchestration/loop-detector.js";
 import { createWhisperHook } from "../memory/whisper-hook.js";
+import { createTirithPreExecHook } from "../security/tirith-scanner.js";
+import { createPermissionDslHook } from "../security/permission-dsl.js";
 
 export function registerBuiltinHooks(
   engine: HookEngine,
@@ -1475,6 +1477,10 @@ export function registerBuiltinHooks(
   engine.register(sessionSummary);
   engine.register(memoryRecovery);
   engine.register(promptInjectionGuard);
+  if (process.env["WOTANN_DISABLE_TIRITH"] !== "1") {
+    engine.register(createTirithPreExecHook());
+  }
+  engine.register(createPermissionDslHook());
   engine.register(correctionCapture);
   engine.register(simpleCorrectionCapture);
   engine.register(readBeforeEditGuard);

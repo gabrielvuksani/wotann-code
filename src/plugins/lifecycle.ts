@@ -19,10 +19,70 @@ export type LifecycleEvent =
   | "on_session_start"
   | "on_session_end"
   | "on_tool_call"
+  | "on_tool_result"
+  | "on_tool_error"
   | "on_compaction"
   | "on_error"
   | "on_mode_change"
-  | "on_provider_switch";
+  | "on_provider_switch"
+  | "on_model_route"
+  | "on_provider_failover"
+  | "on_permission_request"
+  | "on_permission_denied"
+  | "on_file_read"
+  | "on_file_write"
+  | "on_file_edit"
+  | "on_command_start"
+  | "on_command_end"
+  | "on_mcp_tool"
+  | "on_skill_activate"
+  | "on_memory_read"
+  | "on_memory_write"
+  | "on_task_created"
+  | "on_task_completed"
+  | "on_subagent_start"
+  | "on_subagent_stop"
+  | "on_worktree_create"
+  | "on_worktree_remove"
+  | "on_checkpoint"
+  | "on_rollback"
+  | "on_snapshot";
+
+export const LIFECYCLE_EVENTS: readonly LifecycleEvent[] = Object.freeze([
+  "pre_llm_call",
+  "post_llm_call",
+  "on_session_start",
+  "on_session_end",
+  "on_tool_call",
+  "on_tool_result",
+  "on_tool_error",
+  "on_compaction",
+  "on_error",
+  "on_mode_change",
+  "on_provider_switch",
+  "on_model_route",
+  "on_provider_failover",
+  "on_permission_request",
+  "on_permission_denied",
+  "on_file_read",
+  "on_file_write",
+  "on_file_edit",
+  "on_command_start",
+  "on_command_end",
+  "on_mcp_tool",
+  "on_skill_activate",
+  "on_memory_read",
+  "on_memory_write",
+  "on_task_created",
+  "on_task_completed",
+  "on_subagent_start",
+  "on_subagent_stop",
+  "on_worktree_create",
+  "on_worktree_remove",
+  "on_checkpoint",
+  "on_rollback",
+  "on_snapshot",
+]);
 
 export interface LifecycleContext {
   readonly sessionId: string;
@@ -185,10 +245,7 @@ export class PluginLifecycle {
    */
   getStats(): Record<LifecycleEvent, number> {
     const stats = {} as Record<string, number>;
-    for (const event of [
-      "pre_llm_call", "post_llm_call", "on_session_start", "on_session_end",
-      "on_tool_call", "on_compaction", "on_error", "on_mode_change", "on_provider_switch",
-    ] as LifecycleEvent[]) {
+    for (const event of LIFECYCLE_EVENTS) {
       stats[event] = (this.hooks.get(event) ?? []).length;
     }
     return stats as Record<LifecycleEvent, number>;

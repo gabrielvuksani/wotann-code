@@ -54,6 +54,12 @@ import { tmpdir } from "node:os";
 import { parse as parseYaml } from "yaml";
 
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+import { SkillsGuard } from "../security/skills-guard.js";
+import {
+  buildSkillLockEntry,
+  lockfilePathForSkillsDir,
+  upsertSkillLockEntry,
+} from "./skill-lockfile.js";
 
 import type {
   SkillInstallSource,
@@ -141,6 +147,16 @@ export async function installSkill(
     return failure([`invalid SKILL.md: name "${meta.name}" reduces to empty`]);
   }
 
+  const guard = new SkillsGuard();
+  const scan = guard.scanPath(bundleDir, { source: source.url });
+  if (!scan.safe) {
+    return failure([
+      `skill security scan blocked install: ${scan.installReason}`,
+      ...scan.issues.slice(0, 5).map((issue) => `${issue.severity} ${issue.patternId} ${issue.file}:${issue.line} ${issue.description}`),
+      ...(scan.issues.length > 5 ? [`...and ${scan.issues.length - 5} more finding(s)`] : []),
+    ]);
+  }
+
   // ── Pick the target dir ──────────────────────────────────────────
   const targetParent =
     opts.target === "workspace"
@@ -168,10 +184,28 @@ export async function installSkill(
     return failure([`failed to place bundle: ${errMessage(err)}`]);
   }
 
+  let lockfilePath: string | undefined;
+  if (opts.updateLockfile) {
+    try {
+      lockfilePath = resolve(lockfilePathForSkillsDir(targetParent));
+      const entry = buildSkillLockEntry({
+        name: skillName,
+        description: meta.description,
+        bundleDir: destDir,
+        installedPath: resolve(destDir),
+        source,
+      });
+      upsertSkillLockEntry(lockfilePath, entry);
+    } catch (err) {
+      return failure([`failed to update skill lockfile: ${errMessage(err)}`]);
+    }
+  }
+
   return {
     success: true,
     installedPath: resolve(destDir),
     skillName,
+    ...(lockfilePath !== undefined ? { lockfilePath } : {}),
     errors: [],
   };
 }
@@ -350,11 +384,13 @@ function normalizeOptions(
   options: SkillInstallOptions | undefined,
 ): Required<Pick<SkillInstallOptions, "target" | "force">> & {
   readonly verifyChecksum: string | undefined;
+  readonly updateLockfile: boolean;
 } {
   return {
     target: options?.target ?? "user",
     force: options?.force ?? false,
     verifyChecksum: options?.verifyChecksum,
+    updateLockfile: options?.updateLockfile ?? true,
   };
 }
 

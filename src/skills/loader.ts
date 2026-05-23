@@ -49,6 +49,9 @@ export interface SkillMetadata {
   readonly license?: string;
   readonly compatibility?: string;
   readonly allowedTools?: readonly string[];
+  readonly pathsRead?: readonly string[];
+  readonly pathsWrite?: readonly string[];
+  readonly networkEndpoints?: readonly string[];
   readonly extraMetadata?: Readonly<Record<string, string>>;
   readonly format?: "flat-markdown" | "agentskills-directory";
   readonly context: "fork" | "main";
@@ -362,10 +365,44 @@ export class SkillRegistry {
    */
   private passesGuard(content: string, filePath: string, name: string | null): boolean {
     if (!this.guardEnabled) return true;
-    const scan = this.guard.scanSkill(content);
+    const scan = this.guard.scanSkill(content, { source: "agent-created", skillName: name ?? undefined, file: filePath });
     if (scan.safe) return true;
     this.rejected.push({ filePath, skillName: name, result: scan });
     return false;
+  }
+
+  private recordOversizedSkill(error: SkillTooLargeError): void {
+    this.rejected.push({
+      filePath: error.path,
+      skillName: null,
+      result: {
+        safe: false,
+        severity: "high",
+        issues: [
+          {
+            pattern: "skill-size-limit",
+            patternId: "skill_size_limit",
+            category: "structural",
+            file: error.path,
+            line: 1,
+            match: error.message.slice(0, 120),
+            severity: "high",
+            description: error.message,
+            recommendation: "Move large reference material into a bundle references/ file or split it into smaller skills.",
+          },
+        ],
+        source: "community",
+        trustLevel: "community",
+        verdict: "caution",
+        installDecision: "block",
+        installReason: "Blocked oversized skill before loading.",
+        scannedAt: new Date().toISOString(),
+        summary: error.message,
+        recommendations: [
+          "Move large reference material into a bundle references/ file or split it into smaller skills.",
+        ],
+      },
+    });
   }
 
   /**
@@ -393,6 +430,17 @@ export class SkillRegistry {
    * to see it (a silent truncation would degrade triggering accuracy).
    */
   getSummaries(): readonly SkillSummary[] {
+    const summaries = this.getCatalogSummaries();
+    validateSkillDescriptionsTotal(summaries.map((s) => s.description));
+    return summaries;
+  }
+
+  /**
+   * Get every registered skill summary for catalogue/search UI. This is not
+   * suitable for prompt injection because a large catalogue can exceed the
+   * aggregate description budget enforced by getSummaries().
+   */
+  getCatalogSummaries(): readonly SkillSummary[] {
     const summaries = [...this.skills.values()].map((s) => ({
       name: s.name,
       description: s.description,
@@ -400,7 +448,6 @@ export class SkillRegistry {
       version: s.version,
       always: s.always,
     }));
-    validateSkillDescriptionsTotal(summaries.map((s) => s.description));
     return summaries;
   }
 
@@ -610,8 +657,16 @@ export class SkillRegistry {
 
     let count = 0;
     for (const skillEntry of discoverSkillEntries(dir)) {
-      if (this.registerFromFile(skillEntry)) {
-        count++;
+      try {
+        if (this.registerFromFile(skillEntry)) {
+          count++;
+        }
+      } catch (err) {
+        if (err instanceof SkillTooLargeError) {
+          this.recordOversizedSkill(err);
+          continue;
+        }
+        throw err;
       }
     }
     return count;
@@ -737,6 +792,19 @@ function parseSkillFrontmatter(content: string): SkillMetadata | null {
   const nestedMetadata = asStringRecord(fm["metadata"]);
   const version = (fm["version"] as string | undefined) ?? nestedMetadata?.["version"];
   const allowedTools = parseAllowedTools(fm["allowed-tools"] ?? fm["allowedTools"]);
+  const pathsRead = parseStringList(
+    fm["paths-read"] ?? fm["pathsRead"] ?? fm["read-paths"] ?? fm["readPaths"],
+  );
+  const pathsWrite = parseStringList(
+    fm["paths-write"] ?? fm["pathsWrite"] ?? fm["write-paths"] ?? fm["writePaths"],
+  );
+  const networkEndpoints = parseStringList(
+    fm["network-endpoints"] ??
+      fm["networkEndpoints"] ??
+      fm["network"] ??
+      fm["allowed-network"] ??
+      fm["allowedNetwork"],
+  );
   // QB#3 honest stubs: malformed `tool_rules` THROWS (caller surfaces
   // a clear error). The skill is rejected — better to fail loudly
   // than to load a skill whose declared flow rules silently no-op.
@@ -750,6 +818,9 @@ function parseSkillFrontmatter(content: string): SkillMetadata | null {
     license: fm["license"] as string | undefined,
     compatibility: fm["compatibility"] as string | undefined,
     allowedTools,
+    pathsRead,
+    pathsWrite,
+    networkEndpoints,
     extraMetadata: nestedMetadata,
     format: "flat-markdown",
     context: (fm["context"] as "fork" | "main") ?? "fork",
@@ -1008,16 +1079,20 @@ function shouldSkipSkillScanEntry(name: string): boolean {
 }
 
 function parseAllowedTools(value: unknown): readonly string[] | undefined {
+  return parseStringList(value);
+}
+
+function parseStringList(value: unknown): readonly string[] | undefined {
   if (typeof value === "string") {
-    const tools = value.split(/\s+/).filter(Boolean);
-    return tools.length > 0 ? tools : undefined;
+    const values = value.split(/\s+/).filter(Boolean);
+    return values.length > 0 ? values : undefined;
   }
 
   if (Array.isArray(value)) {
-    const tools = value.filter(
-      (tool): tool is string => typeof tool === "string" && tool.length > 0,
+    const values = value.filter(
+      (entry): entry is string => typeof entry === "string" && entry.length > 0,
     );
-    return tools.length > 0 ? tools : undefined;
+    return values.length > 0 ? values : undefined;
   }
 
   return undefined;

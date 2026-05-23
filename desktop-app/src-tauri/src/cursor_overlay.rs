@@ -2,8 +2,8 @@
 //! the agent is about to click.
 //!
 //! The overlay is a tiny Tauri webview window that:
-//! - Is transparent and click-through (pointer-events: none in CSS)
-//! - Stays always-on-top
+//! - Is transparent and native click-through
+//! - Stays always-on-top without taking focus
 //! - Is hidden from the taskbar/dock
 //! - Moves to the agent's target position before each action
 //! - Renders a small cursor indicator (defined in cursor-overlay.html)
@@ -14,11 +14,13 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 const OVERLAY_LABEL: &str = "agent-cursor";
 
 /// Size of the cursor overlay window (pixels).
-const OVERLAY_SIZE: f64 = 32.0;
+const OVERLAY_WIDTH: f64 = 96.0;
+const OVERLAY_HEIGHT: f64 = 64.0;
 
 /// Offset so the cursor tip aligns with the target coordinate.
 /// The cursor image is centered in the window, so offset by half.
-const CURSOR_OFFSET: f64 = OVERLAY_SIZE / 2.0;
+const CURSOR_OFFSET_X: f64 = OVERLAY_WIDTH / 2.0;
+const CURSOR_OFFSET_Y: f64 = OVERLAY_HEIGHT / 2.0;
 
 /// Create the agent cursor overlay window.
 ///
@@ -30,23 +32,38 @@ pub fn create_overlay(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    // Note: Window-level transparency on macOS requires Tauri's `macos-private-api` feature.
-    // The cursor-overlay.html achieves visual transparency via CSS `background: transparent`
-    // on the webview content, which works without the private API feature.
-    let _window = WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         app,
         OVERLAY_LABEL,
         WebviewUrl::App("cursor-overlay.html".into()),
     )
     .title("")
-    .inner_size(OVERLAY_SIZE, OVERLAY_SIZE)
+    .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
     .decorations(false)
+    .transparent(true)
     .always_on_top(true)
+    .focused(false)
+    .focusable(false)
     .skip_taskbar(true)
+    .shadow(false)
     .visible(false)
     .build()
     .map_err(|e| format!("Failed to create cursor overlay window: {}", e))?;
+    configure_overlay_window(&window)?;
 
+    Ok(())
+}
+
+fn configure_overlay_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window
+        .set_ignore_cursor_events(true)
+        .map_err(|e| format!("Failed to make cursor overlay click-through: {}", e))?;
+    window
+        .set_always_on_top(true)
+        .map_err(|e| format!("Failed to keep cursor overlay above other windows: {}", e))?;
+    window
+        .set_focusable(false)
+        .map_err(|e| format!("Failed to keep cursor overlay non-focusable: {}", e))?;
     Ok(())
 }
 
@@ -60,8 +77,8 @@ pub fn move_cursor(app: &AppHandle, x: f64, y: f64) -> Result<(), String> {
         .ok_or_else(|| "Agent cursor overlay not created. Call show_agent_cursor first.".to_string())?;
 
     let position = tauri::Position::Logical(tauri::LogicalPosition::new(
-        x - CURSOR_OFFSET,
-        y - CURSOR_OFFSET,
+        x - CURSOR_OFFSET_X,
+        y - CURSOR_OFFSET_Y,
     ));
 
     window

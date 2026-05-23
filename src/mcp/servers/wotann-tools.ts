@@ -1,8 +1,8 @@
 /**
  * WOTANN tools exposed as MCP — V9 T3.2 (complete).
  *
- * Implements all 10 V9-spec'd MCP tools so the spawned `claude`
- * subprocess (via --mcp-config) can call into WOTANN's runtime:
+ * Implements all 10 V9-spec'd MCP tools so external MCP hosts can call
+ * into WOTANN's runtime:
  *
  *   - mcp__wotann__memory_search     — search the unified memory fabric
  *   - mcp__wotann__skill_load        — load a skill from the registry
@@ -33,6 +33,14 @@ import type { ToolHostAdapter, McpToolDefinition, McpToolCallResult } from "../m
 // delete) through createMemoryToolShimAdapter so any Claude agent
 // that speaks the Memory tool talks to WOTANN's memory layer.
 import { createMemoryToolShimAdapter, type MemoryStoreLike } from "../memory-tool-shim.js";
+import {
+  buildWithGrep,
+  codegraphCallers,
+  codegraphCallees,
+  codegraphExplore,
+  codegraphImpact,
+  type CodeGraph,
+} from "../../intelligence/code-graph.js";
 
 // ── Dependency surface (callers inject) ──────────────────────
 
@@ -137,6 +145,9 @@ export interface WotannMcpDeps {
     readonly namespaceRoot?: string;
     readonly sessionId?: string;
   };
+
+  /** Optional prebuilt code graph for MCP codegraph_* tools. */
+  readonly codeGraph?: CodeGraph;
 }
 
 // ── Tool definitions ────────────────────────────────────────
@@ -309,6 +320,32 @@ const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       required: ["action"],
     },
   },
+  {
+    name: "mcp__wotann__codegraph_callers",
+    description: "Find callers/importers of a symbol or module in WOTANN's code graph.",
+    inputSchema: codegraphToolSchema("Symbol/module/path query"),
+  },
+  {
+    name: "mcp__wotann__codegraph_callees",
+    description: "Find callees/import targets of a symbol or module in WOTANN's code graph.",
+    inputSchema: codegraphToolSchema("Symbol/module/path query"),
+  },
+  {
+    name: "mcp__wotann__codegraph_impact",
+    description: "Return transitive impact set for a symbol/module/path in WOTANN's code graph.",
+    inputSchema: codegraphToolSchema("Symbol/module/path query"),
+  },
+  {
+    name: "mcp__wotann__codegraph_explore",
+    description: "Explore matching nodes in WOTANN's code graph.",
+    inputSchema: {
+      ...codegraphToolSchema("Free-text node search query"),
+      properties: {
+        ...codegraphToolSchema("Free-text node search query").properties,
+        limit: { type: "number", description: "Max results (default 20)" },
+      },
+    },
+  },
 ];
 
 // ── Helpers ─────────────────────────────────────────────────
@@ -330,14 +367,36 @@ function asObject(args: unknown): Record<string, unknown> {
   return args as Record<string, unknown>;
 }
 
+function codegraphToolSchema(queryDescription: string): McpToolDefinition["inputSchema"] {
+  return {
+    type: "object",
+    properties: {
+      query: { type: "string", description: queryDescription },
+      projectPath: {
+        type: "string",
+        description: "Optional project path to build/query instead of the injected graph",
+      },
+    },
+    required: ["query"],
+  };
+}
+
+function resolveCodeGraph(deps: WotannMcpDeps, args: Record<string, unknown>): CodeGraph | null {
+  const projectPath = typeof args["projectPath"] === "string" ? args["projectPath"] : undefined;
+  if (projectPath) {
+    const built = buildWithGrep(projectPath);
+    return built.ok ? built.graph : null;
+  }
+  return deps.codeGraph ?? null;
+}
+
 // ── Adapter factory ─────────────────────────────────────────
 
 /**
  * Build a `ToolHostAdapter` exposing all 10 WOTANN MCP tools. Wire
  * this into a WotannMcpServer instance to surface WOTANN to the
- * spawned `claude` subprocess via `--mcp-config`. Tools whose runtime
- * deps are not provided in `WotannMcpDeps` return an honest error
- * envelope at call time.
+ * external MCP hosts. Tools whose runtime deps are not provided in
+ * `WotannMcpDeps` return an honest error envelope at call time.
  */
 export function createWotannMcpAdapter(deps: WotannMcpDeps): ToolHostAdapter {
   // V9 T14.1 — Lazy-initialize the Anthropic Memory tool shim adapter
@@ -570,6 +629,33 @@ export function createWotannMcpAdapter(deps: WotannMcpDeps): ToolHostAdapter {
           // of the args through unchanged. Honest stub: invalid action
           // already rejected above; the shim itself handles the rest.
           return memoryShimAdapter.callTool(`memory.${action}`, a);
+        }
+
+        case "mcp__wotann__codegraph_callers":
+        case "mcp__wotann__codegraph_callees":
+        case "mcp__wotann__codegraph_impact":
+        case "mcp__wotann__codegraph_explore": {
+          const query = typeof a["query"] === "string" ? (a["query"] as string).trim() : "";
+          if (!query) {
+            return {
+              content: [{ type: "text", text: `${name} requires a non-empty query` }],
+              isError: true,
+            };
+          }
+          const graph = resolveCodeGraph(deps, a);
+          if (!graph) return honestUnavailable(name.replace("mcp__wotann__", ""), "codeGraph");
+          const limit = typeof a["limit"] === "number" ? (a["limit"] as number) : 20;
+          const results =
+            name === "mcp__wotann__codegraph_callers"
+              ? codegraphCallers(graph, query)
+              : name === "mcp__wotann__codegraph_callees"
+                ? codegraphCallees(graph, query)
+                : name === "mcp__wotann__codegraph_impact"
+                  ? codegraphImpact(graph, query)
+                  : codegraphExplore(graph, query, limit);
+          return {
+            content: [{ type: "text", text: JSON.stringify({ results }, null, 2) }],
+          };
         }
 
         default:

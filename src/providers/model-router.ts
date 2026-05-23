@@ -22,6 +22,7 @@ import {
   type ModelTierInfo,
   type DowngradeDecision,
 } from "./budget-downgrader.js";
+import { resolveSmartRoute, type SmartRoutingResult } from "./smart-routing.js";
 
 // ── Per-provider default lookups (single source: PROVIDER_DEFAULTS) ──────
 // `oracleModel` is the heavyweight (e.g. Anthropic Opus, OpenAI gpt-5.4).
@@ -256,6 +257,24 @@ export class ModelRouter {
     // alternative. No registrations = pass-through unchanged.
     const decision = this.routeInner(task);
     return this.applyBudgetDowngrade(decision);
+  }
+
+  smartRoute(input: {
+    readonly task?: TaskDescriptor;
+    readonly prompt?: string;
+    readonly explicitProvider?: ProviderName;
+    readonly explicitModel?: string;
+    readonly budget?: { readonly spentUsd: number; readonly limitUsd: number };
+  }): SmartRoutingResult {
+    const unhealthy = new Set<ProviderName>();
+    for (const [provider, score] of this.healthScores) {
+      if (!score.healthy) unhealthy.add(provider);
+    }
+    return resolveSmartRoute({
+      availableProviders: this.config.availableProviders,
+      unhealthyProviders: unhealthy,
+      ...input,
+    });
   }
 
   /**

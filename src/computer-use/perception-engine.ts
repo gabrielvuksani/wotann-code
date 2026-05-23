@@ -18,6 +18,11 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { join as pathJoin } from "node:path";
 import type { Perception, ScreenElement, ActiveWindow, CUAction } from "./types.js";
+import {
+  redactComputerUseText,
+  redactPerceptionForModel,
+  type ScreenshotRedactionOptions,
+} from "./screenshot-redactor.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -102,11 +107,17 @@ export class PerceptionEngine {
   private readonly platform: PlatformType;
   private readonly gridRows: number;
   private readonly gridCols: number;
+  private readonly redactionOptions: ScreenshotRedactionOptions;
 
-  constructor(platformOverride?: PlatformType, gridSize?: { rows: number; cols: number }) {
+  constructor(
+    platformOverride?: PlatformType,
+    gridSize?: { rows: number; cols: number },
+    redactionOptions: ScreenshotRedactionOptions = {},
+  ) {
     this.platform = platformOverride ?? detectPlatform();
     this.gridRows = gridSize?.rows ?? 10;
     this.gridCols = gridSize?.cols ?? 10;
+    this.redactionOptions = Object.freeze({ ...redactionOptions });
   }
 
   async perceive(): Promise<Perception> {
@@ -120,13 +131,14 @@ export class PerceptionEngine {
       ? this.extractElementsFromA11y(a11yTree)
       : this.generateFallbackElements();
 
-    return {
+    const perception: Perception = {
       screenshot,
       a11yTree,
       elements,
       activeWindow,
       timestamp: Date.now(),
     };
+    return redactPerceptionForModel(perception, this.redactionOptions);
   }
 
   // ── V9 T14.1 — ROI zoom recovery ───────────────────────
@@ -363,7 +375,11 @@ export class PerceptionEngine {
     for (const el of p.elements) {
       const state = el.focused ? " - FOCUSED" : el.disabled ? " - disabled" : "";
       const value = el.value ? ` [${el.value}]` : "";
-      lines.push(`  [${el.index}] ${el.type} "${el.label}" at (${el.x},${el.y})${value}${state}`);
+      lines.push(
+        redactComputerUseText(
+          `  [${el.index}] ${el.type} "${el.label}" at (${el.x},${el.y})${value}${state}`,
+        ),
+      );
     }
     return lines.join("\n");
   }
@@ -421,7 +437,7 @@ export class PerceptionEngine {
       const elements = this.classifyRegions(regions);
 
       // 6. Generate structured text
-      const structuredText = this.buildStructuredText(elements, grid, dimensions);
+      const structuredText = redactComputerUseText(this.buildStructuredText(elements, grid, dimensions));
 
       return {
         regions,

@@ -41,6 +41,7 @@
  */
 
 import type { ComponentType, LazyExoticComponent } from "react";
+import { A2UI_LIVE_CANVAS_TYPE } from "../../../src/design/a2ui";
 
 // ────────────────────────────────────────────────────────────
 // Public types
@@ -158,6 +159,7 @@ export function __resetCanvasRegistry(): void {
  *   are avoided and multiple blocks per message collect correctly.
  */
 const FENCED_CANVAS_RE = /```canvas:([a-zA-Z0-9_-]+)\n([\s\S]*?)```/g;
+const FENCED_A2UI_RE = /```a2ui\n([\s\S]*?)```/g;
 
 /**
  * Regex for the colon-separator variant:
@@ -201,6 +203,22 @@ export function parseCanvasBlocks(source: string): readonly CanvasBlock[] {
       data: parsed,
       start: fencedMatch.index,
       end: fencedMatch.index + full.length,
+      rawJson,
+    });
+  }
+
+  FENCED_A2UI_RE.lastIndex = 0;
+  let a2uiMatch: RegExpExecArray | null;
+  while ((a2uiMatch = FENCED_A2UI_RE.exec(source)) !== null) {
+    const [full, rawJson] = a2uiMatch;
+    if (!rawJson) continue;
+    const parsed = safeJsonParse(rawJson);
+    if (parsed === SAFE_JSON_FAIL) continue;
+    blocks.push({
+      type: A2UI_LIVE_CANVAS_TYPE,
+      data: parsed,
+      start: a2uiMatch.index,
+      end: a2uiMatch.index + full.length,
       rawJson,
     });
   }

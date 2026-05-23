@@ -92,6 +92,17 @@ WOTANN desktop/CLI daemon to run agents (the pairing UI error text in
    plus its extensions (Intents, Widgets, Watch, Share — see the
    `targets` list in `project.yml`).
 
+   CLI build paths are also wired through Fastlane:
+
+   ```bash
+   bundle exec fastlane ios simulator_build
+   WOTANN_APPLE_TEAM_ID=YOUR_TEAM_ID bundle exec fastlane ios release_archive
+   ```
+
+   `simulator_build` disables signing for CI smoke builds. `release_archive`
+   requires a real Apple Team ID and valid signing identity/profiles on the
+   machine or runner.
+
 ---
 
 ## Pair the app with your desktop
@@ -173,6 +184,7 @@ README explicitly says "TestFlight pending — clone + build in the
 meantime"; no `.ipa` in GitHub releases; the Xcode project is generated
 from `ios/project.yml` via XcodeGen and requires Xcode 16 + iOS 18; a
 free Apple Developer account works for device installs
-(`Local.xcconfig.template`). The app is a **companion** that requires
+(`Local.xcconfig.template`), while Fastlane provides simulator and
+release-archive lanes once real Apple signing credentials exist. The app is a **companion** that requires
 pairing to a desktop/CLI daemon via `wotann link` (ECDH + PIN, default
 port 3849).

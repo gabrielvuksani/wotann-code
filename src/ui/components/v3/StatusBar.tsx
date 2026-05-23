@@ -35,6 +35,7 @@ import { glyphsForTier } from "../../theme/tokens-v3.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
 import { CapabilityTierIndicator } from "./CapabilityTierIndicator.js";
 import { ModelTierBadge } from "./ModelTierBadge.js";
+import { Sparkline } from "../../animations.js";
 
 export interface StatusBarProps {
   readonly model: string;
@@ -49,6 +50,7 @@ export interface StatusBarProps {
   readonly isStreaming?: boolean;
   readonly roeSessionActive?: boolean;
   readonly profile: CapabilityProfile;
+  readonly contextTrend?: readonly number[];
   /** Optional override for tests — pins the breakpoint width. */
   readonly columnsOverride?: number;
 }
@@ -149,6 +151,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
     isStreaming = false,
     roeSessionActive = false,
     profile,
+    contextTrend = [],
     columnsOverride,
   } = props;
 
@@ -233,6 +236,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
             ${costUsd.toFixed(costUsd >= 10 ? 2 : 3)}
           </Text>
           {modelTier}
+          <Sparkline values={contextTrend} width={8} tone={tone} ascii={profile.tier === "C"} />
           {tierIndicator}
         </Box>
       </Box>
@@ -257,6 +261,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
             ${costUsd.toFixed(costUsd >= 10 ? 2 : 3)}
           </Text>
           {modelTier}
+          <Sparkline values={contextTrend} width={10} tone={tone} ascii={profile.tier === "C"} />
           {tierIndicator}
         </Box>
       </Box>
@@ -297,6 +302,7 @@ export function StatusBar(props: StatusBarProps): React.ReactElement {
           </>
         )}
         {modelTier}
+        <Sparkline values={contextTrend} width={12} tone={tone} ascii={profile.tier === "C"} />
         {tierIndicator}
       </Box>
     </Box>

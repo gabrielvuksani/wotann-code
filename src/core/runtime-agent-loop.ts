@@ -11,6 +11,12 @@
  */
 import type { AgentMessage, ProviderName, ToolDefinition, WotannQueryOptions } from "./types.js";
 import type { StreamChunk } from "../providers/types.js";
+import {
+  evaluateGuardrails,
+  type GuardrailCheck,
+  type GuardrailContext,
+} from "../guardrails/tripwire.js";
+import { IntelligenceAmplifier, updateDoomLoopState, type DoomLoopState } from "../intelligence/amplifier.js";
 
 /**
  * Structured loop-control events interleaved with the model's
@@ -41,20 +47,40 @@ export type AgentEvent = StreamChunk | RunAgentControlEvent;
 
 export interface RunAgentOptions {
   readonly prompt: string;
+  readonly images?: readonly string[];
   readonly context: readonly AgentMessage[];
   readonly model?: string;
   readonly provider?: ProviderName;
   readonly tools?: readonly ToolDefinition[];
   readonly maxIterations?: number;
   readonly signal?: AbortSignal;
+  readonly guardrails?: readonly GuardrailCheck[];
+  readonly guardrailContext?: GuardrailContext;
   readonly query: (o: WotannQueryOptions) => AsyncGenerator<StreamChunk>;
   readonly executeTool: (name: string, input: Record<string, unknown>) => Promise<string>;
 }
 
 export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEvent> {
   const maxIterations = opts.maxIterations ?? 8;
+  const guardrails = opts.guardrails ?? [];
+  if (guardrails.length > 0) {
+    const inputEvaluation = await evaluateGuardrails(
+      guardrails,
+      { scope: "input", prompt: opts.prompt },
+      opts.guardrailContext,
+    );
+    if (!inputEvaluation.ok) {
+      yield guardrailErrorChunk(inputEvaluation.message);
+      return;
+    }
+  }
   let context: readonly AgentMessage[] = opts.context;
   let iteration = 0;
+  let userPromptCommitted = false;
+  let doomLoopState: DoomLoopState | undefined;
+  const amplifier = opts.model
+    ? IntelligenceAmplifier.forModel(opts.model)
+    : new IntelligenceAmplifier();
 
   while (iteration < maxIterations) {
     iteration++;
@@ -76,32 +102,63 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       model: opts.model,
       provider: opts.provider,
       tools: opts.tools,
+      ...(iteration === 1 && opts.images !== undefined && opts.images.length > 0
+        ? { images: opts.images }
+        : {}),
     })) {
       if (opts.signal?.aborted) break;
       if (chunk.type === "text") fullContent += chunk.content;
       if (chunk.model) model = chunk.model;
       if (chunk.provider) provider = chunk.provider;
-      if (chunk.type === "tool_use" && chunk.toolName && chunk.toolCallId) {
+      if (chunk.type === "tool_use" && chunk.toolName) {
         pending.push({
           toolName: chunk.toolName,
-          toolCallId: chunk.toolCallId,
+          toolCallId: chunk.toolCallId ?? `tool_${iteration}_${pending.length + 1}`,
           toolInput: (chunk.toolInput ?? {}) as Record<string, unknown>,
         });
       }
       yield chunk;
     }
 
+    const loopSignature = buildLoopSignature(fullContent, pending);
+    const loopCheck = updateDoomLoopState(doomLoopState, loopSignature);
+    doomLoopState = loopCheck.state;
+    if (loopCheck.triggered) {
+      yield guardrailErrorChunk(loopCheck.message ?? "Doom-loop detected");
+      return;
+    }
+
     // No tools requested (or aborted) → the model is done.
-    if (pending.length === 0 || opts.signal?.aborted) return;
+    if (pending.length === 0 || opts.signal?.aborted) {
+      const completionIssues = amplifier.verifyCompletion(fullContent, {
+        originalTask: opts.prompt,
+        strictTypes: true,
+      });
+      const blockingIssue = completionIssues.find((issue) => issue.severity === "error");
+      if (blockingIssue) {
+        yield guardrailErrorChunk(`[Pre-completion] ${blockingIssue.message}`);
+      }
+      return;
+    }
 
     // Grow context in codex round-trip order (assistant text →
     // assistant function_call items → function_call_output items).
     // Mirrors App.tsx:5439-5510; immutable (QB#1).
+    const nextContext: AgentMessage[] = [...context];
+    if (!userPromptCommitted) {
+      nextContext.push({
+        role: "user",
+        content: opts.prompt,
+        model: opts.model,
+        provider: opts.provider,
+      });
+      userPromptCommitted = true;
+    }
     if (fullContent.trim()) {
-      context = [...context, { role: "assistant", content: fullContent, model, provider }];
+      nextContext.push({ role: "assistant", content: fullContent, model, provider });
     }
     context = [
-      ...context,
+      ...nextContext,
       ...pending.map((c) => ({
         role: "assistant" as const,
         content: JSON.stringify(c.toolInput ?? {}),
@@ -112,7 +169,21 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
       })),
     ];
     for (const call of pending) {
-      const result = await opts.executeTool(call.toolName, call.toolInput);
+      const guardrailResult =
+        guardrails.length > 0
+          ? await evaluateGuardrails(
+              guardrails,
+              {
+                scope: "tool",
+                toolName: call.toolName,
+                args: amplifier.correctToolCall(call.toolName, call.toolInput),
+              },
+              opts.guardrailContext,
+            )
+          : { ok: true as const, checked: [] };
+      const result = guardrailResult.ok
+        ? await opts.executeTool(call.toolName, amplifier.correctToolCall(call.toolName, call.toolInput))
+        : `[Guardrail] ${guardrailResult.message}`;
       yield {
         kind: "tool_result",
         toolCallId: call.toolCallId,
@@ -129,5 +200,27 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
         },
       ];
     }
+
+    function buildLoopSignature(
+      content: string,
+      pending: ReadonlyArray<{
+        readonly toolName: string;
+        readonly toolCallId: string;
+        readonly toolInput: Record<string, unknown>;
+      }>,
+    ): string {
+      if (pending.length === 0) return `text:${content.trim().slice(0, 160)}`;
+      return `tools:${pending
+        .map((call) => `${call.toolName}:${JSON.stringify(call.toolInput)}`)
+        .join("|")}`;
+    }
   }
+}
+
+function guardrailErrorChunk(content: string): StreamChunk {
+  return {
+    type: "error",
+    content: `[Guardrail] ${content}`,
+    stopReason: "error",
+  };
 }

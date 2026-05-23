@@ -45,11 +45,6 @@ import {
   createOpenAICompatAdapter,
 } from "../../src/providers/openai-compat-adapter.js";
 import { createGeminiNativeAdapter } from "../../src/providers/gemini-native-adapter.js";
-// Bedrock + Vertex adapter imports removed alongside the 21→8
-// provider consolidation. Their wire-level test blocks below are
-// `describe.skip`'d to avoid touching the deleted files.
-declare const createBedrockAdapter: unknown;
-declare const createVertexAdapter: unknown;
 import { createOllamaAdapter } from "../../src/providers/ollama-adapter.js";
 import type { ToolSchema, UnifiedQueryOptions } from "../../src/providers/types.js";
 
@@ -62,6 +57,25 @@ const TEST_TOOL: ToolSchema = {
       text: { type: "string" },
     },
     required: ["text"],
+  },
+};
+
+const NESTED_TOOL: ToolSchema = {
+  name: "search",
+  description: "Search within a scoped target",
+  inputSchema: {
+    type: "object",
+    properties: {
+      target: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+          depth: { type: "number" },
+        },
+        required: ["query"],
+      },
+    },
+    required: ["target"],
   },
 };
 
@@ -204,6 +218,31 @@ describe("wire-level tools serialization — every adapter family", () => {
     expect(Array.isArray(body.tools)).toBe(true);
   });
 
+  it("copilot: low-capacity models receive flattened tool schemas", async () => {
+    const adapter = createCopilotAdapter("ghp_test");
+    const opts: UnifiedQueryOptions = {
+      prompt: "hi",
+      model: "qwen2.5-coder:7b",
+      tools: [NESTED_TOOL],
+      stream: true,
+    };
+    await drain(adapter.query(opts) as AsyncGenerator<{ content: string }>).catch(() => {});
+    expect(captured.value).toBeDefined();
+    const body = captured.value as {
+      tools?: readonly {
+        function?: {
+          parameters?: {
+            properties?: Record<string, unknown>;
+          };
+        };
+      }[];
+    };
+    const properties = body.tools?.[0]?.function?.parameters?.properties ?? {};
+    const target = properties.target as Record<string, unknown> | undefined;
+    expect(target).toBeDefined();
+    expect(String(target?.description ?? "")).toMatch(/subkeys: depth, query/);
+  });
+
   it("gemini-native: tools translated to `tools: [{ functionDeclarations }]`", async () => {
     const adapter = createGeminiNativeAdapter("AIzaTest");
     const opts: UnifiedQueryOptions = {
@@ -223,6 +262,31 @@ describe("wire-level tools serialization — every adapter family", () => {
     // exact shape conversion.
     expect(Array.isArray(body.tools)).toBe(true);
     expect((body.tools?.[0]?.functionDeclarations ?? []).length).toBeGreaterThan(0);
+  });
+
+  it("gemini-native: low-capacity models receive flattened function declarations", async () => {
+    const adapter = createGeminiNativeAdapter("AIzaTest");
+    const opts: UnifiedQueryOptions = {
+      prompt: "hi",
+      model: "qwen2.5-coder:7b",
+      tools: [NESTED_TOOL],
+      stream: true,
+    };
+    await drain(adapter.query(opts) as AsyncGenerator<{ content: string }>).catch(() => {});
+    expect(captured.value).toBeDefined();
+    const body = captured.value as {
+      tools?: readonly {
+        functionDeclarations?: readonly {
+          parameters?: {
+            properties?: Record<string, unknown>;
+          };
+        }[];
+      }[];
+    };
+    const properties = body.tools?.[0]?.functionDeclarations?.[0]?.parameters?.properties ?? {};
+    const target = properties.target as Record<string, unknown> | undefined;
+    expect(target).toBeDefined();
+    expect(String(target?.description ?? "")).toMatch(/subkeys: depth, query/);
   });
 
   it("gemini-native: per-query geminiTools overrides win over adapter defaults", async () => {
@@ -305,13 +369,6 @@ describe("wire-level tools serialization — every adapter family", () => {
     return expect(run()).rejects.toThrow(/\$ref/);
   });
 });
-
-// Bedrock + Vertex test blocks removed alongside the 21→8 provider
-// consolidation. createBedrockAdapter / createVertexAdapter were deleted
-// (src/providers/bedrock-signer.ts, src/providers/vertex-oauth.ts).
-// Re-introduce these blocks if those providers move back into the
-// first-class union.
-
 
 // ── Ollama: tools[] on the /api/chat request body ──────────────────
 

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { IntelligenceAmplifier } from "../../src/intelligence/amplifier.js";
+import {
+  buildEnvironmentBootstrap,
+  IntelligenceAmplifier,
+  updateDoomLoopState,
+} from "../../src/intelligence/amplifier.js";
 
 describe("Intelligence Amplifier", () => {
   describe("amplify", () => {
@@ -162,6 +166,32 @@ describe("Intelligence Amplifier", () => {
       // Should return args unchanged
       expect(corrected["path"]).toBe("/foo.ts");
       expect(corrected["file_path"]).toBeUndefined();
+    });
+
+    describe("doom-loop and environment bootstrap", () => {
+      it("detects repeated action signatures on the third repeat", () => {
+        const first = updateDoomLoopState(undefined, "tools:Bash:{\"command\":\"npm test\"}");
+        const second = updateDoomLoopState(first.state, "tools:Bash:{\"command\":\"npm test\"}");
+        const third = updateDoomLoopState(second.state, "tools:Bash:{\"command\":\"npm test\"}");
+        expect(first.triggered).toBe(false);
+        expect(second.triggered).toBe(false);
+        expect(third.triggered).toBe(true);
+        expect(third.message).toContain("Doom-loop detected");
+      });
+
+      it("builds environment bootstrap context without mutating inputs", () => {
+        const info = {
+          workingDir: "/repo",
+          platform: "darwin" as const,
+          gitRoot: "/repo",
+          gitStatus: " M src/index.ts",
+          packageManager: "npm",
+        };
+        const boot = buildEnvironmentBootstrap(info);
+        expect(boot).toContain("[Environment Bootstrap]");
+        expect(boot).toContain("cwd: /repo");
+        expect(boot).toContain("packageManager: npm");
+      });
     });
   });
 });

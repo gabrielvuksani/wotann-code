@@ -55,7 +55,7 @@ const WECHAT_MESSAGE_LIMIT = 2000;
 
 export class WeChatAdapter implements ChannelAdapter {
   readonly type: ChannelType = "wechat";
-  readonly name = "WeChat Work";
+  readonly name: string = "WeChat Work";
 
   private readonly corpId: string;
   private readonly corpSecret: string;
@@ -230,6 +230,11 @@ export class WeChatAdapter implements ChannelAdapter {
       await this.refreshToken();
     }
   }
+}
+
+export class WeComAdapter extends WeChatAdapter {
+  override readonly type: ChannelType = "wecom";
+  override readonly name = "WeCom";
 }
 
 // ── Helpers ─────────────────────────────────────────────────

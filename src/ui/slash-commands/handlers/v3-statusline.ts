@@ -16,7 +16,7 @@
  *   plus a persistence callback. The accessor is responsible for
  *   threading `loadStatuslineConfig` / `saveStatuslineConfig` from
  *   `statusline-config.ts` — this keeps the handler pure (QB#7) and
- *   lets the bones shell render an honest "not wired" message.
+ *   lets hosts without a mounted statusline return an honest failure.
  *
  * Quality bars:
  *   QB#6 honest fallback — unknown tokens are LISTED in the result

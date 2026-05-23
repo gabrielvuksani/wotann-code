@@ -36,6 +36,7 @@ describe("prompt-file-loader", () => {
     expect(file.description).toBe("Run the myprompt prompt");
     expect(file.body).toBe("Bare body, no frontmatter.");
     expect(file.metadata).toEqual({});
+    expect(file.assets).toEqual([]);
   });
 
   it("buildPromptFile hoists name + description out of metadata", () => {
@@ -53,6 +54,21 @@ describe("prompt-file-loader", () => {
     expect(file.metadata["tags"]).toBe("a,b");
     expect(file.metadata["name"]).toBeUndefined();
     expect(file.metadata["description"]).toBeUndefined();
+  });
+
+  it("hoists prompt-local bundled image/assets out of metadata", () => {
+    const raw = [
+      "---",
+      "name: visual-review",
+      "description: review an image",
+      "images: screenshots/a.png, screenshots/b.png",
+      "---",
+      "body",
+    ].join("\n");
+    const file = buildPromptFile("/p.md", "fallback", raw);
+
+    expect(file.assets).toEqual(["screenshots/a.png", "screenshots/b.png"]);
+    expect(file.metadata["images"]).toBeUndefined();
   });
 
   it("loadPromptRegistry skips non-matching files and reads the rest", () => {

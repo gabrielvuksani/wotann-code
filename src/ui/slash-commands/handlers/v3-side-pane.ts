@@ -9,14 +9,14 @@
  *
  * Pattern parity:
  *   - Mirrors `v3-intrinsics.ts`'s build/register split. The
- *     accessor surface stays minimal so the bones shell can render
- *     an honest "not wired" message via QB#6.
+ *     accessor surface stays minimal so hosts without a mounted side
+ *     pane return an honest "not wired" message via QB#6.
  *   - The handler emits NO Ink state directly — it calls back into
  *     the accessor's `toggleSidePane` / `seedSidePane` slots so the
  *     React tree owns the visibility lifecycle.
  *
  * Quality bars:
- *   QB#6 honest fallback — when no accessor is wired (bones shell),
+ *   QB#6 honest fallback — when no accessor is wired by the host,
  *        return `ok: false, reason` explaining the gap. Never silently
  *        succeed.
  *   QB#7 per-call state — closure over the accessor captured at
@@ -56,7 +56,7 @@ function buildSideHandler(accessor: SidePaneAccessor): SlashHandler {
         return {
           ok: false,
           reason:
-            "Side pane toggled but failed to seed the prompt. (Bones shell — the seed channel lands when AppV3 threads its in-pane composer.)",
+            "Side pane opened but could not accept the prompt. The in-pane composer is not ready for this session.",
         };
       }
       return { ok: true, message: `Side pane opened with prompt: "${prompt}"` };

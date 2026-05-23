@@ -111,15 +111,16 @@ class PairingHandshake(
             ),
         )
 
-        // 1. pair.offer → fresh { requestId, pin } (one-time, 5-min).
+        // 1. pair.offer -> fresh { requestId, pin, nonce } (one-time, 5-min).
         onStatus("Requesting pairing offer…")
         val offerJson = rpcClient.call("pair.offer", "{}")
         val offer = JSONObject(offerJson)
         val requestId = offer.optString("requestId")
         val pin = offer.optString("pin")
-        if (requestId.isEmpty() || pin.isEmpty()) {
+        val nonce = offer.optString("nonce")
+        if (requestId.isEmpty() || pin.isEmpty() || nonce.isEmpty()) {
             throw IllegalStateException(
-                "pair.offer returned no requestId/pin (got: $offerJson)",
+                "pair.offer returned no requestId/pin/nonce (got: $offerJson)",
             )
         }
 
@@ -128,6 +129,7 @@ class PairingHandshake(
         val pairParams = JSONObject()
             .put("requestId", requestId)
             .put("pin", pin)
+            .put("nonce", nonce)
             .put("deviceName", deviceName)
             .put("deviceId", deviceId)
             .toString()
@@ -139,6 +141,8 @@ class PairingHandshake(
             )
         }
         val authToken = pairResult.optString("authToken")
+        val authTokenExpiresAt = pairResult.optString("authTokenExpiresAt").takeIf { it.isNotEmpty() }
+        val authTokenRotationDueAt = pairResult.optString("authTokenRotationDueAt").takeIf { it.isNotEmpty() }
         if (authToken.isEmpty()) {
             throw IllegalStateException(
                 "pair.local succeeded but returned no authToken (got: $pairJson)",
@@ -185,6 +189,8 @@ class PairingHandshake(
                 pairingId = pairingId,
                 pinnedCertSha256 = null,
                 authToken = authToken,
+                authTokenExpiresAt = authTokenExpiresAt,
+                authTokenRotationDueAt = authTokenRotationDueAt,
             ),
         )
 

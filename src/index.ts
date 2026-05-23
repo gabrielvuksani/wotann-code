@@ -32,6 +32,7 @@ import { Command } from "commander";
 // import { runSandboxedCommandSync } from "./sandbox/executor.js";          // → autonomous
 import type { ProviderName } from "./core/types.js";
 import type { WotannMode } from "./core/mode-cycling.js";
+import type { AffordanceKind, AffordanceSurface } from "./affordances/registry.js";
 import { dirname, basename, join, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -47,6 +48,93 @@ import { resolveDaemonSocketPath, isNamedPipe } from "./daemon/transport/socket-
 import { buildShellCommand } from "./utils/platform.js";
 
 const require = createRequire(import.meta.url);
+
+function parseJsonSchemaOption(raw: string): Readonly<Record<string, unknown>> {
+  const source = existsSync(raw) ? readFileSync(raw, "utf8") : raw;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(source);
+  } catch (err) {
+    throw new Error(
+      `--json-schema must be valid JSON or a path to a JSON file: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("--json-schema must parse to a JSON object");
+  }
+  return parsed as Readonly<Record<string, unknown>>;
+}
+
+function readGitValue(args: readonly string[]): string | null {
+  try {
+    const value = execFileSync("git", [...args], {
+      cwd: process.cwd(),
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildLocalCloudSnapshot() {
+  const envAllowlist: Record<string, string> = {};
+  for (const key of ["CI", "GITHUB_ACTIONS", "GITHUB_REF", "GITHUB_SHA", "WOTANN_MODE"]) {
+    const value = process.env[key];
+    if (typeof value === "string" && value.length > 0) {
+      envAllowlist[key] = value;
+    }
+  }
+  const snapshot = {
+    capturedAt: Date.now(),
+    cwd: process.cwd(),
+    gitHead: readGitValue(["rev-parse", "HEAD"]),
+    gitStatus: readGitValue(["status", "--short"]),
+    envAllowlist,
+    sizeBytes: 0,
+    warnings: [] as readonly string[],
+  };
+  return {
+    ...snapshot,
+    sizeBytes: Buffer.byteLength(JSON.stringify(snapshot), "utf8"),
+  };
+}
+
+function loadPullRequestContext(pr: string): string {
+  const raw = execFileSync(
+    "gh",
+    ["pr", "view", pr, "--json", "number,title,body,url,headRefName,baseRefName,files"],
+    { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const parsed = JSON.parse(raw) as {
+    number?: number;
+    title?: string;
+    body?: string;
+    url?: string;
+    headRefName?: string;
+    baseRefName?: string;
+    files?: readonly { path?: string; additions?: number; deletions?: number }[];
+  };
+  const files = Array.isArray(parsed.files)
+    ? parsed.files
+        .map(
+          (file) =>
+            `- ${file.path ?? "(unknown)"} (+${file.additions ?? 0}/-${file.deletions ?? 0})`,
+        )
+        .join("\n")
+    : "";
+  return [
+    "[Pull Request Context]",
+    `PR: #${parsed.number ?? pr} ${parsed.title ?? ""}`.trim(),
+    parsed.url ? `URL: ${parsed.url}` : undefined,
+    `Branch: ${parsed.headRefName ?? "unknown"} -> ${parsed.baseRefName ?? "unknown"}`,
+    parsed.body ? `Body:\n${parsed.body}` : undefined,
+    files ? `Files:\n${files}` : undefined,
+  ]
+    .filter((line): line is string => typeof line === "string" && line.length > 0)
+    .join("\n");
+}
 
 // V9 Wave 6-RR (SB-9): install uncaughtException + unhandledRejection
 // handlers BEFORE any subsystem boots. Without this, a single async
@@ -104,6 +192,22 @@ program
   .name("wotann")
   .description("WOTANN — The All-Father of AI Agent Harnesses")
   .version(VERSION);
+
+program
+  .command("update")
+  .description("Check for and optionally install the latest WOTANN npm release")
+  .option("-y, --yes", "install the latest version globally with npm")
+  .action(async (opts: { yes?: boolean }) => {
+    try {
+      const { runUpdateCommand } = await import("./cli/commands/update.js");
+      const result = await runUpdateCommand({ currentVersion: VERSION, yes: opts.yes === true });
+      for (const line of result.lines) console.log(line);
+      if (!result.ok) process.exitCode = 1;
+    } catch (err) {
+      console.error(`Update check failed: ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
+  });
 
 // Round 63 verifier M4 polish: --verify global flag. When set, opts the
 // process into the secondary VerifierEngine (8 strategies, 5 presets)
@@ -173,20 +277,60 @@ program
   .option("--model <model>", "Force model")
   .option("--mode <mode>", "Behavioral mode (plan|careful|rapid|research|creative|debug)")
   .option("--pipe", "Pipeline mode: read from stdin, write to stdout")
+  .option("--bare", "SDK pipe mode: skip hooks, plugins, LSP tools, and memory sidecars")
+  .option("--include-hook-events", "SDK pipe mode: emit tool/hook events as JSON lines on stderr")
+  .option("--from-pr <number>", "SDK pipe mode: add GitHub pull request metadata to query context")
+  .option(
+    "--exclude-dynamic-system-prompt-sections",
+    "SDK pipe mode: keep system prompt cache-stable by omitting volatile per-turn sections",
+  )
+  .option(
+    "--json-schema <schema>",
+    "SDK pipe mode: require final output to validate against a JSON Schema string or file path",
+  )
+  .option("-w, --workspace <name>", "Resume or bind a named workspace")
   // Fullscreen toggle. Default ON so the user gets the Claude Code
   // `/tui fullscreen` experience out of the box (preserves scrollback,
   // pins input at the bottom, no flicker on streaming). Disable via
   // `--no-fullscreen` or `WOTANN_FULLSCREEN=0`.
   .option("--fullscreen", "Use the alternate screen buffer (default: on)", true)
   .option("--no-fullscreen", "Render in main scrollback (legacy mode)")
+  .option("--renderer <renderer>", "TUI renderer: ink | opentui", "ink")
   .action(
     async (options: {
       provider?: string;
       model?: string;
       mode?: string;
       pipe?: boolean;
+      bare?: boolean;
+      includeHookEvents?: boolean;
+      fromPr?: string;
+      excludeDynamicSystemPromptSections?: boolean;
+      jsonSchema?: string;
       fullscreen?: boolean;
+      renderer?: string;
+      workspace?: string;
     }) => {
+      if (options.workspace !== undefined) {
+        try {
+          const { resolveWorkspaceResume } = await import("./cli/workspace-resume.js");
+          const resolved = resolveWorkspaceResume({ name: options.workspace, cwd: process.cwd() });
+          process.chdir(resolved.workspaceDir);
+          if (resolved.created) {
+            process.stderr.write(
+              `[wotann] Bound workspace "${options.workspace}" to ${resolved.workspaceDir}\n`,
+            );
+          } else {
+            process.stderr.write(
+              `[wotann] Resumed workspace "${options.workspace}" at ${resolved.workspaceDir}\n`,
+            );
+          }
+        } catch (err) {
+          process.stderr.write(err instanceof Error ? err.message : "Workspace resume failed");
+          process.stderr.write("\n");
+          process.exit(1);
+        }
+      }
       // ── Pipeline mode: stdin → runtime → stdout ──────────────
       if (options.pipe) {
         const chunks: Buffer[] = [];
@@ -205,28 +349,78 @@ program
         try {
           const { createRuntime } = await import("./core/runtime.js");
           const { runRuntimeQuery } = await import("./cli/runtime-query.js");
-          const runtime = await createRuntime(process.cwd());
+          const jsonSchema =
+            options.jsonSchema !== undefined ? parseJsonSchemaOption(options.jsonSchema) : undefined;
+          const prContext =
+            options.fromPr !== undefined ? loadPullRequestContext(options.fromPr) : undefined;
+          const runtime = await createRuntime(process.cwd(), undefined, {
+            ...(options.bare
+              ? {
+                  enableHooks: false,
+                  enablePlugins: false,
+                  enableMemory: false,
+                  enableLspAgentTools: false,
+                }
+              : {}),
+          });
+          if (options.workspace !== undefined) {
+            const { writeWorkspaceResumeRecord } = await import("./cli/workspace-resume.js");
+            writeWorkspaceResumeRecord({
+              name: options.workspace,
+              workspaceDir: process.cwd(),
+              lastSessionId: runtime.getSession().id,
+            });
+          }
 
           try {
             const result = await runRuntimeQuery(
               runtime,
               {
                 prompt,
+                ...(prContext !== undefined
+                  ? {
+                      context: [
+                        {
+                          role: "system",
+                          content: prContext,
+                        },
+                      ],
+                    }
+                  : {}),
                 model: options.model,
                 provider: options.provider as ProviderName | undefined,
+                excludeDynamicSystemPromptSections:
+                  options.excludeDynamicSystemPromptSections === true,
+                ...(jsonSchema !== undefined ? { jsonSchema } : {}),
               },
               {
-                onText: (chunk) => process.stdout.write(chunk.content),
+                onText:
+                  jsonSchema === undefined
+                    ? (chunk) => process.stdout.write(chunk.content)
+                    : undefined,
                 onError: (chunk) => process.stderr.write(chunk.content),
+                onToolResult:
+                  options.includeHookEvents === true
+                    ? (event) => {
+                        process.stderr.write(`${JSON.stringify({ type: "tool_result", ...event })}\n`);
+                      }
+                    : undefined,
               },
             );
-            if (result.output && !result.output.endsWith("\n")) {
+            if (jsonSchema !== undefined) {
+              if (result.errors.length > 0) {
+                process.exitCode = 1;
+              } else {
+                process.stdout.write(result.output);
+                if (!result.output.endsWith("\n")) process.stdout.write("\n");
+              }
+            } else if (result.output && !result.output.endsWith("\n")) {
               process.stdout.write("\n");
             }
           } finally {
             runtime.close();
           }
-          process.exit(0);
+          process.exit(process.exitCode ?? 0);
         } catch (error) {
           process.stderr.write(error instanceof Error ? error.message : "Pipeline query failed");
           process.stderr.write("\n");
@@ -252,6 +446,14 @@ program
       const { bootstrapInteractiveSession } = await import("./ui/bootstrap.js");
       const React = ReactModule.default;
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
+      if (options.workspace !== undefined) {
+        const { writeWorkspaceResumeRecord } = await import("./cli/workspace-resume.js");
+        writeWorkspaceResumeRecord({
+          name: options.workspace,
+          workspaceDir: process.cwd(),
+          lastSessionId: interactive.runtime.getSession().id,
+        });
+      }
       // V3 ("capability-tier") is the SINGLE TUI surface. The legacy
       // <WotannApp /> and the v2 <AppV2 /> shells were retired — V3 was
       // already the default and the others added no unique surface
@@ -276,6 +478,29 @@ program
             "ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY etc. " +
             "in your environment. Continuing to TUI in static mode.\n",
         );
+      }
+
+      if (options.renderer === "opentui") {
+        if (!isInteractiveTTY) {
+          process.stderr.write("[wotann] --renderer opentui requires an interactive TTY.\n");
+          return;
+        }
+        const { mountOpenTuiChat } = await import("./ui/opentui-chat.js");
+        const handle = await mountOpenTuiChat({
+          version: VERSION,
+          providers: interactive.providers,
+          initialModel: interactive.initialModel,
+          initialProvider: interactive.initialProvider,
+          runtime: interactive.runtime,
+          fullscreen: options.fullscreen,
+        });
+        await handle.waitUntilExit;
+        return;
+      }
+
+      if (options.renderer !== undefined && options.renderer !== "ink") {
+        process.stderr.write("[wotann] Unknown renderer. Use --renderer ink or --renderer opentui.\n");
+        return;
       }
 
       // Switch to the alternate screen buffer before Ink takes over
@@ -310,6 +535,30 @@ program
       if (refused) return;
     },
   );
+
+// ── wotann cli-generate (CLI-Anything 7-phase generator) ─────────
+
+program
+  .command("cli-generate <project-root>")
+  .description("Generate a 7-phase Commander CLI harness from a JS/TS project")
+  .requiredOption("--out-dir <dir>", "Output directory for generated harness artifacts")
+  .option("--name <cli-name>", "Override generated CLI name")
+  .action(async (projectRoot: string, opts: { outDir: string; name?: string }) => {
+    const { writeGeneratedCliHarness } = await import("./skills/cli-anything.js");
+    const result = writeGeneratedCliHarness({
+      projectRoot,
+      outputDir: opts.outDir,
+      ...(opts.name !== undefined ? { cliName: opts.name } : {}),
+    });
+    if (!result.ok) {
+      process.stderr.write(chalk.red(`error: ${result.error}\n`));
+      process.exit(1);
+    }
+    process.stdout.write(chalk.green(`✓ wrote ${result.files.length} CLI harness files\n`));
+    for (const file of result.files) {
+      process.stdout.write(`  ${file}\n`);
+    }
+  });
 
 // ── wotann link ─────────────────────────────────────────────
 
@@ -661,6 +910,95 @@ program
     await runLogin(provider, mode ? { mode } : {});
   });
 
+// ── wotann auth ──────────────────────────────────────────────
+
+const authCmd = program.command("auth").description("Provider authentication commands");
+
+authCmd
+  .command("login [provider]")
+  .description("Authenticate with a provider")
+  .option(
+    "--mode <mode>",
+    "Auth mode for Anthropic: 'personal' (OAuth-via-Claude-Code) or 'business' (Anthropic API key)",
+  )
+  .action(async (provider: string | undefined, opts: { mode?: string }) => {
+    const { runLogin } = await import("./auth/login.js");
+    let mode: "personal" | "business" | undefined;
+    if (opts.mode === "personal" || opts.mode === "business") {
+      mode = opts.mode;
+    } else if (typeof opts.mode === "string") {
+      console.log(`Invalid --mode value: ${opts.mode}. Expected 'personal' or 'business'.`);
+      process.exit(2);
+    }
+    await runLogin(provider, mode ? { mode } : {});
+  });
+
+authCmd
+  .command("logout <provider>")
+  .description("Remove stored credentials for a provider")
+  .action(async (provider: string) => {
+    const { getProviderService } = await import("./providers/provider-service.js");
+    await getProviderService().deleteCredential(provider);
+    console.log(chalk.green(`  ✓ Logged out ${provider}`));
+  });
+
+authCmd
+  .command("list")
+  .description("List providers with auth status")
+  .action(async () => {
+    const { runProviders } = await import("./cli/commands.js");
+    await runProviders();
+  });
+
+authCmd
+  .command("status")
+  .description("Show provider auth status")
+  .action(async () => {
+    const { runProviders } = await import("./cli/commands.js");
+    await runProviders();
+  });
+
+authCmd
+  .command("revoke <deviceId>")
+  .description("Revoke a paired companion device and its session tokens")
+  .action(async (deviceId: string) => {
+    const { KairosIPCClient } = await import("./daemon/kairos-ipc.js");
+    let ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
+    let daemonAvailable = await ipcClient.connect();
+
+    if (!daemonAvailable) {
+      ipcClient.disconnect();
+      const repaired = await ensureDaemonIpcForCommand({
+        label: "KAIROS daemon",
+        announce: "KAIROS daemon IPC is unavailable; starting or repairing the daemon...",
+      });
+      if (repaired) {
+        ipcClient = new KairosIPCClient(undefined, { requestTimeoutMs: 5_000 });
+        daemonAvailable = await ipcClient.connect();
+      }
+    }
+
+    if (!daemonAvailable) {
+      console.error(chalk.red.bold("\n  KAIROS daemon IPC is not reachable.\n"));
+      console.error(chalk.dim(await formatDaemonHealthDiagnostic("  ")));
+      process.exit(1);
+    }
+
+    try {
+      const result = (await ipcClient.call("companion.unpair", { deviceId })) as {
+        removed?: boolean;
+        deviceId?: string;
+      };
+      if (result.removed) {
+        console.log(chalk.green(`  ✓ Revoked companion device ${result.deviceId ?? deviceId}`));
+      } else {
+        console.log(chalk.yellow(`  No active companion device found for ${deviceId}`));
+      }
+    } finally {
+      ipcClient.disconnect();
+    }
+  });
+
 // ── wotann providers ─────────────────────────────────────────
 
 program
@@ -675,21 +1013,57 @@ program
 
 program
   .command("models")
-  .description("List available models across active providers")
+  .description("List provider-default model tiers and auth status")
   .action(async () => {
     const { runModels } = await import("./cli/commands.js");
     await runModels();
+  });
+
+// ── wotann status ────────────────────────────────────────────
+
+program
+  .command("status")
+  .description("Show WOTANN daemon/runtime status")
+  .action(async () => {
+    await runDaemonStatus();
   });
 
 // ── wotann upgrade ───────────────────────────────────────────
 
 program
   .command("upgrade")
-  .description("Show how to upgrade WOTANN to the latest version")
-  .action(async () => {
+  .description("Detect install mode and upgrade WOTANN")
+  .option("--dry-run", "Print the detected upgrade command without running it")
+  .option("--yes", "Run the detected upgrade command")
+  .action(async (options: { dryRun?: boolean; yes?: boolean }) => {
     const { runUpgrade } = await import("./cli/commands.js");
-    await runUpgrade();
+    await runUpgrade(options);
   });
+
+// ── wotann attach ────────────────────────────────────────────
+
+program
+  .command("attach [sessionId]")
+  .description("Attach the thin TUI to a running daemon session")
+  .option("--last", "Attach to the most recently updated daemon session")
+  .option("--socket-path <path>", "Override daemon IPC socket path")
+  .action(
+    async (sessionId: string | undefined, options: { last?: boolean; socketPath?: string }) => {
+      const { runAttach } = await import("./cli/thin-client.js");
+      try {
+        await runAttach({
+          ...(sessionId ? { sessionId } : {}),
+          ...(options.last ? { last: true } : {}),
+          ...(options.socketPath ? { socketPath: options.socketPath } : {}),
+        });
+      } catch (err) {
+        console.error(
+          chalk.red(`attach failed: ${err instanceof Error ? err.message : String(err)}`),
+        );
+        process.exit(1);
+      }
+    },
+  );
 
 // ── wotann context ───────────────────────────────────────────
 
@@ -765,9 +1139,51 @@ program
 program
   .command("doctor")
   .description("Health check")
-  .action(async () => {
+  .option("--fix", "Apply safe local repairs for issues doctor can fix automatically")
+  .action(async (options: { readonly fix?: boolean }) => {
     const { runDoctor } = await import("./cli/commands.js");
-    await runDoctor(process.cwd());
+    await runDoctor(process.cwd(), { fix: options.fix === true });
+  });
+
+// ── wotann checkpoint / rollback / snapshot (Hermes Wave 1 parity) ─────────
+
+program
+  .command("checkpoint [label]")
+  .description("Create or list shadow-git workspace checkpoints")
+  .option("--limit <n>", "When label is 'list', number of checkpoints to show", "20")
+  .action(async (label: string | undefined, options: { readonly limit?: string }) => {
+    const { runCheckpointCommand } = await import("./cli/commands/hermes-wave.js");
+    await runCheckpointCommand(label, options);
+  });
+
+program
+  .command("rollback <checkpoint>")
+  .description("Rollback workspace files from a shadow-git checkpoint")
+  .option("--yes", "Apply rollback after creating an automatic safety checkpoint")
+  .option("--dry-run", "Show rollback changes without writing files")
+  .option("--delete-extra", "Also delete managed files absent from the target checkpoint")
+  .option("--force", "Allow --delete-extra after reviewing --dry-run")
+  .action(
+    async (
+      checkpoint: string,
+      options: {
+        readonly yes?: boolean;
+        readonly dryRun?: boolean;
+        readonly deleteExtra?: boolean;
+        readonly force?: boolean;
+      },
+    ) => {
+      const { runRollbackCommand } = await import("./cli/commands/hermes-wave.js");
+      await runRollbackCommand(checkpoint, options);
+    },
+  );
+
+program
+  .command("snapshot [outPath]")
+  .description("Capture a Hermes-style WOTANN runtime/workspace snapshot")
+  .action(async (outPath: string | undefined) => {
+    const { runSnapshotCommand } = await import("./cli/commands/hermes-wave.js");
+    await runSnapshotCommand(outPath);
   });
 
 // ── wotann stuck ─────────────────────────────────────────────
@@ -1162,6 +1578,61 @@ program
       chalk.red(`Unknown team-onboarding action: ${verb} (expected plan | record | run)`),
     );
     process.exit(1);
+  });
+
+// ── wotann interview (gstack office-hours port) ────────────────
+
+program
+  .command("interview [mode]")
+  .description("Run a structured startup/builder interview before a long agent session")
+  .option("--json", "Print the captured interview result as JSON")
+  .action(async (modeArg: string | undefined, options: { json?: boolean }) => {
+    const mode = modeArg ?? "startup";
+    if (mode !== "startup" && mode !== "builder") {
+      console.error(chalk.red(`Unknown interview mode: ${mode} (expected startup | builder)`));
+      process.exit(1);
+    }
+
+    const { createInterface } = await import("node:readline");
+    const { runInterview } = await import("./ports/gstack-onboarding-interview.js");
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+
+    const askLine = (prompt: string): Promise<string> =>
+      new Promise((resolveAnswer) => {
+        rl.question(prompt, (answer) => resolveAnswer(answer));
+      });
+
+    try {
+      const result = await runInterview(mode, async (question, context) => {
+        console.log(
+          chalk.bold(
+            `\n[${context.indexInMode + 1}/${context.totalInMode}] ${question.prompt}`,
+          ),
+        );
+        console.log(chalk.gray(`Push for: ${question.pushFor}`));
+        const answer = await askLine(chalk.cyan("> "));
+        if (answer.trim().toLowerCase() === "abort") return null;
+        return answer;
+      });
+
+      if (options.json === true) {
+        console.log(JSON.stringify(result, null, 2));
+      } else if (result.ok) {
+        console.log(chalk.green("\nInterview complete."));
+        console.log(chalk.bold("Assignment: ") + result.assignment);
+        for (const answer of result.answers) {
+          console.log(`- ${answer.questionId}: ${answer.answer}`);
+        }
+      } else {
+        console.error(chalk.red(`\nInterview stopped: ${result.reason}`));
+        if (result.partial.length > 0) {
+          console.error(chalk.yellow(`Captured ${result.partial.length} partial answers.`));
+        }
+        process.exitCode = 1;
+      }
+    } finally {
+      rl.close();
+    }
   });
 
 // ── wotann autofix-pr (C21) ──────────────────────────────────
@@ -2291,45 +2762,49 @@ daemonCmd
   .command("status")
   .description("Show daemon status")
   .action(async () => {
-    const { pidPath, statusPath } = getDaemonPaths();
-    const { existsSync, readFileSync } = await import("node:fs");
-    if (existsSync(pidPath)) {
-      const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
-      if (isProcessAlive(pid)) {
-        const ipcReachable = await isDaemonIpcReachable();
-        if (ipcReachable) {
-          console.log(chalk.green(`KAIROS daemon running (PID ${pid})`));
-          console.log(chalk.dim("  IPC: reachable"));
-        } else {
-          console.log(
-            chalk.yellow(`KAIROS daemon process alive (PID ${pid}), but IPC is unreachable`),
-          );
-          console.log(chalk.dim("  IPC: not reachable"));
-          console.log(chalk.dim("  Run `wotann daemon start` to repair it."));
-        }
-        if (existsSync(statusPath)) {
-          try {
-            const status = JSON.parse(readFileSync(statusPath, "utf-8")) as {
-              startedAt?: string;
-              heartbeatTasks?: number;
-              tickCount?: number;
-            };
-            if (status.startedAt) console.log(chalk.dim(`  Started: ${status.startedAt}`));
-            if (typeof status.heartbeatTasks === "number")
-              console.log(chalk.dim(`  Heartbeat tasks: ${status.heartbeatTasks}`));
-            if (typeof status.tickCount === "number")
-              console.log(chalk.dim(`  Ticks recorded: ${status.tickCount}`));
-          } catch {
-            // ignore malformed status metadata
-          }
-        }
+    await runDaemonStatus();
+  });
+
+async function runDaemonStatus(): Promise<void> {
+  const { pidPath, statusPath } = getDaemonPaths();
+  const { existsSync, readFileSync } = await import("node:fs");
+  if (existsSync(pidPath)) {
+    const pid = parseInt(readFileSync(pidPath, "utf-8").trim(), 10);
+    if (isProcessAlive(pid)) {
+      const ipcReachable = await isDaemonIpcReachable();
+      if (ipcReachable) {
+        console.log(chalk.green(`KAIROS daemon running (PID ${pid})`));
+        console.log(chalk.dim("  IPC: reachable"));
       } else {
-        console.log(chalk.yellow(`Stale PID file (PID ${pid}). Run: wotann daemon stop`));
+        console.log(chalk.yellow(`KAIROS daemon process alive (PID ${pid}), but IPC is unreachable`));
+        console.log(chalk.dim("  IPC: not reachable"));
+        console.log(chalk.dim("  Run `wotann daemon start` to repair it."));
+      }
+      if (existsSync(statusPath)) {
+        try {
+          const status = JSON.parse(readFileSync(statusPath, "utf-8")) as {
+            startedAt?: string;
+            heartbeatTasks?: number;
+            tickCount?: number;
+          };
+          if (status.startedAt) console.log(chalk.dim(`  Started: ${status.startedAt}`));
+          if (typeof status.heartbeatTasks === "number") {
+            console.log(chalk.dim(`  Heartbeat tasks: ${status.heartbeatTasks}`));
+          }
+          if (typeof status.tickCount === "number") {
+            console.log(chalk.dim(`  Ticks recorded: ${status.tickCount}`));
+          }
+        } catch {
+          // ignore malformed status metadata
+        }
       }
     } else {
-      console.log(chalk.dim("KAIROS daemon not running. Start with: wotann daemon start"));
+      console.log(chalk.yellow(`Stale PID file (PID ${pid}). Run: wotann daemon stop`));
     }
-  });
+  } else {
+    console.log(chalk.dim("KAIROS daemon not running. Start with: wotann daemon start"));
+  }
+}
 
 // ── wotann engine (user-facing alias for daemon) ────────────
 
@@ -3299,6 +3774,85 @@ void debugCmd;
 
 const memoryCmd = program.command("memory").description("Memory operations");
 
+const memoryEmbeddingsCmd = memoryCmd
+  .command("embeddings")
+  .description("Offline local embedding model operations");
+
+memoryEmbeddingsCmd
+  .command("status")
+  .description("Show the bundled local embedding model configuration without downloading it")
+  .option("--model <id>", "Embedding model id")
+  .option("--cache-dir <path>", "Model cache directory")
+  .option("--offline", "Require existing local model files")
+  .action(async (options: { model?: string; cacheDir?: string; offline?: boolean }) => {
+    const { createLocalEmbeddingMetadata } = await import("./memory/local-embedding.js");
+    const metadata = createLocalEmbeddingMetadata({
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
+      ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
+    });
+    console.log(chalk.bold("\nLocal Embeddings\n"));
+    console.log(chalk.dim(`  Model: ${metadata.model}`));
+    console.log(chalk.dim(`  Cache: ${metadata.cacheDir}`));
+    console.log(chalk.dim(`  Device: ${metadata.device}`));
+    console.log(chalk.dim(`  DType: ${typeof metadata.dtype === "string" ? metadata.dtype : JSON.stringify(metadata.dtype)}`));
+    console.log(chalk.dim(`  Pooling: ${metadata.pooling}`));
+    console.log(chalk.dim(`  Normalize: ${metadata.normalize ? "yes" : "no"}`));
+    console.log(chalk.dim(`  Dimensions: ${metadata.dimensions}`));
+    console.log(chalk.dim(`  Offline-only: ${metadata.localFilesOnly ? "yes" : "no"}`));
+  });
+
+memoryEmbeddingsCmd
+  .command("warmup")
+  .description("Download/cache the bundled local embedding model and run a real embedding pass")
+  .option("--model <id>", "Embedding model id")
+  .option("--cache-dir <path>", "Model cache directory")
+  .option("--offline", "Require existing local model files")
+  .action(async (options: { model?: string; cacheDir?: string; offline?: boolean }) => {
+    const { createLocalEmbeddingModel } = await import("./memory/local-embedding.js");
+    const model = createLocalEmbeddingModel({
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
+      ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
+    });
+    const result = await model.warmup();
+    console.log(chalk.bold("\nLocal Embeddings Warmup\n"));
+    console.log(chalk.green(`  Ready: ${result.model}`));
+    console.log(chalk.dim(`  Cache: ${result.cacheDir}`));
+    console.log(chalk.dim(`  Dimensions: ${result.dimensions}`));
+    console.log(chalk.dim(`  Norm: ${result.norm.toFixed(4)}`));
+    console.log(chalk.dim(`  Elapsed: ${result.elapsedMs}ms`));
+  });
+
+memoryEmbeddingsCmd
+  .command("embed <text>")
+  .description("Embed text with the bundled local model")
+  .option("--model <id>", "Embedding model id")
+  .option("--cache-dir <path>", "Model cache directory")
+  .option("--offline", "Require existing local model files")
+  .option("--json", "Print the embedding vector as JSON")
+  .action(
+    async (
+      text: string,
+      options: { model?: string; cacheDir?: string; offline?: boolean; json?: boolean },
+    ) => {
+      const { createLocalEmbeddingModel } = await import("./memory/local-embedding.js");
+      const model = createLocalEmbeddingModel({
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
+        ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
+      });
+      const vector = await model.embed(text);
+      if (options.json) {
+        console.log(JSON.stringify({ model: model.metadata().model, dimensions: vector.length, vector }));
+        return;
+      }
+      const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
+      console.log(chalk.green(`Embedded ${vector.length} dimensions with ${model.metadata().model}`));
+      console.log(chalk.dim(`Norm: ${norm.toFixed(4)}`));
+    },
+  );
+
 memoryCmd
   .command("search <query>")
   .description("Search memory")
@@ -3550,7 +4104,7 @@ skillsCmd
     const registry = SkillRegistry.createWithDefaults(
       join(new URL(".", import.meta.url).pathname, "..", "skills"),
     );
-    const summaries = registry.getSummaries();
+    const summaries = registry.getCatalogSummaries();
     console.log(chalk.bold(`\n${summaries.length} skills available:\n`));
     const byCategory = new Map<
       string,
@@ -3578,7 +4132,7 @@ skillsCmd
     const registry = SkillRegistry.createWithDefaults(
       join(new URL(".", import.meta.url).pathname, "..", "skills"),
     );
-    const summaries = registry.getSummaries();
+    const summaries = registry.getCatalogSummaries();
     const matches = summaries.filter(
       (s) => s.name.includes(query) || s.description.toLowerCase().includes(query.toLowerCase()),
     );
@@ -3674,9 +4228,10 @@ skillsCmd
 // useful for verifying the bug-fix described in HIDDEN_STATE_REPORT
 // (every session previously showed 0 tokens).
 
-program
-  .command("cost [period]")
+const costCmd = program
+  .command("cost")
   .description("Show cost tracking (period: today | week | month)")
+  .argument("[period]", "Period: today | week | month")
   .option("--month", "Monthly breakdown (deprecated alias for `month` period)")
   .option("--budget <amount>", "Set monthly budget")
   .option("--dry-run", "Print aggregated totals without side effects")
@@ -3779,6 +4334,76 @@ program
         // beyond printing. Used to confirm the 0-token silent-success
         // bug fix is live on this machine.
         console.log(chalk.dim("\n  (dry-run: no state modified)"));
+      }
+    },
+  );
+
+costCmd
+  .command("preview [task...]")
+  .description("Estimate task cost before execution")
+  .option("--task <text>", "Task text to estimate (alternative to positional text)")
+  .option("--provider <name>", "Provider to estimate with")
+  .option("--model <id>", "Model to estimate with")
+  .option("--cycles <count>", "Autonomous cycle count", "1")
+  .option("--json", "Emit JSON")
+  .action(
+    async (
+      taskParts: string[] | undefined,
+      options: {
+        task?: string;
+        provider?: string;
+        model?: string;
+        cycles?: string;
+        json?: boolean;
+      },
+    ) => {
+      const taskText = (options.task ?? taskParts?.join(" ") ?? "").trim();
+      if (taskText.length === 0) {
+        console.error(chalk.red("error: provide task text via `wotann cost preview <task>` or --task"));
+        process.exit(2);
+      }
+
+      const cycles = Number.parseInt(options.cycles ?? "1", 10);
+      if (!Number.isInteger(cycles) || cycles < 1 || cycles > 100) {
+        console.error(chalk.red("error: --cycles must be an integer from 1 to 100"));
+        process.exit(2);
+      }
+
+      const { CostOracle } = await import("./telemetry/cost-oracle.js");
+      const { PROVIDER_DEFAULTS } = await import("./providers/model-defaults.js");
+      const oracle = new CostOracle();
+      const estimate = oracle.estimateAutonomousCost(taskText, cycles, {
+        provider: options.provider,
+        model: options.model,
+      });
+      const comparisons = Object.keys(PROVIDER_DEFAULTS)
+        .map((provider) => oracle.estimateAutonomousCost(taskText, cycles, { provider }))
+        .sort((a, b) => a.estimatedCostUsd - b.estimatedCostUsd)
+        .slice(0, 5);
+
+      if (options.json === true) {
+        console.log(JSON.stringify({ task: taskText, cycles, estimate, cheapest: comparisons }, null, 2));
+        return;
+      }
+
+      console.log(chalk.bold("\nCost Preview\n"));
+      console.log(`  Task       ${taskText}`);
+      console.log(`  Provider   ${estimate.provider}`);
+      console.log(`  Model      ${estimate.model}`);
+      console.log(`  Cycles     ${cycles}`);
+      console.log(`  Input      ${estimate.estimatedInputTokens.toLocaleString()} tokens`);
+      console.log(`  Output     ${estimate.estimatedOutputTokens.toLocaleString()} tokens`);
+      console.log(`  Confidence ${estimate.confidencePercent}%`);
+      console.log(`  Cost       $${estimate.estimatedCostUsd.toFixed(6)}`);
+      console.log(chalk.bold("\n  Breakdown:"));
+      console.log(`    input     $${estimate.breakdown.inputCost.toFixed(6)}`);
+      console.log(`    output    $${estimate.breakdown.outputCost.toFixed(6)}`);
+      console.log(`    thinking  $${estimate.breakdown.thinkingCost.toFixed(6)}`);
+      console.log(chalk.bold("\n  Cheapest default-provider estimates:"));
+      for (const candidate of comparisons) {
+        console.log(
+          `    ${String(candidate.provider).padEnd(18)} ${candidate.model.padEnd(32)} $${candidate.estimatedCostUsd.toFixed(6)}`,
+        );
       }
     },
   );
@@ -3927,65 +4552,180 @@ program
     process.exit(result.blockers.length === 0 ? 0 : 1);
   });
 
+// ── wotann affordances ───────────────────────────────────────
+
+const affordancesCmd = program
+  .command("affordances")
+  .description("Inspect registered user-facing affordances");
+
+affordancesCmd
+  .command("list")
+  .description("List registered user-facing affordances")
+  .option("--surface <surface>", "Filter by surface: cli | tui | desktop | ios | android | mcp | daemon")
+  .option("--kind <kind>", "Filter by kind: command | slash | palette | menu | shortcut | tray | rpc | tool")
+  .option("--json", "Emit JSON instead of a table", false)
+  .action(async (options: { surface?: string; kind?: string; json?: boolean }) => {
+    const { renderAffordanceList } = await import("./affordances/registry.js");
+    const { listAffordancesWithRuntimeRpc } = await import("./affordances/runtime-rpc.js");
+    const surface = options.surface as AffordanceSurface | undefined;
+    const kind = options.kind as AffordanceKind | undefined;
+    const entries = listAffordancesWithRuntimeRpc({ surface, kind });
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(entries, null, 2) + "\n");
+      return;
+    }
+    process.stdout.write(renderAffordanceList(entries) + "\n");
+  });
+
+affordancesCmd
+  .command("check")
+  .description("Fail when shipped command handlers have no registered affordance")
+  .option("--json", "Emit JSON instead of a table", false)
+  .action(async (options: { json?: boolean }) => {
+    const { renderAffordanceCheckSummary, runAffordanceChecks } = await import("./affordances/checks.js");
+    const summary = runAffordanceChecks();
+    if (options.json === true) {
+      process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
+    } else {
+      process.stdout.write(renderAffordanceCheckSummary(summary) + "\n");
+    }
+    if (!summary.passed) process.exit(1);
+  });
+
 // ── wotann mcp ───────────────────────────────────────────────
 
 const mcpCmd = program.command("mcp").description("MCP server management");
 
-// V9 T3.2 Wave 1 — expose WOTANN tools as a stdio MCP server so the
-// spawned `claude` subprocess can call into WOTANN's runtime via
-// `--mcp-config`. Wires src/mcp/servers/wotann-tools.ts (5 tools)
-// into a fresh WotannMcpServer instance bound to stdio.
+// V9 T3.2 Wave 1 — expose WOTANN tools as a stdio MCP server so MCP
+// hosts can call into WOTANN's runtime via their native server config.
+// Wires src/mcp/servers/wotann-tools.ts into a fresh WotannMcpServer
+// instance bound to stdio.
 mcpCmd
   .command("serve")
-  .description("Run WOTANN as a stdio MCP server (5 tools — V9 T3.2 Wave 1)")
-  .action(async () => {
+  .description("Run WOTANN as an MCP server")
+  .option("--workspace <dir>", "Workspace directory to bind the MCP runtime to")
+  .option("--transport <transport>", "MCP transport: stdio | http", "stdio")
+  .option("--host <host>", "HTTP bind host (default: 127.0.0.1)")
+  .option("--port <port>", "HTTP bind port (default: 0)")
+  .action(async (opts: { workspace?: string; transport?: string; host?: string; port?: string }) => {
     const { WotannMcpServer } = await import("./mcp/mcp-server.js");
     const { createWotannMcpAdapter } = await import("./mcp/servers/wotann-tools.js");
-    const { createRuntime } = await import("./core/runtime.js");
-    const runtime = await createRuntime(process.cwd());
+    const { SkillRegistry } = await import("./skills/loader.js");
+    const { MemoryStore } = await import("./memory/store.js");
+    const {
+      createMemoryStoreLike,
+      readWorkspaceGitDelta,
+      resolveMcpServeSkillRoots,
+      resolveMcpServeWorkspaceDir,
+    } = await import("./cli/mcp-serve.js");
+
+    const workspace = resolveMcpServeWorkspaceDir({
+      workspace: opts.workspace,
+      env: process.env,
+      cwd: process.cwd(),
+    });
+    if (!workspace.ok) {
+      process.stderr.write(chalk.red(`error: ${workspace.error}\n`));
+      process.exitCode = 1;
+      return;
+    }
+
+    const skillRegistry = SkillRegistry.createWithDefaults(join(workspace.workspaceDir, "skills"));
+    const pluginSkillRoots = resolveMcpServeSkillRoots({
+      env: process.env,
+      cwd: workspace.workspaceDir,
+    });
+    for (const root of pluginSkillRoots) {
+      const count = skillRegistry.scanDirectory(root.path);
+      if (count > 0) {
+        process.stderr.write(
+          `[mcp] loaded ${count} skill${count === 1 ? "" : "s"} from ${root.source}: ${root.path}\n`,
+        );
+      }
+    }
+    const memoryStore = new MemoryStore(join(workspace.workspaceDir, ".wotann", "memory.db"));
+    let memoryStoreClosed = false;
+    const closeMemoryStore = () => {
+      if (memoryStoreClosed) return;
+      memoryStore.close();
+      memoryStoreClosed = true;
+    };
 
     // V9 T3.2 Wave 1 wire: thread the runtime's actual collaborators
-    // through to the adapter so the 5 tools call REAL WOTANN
-    // infrastructure rather than returning their honest "not wired"
-    // errors. Each dep is a thin closure that adapts the runtime's
-    // signature to the adapter's expected shape.
+    // through to the adapter so the tools call WOTANN infrastructure
+    // rather than returning their honest "not wired" errors where a
+    // public runtime collaborator exists.
     const adapter = createWotannMcpAdapter({
       searchMemory: async (query, opts) => {
         const maxResults = opts?.maxResults ?? 10;
         const minConfidence = opts?.minConfidence ?? 0;
-        const hits = await runtime.searchUnifiedKnowledge(query, maxResults, minConfidence);
+        const hits = memoryStore
+          .search(query, maxResults)
+          .filter((h) => Math.abs(h.score) >= minConfidence);
         return hits.map((h) => ({
-          key: h.id,
-          value: h.content,
+          key: h.entry.key,
+          value: h.entry.value,
           score: h.score,
         }));
       },
-      shadowGitStatus: async () => {
-        // Shadow-git status — runtime exposes a getter; if absent
-        // (older runtime, missing dep), fall back to empty delta.
-        const sg = (
-          runtime as unknown as {
-            shadowGit?: {
-              status?: () => Promise<{
-                modified: readonly string[];
-                added: readonly string[];
-                deleted: readonly string[];
-              }>;
-            };
-          }
-        ).shadowGit;
-        if (sg?.status) return sg.status();
-        return { modified: [], added: [], deleted: [] };
+      loadSkill: async (id) => {
+        const loaded = skillRegistry.loadSkill(id);
+        return loaded ? { id: loaded.metadata.name, body: loaded.content } : null;
       },
-      // skill_load, session_end, approval_request: dep injection
-      // requires touching runtime internals not yet exposed via
-      // public method. Adapter returns honest unavailable until
-      // those getters land in a follow-up.
+      shadowGitStatus: async () => {
+        return readWorkspaceGitDelta(workspace.workspaceDir);
+      },
+      endSession: async () => {
+        closeMemoryStore();
+        return { ended: true };
+      },
+      memoryShim: {
+        store: createMemoryStoreLike(memoryStore),
+      },
+      // approval_request and the higher-order orchestration tools stay
+      // honest-unavailable here until their runtime collaborators expose
+      // a public, non-UI-specific dependency surface.
     });
     const server = new WotannMcpServer({
-      info: { name: "wotann", version: "0.6.0" },
+      info: { name: "wotann", version: VERSION },
       adapter,
+      skillRegistry,
     });
+
+    if (opts.transport === "http") {
+      const { startMcpHttpServer } = await import("./mcp/http-server.js");
+      const port = opts.port ? Number(opts.port) : 0;
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        process.stderr.write(chalk.red("error: --port must be an integer between 0 and 65535\n"));
+        process.exitCode = 1;
+        return;
+      }
+      const handle = await startMcpHttpServer({
+        info: { name: "wotann", version: VERSION },
+        adapter,
+        skillRegistry,
+        host: opts.host ?? "127.0.0.1",
+        port,
+      });
+      process.stderr.write(
+        chalk.green(
+          `✓ wotann MCP server listening on ${handle.url} (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
+        ),
+      );
+      process.once("SIGINT", () => {
+        void handle.close().then(() => closeMemoryStore());
+      });
+      process.once("SIGTERM", () => {
+        void handle.close().then(() => closeMemoryStore());
+      });
+      return;
+    }
+
+    if (opts.transport !== undefined && opts.transport !== "stdio") {
+      process.stderr.write(chalk.red("error: --transport must be stdio or http\n"));
+      process.exitCode = 1;
+      return;
+    }
 
     // V9 Wave 5-DD (H-39c) — wire a real elicitation handler so the
     // server advertises the `elicitation` capability and returns
@@ -4056,10 +4796,14 @@ mcpCmd
 
     process.stderr.write(
       chalk.green(
-        "✓ wotann MCP server listening on stdio (memory + shadow-git + elicitation wired)\n",
+        `✓ wotann MCP server listening on stdio (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
       ),
     );
-    await server.run();
+    try {
+      await server.run();
+    } finally {
+      closeMemoryStore();
+    }
   });
 
 mcpCmd
@@ -4286,6 +5030,8 @@ mcpCmd
   .option("--command <cmd>", "Command to spawn (e.g. 'npx' or '/usr/local/bin/foo-server')")
   .option("--args <args...>", "Arguments passed to the command (space-separated)")
   .option("--transport <transport>", "Transport: stdio (default) or http", "stdio")
+  .option("--trust", "Trust and enable this server immediately after validation", false)
+  .option("--confirm-unsafe", "Alias for --trust when adding a non-allowlisted executable", false)
   .option("-f, --force", "Overwrite an existing server with the same name", false)
   .option(
     "--skip-malware-check",
@@ -4304,6 +5050,8 @@ mcpCmd
         command?: string;
         args?: string[];
         transport?: string;
+        trust?: boolean;
+        confirmUnsafe?: boolean;
         force?: boolean;
         skipMalwareCheck?: boolean;
         strictMalwareCheck?: boolean;
@@ -4319,10 +5067,17 @@ mcpCmd
         process.exit(2);
       }
       const transport = options.transport ?? "stdio";
-      if (transport !== "stdio" && transport !== "http") {
-        console.error(
-          chalk.red(`error: --transport must be "stdio" or "http" (got "${transport}")`),
-        );
+      const trusted = options.trust === true || options.confirmUnsafe === true;
+      const { validateMcpAddRequest } = await import("./mcp/add-validation.js");
+      const validationError = validateMcpAddRequest({
+        name,
+        command: options.command,
+        args: options.args ?? [],
+        transport,
+        trusted,
+      });
+      if (validationError) {
+        console.error(chalk.red(`error: ${validationError}`));
         process.exit(2);
       }
 
@@ -4372,7 +5127,8 @@ mcpCmd
             command: options.command,
             args: options.args ?? [],
             transport,
-            enabled: true,
+            enabled: trusted,
+            trusted,
           },
         },
       };
@@ -4384,7 +5140,10 @@ mcpCmd
         console.log(chalk.dim(`  args:    ${options.args.join(" ")}`));
       }
       console.log(chalk.dim(`  transport: ${transport}`));
-      console.log(chalk.dim(`  enabled: true`));
+      console.log(chalk.dim(`  enabled: ${String(trusted)}`));
+      if (!trusted) {
+        console.log(chalk.yellow("  added disabled; rerun with --trust after reviewing the server"));
+      }
       console.log(
         chalk.dim(`Restart the engine for changes to take effect: wotann engine restart`),
       );
@@ -6009,6 +6768,81 @@ program
     },
   );
 
+// ── wotann proxy ─────────────────────────────────────────────
+
+const proxyCmd = program
+  .command("proxy")
+  .description("Local OpenAI-compatible subscription proxy for explicit OAuth provider opt-ins");
+
+proxyCmd
+  .command("enable [provider]")
+  .description("Opt in to a subscription-backed proxy provider (default: codex)")
+  .action(async (provider: string | undefined) => {
+    try {
+      const { runProxyEnable } = await import("./cli/commands/oauth-proxy.js");
+      for (const line of await runProxyEnable(provider ?? "codex")) console.log(line);
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
+  });
+
+proxyCmd
+  .command("disable [provider]")
+  .description("Disable a subscription-backed proxy provider opt-in")
+  .action(async (provider: string | undefined) => {
+    try {
+      const { runProxyDisable } = await import("./cli/commands/oauth-proxy.js");
+      for (const line of await runProxyDisable(provider ?? "codex")) console.log(line);
+    } catch (err) {
+      console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+      process.exit(1);
+    }
+  });
+
+proxyCmd
+  .command("status")
+  .description("Show subscription proxy provider readiness")
+  .action(async () => {
+    const { runProxyStatus } = await import("./cli/commands/oauth-proxy.js");
+    for (const line of await runProxyStatus()) console.log(line);
+  });
+
+proxyCmd
+  .command("providers")
+  .alias("list")
+  .description("List supported subscription proxy providers")
+  .action(async () => {
+    const { runProxyProviders } = await import("./cli/commands/oauth-proxy.js");
+    for (const line of runProxyProviders()) console.log(line);
+  });
+
+proxyCmd
+  .command("start")
+  .description("Start the foreground OpenAI-compatible subscription proxy")
+  .option("--provider <provider>", "Proxy provider", "codex")
+  .option("--port <port>", "Server port", String(8645))
+  .option("--host <host>", "Bind host", "127.0.0.1")
+  .option("--auth-token <token>", "Require this bearer token from local clients")
+  .option("--insecure-no-auth", "Allow loopback-only unauthenticated proxy for local testing")
+  .action(
+    async (options: {
+      provider?: string;
+      port?: string;
+      host?: string;
+      authToken?: string;
+      insecureNoAuth?: boolean;
+    }) => {
+      try {
+        const { printAndStartProxy } = await import("./cli/commands/oauth-proxy.js");
+        await printAndStartProxy(options);
+      } catch (err) {
+        console.error(chalk.red(err instanceof Error ? err.message : String(err)));
+        process.exit(1);
+      }
+    },
+  );
+
 // ── wotann arena ────────────────────────────────────────────
 
 program
@@ -6403,18 +7237,10 @@ program
         }
         console.log(chalk.bold(`\nWOTANN Research (engine: ${options.engine})\n`));
         console.log(chalk.dim(`  Topic: ${topic}\n`));
-        // Honest-stub search provider: each strategy strategy needs a search
-        // backend. Default is an echo-only provider so the flag is exercisable
-        // end-to-end without an external search index. Callers who want real
-        // results should wire DuckDuckGo / SearXNG via the runtime path.
+        // No search backend is configured on this CLI path. Return an honest
+        // empty hit set instead of fabricating URLs.
         const result = await strategy.run(topic, {
-          provider: async (q) => [
-            {
-              title: q,
-              url: `wotann://stub/${encodeURIComponent(q)}`,
-              snippet: `(stub) ${q}`,
-            },
-          ],
+          provider: async () => [],
         });
         process.stdout.write(JSON.stringify(result, null, 2) + "\n");
         return;
@@ -6477,10 +7303,11 @@ program
 
 program
   .command("guard <skillPath>")
-  .description("Security scan a skill file for vulnerabilities")
-  .action(async (skillPath: string) => {
+  .description("Security scan a skill file or directory for vulnerabilities")
+  .option("--source <source>", "Source identifier for trust policy (e.g. openai/skills, community)", "community")
+  .action(async (skillPath: string, options: { source?: string }) => {
     const { SkillsGuard } = await import("./security/skills-guard.js");
-    const { readFileSync, existsSync } = await import("node:fs");
+    const { existsSync } = await import("node:fs");
 
     const resolvedPath = resolve(process.cwd(), skillPath);
     if (!existsSync(resolvedPath)) {
@@ -6488,13 +7315,15 @@ program
       process.exit(1);
     }
 
-    const content = readFileSync(resolvedPath, "utf-8");
     const guard = new SkillsGuard();
-    const result = guard.scanSkill(content);
+    const result = guard.scanPath(resolvedPath, { source: options.source ?? "community" });
 
     console.log(chalk.bold("\nWOTANN Skills Guard\n"));
-    console.log(chalk.dim(`  File: ${resolvedPath}`));
-    console.log(chalk.dim(`  Safe: ${result.safe ? chalk.green("yes") : chalk.red("no")}`));
+    console.log(chalk.dim(`  Target: ${resolvedPath}`));
+    console.log(chalk.dim(`  Source: ${result.source} (${result.trustLevel})`));
+    console.log(chalk.dim(`  Verdict: ${result.verdict}`));
+    console.log(chalk.dim(`  Decision: ${result.installDecision} — ${result.installReason}`));
+    console.log(chalk.dim(`  Safe to install: ${result.safe ? chalk.green("yes") : chalk.red("no")}`));
     console.log(chalk.dim(`  Severity: ${result.severity}`));
     console.log(chalk.dim(`  Issues: ${result.issues.length}\n`));
 
@@ -6504,7 +7333,9 @@ program
           issue.severity === "critical" || issue.severity === "high"
             ? chalk.red("✗")
             : chalk.yellow("⚠");
-        console.log(`  ${icon} [${issue.severity}] Line ${issue.line}: ${issue.description}`);
+        console.log(
+          `  ${icon} [${issue.severity}] ${issue.file}:${issue.line} ${issue.description}`,
+        );
         console.log(chalk.dim(`    ${issue.recommendation}`));
       }
     } else {
@@ -8910,6 +9741,45 @@ intentByoaCmd
         }
       },
     );
+
+  evolveCmd
+    .command("harness")
+    .description("Evolve AmplifierConfig from a local historical trace corpus")
+    .requiredOption("--model <id>", "Model id whose tier should be evolved")
+    .requiredOption("--traces <path>", "JSON array of {id,prompt,expected,actual,weight?} traces")
+    .option("--baseline <path>", "Optional baseline AmplifierConfig JSON")
+    .option("--out <path>", "Write JSON result to path instead of stdout")
+    .option("--max-generations <n>", "GEPA max generations", "8")
+    .option("--population <n>", "GEPA population size", "6")
+    .action(
+      async (opts: {
+        model: string;
+        traces: string;
+        baseline?: string;
+        out?: string;
+        maxGenerations?: string;
+        population?: string;
+      }) => {
+        try {
+          const { runHarnessEvolveFromFiles } =
+            await import("./cli/orphan-wires/harness-evolve-cmd.js");
+          const result = await runHarnessEvolveFromFiles(opts);
+          const body = `${JSON.stringify(result, null, 2)}\n`;
+          if (opts.out) {
+            const { promises: fs } = await import("node:fs");
+            await fs.writeFile(opts.out, body, "utf-8");
+            process.stdout.write(`[evolve harness] wrote result -> ${opts.out}\n`);
+            return;
+          }
+          process.stdout.write(body);
+        } catch (err) {
+          process.stderr.write(
+            chalk.red(`[evolve harness] error: ${err instanceof Error ? err.message : err}\n`),
+          );
+          process.exit(1);
+        }
+      },
+    );
 }
 
 // ── wotann grep — B9 ParallelGrep semantic-search wire (P1-B9 wire) ─
@@ -9245,19 +10115,7 @@ program
         );
         process.exit(2);
       }
-      // Build a minimal snapshot — full snapshot module ships in T11.3
-      // src/providers/cloud-offload/snapshot.ts but constructing one
-      // in CLI requires fs + git + heuristics. For first-cut we send
-      // an empty snapshot (provider-side will use its own bootstrap).
-      const snapshot = {
-        capturedAt: Date.now(),
-        cwd: process.cwd(),
-        gitHead: null,
-        gitStatus: null,
-        envAllowlist: {} as Readonly<Record<string, string>>,
-        sizeBytes: 0,
-        warnings: ["cli-stub-snapshot: no real capture"],
-      } as const;
+      const snapshot = buildLocalCloudSnapshot();
       try {
         let session: { sessionId: string; status: string } | null = null;
         if (provider === "anthropic-managed") {
@@ -10296,6 +11154,49 @@ agentsCmd
       );
       process.exitCode = 1;
     }
+  });
+
+agentsCmd
+  .command("list")
+  .alias("ls")
+  .description("List persisted background agent tasks across CLI sessions")
+  .option("--json", "Output raw JSON instead of a table")
+  .option("--all", "Include completed and cancelled tasks")
+  .action(async (options: { json?: boolean; all?: boolean }) => {
+    const { BackgroundAgentManager } = await import("./agents/background-agent.js");
+    const manager = new BackgroundAgentManager();
+    manager.loadPersistedTasks();
+    const tasks = manager
+      .listTasks()
+      .filter((task) => options.all || task.status === "queued" || task.status === "running")
+      .sort((a, b) => b.startedAt - a.startedAt);
+
+    if (options.json) {
+      console.log(JSON.stringify(tasks, null, 2));
+      return;
+    }
+    if (tasks.length === 0) {
+      console.log(chalk.dim(options.all ? "(no persisted agents)" : "(no active agents)"));
+      return;
+    }
+
+    console.log(chalk.bold("\nAgents\n"));
+    for (const task of tasks) {
+      const status =
+        task.status === "failed"
+          ? chalk.red(task.status)
+          : task.status === "completed"
+            ? chalk.green(task.status)
+            : task.status === "cancelled"
+              ? chalk.yellow(task.status)
+              : chalk.cyan(task.status);
+      const project = String(task.repoRoot ?? task.projectDir ?? "").replace(process.env["HOME"] ?? "", "~");
+      const desc = task.description.length > 72 ? `${task.description.slice(0, 69)}...` : task.description;
+      console.log(`${chalk.cyan(task.id.padEnd(24))} ${status.padEnd(18)} ${chalk.dim(project)}`);
+      console.log(`  ${desc}`);
+      if (task.branchName) console.log(chalk.dim(`  branch: ${task.branchName}`));
+    }
+    console.log();
   });
 
 agentsCmd
@@ -12048,9 +12949,7 @@ program
 
       const search: SearchFn = async (q: string) => {
         if (!options.searchCmd) {
-          // Honest-stub default: echoes one synthetic hit per query so the
-          // pipeline is exercisable end-to-end without a real search backend.
-          return [{ url: `wotann://stub/${encodeURIComponent(q)}`, title: q }];
+          return [];
         }
         try {
           const searchShell = buildShellCommand(`${options.searchCmd} ${JSON.stringify(q)}`);
@@ -13096,6 +13995,11 @@ program
 {
   const { registerOrphanWires } = await import("./cli/orphan-wires/index.js");
   registerOrphanWires(program);
+}
+
+{
+  const { registerOpenAiGeneratedCommands } = await import("./cli/openai-generated.js");
+  registerOpenAiGeneratedCommands(program);
 }
 
 // "unknown command" instead of "too many arguments for 'start'".

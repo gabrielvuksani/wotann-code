@@ -42,5 +42,11 @@ registerCanvas(
   "Memory Palace",
 );
 
+registerCanvas(
+  "a2ui-live",
+  lazy(() => import("./A2UILiveCanvas")),
+  "A2UI Live Canvas",
+);
+
 /** No exports — registration happens for side effect. */
 export {};

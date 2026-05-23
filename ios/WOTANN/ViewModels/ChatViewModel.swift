@@ -39,6 +39,7 @@ final class ChatViewModel: ObservableObject {
     private let streamHandler = StreamHandler()
     private let offlineQueue = OfflineQueueService()
     private var cancellables = Set<AnyCancellable>()
+    private var activeEpisodeIds: [UUID: String] = [:]
 
     // S4-25: OnDeviceModelService is injected so every ChatViewModel shares the
     // process-wide singleton instead of allocating a fresh one per conversation.
@@ -178,6 +179,8 @@ final class ChatViewModel: ObservableObject {
             }
 
             do {
+                await beginChatEpisode(prompt: text, assistantId: assistantId)
+
                 streamHandler.startStream(
                     onText: { [weak self] chunk in
                         guard let self else { return }
@@ -227,6 +230,20 @@ final class ChatViewModel: ObservableObject {
                             self.appState.currentModel = completedModel
                         }
                         self.isStreaming = false
+                        Task {
+                            await self.extractMem0Facts(
+                                userMessage: text,
+                                assistantMessage: self.streamingText,
+                                sourceTurn: self.messages.count
+                            )
+                            await self.finishChatEpisode(
+                                assistantId: assistantId,
+                                outcome: "success",
+                                description: "Assistant response completed.",
+                                tokensUsed: tokens,
+                                cost: cost
+                            )
+                        }
                         HapticService.shared.trigger(.responseComplete)
                         // V9 T14.4 — well-hum on a completed assistant turn.
                         // Pairs with the existing `responseComplete` haptic so
@@ -241,6 +258,13 @@ final class ChatViewModel: ObservableObject {
                         self.appState.flushPendingConversationUpdates(id: self.conversationId)
                         self.errorMessage = error
                         self.isStreaming = false
+                        Task {
+                            await self.finishChatEpisode(
+                                assistantId: assistantId,
+                                outcome: "failure",
+                                description: "Assistant response failed: \(error)"
+                            )
+                        }
                         let artifacts = self.streamHandler.artifacts
                         self.appState.updateConversation(self.conversationId) { conv in
                             if let idx = conv.messages.firstIndex(where: { $0.id == assistantId }) {
@@ -382,6 +406,71 @@ final class ChatViewModel: ObservableObject {
                 provider: requestProvider,
                 model: requestModel
             )
+        }
+    }
+
+    private func beginChatEpisode(prompt: String, assistantId: UUID) async {
+        do {
+            let title = String(prompt.prefix(80))
+            let id = try await connectionManager.rpcClient.startEpisode(
+                title: title.isEmpty ? "Chat turn" : title,
+                taskDescription: prompt
+            )
+            activeEpisodeIds[assistantId] = id
+            try await connectionManager.rpcClient.recordEpisodeEvent(
+                episodeId: id,
+                type: "start",
+                description: "User sent a chat turn from iOS."
+            )
+        } catch {
+            surfaceAuxiliaryError("Episode tracking unavailable: \(error.localizedDescription)")
+        }
+    }
+
+    private func finishChatEpisode(
+        assistantId: UUID,
+        outcome: String,
+        description: String,
+        tokensUsed: Int? = nil,
+        cost: Double? = nil
+    ) async {
+        guard let episodeId = activeEpisodeIds.removeValue(forKey: assistantId) else { return }
+        do {
+            try await connectionManager.rpcClient.recordEpisodeEvent(
+                episodeId: episodeId,
+                type: outcome == "success" ? "complete" : "error",
+                description: description,
+                tokensUsed: tokensUsed,
+                cost: cost
+            )
+            _ = try await connectionManager.rpcClient.completeEpisode(id: episodeId, outcome: outcome)
+        } catch {
+            surfaceAuxiliaryError("Episode tracking failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func extractMem0Facts(
+        userMessage: String,
+        assistantMessage: String,
+        sourceTurn: Int
+    ) async {
+        guard !assistantMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        do {
+            _ = try await connectionManager.rpcClient.mem0Extract(
+                userMessage: userMessage,
+                assistantMessage: assistantMessage,
+                sourceTurn: sourceTurn
+            )
+        } catch {
+            surfaceAuxiliaryError("Memory extraction failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func surfaceAuxiliaryError(_ message: String) {
+        if errorMessage == nil {
+            errorMessage = message
         }
     }
 

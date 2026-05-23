@@ -6,9 +6,9 @@
  * same `LlmQuery` shape used by chain-of-verification (B4 verifier)
  * so critic + verifier + CoVe all share one injection seam.
  *
- * This module is intentionally injection-only — no runtime wiring.
- * The caller passes an LlmQuery; the caller controls model selection,
- * temperature, and cost budget.
+ * This module is intentionally injection-only. Runtime and CLI callers
+ * wire it through CriticRerank by passing an LlmQuery; the caller controls
+ * model selection, temperature, and cost budget.
  */
 
 import type { LlmQuery } from "./chain-of-verification.js";

@@ -45,6 +45,8 @@ import {
   type AcpFsWriteResult,
   type AcpInitializeParams,
   type AcpInitializeResult,
+  type AcpLoadSessionParams,
+  type AcpLoadSessionResult,
   type AcpNewSessionParams,
   type AcpNewSessionResult,
   type AcpPermissionsRequestParams,
@@ -57,6 +59,14 @@ import {
   type AcpToolsListResult,
   type AcpToolsInvokeParams,
   type AcpToolsInvokeResult,
+  type WotannSessionCloseParams,
+  type WotannSessionCloseResult,
+  type WotannSessionInspectParams,
+  type WotannSessionInspectResult,
+  type WotannSessionListParams,
+  type WotannSessionListResult,
+  type WotannSessionMessageParams,
+  type WotannSessionMessageResult,
   type JsonRpcId,
   type JsonRpcNotification,
   type JsonRpcRequest,
@@ -69,6 +79,7 @@ import { dispatchThreadMethod, type ThreadHandlerDeps } from "./thread-handlers.
 export interface AcpHandlers {
   initialize(params: AcpInitializeParams): Promise<AcpInitializeResult>;
   sessionNew(params: AcpNewSessionParams): Promise<AcpNewSessionResult>;
+  sessionLoad?(params: AcpLoadSessionParams): Promise<AcpLoadSessionResult>;
   /**
    * Prompt is intentionally a streaming method. The dispatcher pumps
    * `onUpdate` into `session/update` notifications; the handler
@@ -80,6 +91,10 @@ export interface AcpHandlers {
     onUpdate: (n: AcpSessionUpdateNotification) => void,
   ): Promise<AcpPromptResult>;
   sessionCancel(params: AcpCancelParams): Promise<void>;
+  wotannSessionList?(params: WotannSessionListParams): Promise<WotannSessionListResult>;
+  wotannSessionClose?(params: WotannSessionCloseParams): Promise<WotannSessionCloseResult>;
+  wotannSessionInspect?(params: WotannSessionInspectParams): Promise<WotannSessionInspectResult>;
+  wotannSessionMessage?(params: WotannSessionMessageParams): Promise<WotannSessionMessageResult>;
   /**
    * Zed 0.3 parity — return the runtime's tool registry shaped as ACP
    * ToolDefinitions. Optional; hosts that don't implement tools fall
@@ -222,6 +237,8 @@ export class AcpServer {
           return await this.onInitialize(req);
         case ACP_METHODS.SessionNew:
           return await this.onSessionNew(req);
+        case ACP_METHODS.SessionLoad:
+          return await this.onSessionLoad(req);
         case ACP_METHODS.SessionPrompt:
           return await this.onSessionPrompt(req);
         case ACP_METHODS.SessionCancel:
@@ -241,6 +258,14 @@ export class AcpServer {
           return await this.onFsWrite(req);
         case ACP_METHODS.FsList:
           return await this.onFsList(req);
+        case ACP_METHODS.WotannSessionList:
+          return await this.onWotannSessionList(req);
+        case ACP_METHODS.WotannSessionClose:
+          return await this.onWotannSessionClose(req);
+        case ACP_METHODS.WotannSessionInspect:
+          return await this.onWotannSessionInspect(req);
+        case ACP_METHODS.WotannSessionMessage:
+          return await this.onWotannSessionMessage(req);
         default:
           return makeError(
             req.id,
@@ -286,6 +311,23 @@ export class AcpServer {
       return makeError(req.id, JSON_RPC_ERROR_CODES.InvalidParams, "session/new: missing cwd");
     }
     const result = await this.handlers.sessionNew(params);
+    return makeResponse(req.id, result);
+  }
+
+  private async onSessionLoad(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    if (!this.initialized) return this.notInitialized(req.id);
+    if (!this.handlers.sessionLoad) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.MethodNotFound,
+        "session/load: handler not implemented by this agent",
+      );
+    }
+    const params = req.params as AcpLoadSessionParams | undefined;
+    if (!params?.sessionId || typeof params.sessionId !== "string") {
+      return makeError(req.id, JSON_RPC_ERROR_CODES.InvalidParams, "session/load: missing sessionId");
+    }
+    const result = await this.handlers.sessionLoad(params);
     return makeResponse(req.id, result);
   }
 
@@ -535,6 +577,121 @@ export class AcpServer {
       ...(typeof raw["sessionId"] === "string" ? { sessionId: raw["sessionId"] } : {}),
     };
     const result = await this.handlers.fsList(params);
+    return makeResponse(req.id, result);
+  }
+
+  private async onWotannSessionList(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    if (!this.initialized) return this.notInitialized(req.id);
+    if (!this.handlers.wotannSessionList) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.MethodNotFound,
+        "wotann/session.list: handler not implemented by this agent",
+      );
+    }
+    const raw = (req.params ?? {}) as Record<string, unknown>;
+    if (raw["includeClosed"] !== undefined && typeof raw["includeClosed"] !== "boolean") {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.list: includeClosed must be boolean when provided",
+      );
+    }
+    if (raw["parentSessionId"] !== undefined && typeof raw["parentSessionId"] !== "string") {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.list: parentSessionId must be string when provided",
+      );
+    }
+    const params: WotannSessionListParams = {
+      ...(typeof raw["includeClosed"] === "boolean" ? { includeClosed: raw["includeClosed"] } : {}),
+      ...(typeof raw["parentSessionId"] === "string"
+        ? { parentSessionId: raw["parentSessionId"] }
+        : {}),
+    };
+    const result = await this.handlers.wotannSessionList(params);
+    return makeResponse(req.id, result);
+  }
+
+  private async onWotannSessionClose(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    if (!this.initialized) return this.notInitialized(req.id);
+    if (!this.handlers.wotannSessionClose) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.MethodNotFound,
+        "wotann/session.close: handler not implemented by this agent",
+      );
+    }
+    const raw = (req.params ?? {}) as Record<string, unknown>;
+    if (typeof raw["sessionId"] !== "string" || raw["sessionId"].length === 0) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.close: missing sessionId",
+      );
+    }
+    const result = await this.handlers.wotannSessionClose({ sessionId: raw["sessionId"] });
+    return makeResponse(req.id, result);
+  }
+
+  private async onWotannSessionInspect(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    if (!this.initialized) return this.notInitialized(req.id);
+    if (!this.handlers.wotannSessionInspect) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.MethodNotFound,
+        "wotann/session.inspect: handler not implemented by this agent",
+      );
+    }
+    const raw = (req.params ?? {}) as Record<string, unknown>;
+    if (typeof raw["sessionId"] !== "string" || raw["sessionId"].length === 0) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.inspect: missing sessionId",
+      );
+    }
+    const result = await this.handlers.wotannSessionInspect({ sessionId: raw["sessionId"] });
+    return makeResponse(req.id, result);
+  }
+
+  private async onWotannSessionMessage(req: JsonRpcRequest): Promise<JsonRpcResponse> {
+    if (!this.initialized) return this.notInitialized(req.id);
+    if (!this.handlers.wotannSessionMessage) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.MethodNotFound,
+        "wotann/session.message: handler not implemented by this agent",
+      );
+    }
+    const raw = (req.params ?? {}) as Record<string, unknown>;
+    if (typeof raw["fromSessionId"] !== "string" || raw["fromSessionId"].length === 0) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.message: missing fromSessionId",
+      );
+    }
+    if (typeof raw["targetSessionId"] !== "string" || raw["targetSessionId"].length === 0) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.message: missing targetSessionId",
+      );
+    }
+    if (!Array.isArray(raw["prompt"])) {
+      return makeError(
+        req.id,
+        JSON_RPC_ERROR_CODES.InvalidParams,
+        "wotann/session.message: prompt must be an array",
+      );
+    }
+    const result = await this.handlers.wotannSessionMessage({
+      fromSessionId: raw["fromSessionId"],
+      targetSessionId: raw["targetSessionId"],
+      prompt: raw["prompt"] as WotannSessionMessageParams["prompt"],
+    });
     return makeResponse(req.id, result);
   }
 

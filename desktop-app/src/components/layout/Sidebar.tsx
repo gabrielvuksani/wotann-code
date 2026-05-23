@@ -172,6 +172,10 @@ export function Sidebar() {
     });
   }, []);
 
+  const openPanel = useCallback((eventName: string) => {
+    window.dispatchEvent(new CustomEvent(eventName));
+  }, []);
+
   return (
     <aside
       className="sidebar-container"
@@ -360,9 +364,75 @@ export function Sidebar() {
         )}
       </div>
 
-      {/* 4. Worker Pill — ambient workshop entry point */}
+      {/* 4. Direct panel affordances for modal-only agent/workshop surfaces */}
+      <div
+        style={{
+          margin: "4px 6px",
+          display: "grid",
+          gap: 4,
+        }}
+        aria-label="Agent and workshop shortcuts"
+      >
+        <QuickPanelButton
+          label="Agentless mode"
+          detail="Localize / repair / validate"
+          onClick={() => openPanel("wotann:open-agentless")}
+        />
+        <QuickPanelButton
+          label="Recipes"
+          detail="Reusable workflows"
+          onClick={() => openPanel("wotann:open-recipe")}
+        />
+        <QuickPanelButton
+          label="Verifier"
+          detail="Verdicts and history"
+          onClick={() => setView("verifier")}
+        />
+        <QuickPanelButton
+          label="LSP editor"
+          detail="Symbols / hover / definitions"
+          onClick={() => setView("lsp")}
+        />
+        <QuickPanelButton
+          label="Composer"
+          detail="Plan and apply edits"
+          onClick={() => setView("composer")}
+        />
+      </div>
+
+      {/* 5. Worker Pill — ambient workshop entry point */}
       <WorkerPill />
     </aside>
+  );
+}
+
+function QuickPanelButton({
+  label,
+  detail,
+  onClick,
+}: {
+  readonly label: string;
+  readonly detail: string;
+  readonly onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        padding: "7px 8px",
+        borderRadius: "var(--radius-sm)",
+        border: "1px solid rgba(255,255,255,0.025)",
+        background: "rgba(255,255,255,0.012)",
+        color: "var(--color-text-secondary)",
+        cursor: "pointer",
+        textAlign: "left",
+      }}
+    >
+      <span style={{ display: "block", fontSize: 12, fontWeight: 600 }}>{label}</span>
+      <span style={{ display: "block", fontSize: 11, color: "var(--color-text-invisible)" }}>
+        {detail}
+      </span>
+    </button>
   );
 }
 

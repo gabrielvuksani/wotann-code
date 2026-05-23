@@ -37,6 +37,7 @@ export function generateSeatbeltProfile(policy: KernelSandboxPolicy): string {
   const lines: string[] = [];
   lines.push("(version 1)");
   lines.push("(deny default)");
+  lines.push('(import "system.sb")');
 
   // Always allow process-fork/exec for the sandbox-exec invocation itself.
   // Without these the wrapper cannot start the child at all.

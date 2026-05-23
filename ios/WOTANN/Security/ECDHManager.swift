@@ -46,8 +46,8 @@ final class ECDHManager {
     private var privateKey: P256.KeyAgreement.PrivateKey
     private var derivedKey: SymmetricKey?
 
-    private static let salt = Data("wotann-v1".utf8)
-    private static let keyByteCount = 32
+    private static let salt = Data(RPCProtocol.hkdfSalt.utf8)
+    private static let keyByteCount = RPCProtocol.hkdfKeyByteCount
 
     // MARK: - Init
 

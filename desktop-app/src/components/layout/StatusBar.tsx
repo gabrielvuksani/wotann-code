@@ -20,6 +20,7 @@ import { useState, useEffect, useMemo } from "react";
 import { useStore } from "../../store";
 import { WORKSPACE_PRESETS } from "../../lib/workspace-presets";
 import { ModelTierBadgeDesktop } from "../chrome/ModelTierBadgeDesktop";
+import { ModelPicker } from "../input/ModelPicker";
 
 function getCostColor(cost: number): string {
   if (cost >= 5) return "var(--color-error)";
@@ -35,7 +36,6 @@ function getContextColorClass(percent: number): string {
 
 export function StatusBar() {
   const engineConnected = useStore((s) => s.engineConnected);
-  const openOverlay = useStore((s) => s.openOverlay);
   const model = useStore((s) => s.model);
   const mode = useStore((s) => s.mode);
   const contextPercent = useStore((s) => s.contextPercent);
@@ -117,13 +117,13 @@ export function StatusBar() {
       )}
 
       {/* Model name -- clickable with hover underline */}
-      <button
-        className="statusbar-model-btn"
-        aria-label={`Current model: ${model || "No model"}. Click to switch.`}
-        onClick={() => openOverlay("modelPicker")}
-      >
-        {model || "No model"}
-      </button>
+      <ModelPicker
+        buttonClassName="statusbar-model-btn"
+        buttonStyle={{ background: "none", border: "none", padding: 0, color: "inherit", font: "inherit" }}
+        ariaAction="Click to switch."
+        showStatusDot={false}
+        placement="top"
+      />
 
       {/*
         Cross-surface tier badge — mirrors src/ui/components/v3/ModelTierBadge.tsx

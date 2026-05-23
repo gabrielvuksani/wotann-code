@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { TaskIsolationManager, TaskIsolationError } from "../../src/sandbox/task-isolation.js";
+import type { HookPayload } from "../../src/hooks/engine.js";
 
 /**
  * Tests for TaskIsolationManager.
@@ -85,6 +86,21 @@ describe("TaskIsolationManager", () => {
       expect(task.worktreePath.replace(/\\/g, "/")).toContain(
         "/fake/isolation/task-1",
       );
+    });
+
+    it("fires WorktreeCreate when a task isolation worktree is created", async () => {
+      const seen: HookPayload[] = [];
+      const hooked = new TaskIsolationManager("/fake/repo", "/fake/isolation", {
+        async fire(payload) {
+          seen.push(payload);
+        },
+      });
+
+      await hooked.createIsolation("task-hook", "isolated task");
+
+      expect(seen.map((payload) => payload.event)).toEqual(["WorktreeCreate"]);
+      expect(seen[0]?.hookSpecificInput?.["source"]).toBe("task-isolation");
+      expect(seen[0]?.hookSpecificInput?.["taskId"]).toBe("task-hook");
     });
   });
 
@@ -179,6 +195,21 @@ describe("TaskIsolationManager", () => {
 
       expect(result).toBe(true);
       expect(manager.getTask("task-1")).toBeUndefined();
+    });
+
+    it("fires WorktreeRemove when discarding an isolated task", async () => {
+      const seen: HookPayload[] = [];
+      const hooked = new TaskIsolationManager("/fake/repo", "/fake/isolation", {
+        async fire(payload) {
+          seen.push(payload);
+        },
+      });
+      await hooked.createIsolation("task-hook", "isolated task");
+
+      await hooked.discardTask("task-hook");
+
+      expect(seen.map((payload) => payload.event)).toEqual(["WorktreeCreate", "WorktreeRemove"]);
+      expect(seen[1]?.hookSpecificInput?.["reason"]).toBe("discard");
     });
 
     it("returns false for nonexistent task", async () => {

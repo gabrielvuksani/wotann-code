@@ -1,31 +1,16 @@
-/*
- * AgentRepository.kt — V9 FT.3.3 agent domain interface.
- *
- * WHAT: Defines the AgentRepository interface and the immutable
- *   data classes that flow through it (AgentTask, AgentRunStatus,
- *   AgentEvent). The repository is the single source of truth for
- *   "what is the agent doing right now" on the Android client.
- *
- * WHY: V9 §FT.3.3 mandates a clean Repository pattern (per the
- *   global coding-style rule). All agent-related UI state goes
- *   through this interface so the implementation can swap between
- *   bridge-backed (default) and local-engine-backed (future) without
- *   touching the UI layer.
- *
- * WHERE: Implementations live in `data/network/RpcClient`-backed
- *   classes. The interface is consumed by AgentForegroundService and
- *   the Workshop / Chat ViewModels.
- *
- * HOW: All return types are Flow-based for streaming updates. Any
- *   mutating call (start, stop, retry) is suspend so callers can
- *   integrate with structured concurrency.
- *
- * Honest stub: only the interface and the data classes are
- *   declared. The concrete implementation is a 12-week task.
- */
 package com.wotann.android.domain.agents
 
+import com.wotann.android.data.network.RpcClient
+import com.wotann.android.domain.offline.OfflineQueue
+import com.wotann.android.domain.offline.QueuedCommand
+import com.wotann.android.domain.offline.QueuedCommandId
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Identifier for a single agent task. ULID-formatted (sortable by
@@ -109,19 +94,6 @@ sealed interface AgentEvent {
     ) : AgentEvent
 }
 
-/**
- * Repository contract. Implementations:
- *   - BridgeAgentRepository: talks to the desktop engine over WebSocket
- *   - LocalAgentRepository (future): runs the agent loop on-device
- *
- * Every method that returns a Flow MUST emit the current value
- * eagerly when collected, then push updates as they arrive.
- *
- * TODO (V9 FT.3.3 implementation phase):
- *   - BridgeAgentRepository concrete impl
- *   - Hilt @Binds wiring in di/AppModule.kt
- *   - WorkManager-driven offline queue for queued starts/stops
- */
 interface AgentRepository {
     /**
      * Stream of all known tasks, in reverse-chronological order.
@@ -153,3 +125,121 @@ interface AgentRepository {
      */
     suspend fun retryTask(taskId: AgentTaskId): AgentTaskId
 }
+
+class BridgeAgentRepository(
+    private val rpcClient: RpcClient,
+    private val offlineQueue: OfflineQueue,
+) : AgentRepository {
+    private val tasks = MutableStateFlow<List<AgentTask>>(emptyList())
+    private val events = MutableSharedFlow<AgentEvent>(extraBufferCapacity = 64)
+
+    override fun observeTasks(): Flow<List<AgentTask>> = tasks.asStateFlow()
+
+    override fun observeEvents(taskId: AgentTaskId): Flow<AgentEvent> = events.asSharedFlow()
+
+    override suspend fun startTask(title: String, prompt: String, rung: ProviderRung?): AgentTaskId {
+        val now = System.currentTimeMillis()
+        val localId = AgentTaskId(UUID.randomUUID().toString())
+        val task = AgentTask(
+            id = localId,
+            title = title.ifBlank { "Untitled task" },
+            status = AgentRunStatus.Pending,
+            rung = rung ?: ProviderRung.Workhorse,
+            startedAtMillis = now,
+            completedAtMillis = null,
+            tokensIn = 0,
+            tokensOut = 0,
+            costUsd = 0.0,
+        )
+        tasks.value = listOf(task) + tasks.value
+        val params = JSONObject()
+            .put("title", task.title)
+            .put("prompt", prompt)
+            .put("rung", task.rung.name.lowercase())
+            .put("clientTaskId", localId.value)
+            .toString()
+        return try {
+            val result = rpcClient.call("agent.start", params)
+            val remoteId = parseTaskId(result) ?: localId
+            replaceTask(localId, task.copy(id = remoteId, status = AgentRunStatus.Running))
+            events.tryEmit(
+                AgentEvent.StatusChanged(remoteId, System.currentTimeMillis(), AgentRunStatus.Running),
+            )
+            remoteId
+        } catch (error: Throwable) {
+            offlineQueue.enqueue(
+                QueuedCommand.StartWorkshopTask(
+                    id = QueuedCommandId(UUID.randomUUID().toString()),
+                    enqueuedAtMillis = now,
+                    attempts = 0,
+                    title = task.title,
+                    prompt = prompt,
+                ),
+            )
+            replaceTask(localId, task.copy(status = AgentRunStatus.Pending))
+            localId
+        }
+    }
+
+    override suspend fun cancelTask(taskId: AgentTaskId) {
+        val now = System.currentTimeMillis()
+        try {
+            rpcClient.call("agent.cancel", JSONObject().put("taskId", taskId.value).toString())
+            updateStatus(taskId, AgentRunStatus.Cancelled)
+        } catch (error: Throwable) {
+            offlineQueue.enqueue(
+                QueuedCommand.CancelTask(
+                    id = QueuedCommandId(UUID.randomUUID().toString()),
+                    enqueuedAtMillis = now,
+                    attempts = 0,
+                    taskId = taskId.value,
+                ),
+            )
+            updateStatus(taskId, AgentRunStatus.Cancelled)
+        }
+    }
+
+    override suspend fun retryTask(taskId: AgentTaskId): AgentTaskId {
+        val original = tasks.value.firstOrNull { it.id == taskId }
+        return startTask(original?.title ?: "Retried task", "Retry task ${taskId.value}", original?.rung)
+    }
+
+    private fun replaceTask(oldId: AgentTaskId, updated: AgentTask) {
+        tasks.value = tasks.value.map { if (it.id == oldId) updated else it }
+    }
+
+    private fun updateStatus(taskId: AgentTaskId, status: AgentRunStatus) {
+        val now = System.currentTimeMillis()
+        tasks.value = tasks.value.map {
+            if (it.id == taskId) {
+                it.copy(
+                    status = status,
+                    completedAtMillis = if (status in terminalStatuses) now else it.completedAtMillis,
+                )
+            } else {
+                it
+            }
+        }
+        events.tryEmit(AgentEvent.StatusChanged(taskId, now, status))
+    }
+}
+
+private val terminalStatuses = setOf(
+    AgentRunStatus.Completed,
+    AgentRunStatus.Failed,
+    AgentRunStatus.Cancelled,
+)
+
+private fun parseTaskId(resultJson: String): AgentTaskId? =
+    try {
+        val trimmed = resultJson.trim()
+        val value = if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            JSONObject("{\"v\":$trimmed}").optString("v")
+        } else {
+            val obj = JSONObject(trimmed)
+            obj.optString("taskId").ifEmpty { obj.optString("id") }
+        }
+        value.takeIf { it.isNotBlank() }?.let(::AgentTaskId)
+    } catch (_: Throwable) {
+        null
+    }

@@ -1,12 +1,9 @@
 /**
- * `wotann ow cli-anything generate <root> --out <path>` — drives
- * src/skills/cli-anything.ts. Round 63 scaffold-only port of HKUDS/CLI-Anything.
+ * `wotann ow cli-anything generate <root> --out-dir <dir>` — drives
+ * src/skills/cli-anything.ts.
  *
- * Reads a JS/TS project's package.json, lists its npm scripts, and emits
- * a Commander-based CLI scaffold that maps each script to a subcommand.
- * The original CLI-Anything is a 7-phase pipeline (analysis → design →
- * impl → tests → docs → publish); this is the analysis+emit slice that
- * gives ~80% of the value with ~5% of the surface area.
+ * Reads a JS/TS project's package.json and emits the full 7-phase CLI
+ * harness: implementation, test plan, tests, docs, and publish patch.
  *
  * Pattern matches src/cli/orphan-wires/proof-of-work-cmd.ts: thin
  * Commander wrapper, calls the public skill API, prints success/error
@@ -14,10 +11,10 @@
  */
 
 import type { Command } from "commander";
-import { writeScaffold } from "../../skills/cli-anything.js";
+import { writeGeneratedCliHarness } from "../../skills/cli-anything.js";
 
 interface GenerateOpts {
-  readonly out: string;
+  readonly outDir: string;
   readonly name?: string;
 }
 
@@ -25,18 +22,18 @@ export function registerCliAnythingWire(parent: Command): void {
   const cmd = parent
     .command("cli-anything")
     .description(
-      "Scaffold a Commander-based CLI from any JS/TS project's package.json scripts (HKUDS/CLI-Anything port)",
+      "Generate a 7-phase Commander-based CLI harness from any JS/TS project",
     );
 
   cmd
     .command("generate <project-root>")
-    .description("Generate a CLI scaffold by introspecting the project at <project-root>")
-    .requiredOption("--out <path>", "Output path for the generated CLI source file")
+    .description("Generate a complete CLI harness by introspecting the project at <project-root>")
+    .requiredOption("--out-dir <dir>", "Output directory for generated CLI harness artifacts")
     .option("--name <cli-name>", "Override the CLI name (defaults to package.json name)")
     .action((projectRoot: string, opts: GenerateOpts) => {
-      const result = writeScaffold({
+      const result = writeGeneratedCliHarness({
         projectRoot,
-        outputPath: opts.out,
+        outputDir: opts.outDir,
         ...(opts.name !== undefined ? { cliName: opts.name } : {}),
       });
 
@@ -44,7 +41,10 @@ export function registerCliAnythingWire(parent: Command): void {
         process.stderr.write(`[cli-anything] error: ${result.error}\n`);
         process.exit(1);
       }
-      process.stdout.write(`[cli-anything] wrote scaffold → ${result.path}\n`);
+      process.stdout.write(`[cli-anything] wrote ${result.files.length} harness files\n`);
+      for (const file of result.files) {
+        process.stdout.write(`  ${file}\n`);
+      }
       process.exit(0);
     });
 }

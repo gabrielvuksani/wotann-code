@@ -14,7 +14,7 @@
  */
 
 import type { ProviderName } from "../core/types.js";
-import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { firstProviderKey, PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
 import { LLMFlow, type LLMFlowName } from "../intelligence/llm-flows.js";
 
 // ── Types ──────────────────────────────────────────────────
@@ -81,6 +81,9 @@ export type ArchitectEditorExecutor = (options: {
 // Adding a new flagship model to the registry automatically updates
 // these pairings — no second-source-of-truth maintenance. The labels
 // stay literal because they're user-facing UI text.
+const PREFERRED_ORACLE_PROVIDER = firstProviderKey() as ProviderName;
+const PREFERRED_ORACLE_DEFAULTS = PROVIDER_DEFAULTS[PREFERRED_ORACLE_PROVIDER]!;
+
 const MODEL_PAIRS: ReadonlyArray<{
   architect: { provider: ProviderName; model: string };
   editor: { provider: ProviderName; model: string };
@@ -101,10 +104,18 @@ const MODEL_PAIRS: ReadonlyArray<{
     label: "Claude Sonnet→Gemini Flash (cost-effective)",
   },
   {
-    // OpenAI native: oracle for planning, default for editing.
-    architect: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.oracleModel },
-    editor: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.defaultModel },
-    label: "GPT oracle→default (OpenAI native)",
+    // Canonical native pair: oracle for planning, default for editing.
+    // The provider is registry-order-derived so this slot tracks the
+    // configured canonical provider instead of hardcoding a vendor.
+    architect: {
+      provider: PREFERRED_ORACLE_PROVIDER,
+      model: PREFERRED_ORACLE_DEFAULTS.oracleModel,
+    },
+    editor: {
+      provider: PREFERRED_ORACLE_PROVIDER,
+      model: PREFERRED_ORACLE_DEFAULTS.defaultModel,
+    },
+    label: "Canonical oracle→default (native)",
   },
   {
     // Subscription-Copilot architect → local Ollama editor. The Ollama

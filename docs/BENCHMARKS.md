@@ -1,9 +1,42 @@
 # WOTANN Benchmarks
 
-Public benchmark runs for WOTANN's memory + retrieval stack. Updated
-nightly by `.github/workflows/benchmark-nightly.yml` when the prereq
-secrets are configured; otherwise this page stays at the last good
-snapshot.
+Public benchmark runs for WOTANN's memory, retrieval, and terminal-agent
+stack. Updated nightly by `.github/workflows/benchmark-nightly.yml` when
+the prerequisite secrets and repo variables are configured; otherwise this
+page stays at the last good snapshot.
+
+## TerminalBench 2.0
+
+TerminalBench is the flagship "agent in a real terminal" benchmark. The
+nightly workflow runs the upstream `tb` harness only when
+`TERMINAL_BENCH_ENABLED=1`, at least one provider API key is configured,
+the `terminal-bench` CLI installs successfully, and the official corpus
+downloads from `laude-institute/terminal-bench`.
+
+### TerminalBench Configuration
+
+- **Corpus**: `scripts/download-terminal-bench-corpus.mjs --yes`
+  clones `https://github.com/laude-institute/terminal-bench` and writes
+  `.wotann/benchmarks/terminal-bench/terminal-bench-tasks.jsonl`.
+- **Runner**: `scripts/benchmark-terminal-bench.mjs --require-corpus
+--require-real` calls the compiled `runTerminalBench` runner and fails
+  if real `tb` dispatch degrades to simple mode.
+- **Publication**: `scripts/update-benchmarks-md.mjs` appends the latest
+  pass@1 and average score into the TerminalBench block below.
+- **Manual smoke**: trigger the workflow with `terminal_bench_limit` to run
+  a smaller real-harness subset before a full nightly run.
+
+<!-- TERMINAL_BENCH:BEGIN -->
+
+## TerminalBench
+
+### TerminalBench History
+
+| Date                     | Benchmark      | Mode | Tasks | Pass@1 | Avg score |
+| ------------------------ | -------------- | ---- | ----: | -----: | --------: |
+| _pending first real run_ | terminal-bench | real |     — |      — |         — |
+
+<!-- TERMINAL_BENCH:END -->
 
 ## LongMemEval (Wu et al., ICLR 2025)
 
@@ -25,7 +58,7 @@ active on the runner.
 - **Gates active on benchmark runs**:
   - `WOTANN_OMEGA_LAYERS=1`
   - `WOTANN_USE_TEMPR=1`
-  (Both now default-ON as of V9 T2.3 shipped in commit `68d7063`.)
+    (Both now default-ON as of V9 T2.3 shipped in commit `68d7063`.)
 
 ### Regression policy
 
@@ -34,11 +67,19 @@ median of the last 7 runs. See `scripts/benchmark-regression-gate.mjs`
 (TODO: ship the gate script in a follow-up commit alongside the
 benchmark CLI wrapper).
 
-### Historical results
+<!-- BENCHMARKS:BEGIN -->
 
-| Date (UTC) | Variant | Score | Instances | Notes |
-|---|---|---|---|---|
-| _pending first run_ | s | — | — | Workflow shipped in V9 T2.4 ({commit}); first scheduled run will populate this row. |
+## Latest run
+
+_Pending first LongMemEval run._
+
+## History
+
+| Date                | Variant | Instances | Overall | Lenient | Strict | Judge |
+| ------------------- | ------- | --------: | ------: | ------: | -----: | ----- |
+| _pending first run_ | s       |         — |       — |       — |      — | —     |
+
+<!-- BENCHMARKS:END -->
 
 ### Reproducing locally
 
@@ -56,21 +97,15 @@ node scripts/benchmark-longmemeval.mjs --variant=s
 
 ### Known gaps
 
-- **Scorer is rule-based** (per V9 T2.2 deferred). The nightly
-  workflow still ships + commits results but scores reflect
-  deterministic matching — not LLM-judge nuance. T2.2's LLM-judge
-  upgrade is a follow-up task.
 - **Corpus auto-download disabled in CI**: the downloader requires
   `--yes` license confirmation. The workflow passes `--yes`; forks
   without the `LONGMEMEVAL_JUDGE_KEY` secret short-circuit before
   touching the download step so the license flag never auto-fires on
   uninitialized forks.
-- **Benchmark CLI wrapper** (`scripts/benchmark-longmemeval.mjs`) and
-  **docs updater** (`scripts/update-benchmarks-md.mjs`) are referenced
-  by the workflow but not yet implemented — a follow-up commit will
-  add them. The workflow already skips gracefully when `npm run
-  build` or these scripts don't produce output.
+- **TerminalBench is opt-in in CI**: set repo variable
+  `TERMINAL_BENCH_ENABLED=1` and provider API key secrets before the real
+  `tb` harness will run.
 
 ---
 
-_Last generated: 2026-04-23 — V9 T2.4 workflow + page scaffold_
+_Last generated: 2026-05-19 — Phase 17 TerminalBench + LongMemEval nightly publication_

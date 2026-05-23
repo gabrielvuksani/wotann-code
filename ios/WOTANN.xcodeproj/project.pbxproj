@@ -99,6 +99,7 @@
 		53543BEC94966CDD9EE49825 /* HookInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 634E5F4D56A955D806C806B8 /* HookInfo.swift */; };
 		53F9BED5475B003FA048BF7A /* PINEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20EC6DEF7EC4A37874CAA0F2 /* PINEntryView.swift */; };
 		556EF43E876769037EEC1811 /* RPCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 235498A0546BE5D42A6437FE /* RPCClient.swift */; };
+		A89700000000000000000002 /* RPCProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89700000000000000000001 /* RPCProtocol.swift */; };
 		565895F44E902F1D30AC4601 /* CostWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CA913FB6F34E3EE31044AA2 /* CostWidget.swift */; };
 		56709630C9E9D1D11C2C5EB9 /* DiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A6206442D42B7BB2585617 /* DiagnosticsView.swift */; };
 		56AC85E688D393358C114DDB /* ConnectivityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D955C9817EEC3AFA6ECCF1F /* ConnectivityMonitor.swift */; };
@@ -198,6 +199,7 @@
 		A800000000000000000A000A /* PairingProviderConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = A800000000000000000A0009 /* PairingProviderConfig.swift */; };
 		A800000000000000000A0010 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A800000000000000000A000F /* PrivacyInfo.xcprivacy */; };
 		A80352E10915D95DD40DE52C /* RPCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 235498A0546BE5D42A6437FE /* RPCClient.swift */; };
+		A89700000000000000000003 /* RPCProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89700000000000000000001 /* RPCProtocol.swift */; };
 		A8A17DD957291B9C44210711 /* A11y.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31B475C2E6798FCE2B6B9024 /* A11y.swift */; };
 		A9196DBD23B63979E2169C5C /* CreationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C967E83C086A37D18AF2BF3F /* CreationsView.swift */; };
 		A997C22906B6716C70982FA5 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 134BED7028B56BDFE8D4A930 /* PairingView.swift */; };
@@ -367,6 +369,7 @@
 		20EC6DEF7EC4A37874CAA0F2 /* PINEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PINEntryView.swift; sourceTree = "<group>"; };
 		212A1B208E121BEB41DED345 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		235498A0546BE5D42A6437FE /* RPCClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPCClient.swift; sourceTree = "<group>"; };
+		A89700000000000000000001 /* RPCProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPCProtocol.swift; sourceTree = "<group>"; };
 		246E781BB6179F288DFFFCB2 /* VoiceInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputView.swift; sourceTree = "<group>"; };
 		24C97237B85B61F2D27207DF /* WOTANNApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WOTANNApp.swift; sourceTree = "<group>"; };
 		256F7BFBBD67D7BE3729E604 /* EditorLSPBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorLSPBridge.swift; sourceTree = "<group>"; };
@@ -987,6 +990,7 @@
 				81F687B73AF01D49E756D61A /* ConnectionManager.swift */,
 				3AEF285D12975DB9DF3083EC /* PairingManager.swift */,
 				235498A0546BE5D42A6437FE /* RPCClient.swift */,
+				A89700000000000000000001 /* RPCProtocol.swift */,
 				E94BB3B9EA1C286FDA30EBD5 /* StreamHandler.swift */,
 				614A3CF377AB282F4EC259AA /* WebSocketClient.swift */,
 			);
@@ -1590,6 +1594,7 @@
 				10D035C5872E02E4275804F0 /* KeychainManager.swift in Sources */,
 				73266E624343026C5AFC3C3A /* PairingState.swift in Sources */,
 				556EF43E876769037EEC1811 /* RPCClient.swift in Sources */,
+				A89700000000000000000002 /* RPCProtocol.swift in Sources */,
 				6A354D7E669A983BA9BFE6C5 /* RewriteWithWOTANNIntent.swift in Sources */,
 				953C508A8DB81E3ABCD570C5 /* StreamHandler.swift in Sources */,
 				02AA1EFB1D3F2D56CE233C14 /* SummarizeWithWOTANNIntent.swift in Sources */,
@@ -1769,6 +1774,7 @@
 				7796BA68CC5B47E97805AC83 /* QRScannerView.swift in Sources */,
 				96304EB62393E395A9A37663 /* QuickActionCard.swift in Sources */,
 				A80352E10915D95DD40DE52C /* RPCClient.swift in Sources */,
+				A89700000000000000000003 /* RPCProtocol.swift in Sources */,
 				7406720F1DD784F12A86D3E2 /* RecentConversationsStrip.swift in Sources */,
 				0C858D84A9A6C826AD4C3A29 /* RemoteDesktopView.swift in Sources */,
 				7F964ECD97E316D908BA065D /* RunestoneEditorView.swift in Sources */,
@@ -2178,7 +2184,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = WOTANN/WOTANN.entitlements;
+				CODE_SIGN_ENTITLEMENTS = WOTANN/WOTANN-Release.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = NR4NKYBZ95;

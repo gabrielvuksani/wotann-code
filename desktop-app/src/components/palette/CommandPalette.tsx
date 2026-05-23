@@ -331,6 +331,14 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
         action: () => setView("blocks"),
       },
       {
+        id: "episodes",
+        title: "Episodes",
+        subtitle: "Browse and recall episodic task memory",
+        category: "Memory",
+        icon: "🧭",
+        action: () => setView("episodes"),
+      },
+      {
         id: "ops-panel",
         title: "Operations",
         subtitle: "Inspect / Attest / Policy / Canary / Evolve",
@@ -503,6 +511,14 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
         category: "Agents",
         icon: "📁",
         action: () => setView("workshop"),
+      },
+      {
+        id: "agentless-mode",
+        title: "Agentless Mode",
+        subtitle: "Open the agentless localize/repair/validate panel",
+        category: "Agents",
+        icon: "🧠",
+        action: () => window.dispatchEvent(new CustomEvent("wotann:open-agentless")),
       },
 
       // ── Intelligence ──
@@ -804,6 +820,30 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
         icon: "🛡",
         action: () => setView("exploit"),
       },
+      {
+        id: "verifier-view",
+        title: "Verifier",
+        subtitle: "Open verifier verdicts as a full workspace view",
+        category: "Navigation",
+        icon: "✅",
+        action: () => setView("verifier"),
+      },
+      {
+        id: "lsp-view",
+        title: "LSP Editor",
+        subtitle: "Symbols, hover, completion, and definition tools",
+        category: "Navigation",
+        icon: "⌘",
+        action: () => setView("lsp"),
+      },
+      {
+        id: "composer-view",
+        title: "Composer",
+        subtitle: "Plan and apply multi-file edits",
+        category: "Navigation",
+        icon: "🧱",
+        action: () => setView("composer"),
+      },
 
       // ── Modes ──
       {
@@ -1039,6 +1079,38 @@ export function CommandPalette({ onClose }: CommandPaletteProps) {
         category: "Tools & Workflows",
         icon: "🧩",
         action: () => setView("plugins"),
+      },
+      {
+        id: "deploy-to",
+        title: "Deploy to…",
+        subtitle: "Open cross-OS deploy targets",
+        category: "Tools & Workflows",
+        icon: "🚀",
+        action: () => window.dispatchEvent(new CustomEvent("wotann:open-deploy")),
+      },
+      {
+        id: "offload-cloud",
+        title: "Offload to Cloud",
+        subtitle: "Open cloud offload providers and active sessions",
+        category: "Tools & Workflows",
+        icon: "☁️",
+        action: () => window.dispatchEvent(new CustomEvent("wotann:open-offload")),
+      },
+      {
+        id: "recipes",
+        title: "Recipes",
+        subtitle: "Open reusable workflow recipes",
+        category: "Tools & Workflows",
+        icon: "📜",
+        action: () => window.dispatchEvent(new CustomEvent("wotann:open-recipe")),
+      },
+      {
+        id: "sop-runbook",
+        title: "SOP / Runbook",
+        subtitle: "Open standard operating procedure runner",
+        category: "Tools & Workflows",
+        icon: "📘",
+        action: () => window.dispatchEvent(new CustomEvent("wotann:open-sop")),
       },
 
       // ── Security & Privacy ──

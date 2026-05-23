@@ -172,6 +172,9 @@ const MultiProviderChat = lazy(() => import("../chat/MultiProviderChat").then((m
 // registered the methods yet (mirrors SelfImprovePanel's pattern).
 const CodeOutlinePanel = lazy(() => import("../intelligence/CodeOutlinePanel").then((m) => ({ default: m.CodeOutlinePanel })));
 const ActionItemsPanel = lazy(() => import("../intelligence/ActionItemsPanel").then((m) => ({ default: m.ActionItemsPanel })));
+const VerifierPanel = lazy(() => import("../verifier/VerifierPanel").then((m) => ({ default: m.VerifierPanel })));
+const LSPEditorPanel = lazy(() => import("../lsp/LSPEditorPanel").then((m) => ({ default: m.LSPEditorPanel })));
+const ComposerPanel = lazy(() => import("../composer/ComposerPanel").then((m) => ({ default: m.ComposerPanel })));
 
 // ── Resizable Panel Hook ───────────────────────────────────────────
 
@@ -414,6 +417,12 @@ function WorkspaceContent({
     case "action-items":
       // Intelligence wiring round — calls intelligence.extractActionItems RPC.
       return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ActionItemsPanel /></Suspense></ErrorBoundary>;
+    case "verifier":
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><VerifierPanel /></Suspense></ErrorBoundary>;
+    case "lsp":
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><LSPEditorPanel /></Suspense></ErrorBoundary>;
+    case "composer":
+      return <ErrorBoundary><Suspense fallback={<ViewSkeleton />}><ComposerPanel /></Suspense></ErrorBoundary>;
     default:
       return <ErrorBoundary><ChatView /></ErrorBoundary>;
   }

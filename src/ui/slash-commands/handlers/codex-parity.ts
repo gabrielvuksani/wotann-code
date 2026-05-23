@@ -10,23 +10,35 @@
  * ── Quality bars ──────────────────────────────────────────────────────────
  *  - QB#6 honest fallback: each handler returns `{ ok: false, reason }`
  *    when a precondition isn't met (no message, no diff, no runtime).
- *    No silent successes, no fake stubs.
+ *    No silent successes, no fake results.
  *  - QB#7 per-session state: handlers read state via `ctx` (passed at
  *    dispatch time) — no module-level caches.
  *  - QB#13 env guard: `/fast` reads `ctx.env` and writes via
  *    `ctx.setEnv` — never touches `process.env` directly.
  *
- * ── Honest stubs ──────────────────────────────────────────────────────────
- *  - `/diff` is intentionally stubbed when no last-edited-file tracker
- *    exists in `ctx`; we return `{ ok: false, reason }` rather than fake
- *    a diff. The orchestrator wires `getLastEditedFile()` to whatever
- *    tracker App.tsx exposes.
+ * ── Runtime-backed bridges ────────────────────────────────────────────────
+ *  - `/diff` shells out to `git diff` directly (no inert overlay request)
+ *    and surfaces the actual patch text or a concrete git error.
  *  - `/review` dispatches to `ctx.invokeReviewer` and acknowledges; the
  *    actual code-reviewer agent runs in App.tsx — this handler is the
  *    command-layer bridge, not the reviewer itself.
  */
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
 import type { SlashCommand, SlashRouter } from "../index.js";
+
+const execFileAsync = promisify(execFile);
+const MAX_DIFF_LINES = 240;
+
+function truncateByLines(text: string, maxLines: number): string {
+  const lines = text.split("\n");
+  if (lines.length <= maxLines) return text;
+  const rendered = lines.slice(0, maxLines).join("\n");
+  const remaining = lines.length - maxLines;
+  return `${rendered}\n\n… truncated ${remaining} more lines (${Buffer.byteLength(text, "utf-8")} bytes total).`;
+}
 
 // ── /copy — copy last assistant message via OSC 52 ─────────────────────────
 
@@ -66,24 +78,45 @@ const copyHandler: SlashCommand = {
 
 const diffHandler: SlashCommand = {
   id: "/diff",
-  description: "Show diff of last edited file",
+  description: "Show git diff for a path, last edit, or whole workspace",
   category: "Tools",
-  handler: (ctx) => {
-    const file = ctx.getLastEditedFile();
-    if (file === undefined) {
+  handler: async (ctx, arg) => {
+    const requested = arg.trim();
+    const file = requested.length > 0 ? requested : ctx.getLastEditedFile();
+    const cwd = ctx.getWorkingDirectory?.() ?? process.cwd();
+    const args =
+      file !== undefined && file.length > 0
+        ? ["--no-pager", "diff", "--", file]
+        : ["--no-pager", "diff", "--"];
+
+    try {
+      const { stdout, stderr } = await execFileAsync("git", args, {
+        cwd,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+      });
+      const body = stdout.trimEnd();
+      if (body.length === 0) {
+        return {
+          ok: true,
+          message:
+            file !== undefined && file.length > 0
+              ? `No git diff for ${file}.`
+              : "No git diff in this workspace.",
+        };
+      }
+      const warning = stderr.trim().length > 0 ? `\n\nstderr:\n${stderr.trimEnd()}` : "";
+      return {
+        ok: true,
+        message: truncateByLines(`${body}${warning}`, MAX_DIFF_LINES),
+      };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
-        reason:
-          "No file has been edited in this session yet. (Edits made by the agent populate this tracker.)",
+        reason: `git diff failed in ${cwd}: ${reason}`,
       };
     }
-    // HONEST STUB: actual diff rendering belongs to App.tsx's DiffViewer
-    // overlay, which already exists. This handler just signals the App
-    // to mount the diff panel for `file`.
-    return {
-      ok: true,
-      mountOverlay: { kind: "custom", props: { kind: "diff", file } },
-    };
   },
 };
 

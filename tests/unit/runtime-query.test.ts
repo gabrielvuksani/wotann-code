@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runRuntimeQuery } from "../../src/cli/runtime-query.js";
 import type { RuntimeStatus } from "../../src/core/runtime.js";
+import type { WotannQueryOptions } from "../../src/core/types.js";
 import type { StreamChunk } from "../../src/providers/types.js";
 import { getTierModel } from "../_helpers/model-tier.js";
 
@@ -82,5 +83,120 @@ describe("runRuntimeQuery", () => {
     expect(result.tokensUsed).toBe(9);
     expect(result.costUsd).toBe(0);
     expect(errorSink).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the shared agent loop instead of one-shot runtime.query when tools are requested", async () => {
+    const seen: WotannQueryOptions[] = [];
+    const runtime = {
+      getStatus: vi.fn(() => createStatus({ totalTokens: 10, totalCost: 0.02 })),
+      query: vi.fn(async function* (opts: WotannQueryOptions) {
+        seen.push(opts);
+        if (seen.length === 1) {
+          yield {
+            type: "tool_use",
+            content: "",
+            toolName: "DefinitelyUnknownTestTool",
+            toolCallId: "call-1",
+            toolInput: { value: 1 },
+          } satisfies StreamChunk;
+          yield { type: "done", content: "", stopReason: "tool_calls" } satisfies StreamChunk;
+          return;
+        }
+        yield { type: "text", content: "finished after tool", provider: PROVIDER, model: MODEL } satisfies StreamChunk;
+      }),
+    };
+
+    const toolSink = vi.fn();
+    const result = await runRuntimeQuery(
+      runtime as never,
+      { prompt: "do the thing", model: MODEL, provider: PROVIDER },
+      { onToolResult: toolSink },
+    );
+
+    expect(result.output).toBe("finished after tool");
+    expect(runtime.query).toHaveBeenCalledTimes(2);
+    expect(toolSink).toHaveBeenCalledTimes(1);
+    expect(toolSink.mock.calls[0]?.[0]).toMatchObject({
+      kind: "tool_result",
+      toolCallId: "call-1",
+      toolName: "DefinitelyUnknownTestTool",
+    });
+    expect(seen[1]?.context?.some((m) => m.role === "user" && m.content === "do the thing")).toBe(
+      true,
+    );
+    expect(seen[1]?.context?.some((m) => m.role === "tool" && m.toolCallId === "call-1")).toBe(
+      true,
+    );
+  });
+
+  it("injects JSON Schema instructions and returns normalized structured output", async () => {
+    let observed: WotannQueryOptions | undefined;
+    const runtime = {
+      getStatus: vi.fn(() => createStatus()),
+      query: vi.fn(async function* (opts: WotannQueryOptions) {
+        observed = opts;
+        yield {
+          type: "text",
+          content: "{\"answer\":\"yes\",\"count\":2}",
+          provider: PROVIDER,
+          model: MODEL,
+        } satisfies StreamChunk;
+      }),
+    };
+
+    const result = await runRuntimeQuery(runtime as never, {
+      prompt: "structured",
+      jsonSchema: {
+        type: "object",
+        required: ["answer", "count"],
+        additionalProperties: false,
+        properties: {
+          answer: { type: "string" },
+          count: { type: "integer" },
+        },
+      },
+      excludeDynamicSystemPromptSections: true,
+    });
+
+    expect(observed?.systemPrompt).toContain("[Structured Output]");
+    expect(observed?.excludeDynamicSystemPromptSections).toBe(true);
+    expect(result.structuredOutput).toEqual({ answer: "yes", count: 2 });
+    expect(result.output).toBe('{\n  "answer": "yes",\n  "count": 2\n}');
+    expect(result.errors).toEqual([]);
+  });
+
+  it("surfaces a validation error for schema-mismatched structured output", async () => {
+    const runtime = {
+      getStatus: vi.fn(() => createStatus()),
+      query: vi.fn(async function* () {
+        yield {
+          type: "text",
+          content: "{\"answer\":42}",
+          provider: PROVIDER,
+          model: MODEL,
+        } satisfies StreamChunk;
+      }),
+    };
+
+    const errorSink = vi.fn();
+    const result = await runRuntimeQuery(
+      runtime as never,
+      {
+        prompt: "structured",
+        jsonSchema: {
+          type: "object",
+          required: ["answer"],
+          properties: { answer: { type: "string" } },
+        },
+      },
+      { onError: errorSink },
+    );
+
+    expect(result.errors).toEqual(["$.answer must be a string"]);
+    expect(result.structuredOutput).toBeUndefined();
+    expect(errorSink).toHaveBeenCalledWith({
+      type: "error",
+      content: "$.answer must be a string",
+    });
   });
 });

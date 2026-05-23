@@ -1,26 +1,16 @@
-/*
- * ConversationRepository.kt — V9 FT.3.3 conversations domain.
- *
- * WHAT: Repository interface + immutable models for conversations
- *   (chat threads). Each conversation is a sequence of messages —
- *   user, assistant, tool. Persisted as Room entities locally for
- *   offline access and synced bidirectionally with the desktop.
- *
- * WHY: V9 §FT.3.3 mandates offline-first chat. Even when the bridge
- *   is unavailable, the user should be able to scroll back through
- *   old messages and queue new ones.
- *
- * WHERE: Implementations in `data/db/` (Room) and `data/network/`
- *   (bridge sync). Consumed by ChatScreen + ChatViewModel.
- *
- * HOW: Repository methods return Flow for streaming reads; mutating
- *   methods are suspend.
- *
- * Honest stub: interface + data classes only.
- */
 package com.wotann.android.domain.conversations
 
+import com.wotann.android.data.db.MessageEntity
+import com.wotann.android.data.db.SessionDao
+import com.wotann.android.data.db.SessionEntity
+import com.wotann.android.data.network.RpcClient
+import com.wotann.android.domain.offline.OfflineQueue
+import com.wotann.android.domain.offline.QueuedCommand
+import com.wotann.android.domain.offline.QueuedCommandId
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Identifier for a conversation thread. ULID-shaped.
@@ -73,15 +63,6 @@ data class ConversationSummary(
     val isPinned: Boolean,
 )
 
-/**
- * Repository contract.
- *
- * TODO (V9 FT.3.3 implementation phase):
- *   - LocalConversationRepository: Room-backed
- *   - BridgeConversationRepository: WebSocket-backed
- *   - SyncedConversationRepository: composes the two with last-write-wins
- *     plus user-initiated conflict resolution
- */
 interface ConversationRepository {
     /**
      * All conversations, sorted by last-updated descending.
@@ -120,4 +101,131 @@ interface ConversationRepository {
      * marks something deleted.
      */
     suspend fun deleteConversation(conversationId: ConversationId)
+}
+
+class RoomConversationRepository(
+    private val sessionDao: SessionDao,
+    private val rpcClient: RpcClient,
+    private val offlineQueue: OfflineQueue,
+) : ConversationRepository {
+    override fun observeConversations(): Flow<List<ConversationSummary>> =
+        sessionDao.observeAll().map { sessions ->
+            sessions.map { session ->
+                ConversationSummary(
+                    id = ConversationId(session.id),
+                    title = session.title,
+                    lastMessagePreview = "${session.provider.ifBlank { "auto" }} · ${session.model}",
+                    lastUpdatedMillis = session.updatedAtMillis,
+                    messageCount = 0,
+                    totalCostUsd = 0.0,
+                    isPinned = session.isPinned,
+                )
+            }
+        }
+
+    override fun observeMessages(conversationId: ConversationId): Flow<List<Message>> =
+        sessionDao.observeMessages(conversationId.value).map { messages -> messages.map { it.toDomain() } }
+
+    override suspend fun createConversation(title: String): ConversationId {
+        val now = System.currentTimeMillis()
+        val id = ConversationId(UUID.randomUUID().toString())
+        sessionDao.upsert(
+            SessionEntity(
+                id = id.value,
+                title = title.ifBlank { "New chat" },
+                createdAtMillis = now,
+                updatedAtMillis = now,
+                provider = "",
+                model = "auto",
+            ),
+        )
+        return id
+    }
+
+    override suspend fun sendMessage(conversationId: ConversationId, userText: String): MessageId {
+        val now = System.currentTimeMillis()
+        val messageId = MessageId(UUID.randomUUID().toString())
+        sessionDao.upsertMessage(
+            MessageEntity(
+                id = messageId.value,
+                sessionId = conversationId.value,
+                role = "user",
+                content = userText,
+                createdAtMillis = now,
+            ),
+        )
+        sessionDao.get(conversationId.value)?.let {
+            sessionDao.upsert(it.copy(updatedAtMillis = now))
+        }
+        val params = JSONObject()
+            .put("conversationId", conversationId.value)
+            .put("content", userText)
+            .toString()
+        try {
+            val result = rpcClient.call("chat.send", params)
+            sessionDao.upsertMessage(
+                MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = conversationId.value,
+                    role = "assistant",
+                    content = extractReplyText(result),
+                    createdAtMillis = System.currentTimeMillis(),
+                ),
+            )
+        } catch (error: Throwable) {
+            offlineQueue.enqueue(
+                QueuedCommand.SendMessage(
+                    id = QueuedCommandId(UUID.randomUUID().toString()),
+                    enqueuedAtMillis = now,
+                    attempts = 0,
+                    conversationId = conversationId.value,
+                    text = userText,
+                ),
+            )
+        }
+        return messageId
+    }
+
+    override suspend fun setPinned(conversationId: ConversationId, isPinned: Boolean) {
+        sessionDao.setPinned(conversationId.value, isPinned)
+    }
+
+    override suspend fun deleteConversation(conversationId: ConversationId) {
+        sessionDao.deleteMessagesFor(conversationId.value)
+        sessionDao.delete(conversationId.value)
+    }
+}
+
+private fun MessageEntity.toDomain(): Message =
+    Message(
+        id = MessageId(id),
+        conversationId = ConversationId(sessionId),
+        role = when (role.lowercase()) {
+            "assistant" -> MessageRole.Assistant
+            "tool" -> MessageRole.Tool
+            "system" -> MessageRole.System
+            else -> MessageRole.User
+        },
+        content = content,
+        createdAtMillis = createdAtMillis,
+        tokensIn = tokensIn,
+        tokensOut = tokensOut,
+        costUsd = costUsd,
+        isStreaming = false,
+    )
+
+private fun extractReplyText(resultJson: String): String {
+    val trimmed = resultJson.trim()
+    if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+        return JSONObject("{\"v\":$trimmed}").optString("v", trimmed)
+    }
+    return try {
+        val obj = JSONObject(trimmed)
+        obj.optString("content")
+            .ifEmpty { obj.optString("text") }
+            .ifEmpty { obj.optString("reply") }
+            .ifEmpty { trimmed }
+    } catch (_: Throwable) {
+        trimmed
+    }
 }

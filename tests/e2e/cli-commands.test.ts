@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { parse as yamlParse } from "yaml";
 import { MemoryStore } from "../../src/memory/store.js";
 import { AuditTrail } from "../../src/telemetry/audit-trail.js";
 
@@ -31,7 +32,7 @@ const CLI_ARGS: readonly string[] = HAS_DIST ? [DIST_CLI] : [TSX_PATH, SRC_CLI];
 // (providers, doctor, config) stay fast.
 const CLI_TIMEOUT_MS = 45_000;
 
-function runCLI(args: string[], cwd: string): string {
+function runCLI(args: string[], cwd: string, envOverrides: Record<string, string> = {}): string {
   try {
     return execFileSync(NODE, [...CLI_ARGS, ...args], {
       cwd,
@@ -56,6 +57,7 @@ function runCLI(args: string[], cwd: string): string {
         // discovery returns the public adapter and several assertions
         // about "0 of N" / "No providers configured" break.
         WOTANN_DISABLE_PUBLIC: "1",
+        ...envOverrides,
       },
     });
   } catch (error) {
@@ -210,10 +212,74 @@ describe("E2E: CLI Commands", { timeout: 90_000 }, () => {
     });
   });
 
+  describe("wotann cost preview", () => {
+    it("estimates task cost before execution", () => {
+      const output = runCLI(["cost", "preview", "fix", "a", "bug", "--cycles", "2"], tempDir);
+
+      expect(output).toContain("Cost Preview");
+      expect(output).toContain("Cycles");
+      expect(output).toContain("2");
+      expect(output).toContain("Cheapest default-provider estimates");
+    });
+  });
+
   describe("wotann mcp list", () => {
     it("shows MCP server status", () => {
       const output = runCLI(["mcp", "list"], tempDir);
       expect(output).toContain("MCP Servers");
+    });
+
+    describe("wotann mcp add", () => {
+      it("adds allowlisted servers disabled by default", () => {
+        const wotannHome = join(tempDir, "home");
+        const output = runCLI(
+          [
+            "mcp",
+            "add",
+            "filesystem",
+            "--command",
+            "npx",
+            "--args",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            ".",
+            "--skip-malware-check",
+          ],
+          tempDir,
+          { WOTANN_HOME: wotannHome },
+        );
+
+        expect(output).toContain("Added MCP server");
+        expect(output).toContain("enabled: false");
+        const config = yamlParse(readFileSync(join(wotannHome, "wotann.yaml"), "utf-8")) as {
+          mcpServers?: Record<string, { enabled?: boolean; trusted?: boolean }>;
+        };
+        expect(config.mcpServers?.["filesystem"]?.enabled).toBe(false);
+        expect(config.mcpServers?.["filesystem"]?.trusted).toBe(false);
+      });
+
+      it("rejects untrusted path-like commands without writing config", () => {
+        const wotannHome = join(tempDir, "home");
+        const output = runCLI(
+          ["mcp", "add", "bad", "--command", "/opt/mcp/bad-server", "--skip-malware-check"],
+          tempDir,
+          { WOTANN_HOME: wotannHome },
+        );
+
+        expect(output).toContain("requires --trust");
+        expect(existsSync(join(wotannHome, "wotann.yaml"))).toBe(false);
+      });
+    });
+
+    describe("wotann trust", () => {
+      it("registers and lists trusted workspace hashes", () => {
+        const wotannHome = join(tempDir, "home");
+        const trustOutput = runCLI(["trust", tempDir], tempDir, { WOTANN_HOME: wotannHome });
+        expect(trustOutput).toContain("Trusted:");
+
+        const listOutput = runCLI(["trust", "--list"], tempDir, { WOTANN_HOME: wotannHome });
+        expect(listOutput).toContain("trusted workspace hash");
+      });
     });
   });
 

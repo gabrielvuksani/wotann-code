@@ -339,6 +339,10 @@ export interface RunTerminalBenchOptions {
   readonly perTaskBudgetMs?: number;
   /** When true, throws BlockedCorpusError if on-disk corpus is missing. */
   readonly requireCorpus?: boolean;
+  /** Request real upstream TerminalBench mode without mutating process.env. */
+  readonly realMode?: boolean;
+  /** Allow the upstream tb subprocess dispatch when realMode preflight passes. */
+  readonly dispatchReal?: boolean;
 }
 
 /**
@@ -368,7 +372,7 @@ export async function runTerminalBench(
   // When unset (or any other value), runs in simple-mode. This env switch
   // is the wire-up gate; actual real dispatch is attempted further below
   // and degrades honestly to simple if the tb CLI or corpus is missing.
-  const wantReal = process.env["WOTANN_TB_REAL"] === "1";
+  const wantReal = opts.realMode ?? process.env["WOTANN_TB_REAL"] === "1";
   let mode: "real" | "simple" = wantReal ? "real" : "simple";
   let realModeIssue: string | undefined;
 
@@ -407,7 +411,7 @@ export async function runTerminalBench(
         runId,
         reason: realModeIssue,
       });
-    } else if (process.env["WOTANN_TB_DISPATCH"] === "1") {
+    } else if (opts.dispatchReal ?? process.env["WOTANN_TB_DISPATCH"] === "1") {
       // Opt-in actual subprocess dispatch. Hidden behind a second env so
       // a typo in CI doesn't trigger a live 6-hour tb run.
       const dispatched = await dispatchTbRun({

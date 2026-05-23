@@ -245,13 +245,17 @@ export function createDefaultWebSearchProvider(
   options: { readonly cache?: CacheOptions } = {},
 ): WebSearchProvider | null {
   const providers: WebSearchProvider[] = [];
-  if (process.env.BRAVE_API_KEY) {
+  if (hasConfiguredEnv(process.env.BRAVE_API_KEY)) {
     providers.push(createBraveSearchProvider());
   }
-  if (process.env.TAVILY_API_KEY) {
+  if (hasConfiguredEnv(process.env.TAVILY_API_KEY)) {
     providers.push(createTavilySearchProvider());
   }
   if (providers.length === 0) return null;
   const base = providers.length === 1 ? providers[0]! : fallbackSearchProvider(providers);
   return cachingSearchProvider(base, options.cache ?? {});
+}
+
+function hasConfiguredEnv(value: string | undefined): boolean {
+  return typeof value === "string" && value.trim().length > 0;
 }

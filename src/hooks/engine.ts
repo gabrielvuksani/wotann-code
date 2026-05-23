@@ -1,9 +1,9 @@
 /**
- * Hook engine: 19 events, deterministic guarantees.
+ * Hook engine: 31 recognized events, deterministic guarantees.
  * Hooks are NOT prompt suggestions — they are code that ALWAYS runs.
  *
  * FEATURES:
- * - 19 event types covering the full agent lifecycle
+ * - 28 producer-wired event types plus 3 explicit advisory events
  * - 3 profiles: minimal → standard → strict (cumulative)
  * - Priority ordering: lower priority number runs first
  * - Timeout handling: hooks that take too long get killed
@@ -17,8 +17,9 @@ import type { HookEvent, HookProfile } from "../core/types.js";
  * Hook "kind" distinguishes how the handler is dispatched. Session-7 port
  * of Claude Code v2.1.85's typed handler model:
  *
- *   - "tool"   : classical tool-interception (default). Runs on every event
- *                this hook is registered for.
+ *   - "command": shell/plugin command-style handler.
+ *   - "tool"   : classical native-tool interception (default).
+ *   - "mcp_tool": MCP-sourced tool interception.
  *   - "prompt" : receives the prompt text (payload.content) and may return
  *                a `modifiedContent` that is threaded back into the user
  *                message stream. Only active on UserPromptSubmit /
@@ -32,7 +33,7 @@ import type { HookEvent, HookProfile } from "../core/types.js";
  *
  * Default is "tool" so all existing hooks continue to work unchanged.
  */
-export type HookKind = "tool" | "prompt" | "agent";
+export type HookKind = "command" | "tool" | "mcp_tool" | "prompt" | "agent";
 
 export interface HookHandler {
   readonly name: string;
@@ -66,6 +67,9 @@ export interface HookPayload {
   readonly content?: string;
   readonly sessionId?: string;
   readonly timestamp?: number;
+  readonly cwd?: string;
+  readonly memoryType?: "User" | "Project" | "Local" | "Managed";
+  readonly hookSpecificInput?: Record<string, unknown>;
 }
 
 /**
@@ -90,6 +94,22 @@ export interface HookResult {
   readonly message?: string;
   readonly modifiedContent?: string;
   readonly hookName?: string;
+  /** Claude-compatible universal output: false maps to a blocking result. */
+  readonly continue?: boolean;
+  readonly stopReason?: string;
+  readonly suppressOutput?: boolean;
+  readonly systemMessage?: string;
+  readonly terminalSequence?: string;
+  readonly decision?: "allow" | "approve" | "block" | "deny";
+  readonly hookSpecificOutput?: Record<string, unknown>;
+  /** PermissionDenied-specific: lets auto-mode attempt a corrected retry. */
+  readonly retry?: boolean;
+  /** Background-hook contract: exitCode 2 means wake the agent when observed. */
+  readonly asyncRewake?: {
+    readonly enabled?: boolean;
+    readonly command?: string;
+    readonly exitCode?: number;
+  };
   /**
    * Optional context to prepend to the agent's next user prompt. Used by
    * MemoryRecovery on SessionStart to thread recovered WAL content back
@@ -127,6 +147,38 @@ interface HookStats {
 
 const DEFAULT_TIMEOUT = 5000;
 const DEFAULT_PRIORITY = 100;
+
+export function normalizeHookResult(result: HookResult): HookResult {
+  if (result.continue === false || result.decision === "block" || result.decision === "deny") {
+    return {
+      ...result,
+      action: "block",
+      message: result.stopReason ?? result.message ?? "Hook requested stop",
+    };
+  }
+  return result;
+}
+
+export function expandHookPlaceholders(
+  value: string,
+  vars: {
+    readonly projectDir?: string;
+    readonly pluginRoot?: string;
+    readonly pluginData?: string;
+  },
+): string {
+  return value
+    .replaceAll("${CLAUDE_PROJECT_DIR}", vars.projectDir ?? "")
+    .replaceAll("${CLAUDE_PLUGIN_ROOT}", vars.pluginRoot ?? "")
+    .replaceAll("${CLAUDE_PLUGIN_DATA}", vars.pluginData ?? "");
+}
+
+export function shouldAsyncRewake(result: HookResult, exitCode: number): boolean {
+  const rewake = result.asyncRewake;
+  if (!rewake) return false;
+  if (rewake.enabled === false) return false;
+  return (rewake.exitCode ?? 2) === exitCode;
+}
 
 /**
  * V9 T14.1 — Defer resolver handler signature.
@@ -207,7 +259,20 @@ export class HookEngine {
   }
 
   setProfile(profile: HookProfile): void {
+    const previous = this.activeProfile;
     this.activeProfile = profile;
+    if (previous !== profile) {
+      void this.fire({
+        event: "ConfigChange",
+        content: `Hook profile changed: ${previous} -> ${profile}`,
+        timestamp: Date.now(),
+        hookSpecificInput: {
+          key: "hooks.profile",
+          previous,
+          next: profile,
+        },
+      });
+    }
   }
 
   getProfile(): HookProfile {
@@ -314,7 +379,7 @@ export class HookEngine {
 
       try {
         const timeout = handler.timeoutMs ?? DEFAULT_TIMEOUT;
-        const result = await Promise.race([
+        const rawResult = await Promise.race([
           Promise.resolve(handler.handler(payload)),
           new Promise<HookResult>((resolve) =>
             setTimeout(
@@ -327,6 +392,7 @@ export class HookEngine {
             ),
           ),
         ]);
+        const result = normalizeHookResult(rawResult);
 
         const duration = Date.now() - start;
         if (stats) {
@@ -365,6 +431,7 @@ export class HookEngine {
           // — the engine treats them as benign continues.
           continue;
         }
+        if (result.systemMessage) warnings.push(result.systemMessage);
         if (result.action === "warn") {
           if (stats) stats.warnings++;
           if (result.message) warnings.push(result.message);
@@ -459,11 +526,14 @@ export class HookEngine {
           warnings.push(`Hook ${handler.name} is async and was skipped on the sync path`);
           continue;
         }
-        const syncResult = result as HookResult;
+        const syncResult = normalizeHookResult(result as HookResult);
         if (syncResult.contextPrefix) {
           contextPrefix = contextPrefix
             ? `${contextPrefix}\n\n${syncResult.contextPrefix}`
             : syncResult.contextPrefix;
+        }
+        if (syncResult.systemMessage) {
+          warnings.push(syncResult.systemMessage);
         }
         if (syncResult.action === "block") {
           if (stats) stats.blocks++;
@@ -731,6 +801,51 @@ export function defineAgentHook(input: AgentConsultInput): HookHandler {
   };
 }
 
+export interface CommandHookInput {
+  readonly name: string;
+  readonly event: HookEvent;
+  readonly profile: HookProfile;
+  readonly priority?: number;
+  readonly timeoutMs?: number;
+  readonly if?: (payload: HookPayload) => boolean | Promise<boolean>;
+  readonly run: (payload: HookPayload) => Promise<HookResult> | HookResult;
+}
+
+export function defineCommandHook(input: CommandHookInput): HookHandler {
+  return {
+    name: input.name,
+    event: input.event,
+    profile: input.profile,
+    priority: input.priority,
+    timeoutMs: input.timeoutMs,
+    if: input.if,
+    kind: "command",
+    handler: input.run,
+  };
+}
+
+export interface McpToolHookInput {
+  readonly name: string;
+  readonly profile: HookProfile;
+  readonly priority?: number;
+  readonly timeoutMs?: number;
+  readonly if?: (payload: HookPayload) => boolean | Promise<boolean>;
+  readonly inspect: (payload: HookPayload) => Promise<HookResult> | HookResult;
+}
+
+export function defineMcpToolHook(input: McpToolHookInput): HookHandler {
+  return {
+    name: input.name,
+    event: "mcp_tool",
+    profile: input.profile,
+    priority: input.priority,
+    timeoutMs: input.timeoutMs,
+    if: input.if,
+    kind: "mcp_tool",
+    handler: input.inspect,
+  };
+}
+
 // ── V9 ZW-5: agentmemory event taxonomy wire ────────────────────────
 //
 // Maps WOTANN's PascalCase HookEvent vocab to the canonical kebab-case
@@ -755,23 +870,45 @@ import {
  * Mapping table: WOTANN HookEvent (PascalCase) → AgentMemory event
  * (kebab-case). Unmapped events stay outside the canonical taxonomy.
  *
- * Note: agentmemory uses `notification` for permission prompts; WOTANN
- * uses `Notification` advisorily and `diagnostics` for engine-emitted
- * diagnostics. The port deliberately doesn't bridge them — too lossy.
+ * Note: WOTANN-specific diagnostics surfaces (`Notification`, `ConfigChange`,
+ * `VerifierGate`) collapse into the canonical `diagnostics` channel; tool and
+ * prompt synonyms collapse into their canonical lifecycle event.
  */
 const HOOK_EVENT_TO_CANONICAL: Readonly<Partial<Record<string, AgentMemoryEventType>>> =
   Object.freeze({
     PreToolUse: "pre-tool-use",
+    "pre-tool-use": "pre-tool-use",
     PostToolUse: "post-tool-use",
+    PostToolBatch: "post-tool-use",
+    ToolResultReceived: "post-tool-use",
+    "post-tool-use": "post-tool-use",
     PostToolUseFailure: "post-tool-failure",
+    PostToolFailure: "post-tool-failure",
+    "post-tool-failure": "post-tool-failure",
     PreCompact: "pre-compact",
+    Compact: "pre-compact",
+    "pre-compact": "pre-compact",
     UserPromptSubmit: "prompt-submit",
+    UserPromptExpansion: "prompt-submit",
+    "prompt-submit": "prompt-submit",
     SessionStart: "session-start",
+    "session-start": "session-start",
     SessionEnd: "session-end",
+    "session-end": "session-end",
     Stop: "stop",
+    StopFailure: "stop",
+    stop: "stop",
     SubagentStart: "subagent-start",
+    "subagent-start": "subagent-start",
     SubagentStop: "subagent-stop",
+    "subagent-stop": "subagent-stop",
     TaskCompleted: "task-completed",
+    "task-completed": "task-completed",
+    Notification: "diagnostics",
+    PermissionRequest: "diagnostics",
+    ConfigChange: "diagnostics",
+    VerifierGate: "diagnostics",
+    "diagnostics": "diagnostics",
   });
 
 /**
@@ -792,11 +929,5 @@ export function toCanonicalEvent(event: string): AgentMemoryEventType | null {
  */
 export function isCanonicalEvent(payload: HookPayload): boolean {
   if (typeof payload.event !== "string") return false;
-  const canonical = toCanonicalEvent(payload.event);
-  if (canonical === null) {
-    // Accept the kebab-case form too — some test harnesses use the
-    // agentmemory vocabulary directly.
-    return (AGENTMEMORY_EVENT_TYPES as readonly string[]).includes(payload.event);
-  }
-  return true;
+  return toCanonicalEvent(payload.event) !== null;
 }

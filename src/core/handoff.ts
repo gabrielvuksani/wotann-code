@@ -100,6 +100,8 @@ export interface Handoff {
    * `defaultNestHandoffHistoryFilter` applies.
    */
   readonly inputFilter?: HandoffInputFilter;
+  /** Optional telemetry/side-effect callback invoked after filtering succeeds. */
+  readonly onHandoff?: HandoffCallback;
   /**
    * Per-handoff override for nesting prior history. Defaults to true
    * so tool-call internals are hidden from the downstream agent.
@@ -124,6 +126,8 @@ export interface HandoffResult {
    */
   readonly downstreamInput: HandoffInputData;
 }
+
+export type HandoffCallback = (result: HandoffResult) => MaybePromise<void>;
 
 // ── Default history markers ────────────────────────────
 
@@ -269,8 +273,7 @@ export async function performHandoff(
   // filter, agents-python nests AROUND the custom filter's output so
   // the downstream agent still sees the wrapped summary. Mirror that.
   const finalData = nest && handoff.inputFilter ? nestHandoffHistory(filtered) : filtered;
-
-  return {
+  const result = {
     context: {
       from,
       to,
@@ -279,6 +282,10 @@ export async function performHandoff(
     },
     downstreamInput: finalData,
   };
+  if (handoff.onHandoff) {
+    await handoff.onHandoff(result);
+  }
+  return result;
 }
 
 // ── Helpers ────────────────────────────────────────────
@@ -318,9 +325,10 @@ export function makeHandoff(params: {
   readonly toolName?: string;
   readonly toolDescription?: string;
   readonly inputFilter?: HandoffInputFilter;
+  readonly onHandoff?: HandoffCallback;
   readonly nestHandoffHistory?: boolean;
 }): Handoff {
-  const toolName = params.toolName ?? `handoff_to_${params.agentName}`;
+  const toolName = params.toolName ?? `transfer_to_${params.agentName}`;
   const toolDescription =
     params.toolDescription ?? `Transfer the conversation to agent "${params.agentName}".`;
   return {
@@ -329,6 +337,7 @@ export function makeHandoff(params: {
     toolName,
     toolDescription,
     ...(params.inputFilter !== undefined ? { inputFilter: params.inputFilter } : {}),
+    ...(params.onHandoff !== undefined ? { onHandoff: params.onHandoff } : {}),
     ...(params.nestHandoffHistory !== undefined
       ? { nestHandoffHistory: params.nestHandoffHistory }
       : {}),

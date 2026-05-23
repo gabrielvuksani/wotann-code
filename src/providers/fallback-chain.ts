@@ -43,14 +43,18 @@ const PAID_PROVIDERS: readonly ProviderName[] = [
   "copilot",
   // OpenRouter is the escape hatch for the long-tail providers
   // dropped from the first-class set (mistral/deepseek/xai/etc.) —
-  // hitting it on fallback covers them all in one entry. HF stays
-  // because its router-style auth hits a different cost basin.
+  // hitting it on fallback covers them all in one entry.
   "openrouter",
-  "huggingface",
   "nvidia",
 ];
 
-const FREE_PROVIDERS: readonly ProviderName[] = ["gemini", "ollama"];
+const FREE_PROVIDERS: readonly ProviderName[] = [
+  "gemini",
+  "ollama",
+  "public",
+  "groq",
+  "huggingface",
+];
 
 /**
  * Build a complete fallback chain starting from the preferred provider.

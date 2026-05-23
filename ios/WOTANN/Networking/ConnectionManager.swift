@@ -120,7 +120,7 @@ final class ConnectionManager: ObservableObject {
         static let localOnly = RemoteAccessInfo(
             status: "missing-endpoint",
             mode: "unconfigured",
-            message: "No Tailscale or configured remote endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
+            message: "No Tailscale or Cloudflare Tunnel endpoint is available. Add Tailscale or set ~/.wotann/remote-access.json so iOS has an off-WiFi endpoint.",
             endpoints: [],
             setupOptions: [
                 RemoteSetupOption(
@@ -130,6 +130,14 @@ final class ConnectionManager: ObservableObject {
                     command: nil,
                     url: "https://tailscale.com/download",
                     recommended: true
+                ),
+                RemoteSetupOption(
+                    id: "cloudflare-tunnel",
+                    label: "Cloudflare Tunnel",
+                    detail: "Run a named Cloudflare Tunnel or quick tunnel to the companion WebSocket port, then save its HTTPS URL. WOTANN converts it to WSS for iOS.",
+                    command: "printf '{\"cloudflareTunnelUrl\":\"https://your-tunnel.trycloudflare.com\"}\\n' > ~/.wotann/remote-access.json",
+                    url: "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/",
+                    recommended: false
                 ),
                 RemoteSetupOption(
                     id: "configured-url",
@@ -155,6 +163,7 @@ final class ConnectionManager: ObservableObject {
     struct PairingInfo {
         let id: String
         let pin: String
+        let nonce: String
         let host: String
         let port: Int
         let remoteEndpoints: [RemoteEndpoint]
@@ -277,6 +286,7 @@ final class ConnectionManager: ObservableObject {
 
         guard let id = dict["id"],
               let pin = dict["pin"],
+              let nonce = dict["nonce"],
               let host = dict["host"],
               let portStr = dict["port"],
               let port = Int(portStr) else {
@@ -289,6 +299,7 @@ final class ConnectionManager: ObservableObject {
         return PairingInfo(
             id: id,
             pin: pin,
+            nonce: nonce,
             host: host,
             port: port,
             remoteEndpoints: endpoints,
@@ -315,6 +326,7 @@ final class ConnectionManager: ObservableObject {
             with: PairingInfo(
                 id: requestId,
                 pin: pin,
+                nonce: host.nonce ?? "",
                 host: host.host,
                 port: Int(host.port),
                 remoteEndpoints: [],
@@ -344,6 +356,7 @@ final class ConnectionManager: ObservableObject {
             let response = try await rpcClient.send("pair", params: [
                 "requestId": .string(info.id),
                 "pin": .string(info.pin),
+                "nonce": .string(info.nonce),
                 "deviceName": .string(deviceName),
                 "deviceId": .string(devicePairId),
             ])
@@ -357,6 +370,7 @@ final class ConnectionManager: ObservableObject {
             let response = try await rpcClient.send("pair.local", params: [
                 "requestId": .string(info.id),
                 "pin": .string(info.pin),
+                "nonce": .string(info.nonce),
                 "deviceName": .string(deviceName),
                 "deviceId": .string(devicePairId),
             ])
@@ -408,8 +422,10 @@ final class ConnectionManager: ObservableObject {
               let offer = response.result?.objectValue,
               let requestId = offer["requestId"]?.stringValue ?? offer["id"]?.stringValue,
               let pin = offer["pin"]?.stringValue,
+              let nonce = offer["nonce"]?.stringValue,
               !requestId.isEmpty,
-              !pin.isEmpty else {
+              !pin.isEmpty,
+              !nonce.isEmpty else {
             connectionStatus = .error
             throw ConnectionError.invalidPairingOffer
         }
@@ -431,6 +447,7 @@ final class ConnectionManager: ObservableObject {
         return PairingInfo(
             id: requestId,
             pin: pin,
+            nonce: nonce,
             host: resolvedHost,
             port: offerPort,
             remoteEndpoints: endpoints,
@@ -492,7 +509,7 @@ final class ConnectionManager: ObservableObject {
             }
             return RemoteAccessInfo(
                 status: "ready",
-                mode: fallbackEndpoints.contains { $0.kind == "tailnet" } ? "tailscale" : "configured-url",
+                mode: remoteAccessMode(for: fallbackEndpoints),
                 message: "Off-WiFi access is ready through a remote endpoint advertised by this daemon.",
                 endpoints: fallbackEndpoints,
                 setupOptions: RemoteAccessInfo.localOnly.setupOptions
@@ -522,13 +539,23 @@ final class ConnectionManager: ObservableObject {
             }
             return RemoteAccessInfo(
                 status: "ready",
-                mode: fallbackEndpoints.contains { $0.kind == "tailnet" } ? "tailscale" : "configured-url",
+                mode: remoteAccessMode(for: fallbackEndpoints),
                 message: "Off-WiFi access is ready through remote endpoints embedded in the pairing code.",
                 endpoints: fallbackEndpoints,
                 setupOptions: RemoteAccessInfo.localOnly.setupOptions
             )
         }
         return access
+    }
+
+    private static func remoteAccessMode(for endpoints: [RemoteEndpoint]) -> String {
+        if endpoints.contains(where: { $0.kind == "tailnet" }) {
+            return "tailscale"
+        }
+        if endpoints.contains(where: { $0.kind == "cloudflare-tunnel" }) {
+            return "cloudflare-tunnel"
+        }
+        return "configured-url"
     }
 
     private static func remoteSetupOptions(from value: RPCValue?) -> [RemoteSetupOption] {
@@ -678,6 +705,8 @@ final class ConnectionManager: ObservableObject {
         disconnect()
         keychainManager.delete(.pairingData)
         keychainManager.delete(.sessionToken)
+        keychainManager.delete(.sessionTokenExpiresAt)
+        keychainManager.delete(.sessionTokenRotationDueAt)
         keychainManager.delete(.sharedSecret)
         pairedDevice = nil
         isPaired = false
@@ -1154,6 +1183,12 @@ final class ConnectionManager: ObservableObject {
         }
         rpcClient.authToken = token
         try? keychainManager.save(token, for: .sessionToken)
+        if let expiresAt = response.result?.objectValue?["authTokenExpiresAt"]?.stringValue {
+            try? keychainManager.save(expiresAt, for: .sessionTokenExpiresAt)
+        }
+        if let rotationDueAt = response.result?.objectValue?["authTokenRotationDueAt"]?.stringValue {
+            try? keychainManager.save(rotationDueAt, for: .sessionTokenRotationDueAt)
+        }
     }
 
     enum ConnectionError: LocalizedError {

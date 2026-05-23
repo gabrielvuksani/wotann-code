@@ -61,6 +61,19 @@ describe("NotificationManager", () => {
     expect(mgr.getAll()).toHaveLength(1);
   });
 
+  it("notifies hooks when a notification is delivered", () => {
+    const delivered: string[] = [];
+    const mgr = new NotificationManager(undefined, {
+      onNotification: (notification) => {
+        delivered.push(`${notification.type}:${notification.title}`);
+      },
+    });
+
+    mgr.push("error", "Build failed", "npm test failed");
+
+    expect(delivered).toEqual(["error:Build failed"]);
+  });
+
   it("should return notifications newest first", () => {
     const mgr = new NotificationManager();
     mgr.push("task-complete", "First", "1");

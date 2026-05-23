@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createSlashRouter, type SlashContext } from "../../../src/ui/slash-commands/index.js";
 import {
   CODEX_PARITY_COMMANDS,
@@ -59,23 +63,68 @@ describe("/copy handler", () => {
 });
 
 describe("/diff handler", () => {
-  it("returns ok:false when no last-edited file is tracked", async () => {
-    const router = createSlashRouter();
-    registerCodexParityCommands(router);
-    const ctx = makeCtx({ getLastEditedFile: () => undefined });
-    const result = await router.dispatch("/diff", "", ctx);
-    expect(result?.ok).toBe(false);
+  it("returns ok:false outside a git workspace", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-diff-no-git-"));
+    try {
+      const router = createSlashRouter();
+      registerCodexParityCommands(router);
+      const ctx = makeCtx({ getLastEditedFile: () => undefined, getWorkingDirectory: () => dir });
+      const result = await router.dispatch("/diff", "", ctx);
+      expect(result?.ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  it("returns mountOverlay request when a file is tracked", async () => {
-    const router = createSlashRouter();
-    registerCodexParityCommands(router);
-    const ctx = makeCtx({ getLastEditedFile: () => "src/foo.ts" });
-    const result = await router.dispatch("/diff", "", ctx);
-    expect(result?.ok).toBe(true);
-    if (result?.ok && result.mountOverlay) {
-      expect(result.mountOverlay.kind).toBe("custom");
-      expect(result.mountOverlay.props?.["file"]).toBe("src/foo.ts");
+  it("returns the real git diff text for a tracked file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-diff-git-"));
+    try {
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir });
+      writeFileSync(join(dir, "file.txt"), "before\n", "utf-8");
+      execFileSync("git", ["add", "file.txt"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "file.txt"), "after\n", "utf-8");
+
+      const router = createSlashRouter();
+      registerCodexParityCommands(router);
+      const ctx = makeCtx({ getLastEditedFile: () => "file.txt", getWorkingDirectory: () => dir });
+      const result = await router.dispatch("/diff", "", ctx);
+      expect(result?.ok).toBe(true);
+      if (result?.ok) {
+        expect(result.message).toContain("-before");
+        expect(result.message).toContain("+after");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses an explicit /diff path over the last-edited tracker", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wotann-diff-path-"));
+    try {
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir });
+      writeFileSync(join(dir, "chosen.txt"), "old\n", "utf-8");
+      writeFileSync(join(dir, "ignored.txt"), "old\n", "utf-8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "chosen.txt"), "new\n", "utf-8");
+      writeFileSync(join(dir, "ignored.txt"), "changed\n", "utf-8");
+
+      const router = createSlashRouter();
+      registerCodexParityCommands(router);
+      const ctx = makeCtx({ getLastEditedFile: () => "ignored.txt", getWorkingDirectory: () => dir });
+      const result = await router.dispatch("/diff", "chosen.txt", ctx);
+      expect(result?.ok).toBe(true);
+      if (result?.ok) {
+        expect(result.message).toContain("chosen.txt");
+        expect(result.message).not.toContain("ignored.txt");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

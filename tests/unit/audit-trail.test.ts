@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
 import { AuditTrail } from "../../src/telemetry/audit-trail.js";
 import { getTierModel } from "../_helpers/model-tier.js";
 
@@ -114,5 +115,128 @@ describe("Audit Trail", () => {
     expect(methods).not.toContain("update");
     expect(methods).not.toContain("delete");
     expect(methods).not.toContain("remove");
+  });
+
+  it("encrypts sensitive input/output fields at rest and decrypts on query", () => {
+    const dbPath = join(tempDir, "encrypted.db");
+    trail.close();
+    trail = new AuditTrail(dbPath, { encryption: { key: "test-key-for-audit-trail" } });
+
+    trail.record({
+      id: "encrypted-1",
+      sessionId: "s1",
+      timestamp: "2026-04-01T12:00:00Z",
+      tool: "Bash",
+      riskLevel: "high",
+      input: "cat ~/.ssh/id_rsa",
+      output: "secret-token sk-test-secret-123456789",
+      success: true,
+    });
+
+    const entries = trail.query({ sessionId: "s1" });
+    expect(entries[0]?.input).toBe("cat ~/.ssh/id_rsa");
+    expect(entries[0]?.output).toBe("secret-token sk-test-secret-123456789");
+
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      const row = raw.prepare("SELECT input, output FROM audit_trail WHERE id = ?").get("encrypted-1") as {
+        input: string;
+        output: string;
+      };
+      expect(row.input).toMatch(/^enc:v1:/);
+      expect(row.output).toMatch(/^enc:v1:/);
+      expect(row.input).not.toContain("id_rsa");
+      expect(row.output).not.toContain("sk-test-secret");
+    } finally {
+      raw.close();
+    }
+  });
+
+  it("migrates legacy plaintext payload rows to encrypted storage", () => {
+    const dbPath = join(tempDir, "legacy.db");
+    trail.close();
+    const legacy = new Database(dbPath);
+    try {
+      legacy.exec(`
+        CREATE TABLE audit_trail (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          timestamp TEXT NOT NULL,
+          tool TEXT NOT NULL,
+          agent_id TEXT,
+          model TEXT,
+          provider TEXT,
+          risk_level TEXT NOT NULL DEFAULT 'medium',
+          input TEXT,
+          output TEXT,
+          tokens_used INTEGER,
+          cost_usd REAL,
+          duration_ms INTEGER,
+          success INTEGER NOT NULL DEFAULT 1,
+          content_hash TEXT NOT NULL DEFAULT ''
+        );
+      `);
+      legacy
+        .prepare(
+          "INSERT INTO audit_trail (id, session_id, timestamp, tool, risk_level, input, output, success, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(
+          "legacy-1",
+          "s1",
+          "2026-04-01T12:00:00Z",
+          "Write",
+          "high",
+          "password=hunter2",
+          "wrote secret file",
+          1,
+          "",
+        );
+    } finally {
+      legacy.close();
+    }
+
+    trail = new AuditTrail(dbPath, { encryption: { key: "test-key-for-audit-trail" } });
+    expect(trail.query({ sessionId: "s1" })[0]?.input).toBe("password=hunter2");
+
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      const row = raw.prepare("SELECT input, output FROM audit_trail WHERE id = ?").get("legacy-1") as {
+        input: string;
+        output: string;
+      };
+      expect(row.input).toMatch(/^enc:v1:/);
+      expect(row.output).toMatch(/^enc:v1:/);
+      expect(row.input).not.toContain("hunter2");
+      expect(row.output).not.toContain("secret file");
+    } finally {
+      raw.close();
+    }
+  });
+
+  it("supports an explicit plaintext mode with honest status", () => {
+    const dbPath = join(tempDir, "plain.db");
+    trail.close();
+    trail = new AuditTrail(dbPath, { encryption: { enabled: false } });
+    expect(trail.getEncryptionStatus()).toEqual({ enabled: false, source: "disabled" });
+
+    trail.record({
+      id: "plain-1",
+      sessionId: "s1",
+      timestamp: "2026-04-01T12:00:00Z",
+      tool: "Read",
+      riskLevel: "low",
+      input: "plain input",
+      success: true,
+    });
+
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      const row = raw.prepare("SELECT input FROM audit_trail WHERE id = ?").get("plain-1") as {
+        input: string;
+      };
+      expect(row.input).toBe("plain input");
+    } finally {
+      raw.close();
+    }
   });
 });

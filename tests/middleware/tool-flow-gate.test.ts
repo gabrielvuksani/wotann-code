@@ -98,8 +98,8 @@ describe("tool-flow-gate — auto-mode ruleset enforcement", () => {
       result("Bash"),
     );
     expect(r.followUp).toBeDefined();
-    expect(r.followUp).toContain("auto-mode rule");
-    expect(r.followUp).toContain("cmd=bash");
+    expect(r.followUp).toContain("auto-mode semantic rule");
+    expect(r.followUp).toContain("Arbitrary Code Eval");
     expect(r.success).toBe(false);
   });
 
@@ -192,8 +192,8 @@ describe("tool-flow-gate — auto-mode ruleset enforcement", () => {
       result("Bash", "prior advice"),
     );
     expect(r.followUp).toContain("prior advice");
-    expect(r.followUp).toContain("auto-mode rule");
-    expect(r.followUp).toContain("curl");
+    expect(r.followUp).toContain("auto-mode semantic rule");
+    expect(r.followUp).toContain("Sandbox Network Callback");
   });
 
   it("autoModeRulesetEnabled=false skips the ruleset even in auto mode", async () => {
@@ -249,19 +249,20 @@ describe("tool-flow-gate — auto-mode ruleset enforcement", () => {
         throw new Error("schema validation failed at /tmp/auto-mode.json");
       },
     });
-    // sudo is denied by defaultRuleset() — proves we fell back rather
-    // than crashing or skipping the gate.
+    // `npm view` is semantically allowed, but not present in the old
+    // exact-match defaultRuleset(); this proves a loader failure still
+    // falls through to defaultRuleset() rather than crashing/skipping.
     const r = await runAfter(
       m,
       ctxWith("s1", {
         behavioralMode: "auto",
         workingDir: "/tmp/auto-mode-test",
-        toolCommand: { argv0: "sudo", argv: ["rm", "-rf", "/"] },
+        toolCommand: { argv0: "npm", argv: ["view", "wotann", "version"] },
       }),
       result("Bash"),
     );
     expect(r.followUp).toContain("auto-mode rule");
-    expect(r.followUp).toContain("cmd=sudo");
+    expect(r.followUp).toContain("defaultAction=deny");
     expect(r.success).toBe(false);
   });
 });

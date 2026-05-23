@@ -87,6 +87,25 @@ export function useEngine(): void {
       useStore.setState({ cost: event.payload });
     }).then((fn) => unlistenFns.push(fn)).catch(() => {});
 
+    // Tray "New Chat" quick action: Rust opens/focuses the window, then
+    // asks the React shell to create the actual conversation in the store.
+    listen<void>("tray-new-chat", () => {
+      const state = useStore.getState();
+      const id = `conv-${Date.now()}`;
+      state.addConversation({
+        id,
+        title: "New conversation",
+        preview: "",
+        updatedAt: Date.now(),
+        provider: state.provider || "",
+        model: state.model || "",
+        cost: 0,
+        messageCount: 0,
+      });
+      state.setActiveConversation(id);
+      state.setView("chat");
+    }).then((fn) => unlistenFns.push(fn)).catch(() => {});
+
     return () => {
       // Clean up event listeners
       for (const fn of unlistenFns) {

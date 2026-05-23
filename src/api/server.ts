@@ -49,20 +49,50 @@ export interface APIServerConfig {
   readonly enableMCP: boolean;
   readonly enableStreaming: boolean;
   readonly authToken?: string;
+  /**
+   * When true, reject browser-originated requests whose Origin header is
+   * not explicitly listed in corsOrigins. CLI/API clients normally send no
+   * Origin header; local credential bridges should fail closed for browsers.
+   */
+  readonly rejectBrowserOrigins?: boolean;
+}
+
+export type ChatCompletionContentPart =
+  | { readonly type: "text"; readonly text: string }
+  | {
+      readonly type: "image_url";
+      readonly image_url: { readonly url: string; readonly detail?: "auto" | "low" | "high" };
+    };
+
+export interface ChatCompletionToolCall {
+  readonly id: string;
+  readonly type: "function";
+  readonly function: {
+    readonly name: string;
+    readonly arguments: string;
+  };
 }
 
 export interface ChatCompletionRequest {
   readonly model: string;
   readonly messages: readonly {
     readonly role: "system" | "user" | "assistant" | "tool";
-    readonly content: string | null;
+    readonly content: string | null | readonly ChatCompletionContentPart[];
     readonly name?: string;
     readonly tool_call_id?: string;
+    readonly tool_calls?: readonly ChatCompletionToolCall[];
   }[];
   readonly temperature?: number;
   readonly max_tokens?: number;
   readonly stream?: boolean;
-  readonly tools?: readonly unknown[];
+  readonly tools?: readonly {
+    readonly type: "function";
+    readonly function: {
+      readonly name: string;
+      readonly description?: string;
+      readonly parameters?: Record<string, unknown>;
+    };
+  }[];
   readonly stop?: string | readonly string[];
 }
 
@@ -76,8 +106,9 @@ export interface ChatCompletionResponse {
     readonly message: {
       readonly role: "assistant";
       readonly content: string | null;
+      readonly tool_calls?: readonly ChatCompletionToolCall[];
     };
-    readonly finish_reason: "stop" | "length" | "tool_calls" | null;
+    readonly finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
   }[];
   readonly usage: {
     readonly prompt_tokens: number;
@@ -96,9 +127,33 @@ export interface StreamChunk {
     readonly delta: {
       readonly role?: "assistant";
       readonly content?: string;
+      readonly tool_calls?: readonly ChatCompletionToolCall[];
     };
-    readonly finish_reason: "stop" | "length" | null;
+    readonly finish_reason: "stop" | "length" | "tool_calls" | "content_filter" | null;
   }[];
+  readonly error?: {
+    readonly message: string;
+    readonly type: string;
+    readonly code?: string;
+  };
+}
+
+export interface ModelListResponse {
+  readonly object: "list";
+  readonly data: readonly {
+    readonly id: string;
+    readonly object: "model";
+    readonly created: number;
+    readonly owned_by: string;
+  }[];
+}
+
+export interface HealthResponse {
+  readonly status: string;
+  readonly version?: string;
+  readonly sessions?: number;
+  readonly uptime?: number;
+  readonly [key: string]: unknown;
 }
 
 interface RateLimitState {
@@ -123,6 +178,8 @@ export type StreamHandler = (
   req: ChatCompletionRequest,
   write: (chunk: StreamChunk) => void,
 ) => Promise<void>;
+export type ModelsHandler = () => Promise<ModelListResponse> | ModelListResponse;
+export type HealthHandler = () => Promise<HealthResponse> | HealthResponse;
 
 export class WotannAPIServer {
   private readonly config: APIServerConfig;
@@ -132,6 +189,8 @@ export class WotannAPIServer {
     new Map();
   private requestHandler: RequestHandler | null = null;
   private streamHandler: StreamHandler | null = null;
+  private modelsHandler: ModelsHandler | null = null;
+  private healthHandler: HealthHandler | null = null;
   // V9 T1.2 — Optional ComputerSessionStore wired in by the daemon for the
   // SSE producer at `/events/computer-session`. We don't import the daemon
   // here (would create a cycle); we accept the store via setter instead.
@@ -157,6 +216,16 @@ export class WotannAPIServer {
   /** Set the handler for streaming requests */
   onStream(handler: StreamHandler): void {
     this.streamHandler = handler;
+  }
+
+  /** Set the handler for /v1/models. Used by provider-specific proxy mode. */
+  onModels(handler: ModelsHandler): void {
+    this.modelsHandler = handler;
+  }
+
+  /** Set the handler for /health. */
+  onHealth(handler: HealthHandler): void {
+    this.healthHandler = handler;
   }
 
   /** Start the API server */
@@ -209,6 +278,20 @@ export class WotannAPIServer {
       return;
     }
 
+    const origin = req.headers.origin;
+    if (this.config.rejectBrowserOrigins === true && origin && !this.isOriginAllowed(origin)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: "Browser Origin is not allowed for this local credential bridge",
+            type: "origin_forbidden",
+          },
+        }),
+      );
+      return;
+    }
+
     // Auth check
     if (this.config.authToken) {
       const auth = req.headers.authorization;
@@ -241,9 +324,9 @@ export class WotannAPIServer {
           stream: this.streamHandler,
         });
       } else if (path === "/v1/models" && req.method === "GET") {
-        this.handleListModels(res);
+        await this.handleListModels(res);
       } else if (path === "/health" && req.method === "GET") {
-        this.handleHealth(res);
+        await this.handleHealth(res);
       } else if (path === "/wotann/sessions" && req.method === "GET") {
         this.handleListSessions(res);
       } else if (path === "/events/computer-session" && req.method === "GET") {
@@ -320,7 +403,14 @@ export class WotannAPIServer {
     res.end(JSON.stringify(response));
   }
 
-  private handleListModels(res: ServerResponse): void {
+  private async handleListModels(res: ServerResponse): Promise<void> {
+    if (this.modelsHandler) {
+      const response = await this.modelsHandler();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(response));
+      return;
+    }
+
     // V9 DEHARDCODE: enumerate from PROVIDER_DEFAULTS so adding a new
     // provider/model in model-defaults.ts automatically advertises it
     // through the OpenAI-compatible API. We surface the default,
@@ -364,7 +454,14 @@ export class WotannAPIServer {
     res.end(JSON.stringify({ object: "list", data: models }));
   }
 
-  private handleHealth(res: ServerResponse): void {
+  private async handleHealth(res: ServerResponse): Promise<void> {
+    if (this.healthHandler) {
+      const response = await this.healthHandler();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(response));
+      return;
+    }
+
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
@@ -416,6 +513,10 @@ export class WotannAPIServer {
     res.setHeader("Access-Control-Allow-Origin", origins);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  }
+
+  private isOriginAllowed(origin: string): boolean {
+    return this.config.corsOrigins.includes(origin);
   }
 
   private checkRateLimit(clientIP: string): boolean {

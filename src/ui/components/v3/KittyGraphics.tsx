@@ -108,15 +108,58 @@ function emitIterm2Graphics(source: string, write: (chunk: string) => void): boo
   return true;
 }
 
-function emitSixel(_source: string, write: (chunk: string) => void): boolean {
-  // SIXEL emission requires conversion from PNG/JPEG to sixel format,
-  // which is non-trivial without a dependency (libsixel or similar).
-  // Honest fallback (QB#6): emit a minimal SIXEL framebuffer that
-  // marks the spot with a coloured box, so the user sees SOMETHING
-  // while we don't ship the real encoder yet. The promoted shell can
-  // swap in a real encoder without changing this component's contract.
-  // Stub sixel framebuffer — 8x8 grey square.
-  const sixel = "Pq#0;2;50;50;50#0~~~~~~~~~~~~~~~~\\";
+function dataUriToBuffer(source: string): Buffer | null {
+  const b64 = dataUriToBase64(source);
+  if (b64 === null) return null;
+  return Buffer.from(b64, "base64");
+}
+
+function encodeSixel(raw: Buffer, width: number, height: number): string {
+  let sixel = `Pq"1;1;${width};${height}#0;2;0;0;0#1;2;100;100;100`;
+  for (let y = 0; y < height; y += 6) {
+    sixel += "#1";
+    for (let x = 0; x < width; x++) {
+      let bits = 0;
+      for (let bit = 0; bit < 6; bit++) {
+        const py = y + bit;
+        if (py >= height) continue;
+        const idx = (py * width + x) * 4;
+        const r = raw[idx] ?? 255;
+        const g = raw[idx + 1] ?? 255;
+        const b = raw[idx + 2] ?? 255;
+        const a = raw[idx + 3] ?? 255;
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (a > 32 && luminance < 245) bits |= 1 << bit;
+      }
+      sixel += String.fromCharCode(63 + bits);
+    }
+    sixel += "-";
+  }
+  return `${sixel}\\`;
+}
+
+async function emitSixel(source: string, write: (chunk: string) => void): Promise<boolean> {
+  const bytes = dataUriToBuffer(source);
+  if (bytes === null) return false;
+  type SharpFactory = (input: Buffer) => import("sharp").Sharp;
+  let sharp: SharpFactory;
+  try {
+    const sharpModule = await import("sharp");
+    const candidate: unknown =
+      "default" in sharpModule
+        ? (sharpModule as { readonly default?: unknown }).default
+        : sharpModule;
+    if (typeof candidate !== "function") return false;
+    sharp = candidate as SharpFactory;
+  } catch {
+    return false;
+  }
+  const image = await sharp(bytes)
+    .resize({ width: 64, height: 36, fit: "inside", withoutEnlargement: true })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const sixel = encodeSixel(image.data, image.info.width, image.info.height);
   write(sixel);
   return true;
 }
@@ -202,7 +245,7 @@ export function KittyGraphics({
     } else if (strategy === "iterm2") {
       emitIterm2Graphics(source, write);
     } else if (strategy === "sixel") {
-      emitSixel(source, write);
+      void emitSixel(source, write);
     }
     // For `unicode` and `none` strategies, no escape is emitted —
     // the in-tree placeholder is the whole rendering.

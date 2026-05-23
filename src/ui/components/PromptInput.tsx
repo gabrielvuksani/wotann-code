@@ -22,6 +22,7 @@ import type { Tone } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Pill, Spinner } from "./primitives/index.js";
 import { ComposerHistory } from "../../tui/composer-history.js";
+import { buildSlashPromptSuggestions } from "../../affordances/registry.js";
 
 /**
  * Persistent composer history singleton (module-level). Stored at
@@ -75,92 +76,37 @@ interface PromptInputProps {
   readonly onSubmit: (value: string) => void;
   readonly onChange?: (value: string) => void;
   readonly onAbort?: () => void;
+  readonly onPasteImageText?: (value: string) => { readonly handled: boolean; readonly insertText?: string };
+  readonly imageAttachmentCount?: number;
   readonly disabled?: boolean;
   readonly isStreaming?: boolean;
   readonly placeholder?: string;
   readonly history?: readonly string[];
   readonly mode?: string;
   readonly value?: string;
+  readonly vimMode?: boolean;
 }
 
-const SLASH_COMMANDS: readonly { readonly cmd: string; readonly desc: string }[] = [
-  // Session
-  { cmd: "/help", desc: "Show commands" },
-  { cmd: "/clear", desc: "Clear conversation + reset" },
-  { cmd: "/save", desc: "Save conversation to disk" },
-  { cmd: "/recall", desc: "Recall a saved conversation" },
-  { cmd: "/share", desc: "Copy conversation to clipboard" },
-  { cmd: "/agents", desc: "Browse the agent registry" },
-  { cmd: "/exit", desc: "Exit WOTANN" },
-  { cmd: "/quit", desc: "Quit (alias)" },
-  { cmd: "/history", desc: "Show recent prompts" },
-  { cmd: "/compact", desc: "Compact context window" },
-  // Configuration
-  { cmd: "/config", desc: "View/edit config" },
-  { cmd: "/provider", desc: "Switch / list providers (`status` for auth list)" },
-  { cmd: "/model", desc: "Switch model (interactive picker)" },
-  { cmd: "/mode", desc: "Switch mode" },
-  { cmd: "/thinking", desc: "Reasoning effort" },
-  { cmd: "/theme", desc: "Switch theme" },
-  { cmd: "/permission", desc: "Approval mode (smart / autonomous / ...)" },
-  { cmd: "/verifier", desc: "Toggle secondary AI judge" },
-  { cmd: "/login", desc: "Re-auth a provider (codex / anthropic / ...)" },
-  // Intelligence
-  { cmd: "/context", desc: "Context budget" },
-  { cmd: "/inspect", desc: "Context inspector" },
-  { cmd: "/skills", desc: "List skills" },
-  { cmd: "/memory", desc: "Search memory" },
-  { cmd: "/learnings", desc: "Session learnings" },
-  { cmd: "/persona", desc: "Identity system" },
-  { cmd: "/council", desc: "Multi-model council" },
-  { cmd: "/enhance", desc: "Enhance prompt" },
-  { cmd: "/search", desc: "Unified search" },
-  // Tools
-  { cmd: "/lsp", desc: "LSP symbol ops" },
-  { cmd: "/mcp", desc: "MCP server registry" },
-  { cmd: "/freeze", desc: "Freeze file" },
-  { cmd: "/healing", desc: "Self-healing pipeline" },
-  { cmd: "/canvas", desc: "Hunk-level editor" },
-  { cmd: "/link", desc: "Pair iOS app (QR + PIN); also accepts wotann:// URLs" },
-  { cmd: "/pair", desc: "Alias of /link — generate iOS pairing details" },
-  // Execution
-  { cmd: "/arena", desc: "Blind model arena" },
-  { cmd: "/branch", desc: "Conversation branch" },
-  { cmd: "/merge", desc: "Merge branch" },
-  { cmd: "/waves", desc: "Progressive execution" },
-  { cmd: "/research", desc: "Research mode" },
-  // Channels
-  { cmd: "/inbox", desc: "Dispatch inbox" },
-  { cmd: "/channels", desc: "Channel list" },
-  { cmd: "/dispatch", desc: "Dispatch task" },
-  // Training
-  { cmd: "/train", desc: "Training pipeline" },
-  // Diagnostics
-  { cmd: "/sizes", desc: "System prompt + skill count (find slow-turn causes)" },
-  { cmd: "/stats", desc: "Session stats" },
-  { cmd: "/cost", desc: "Cost tracking" },
-  { cmd: "/doctor", desc: "Health check" },
-  { cmd: "/trace", desc: "Trace analysis" },
-  { cmd: "/voice", desc: "Voice mode" },
-  { cmd: "/replay", desc: "Replay session" },
-  { cmd: "/dream", desc: "Learning extraction" },
-  { cmd: "/audit", desc: "Session audit trail" },
-  { cmd: "/roe", desc: "Rules of engagement" },
-];
+const SLASH_COMMANDS = buildSlashPromptSuggestions();
 
 export function PromptInput({
   onSubmit,
   onChange,
   onAbort,
+  onPasteImageText,
+  imageAttachmentCount = 0,
   disabled = false,
   isStreaming = false,
   placeholder = "Ask anything",
   history = [],
   mode = "default",
   value: controlledValue,
+  vimMode = false,
 }: PromptInputProps): React.ReactElement {
   const { tone } = useThemeTone();
   const [internalValue, setInternalValue] = useState("");
+  const [cursorIndex, setCursorIndex] = useState(0);
+  const [vimInputMode, setVimInputMode] = useState<"insert" | "normal">("insert");
   const [historyIndex, setHistoryIndex] = useState(-1);
   // Persistent history — survives across processes via ~/.wotann/composer-history.txt.
   // The in-memory `history` prop covers the current session; this covers prior ones.
@@ -197,6 +143,7 @@ export function PromptInput({
       if (controlledValue === undefined) {
         setInternalValue(resolved);
       }
+      setCursorIndex((prev) => Math.min(resolved.length, Math.max(0, prev)));
       // Any input change resets the popup cursor to the top match so
       // typing further never leaves the highlight stranded on a row
       // that's been filtered out.
@@ -244,8 +191,30 @@ export function PromptInput({
     }
     onSubmit(trimmed);
     setValue("");
+    setCursorIndex(0);
+    setVimInputMode("insert");
     setHistoryIndex(-1);
   }, [value, onSubmit, persistentHistory, setValue]);
+
+  const replaceValueWithCursor = useCallback(
+    (next: string, nextCursor: number): void => {
+      setValue(next);
+      setCursorIndex(Math.max(0, Math.min(next.length, nextCursor)));
+    },
+    [setValue],
+  );
+
+  const insertText = useCallback(
+    (text: string): void => {
+      const next = value.slice(0, cursorIndex) + text + value.slice(cursorIndex);
+      replaceValueWithCursor(next, cursorIndex + text.length);
+    },
+    [cursorIndex, replaceValueWithCursor, value],
+  );
+
+  useEffect(() => {
+    setCursorIndex((prev) => Math.min(prev, value.length));
+  }, [value.length]);
 
   useInput((input, key) => {
     // Ctrl+C aborts streaming or exits
@@ -267,7 +236,7 @@ export function PromptInput({
     // Slash commands and `wotann://` deep links still fire immediately
     // (handled by App.tsx handleSubmit's mid-stream branch).
 
-    if (key.return) {
+    if (key.return || /^[\r\n]+$/.test(input)) {
       // Multiline support, two paths:
       //   1. Trailing backslash continuation. Universally portable
       //      because every terminal sends a literal '\' then Enter the
@@ -290,17 +259,29 @@ export function PromptInput({
       return;
     }
 
-    if (key.backspace || key.delete) {
-      // Slice -1 deletes the last character whether printable, '\n',
-      // or a UTF-8 trailing byte. Multiline editing inherits this for
-      // free since each line is just a substring of `value`.
-      setValue((prev) => prev.slice(0, -1));
+    if (key.backspace) {
+      if (cursorIndex > 0) {
+        replaceValueWithCursor(
+          value.slice(0, cursorIndex - 1) + value.slice(cursorIndex),
+          cursorIndex - 1,
+        );
+      }
+      return;
+    }
+
+    if (key.delete) {
+      if (cursorIndex < value.length) {
+        replaceValueWithCursor(
+          value.slice(0, cursorIndex) + value.slice(cursorIndex + 1),
+          cursorIndex,
+        );
+      }
       return;
     }
 
     // Tab: autocomplete slash command
     if (key.tab && slashHint) {
-      setValue(slashHint.cmd);
+      replaceValueWithCursor(slashHint.cmd, slashHint.cmd.length);
       return;
     }
 
@@ -330,6 +311,17 @@ export function PromptInput({
       return [...history, ...trimmedPersistent];
     })();
 
+    if (key.ctrl && input === "r") {
+      const query = value.trim().toLowerCase();
+      const match = combinedHistory.find(
+        (entry) => query.length === 0 || entry.toLowerCase().includes(query),
+      );
+      if (match !== undefined) {
+        replaceValueWithCursor(match, match.length);
+      }
+      return;
+    }
+
     if (key.upArrow) {
       if (showSlashPopup) {
         setSlashIndex((prev) => Math.max(0, prev - 1));
@@ -338,7 +330,8 @@ export function PromptInput({
       if (combinedHistory.length > 0) {
         const newIndex = Math.min(historyIndex + 1, combinedHistory.length - 1);
         setHistoryIndex(newIndex);
-        setValue(combinedHistory[newIndex] ?? "");
+        const recalled = combinedHistory[newIndex] ?? "";
+        replaceValueWithCursor(recalled, recalled.length);
         return;
       }
     }
@@ -350,11 +343,27 @@ export function PromptInput({
       }
       const newIndex = Math.max(historyIndex - 1, -1);
       setHistoryIndex(newIndex);
-      setValue(newIndex >= 0 ? (combinedHistory[newIndex] ?? "") : "");
+      const recalled = newIndex >= 0 ? (combinedHistory[newIndex] ?? "") : "";
+      replaceValueWithCursor(recalled, recalled.length);
+      return;
+    }
+
+    if (key.leftArrow) {
+      setCursorIndex((prev) => Math.max(0, prev - 1));
+      return;
+    }
+
+    if (key.rightArrow) {
+      setCursorIndex((prev) => Math.min(value.length, prev + 1));
       return;
     }
 
     if (key.escape) {
+      if (vimMode && vimInputMode === "insert") {
+        setVimInputMode("normal");
+        setCursorIndex((prev) => Math.max(0, Math.min(value.length > 0 ? value.length - 1 : 0, prev)));
+        return;
+      }
       const now = Date.now();
       // Esc-Esc edit-prev: empty input + double-tap within 500ms
       // recalls the most recent prompt. Mirrors Codex CLI's pattern
@@ -364,7 +373,7 @@ export function PromptInput({
       if (value.length === 0 && now - lastEscapeAt < 500 && combinedHistory.length > 0) {
         const last = combinedHistory[0] ?? "";
         if (last.length > 0) {
-          setValue(last);
+          replaceValueWithCursor(last, last.length);
           setHistoryIndex(0);
         }
         setLastEscapeAt(0);
@@ -372,14 +381,73 @@ export function PromptInput({
       }
       // Single Esc clears input + resets history cursor
       setValue("");
+      setCursorIndex(0);
       setHistoryIndex(-1);
       setLastEscapeAt(now);
       return;
     }
 
+    if (vimMode && vimInputMode === "normal") {
+      switch (input) {
+        case "i":
+          setVimInputMode("insert");
+          return;
+        case "a":
+          setCursorIndex((prev) => Math.min(value.length, prev + 1));
+          setVimInputMode("insert");
+          return;
+        case "A":
+          setCursorIndex(value.length);
+          setVimInputMode("insert");
+          return;
+        case "I":
+          setCursorIndex(0);
+          setVimInputMode("insert");
+          return;
+        case "h":
+          setCursorIndex((prev) => Math.max(0, prev - 1));
+          return;
+        case "l":
+          setCursorIndex((prev) => Math.min(Math.max(value.length - 1, 0), prev + 1));
+          return;
+        case "0":
+          setCursorIndex(0);
+          return;
+        case "$":
+          setCursorIndex(Math.max(0, value.length - 1));
+          return;
+        case "x":
+          if (value.length > 0) {
+            replaceValueWithCursor(
+              value.slice(0, cursorIndex) + value.slice(cursorIndex + 1),
+              Math.min(cursorIndex, Math.max(0, value.length - 2)),
+            );
+          }
+          return;
+        case "d":
+          replaceValueWithCursor("", 0);
+          return;
+        default:
+          return;
+      }
+    }
+
+    // Pasted terminal text can include a `data:image/...;base64,...`
+    // payload or an image path. Intercept multi-character input before
+    // it floods the composer with base64.
+    if (input.length > 1 && onPasteImageText !== undefined) {
+      const result = onPasteImageText(input);
+      if (result.handled) {
+        if (result.insertText !== undefined && result.insertText.length > 0) {
+          insertText(result.insertText);
+        }
+        return;
+      }
+    }
+
     // Regular character input
     if (input && !key.ctrl && !key.meta) {
-      setValue((prev) => prev + input);
+      insertText(input);
     }
   });
 
@@ -438,25 +506,34 @@ export function PromptInput({
           open-swe check_message_queue port. */}
       <Box borderStyle="round" borderColor={borderTone} paddingX={2} flexDirection="column">
         {isStreaming && <StreamingStatusRow tone={tone} />}
+        {imageAttachmentCount > 0 && (
+          <Text color={tone.success}>
+            {imageAttachmentCount} image{imageAttachmentCount === 1 ? "" : "s"} attached · Enter sends
+          </Text>
+        )}
         <Box>
-          {mode === "default" ? (
+          {mode === "default" && !vimMode ? (
             <Text color={tone.primary}>{glyph.prompt}</Text>
           ) : (
             <Box gap={1}>
-              <Pill tone={tone} label={mode} variant="info" />
+              <Pill
+                tone={tone}
+                label={vimMode ? (vimInputMode === "normal" ? "NORMAL" : "INSERT") : mode}
+                variant={vimMode && vimInputMode === "normal" ? "warn" : "info"}
+              />
               <Text color={tone.primary}>{glyph.prompt}</Text>
             </Box>
           )}
           <Text> </Text>
           {value.length > 0 ? (
-            <Text>
-              {value.startsWith("/") ? (
-                <Text color={tone.warning}>{value}</Text>
-              ) : (
-                <Text color={tone.text}>{value}</Text>
-              )}
-              <Text color={tone.primary}>{glyph.cursorBlock}</Text>
-            </Text>
+            <RenderedValue
+              value={value}
+              cursorIndex={cursorIndex}
+              cursor={glyph.cursorBlock}
+              color={value.startsWith("/") ? tone.warning : tone.text}
+              cursorColor={tone.primary}
+              normalMode={vimMode && vimInputMode === "normal"}
+            />
           ) : (
             <Text>
               <Text color={tone.muted}>
@@ -468,6 +545,46 @@ export function PromptInput({
         </Box>
       </Box>
     </Box>
+  );
+}
+
+function RenderedValue({
+  value,
+  cursorIndex,
+  cursor,
+  color,
+  cursorColor,
+  normalMode,
+}: {
+  readonly value: string;
+  readonly cursorIndex: number;
+  readonly cursor: string;
+  readonly color: string;
+  readonly cursorColor: string;
+  readonly normalMode: boolean;
+}): React.ReactElement {
+  const clamped = Math.max(0, Math.min(value.length, cursorIndex));
+  if (normalMode) {
+    const before = value.slice(0, clamped);
+    const active = value[clamped] ?? " ";
+    const after = value.slice(clamped + 1);
+    return (
+      <Text>
+        <Text color={color}>{before}</Text>
+        <Text color={cursorColor} inverse>
+          {active}
+        </Text>
+        <Text color={color}>{after}</Text>
+      </Text>
+    );
+  }
+
+  return (
+    <Text>
+      <Text color={color}>{value.slice(0, clamped)}</Text>
+      <Text color={cursorColor}>{cursor}</Text>
+      <Text color={color}>{value.slice(clamped)}</Text>
+    </Text>
   );
 }
 

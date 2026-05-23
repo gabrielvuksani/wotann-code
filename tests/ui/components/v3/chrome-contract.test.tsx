@@ -45,6 +45,17 @@ function withTheme(
   );
 }
 
+function withoutNoColor<T>(run: () => T): T {
+  const previousNoColor = process.env["NO_COLOR"];
+  delete process.env["NO_COLOR"];
+  try {
+    return run();
+  } finally {
+    if (previousNoColor === undefined) delete process.env["NO_COLOR"];
+    else process.env["NO_COLOR"] = previousNoColor;
+  }
+}
+
 // ── GradientBanner ────────────────────────────────────────────────
 
 describe("GradientBanner — chrome row 1", () => {
@@ -85,19 +96,23 @@ describe("GradientBanner — chrome row 1", () => {
   });
 
   it("Tier A uses the half-block Aurora gradient", () => {
-    const { lastFrame } = render(
-      withTheme(<GradientBanner profile={TIER_A} state="ready" />),
-    );
-    const frame = lastFrame() ?? "";
-    expect(frame).toContain("█");
+    withoutNoColor(() => {
+      const { lastFrame } = render(
+        withTheme(<GradientBanner profile={TIER_A} state="ready" />),
+      );
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("█");
+    });
   });
 
   it("Tier C falls back to '########' ASCII gradient", () => {
-    const { lastFrame } = render(
-      withTheme(<GradientBanner profile={TIER_C} state="ready" />),
-    );
-    const frame = lastFrame() ?? "";
-    expect(frame).toContain("########");
+    withoutNoColor(() => {
+      const { lastFrame } = render(
+        withTheme(<GradientBanner profile={TIER_C} state="ready" />),
+      );
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("########");
+    });
   });
 });
 

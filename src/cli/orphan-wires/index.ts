@@ -37,6 +37,7 @@ import { registerRedteamScanWire } from "./redteam-scan-cmd.js";
 import { registerArenaWire } from "./arena-cmd.js";
 import { registerIntegrationsWire } from "./integrations-cmd.js";
 import { registerHarnessIntrospectWire } from "./harness-introspect-cmd.js";
+import { registerHarnessEvolveWire } from "./harness-evolve-cmd.js";
 import { registerArtifactWire } from "./artifact-cmd.js";
 import { registerWebappTestWire } from "./webapp-test-cmd.js";
 import { registerMcpScaffoldWire } from "./mcp-scaffold-cmd.js";
@@ -82,6 +83,7 @@ export function registerOrphanWires(program: Command): void {
   registerArenaWire(ow);
   registerIntegrationsWire(ow);
   registerHarnessIntrospectWire(ow);
+  registerHarnessEvolveWire(ow);
   registerArtifactWire(ow);
   registerWebappTestWire(ow);
   registerMcpScaffoldWire(ow);

@@ -20,7 +20,7 @@
  *     of the app depends on. Interfaces stay tight; the concrete class
  *     `OkHttpRpcClient` carries the full OkHttp wiring.
  *   - Concrete impl lives in OkHttpRpcClient.kt (sibling file).
- *   - `StubRpcClient` is retained for tests / DI fallback. Production
+ *   - `UnavailableRpcClient` is retained for tests / DI fallback. Production
  *     code wires through `OkHttpRpcClient`.
  *
  *   Wire shape (mirrors ios/WOTANN/Networking/RPCClient.swift):
@@ -64,6 +64,11 @@ data class BridgeConfig(
     // `storeAuthToken`). Nullable + defaulted so pre-token persisted
     // configs and existing call sites keep deserializing/compiling.
     val authToken: String? = null,
+    // Server-issued session lifetime metadata. Stored with the token so
+    // mobile can rotate proactively instead of discovering expiry only
+    // after an RPC fails.
+    val authTokenExpiresAt: String? = null,
+    val authTokenRotationDueAt: String? = null,
 )
 
 /**
@@ -72,13 +77,13 @@ data class BridgeConfig(
  */
 data class RpcError(
     val code: Int,
-    val message: String,
+    override val message: String,
     val data: String?,
 ) : RuntimeException(message)
 
 /**
  * Public RPC client interface. Implementations live in the same
- * package (`OkHttpRpcClient` for production, `StubRpcClient` for
+ * package (`OkHttpRpcClient` for production, `UnavailableRpcClient` for
  * tests / DI fallback).
  *
  * Design notes:
@@ -137,13 +142,10 @@ interface RpcClient {
 }
 
 /**
- * Honest stub used by tests / DI when no real bridge is available.
- * Every call throws so production code wiring through this in error
- * surfaces a clear "no bridge" failure rather than silently hanging.
- *
- * The real impl lives in OkHttpRpcClient.kt.
+ * Failing client used by tests / DI when no bridge is configured.
+ * Every call throws so production wiring errors surface immediately.
  */
-class StubRpcClient : RpcClient {
+class UnavailableRpcClient : RpcClient {
     override var authToken: String? = null
 
     override fun observeConnectionState(): Flow<BridgeConnectionState> = flow {
@@ -153,7 +155,7 @@ class StubRpcClient : RpcClient {
     override suspend fun connect(config: BridgeConfig) {
         throw RpcError(
             code = -32000,
-            message = "RpcClient is the test stub. Wire OkHttpRpcClient in AppModule.",
+            message = "RpcClient is unavailable. Wire OkHttpRpcClient in AppModule.",
             data = null,
         )
     }
@@ -161,7 +163,7 @@ class StubRpcClient : RpcClient {
     override suspend fun call(method: String, paramsJson: String): String {
         throw RpcError(
             code = -32000,
-            message = "RpcClient is the test stub. method=$method",
+            message = "RpcClient is unavailable. method=$method",
             data = null,
         )
     }
@@ -169,7 +171,7 @@ class StubRpcClient : RpcClient {
     override fun subscribe(method: String, paramsJson: String): Flow<String> = flow {
         throw RpcError(
             code = -32000,
-            message = "RpcClient is the test stub. method=$method",
+            message = "RpcClient is unavailable. method=$method",
             data = null,
         )
     }

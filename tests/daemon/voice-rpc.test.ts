@@ -1,5 +1,5 @@
 /**
- * voice.transcribe / voice.stream.{start,poll,cancel} RPC regression tests.
+ * voice.transcribe / voice.stream.{start,append,poll,cancel} RPC regression tests.
  *
  * Session-5 wiring verification — session-4's commit message claimed
  * these handlers were wired to VoicePipeline, but the live handlers
@@ -122,6 +122,56 @@ describe("voice RPC handlers (session-5 wiring)", () => {
     expect(poll.ok).toBe(true);
     expect(Array.isArray(poll.chunks)).toBe(true);
     expect(typeof poll.done).toBe("boolean");
+  });
+
+  it("voice.stream.append lets iOS duplex sessions push local transcript chunks", async () => {
+    const h = makeWiredHandler();
+    const start = (await call(h, "voice.stream.start", { source: "ios-duplex", locale: "en_US" }))
+      .result as { streamId: string };
+
+    const partial = (await call(h, "voice.stream.append", {
+      streamId: start.streamId,
+      text: "Run the build",
+      isFinal: false,
+    })).result as { ok: boolean; seq: number; done: boolean };
+    expect(partial).toEqual({ ok: true, seq: 0, done: false });
+
+    const final = (await call(h, "voice.stream.append", {
+      streamId: start.streamId,
+      text: "Run the build and summarize failures.",
+      isFinal: true,
+    })).result as { ok: boolean; seq: number; done: boolean };
+    expect(final).toEqual({ ok: true, seq: 1, done: true });
+
+    const poll = (await call(h, "voice.stream.poll", { streamId: start.streamId, cursor: 0 }))
+      .result as {
+      ok: boolean;
+      source: string;
+      chunks: Array<{ seq: number; text: string; isFinal: boolean }>;
+      done: boolean;
+    };
+    expect(poll.ok).toBe(true);
+    expect(poll.source).toBe("ios-duplex");
+    expect(poll.done).toBe(true);
+    expect(poll.chunks).toEqual([
+      { seq: 0, text: "Run the build", isFinal: false },
+      { seq: 1, text: "Run the build and summarize failures.", isFinal: true },
+    ]);
+  });
+
+  it("voice.stream.append rejects empty transcript chunks honestly", async () => {
+    const h = makeWiredHandler();
+    const start = (await call(h, "voice.stream.start", { source: "ios-duplex" })).result as {
+      streamId: string;
+    };
+    const resp = await call(h, "voice.stream.append", {
+      streamId: start.streamId,
+      text: "   ",
+      isFinal: false,
+    });
+    const body = resp.result as { ok: boolean; error?: string };
+    expect(body.ok).toBe(false);
+    expect(body.error).toMatch(/text/);
   });
 
   it("voice.stream.poll rejects unknown streamId with a clear error", async () => {

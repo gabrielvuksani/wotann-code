@@ -87,6 +87,11 @@ ios/fastlane/screenshots
 ios/fastlane/test_output
 *.xcuserstate
 
+# Android signing material — committed builds use GitHub Secrets.
+android/**/*.jks
+android/**/*.keystore
+android/**/keystore.properties
+
 # Orphan xcodeproj bundles (xcodegen leaves these behind after regeneration)
 ios/WOTANN */
 
@@ -491,3 +496,6 @@ docs/TAURI_RUST_*.md
 *.archived.md
 .filter-replacements
 .filter-repo-msg-callback.py
+
+# Android gradle corruption-quarantine dirs (auto-generated)
+android/.gradle.corrupt-*/

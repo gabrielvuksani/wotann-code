@@ -17,8 +17,9 @@
  *     at the offending task IDs.
  *
  * Quality bars:
- *   - QB #6  honest stubs: missing taskRunner → echo-fixture; cycle/unknown-
- *     dep returns {ok:false, error}; never silent success.
+ *   - QB #6  honest failures: unsupported task types return {ok:false,error}
+ *     instead of pretending success. Built-in runner only handles pure,
+ *     deterministic DAG primitives.
  *   - QB #7  per-call state: Run state is built per `runDag` call; no globals.
  *   - QB #13 env guard: zero env reads.
  *   - QB #14 verification: tests cover happy path, cycle rejection, parallel
@@ -159,7 +160,7 @@ export async function runDag(dag: Dag, options: RunDagOptions = {}): Promise<Dag
       error: planResult.error,
     };
   }
-  const runner = options.runner ?? echoFixtureRunner;
+  const runner = options.runner ?? builtInPureRunner;
   const stopOnFirstFailure = options.stopOnFirstFailure !== false;
   const taskById = new Map<string, DagTask>();
   for (const t of dag.tasks) taskById.set(t.id, t);
@@ -211,17 +212,26 @@ async function runOne(
   }
 }
 
-// ── Honest test fixture ─────────────────────────────────────
+// ── Built-in pure runner ────────────────────────────────────
 
-async function echoFixtureRunner(input: TaskRunInput): Promise<TaskRunOutput> {
-  return {
-    ok: true,
-    output: {
-      _fixture: true,
-      taskId: input.task.id,
-      type: input.task.type,
-      deps: input.task.deps,
-      priorCount: input.priorResults.size,
-    },
-  };
+async function builtInPureRunner(input: TaskRunInput): Promise<TaskRunOutput> {
+  switch (input.task.type) {
+    case "noop":
+      return { ok: true, output: null };
+    case "constant":
+    case "value":
+      return { ok: true, output: input.task.params?.["value"] ?? null };
+    case "join": {
+      const joined = Object.fromEntries(
+        input.task.deps.map((dep) => [dep, input.priorResults.get(dep)?.output ?? null]),
+      );
+      return { ok: true, output: joined };
+    }
+    default:
+      return {
+        ok: false,
+        output: null,
+        error: `dag-runner: unsupported task type "${input.task.type}" without a supplied runner`,
+      };
+  }
 }

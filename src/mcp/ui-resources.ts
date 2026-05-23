@@ -36,6 +36,12 @@
  *   (wired in the same commit).
  */
 
+import {
+  buildA2UISandboxHtml,
+  parseA2UISurfaceUpdate,
+  type A2UIMessage,
+} from "../design/a2ui.js";
+
 // ── Types ─────────────────────────────────────────────────────────────────
 
 /**
@@ -76,6 +82,7 @@ export type UiResourceHandler = (uri: string) => UiResourceContent;
 const MEMORY_BROWSER_URI = "ui://wotann/memory-browser";
 const COST_PREVIEW_URI = "ui://wotann/cost-preview";
 const EDITOR_DIFF_URI = "ui://wotann/editor-diff";
+const LIVE_CANVAS_URI = "ui://wotann/live-canvas";
 
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 
@@ -197,6 +204,60 @@ function renderEditorDiff(uri: string): UiResourceContent {
   };
 }
 
+function renderLiveCanvas(uri: string): UiResourceContent {
+  const payload = readQueryParam(uri, "payload");
+  if (payload === null) {
+    return {
+      uri,
+      mimeType: MCP_APP_MIME,
+      text: wrapHtmlShell({
+        title: "WOTANN Live Canvas",
+        capabilities: ["a2ui.surfaceUpdate", "a2ui.dataModelPatch", "a2ui.surfaceRemove"],
+        body: [
+          "<h1>Live Canvas</h1>",
+          "<p>Ready for A2UI surface updates. Agents can mount a concrete surface by",
+          "returning a <code>ui://wotann/live-canvas?payload=...</code> resource URI",
+          "generated with <code>makeLiveCanvasResourceUri()</code>.</p>",
+          '<div id="surface"></div>',
+        ].join("\n"),
+      }),
+    };
+  }
+
+  const decoded = decodeBase64UrlJson(payload);
+  if (decoded === null) {
+    return renderLiveCanvasError(uri, "payload is not valid base64url JSON");
+  }
+
+  const parsed = parseA2UISurfaceUpdate(decoded);
+  if (!parsed.ok) {
+    return renderLiveCanvasError(
+      uri,
+      parsed.issues.map((issue) => `${issue.code}: ${issue.message}`).join("; "),
+    );
+  }
+  return {
+    uri,
+    mimeType: MCP_APP_MIME,
+    text: buildA2UISandboxHtml(parsed.message.surface),
+  };
+}
+
+function renderLiveCanvasError(uri: string, reason: string): UiResourceContent {
+  return {
+    uri,
+    mimeType: MCP_APP_MIME,
+    text: wrapHtmlShell({
+      title: "WOTANN Live Canvas — invalid A2UI payload",
+      capabilities: ["a2ui.surfaceUpdate"],
+      body: [
+        "<h1>Live Canvas payload rejected</h1>",
+        `<p>${escapeHtml(reason)}</p>`,
+      ].join("\n"),
+    }),
+  };
+}
+
 // ── Registry ──────────────────────────────────────────────────────────────
 
 const DESCRIPTORS: readonly UiResourceDescriptor[] = [
@@ -218,12 +279,19 @@ const DESCRIPTORS: readonly UiResourceDescriptor[] = [
     description: "Side-by-side diff viewer for agent edits with accept/reject.",
     mimeType: MCP_APP_MIME,
   },
+  {
+    uri: LIVE_CANVAS_URI,
+    title: "Live Canvas",
+    description: "Renders sanitized A2UI HTML/CSS/JS surfaces from agent output.",
+    mimeType: MCP_APP_MIME,
+  },
 ];
 
 const HANDLERS: ReadonlyMap<string, UiResourceHandler> = new Map<string, UiResourceHandler>([
   [MEMORY_BROWSER_URI, renderMemoryBrowser],
   [COST_PREVIEW_URI, renderCostPreview],
   [EDITOR_DIFF_URI, renderEditorDiff],
+  [LIVE_CANVAS_URI, renderLiveCanvas],
 ]);
 
 /** List all registered MCP UI resources for `resources/list`. */
@@ -244,4 +312,27 @@ export function readUiResource(uri: string): UiResourceContent | null {
   const handler = HANDLERS.get(base);
   if (!handler) return null;
   return handler(uri);
+}
+
+export function makeLiveCanvasResourceUri(message: A2UIMessage): string {
+  return `${LIVE_CANVAS_URI}?payload=${encodeBase64UrlJson(message)}`;
+}
+
+function readQueryParam(uri: string, name: string): string | null {
+  const queryStart = uri.indexOf("?");
+  if (queryStart === -1) return null;
+  const params = new URLSearchParams(uri.slice(queryStart + 1));
+  return params.get(name);
+}
+
+function encodeBase64UrlJson(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+}
+
+function decodeBase64UrlJson(value: string): unknown | null {
+  try {
+    return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as unknown;
+  } catch {
+    return null;
+  }
 }

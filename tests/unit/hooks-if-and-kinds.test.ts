@@ -6,8 +6,13 @@
 import { describe, it, expect } from "vitest";
 import {
   HookEngine,
+  defineCommandHook,
+  defineMcpToolHook,
   definePromptHook,
   defineAgentHook,
+  expandHookPlaceholders,
+  normalizeHookResult,
+  shouldAsyncRewake,
   type HookHandler,
 } from "../../src/hooks/engine.js";
 
@@ -216,6 +221,128 @@ describe("defineAgentHook (C14 agent kind)", () => {
     const result = await engine.fire({ event: "PreToolUse", toolName: "Bash" });
     expect(result.action).toBe("warn");
     expect(result.message).toMatch(/consulted/);
+  });
+
+  describe("Hook Engine v2 universal output schema", () => {
+    it("maps continue:false to a blocking result with stopReason", async () => {
+      const engine = new HookEngine("standard");
+      engine.register({
+        name: "UniversalStop",
+        event: "PreToolUse",
+        profile: "standard",
+        handler: () => ({
+          action: "allow",
+          continue: false,
+          stopReason: "policy says stop",
+        }),
+      });
+
+      const result = await engine.fire({ event: "PreToolUse" });
+      expect(result.action).toBe("block");
+      expect(result.message).toBe("policy says stop");
+    });
+
+    it("maps decision:deny to block", () => {
+      const result = normalizeHookResult({
+        action: "allow",
+        decision: "deny",
+        message: "denied",
+      });
+      expect(result.action).toBe("block");
+      expect(result.message).toBe("denied");
+    });
+
+    it("surfaces systemMessage as a warning while continuing", async () => {
+      const engine = new HookEngine("standard");
+      engine.register({
+        name: "SystemContext",
+        event: "UserPromptSubmit",
+        profile: "standard",
+        handler: () => ({
+          action: "allow",
+          systemMessage: "load extra policy",
+        }),
+      });
+
+      const result = await engine.fire({ event: "UserPromptSubmit", content: "hi" });
+      expect(result.action).toBe("warn");
+      expect(result.message).toContain("load extra policy");
+    });
+
+    it("detects async rewake exit code 2 by default", () => {
+      expect(shouldAsyncRewake({ action: "allow", asyncRewake: {} }, 2)).toBe(true);
+      expect(shouldAsyncRewake({ action: "allow", asyncRewake: {} }, 0)).toBe(false);
+    });
+
+    it("expands Claude-compatible hook placeholders", () => {
+      const out = expandHookPlaceholders(
+        "${CLAUDE_PROJECT_DIR}:${CLAUDE_PLUGIN_ROOT}:${CLAUDE_PLUGIN_DATA}",
+        {
+          projectDir: "/repo",
+          pluginRoot: "/plugins/p",
+          pluginData: "/data/p",
+        },
+      );
+      expect(out).toBe("/repo:/plugins/p:/data/p");
+    });
+  });
+
+  describe("Hook Engine v2 command and MCP hook kinds", () => {
+    it("builds command hooks", async () => {
+      const engine = new HookEngine("standard");
+      engine.register(
+        defineCommandHook({
+          name: "CommandPolicy",
+          event: "Setup",
+          profile: "standard",
+          run: () => ({ action: "warn", message: "setup command ran" }),
+        }),
+      );
+
+      expect(engine.getHooksByKind("command")).toHaveLength(1);
+      const result = await engine.fire({ event: "Setup" });
+      expect(result.action).toBe("warn");
+      expect(result.message).toContain("setup command ran");
+    });
+
+    it("builds mcp_tool hooks", async () => {
+      const engine = new HookEngine("standard");
+      engine.register(
+        defineMcpToolHook({
+          name: "McpAudit",
+          profile: "standard",
+          inspect: (payload) => ({
+            action: payload.toolName === "danger" ? "block" : "allow",
+            message: "mcp audited",
+          }),
+        }),
+      );
+
+      expect(engine.getHooksByKind("mcp_tool")).toHaveLength(1);
+      const result = await engine.fire({ event: "mcp_tool", toolName: "danger" });
+      expect(result.action).toBe("block");
+      expect(result.message).toContain("mcp audited");
+    });
+  });
+
+  describe("Hook Engine v2 lifecycle producers", () => {
+    it("fires ConfigChange when the hook profile changes", async () => {
+      const engine = new HookEngine("minimal");
+      let observed = "";
+      engine.register({
+        name: "ObserveConfig",
+        event: "ConfigChange",
+        profile: "minimal",
+        handler: (payload) => {
+          observed = payload.content ?? "";
+          return { action: "allow" };
+        },
+      });
+
+      engine.setProfile("standard");
+      await Promise.resolve();
+      expect(observed).toContain("minimal -> standard");
+    });
   });
 
   it("marks hook kind as agent for UI surfaces", () => {

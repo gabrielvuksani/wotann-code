@@ -46,6 +46,13 @@ describe("firstProviderKey()", () => {
     expect(typeof defaults.label).toBe("string");
   });
 
+  it("uses the first provider as getProviderDefaults fallback for empty or unknown providers", () => {
+    const fallback = PROVIDER_DEFAULTS[firstProviderKey()];
+    expect(getProviderDefaults(undefined)).toBe(fallback);
+    expect(getProviderDefaults(null)).toBe(fallback);
+    expect(getProviderDefaults("not-a-provider")).toBe(fallback);
+  });
+
   it("is deterministic — repeated calls return the same key", () => {
     const a = firstProviderKey();
     const b = firstProviderKey();

@@ -9,7 +9,7 @@
  * list. This module isolates the Tauri-event plumbing so the React
  * tree stays unaware of the IPC mechanism.
  *
- * Lazy import of `@tauri-apps/api/event`:
+ * Runtime-gated import of `@tauri-apps/api/event`:
  *   1. Unit tests run in a jsdom environment without Tauri injected.
  *   2. Dev-mode preview via plain `vite` also lacks the runtime.
  * Both contexts must be allowed to import this module without throwing
@@ -36,6 +36,10 @@ export interface CursorOverlaySource {
 }
 
 const OVERLAY_EVENT_NAME = "cursor-overlay:set-sessions" as const;
+
+function isInsideTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
 
 /**
  * Reduce a heterogeneous fleet snapshot to the session IDs that should
@@ -86,6 +90,9 @@ export function sessionIdsEqual(
 export async function emitOverlaySessions(
   sessionIds: readonly string[],
 ): Promise<boolean> {
+  if (!isInsideTauri()) {
+    return false;
+  }
   try {
     const eventMod = await import("@tauri-apps/api/event");
     await eventMod.emit(OVERLAY_EVENT_NAME, {

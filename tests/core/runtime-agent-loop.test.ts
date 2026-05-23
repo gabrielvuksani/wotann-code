@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { runAgent, type AgentEvent } from "../../src/core/runtime-agent-loop.js";
+import { defineInputGuardrail, defineToolGuardrail } from "../../src/guardrails/tripwire.js";
 import type { StreamChunk } from "../../src/providers/types.js";
 import type { WotannQueryOptions } from "../../src/core/types.js";
 
@@ -86,6 +87,7 @@ describe("runtime-agent-loop runAgent", () => {
     // The second query() must see the grown context: assistant text +
     // assistant tool-call + tool result (codex function_call round-trip).
     const secondCtx = fq.seen()[1]?.context ?? [];
+    expect(secondCtx.some((m) => m.role === "user" && m.content === "list files")).toBe(true);
     expect(secondCtx.some((m) => m.role === "tool" && m.toolCallId === "call_1")).toBe(true);
     expect(
       secondCtx.some((m) => m.role === "assistant" && m.toolCallId === "call_1"),
@@ -205,5 +207,165 @@ describe("runtime-agent-loop runAgent", () => {
     const resIdx = events.findIndex((e) => e.kind === "tool_result");
     expect(useIdx).toBeGreaterThanOrEqual(0);
     expect(resIdx).toBeGreaterThan(useIdx);
+  });
+
+  it("corrects common malformed tool inputs before guardrails and execution", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c1", toolInput: { cmd: "pwd" } },
+        { type: "done", content: "" },
+      ],
+      [{ type: "done", content: "" }],
+    ]);
+    const executed: Record<string, unknown>[] = [];
+
+    for await (const _ev of runAgent({
+      prompt: "run pwd",
+      context: [],
+      query: fq.query,
+      executeTool: async (_name, input) => {
+        executed.push(input);
+        return "ok";
+      },
+    })) {
+      void _ev;
+    }
+
+    expect(executed).toEqual([{ command: "pwd" }]);
+  });
+
+  it("breaks repeated identical tool-call doom loops", async () => {
+    const repeatedTurn: StreamChunk[] = [
+      { type: "tool_use", content: "", toolName: "Bash", toolCallId: "c", toolInput: { command: "npm test" } },
+      { type: "done", content: "" },
+    ];
+    const fq = fakeQuery([repeatedTurn, repeatedTurn, repeatedTurn, repeatedTurn]);
+    const events: AgentEvent[] = [];
+
+    for await (const ev of runAgent({
+      prompt: "fix tests",
+      context: [],
+      maxIterations: 8,
+      query: fq.query,
+      executeTool: async () => "same failure",
+    })) {
+      events.push(ev);
+    }
+
+    expect(fq.callCount()).toBe(3);
+    expect(
+      events.some(
+        (event) => "type" in event && event.type === "error" && event.content.includes("Doom-loop"),
+      ),
+    ).toBe(true);
+  });
+
+  it("generates a stable per-turn tool id when an adapter omits toolCallId", async () => {
+    const fq = fakeQuery([
+      [
+        { type: "tool_use", content: "", toolName: "Read", toolInput: { file_path: "x" } },
+        { type: "done", content: "" },
+      ],
+      [{ type: "done", content: "" }],
+    ]);
+
+    const events: Array<Record<string, unknown>> = [];
+    for await (const ev of runAgent({
+      prompt: "x",
+      context: [],
+      query: fq.query,
+      executeTool: async () => "ok",
+    })) {
+      events.push(ev as unknown as Record<string, unknown>);
+    }
+
+    expect(events.some((e) => e.kind === "tool_result" && e.toolCallId === "tool_1_1")).toBe(
+      true,
+    );
+    const secondCtx = fq.seen()[1]?.context ?? [];
+    expect(secondCtx.some((m) => m.role === "tool" && m.toolCallId === "tool_1_1")).toBe(true);
+  });
+
+  it("blocks an input guardrail before calling the model", async () => {
+    const fq = fakeQuery([[{ type: "text", content: "should not run" }]]);
+    const events: AgentEvent[] = [];
+
+    for await (const ev of runAgent({
+      prompt: "contains sk-secret",
+      context: [],
+      query: fq.query,
+      executeTool: async () => "unused",
+      guardrails: [
+        defineInputGuardrail({
+          name: "no-secrets",
+          evaluate: (target) => ({
+            tripwireTriggered: target.scope === "input" && target.prompt.includes("sk-"),
+            message: "secret-like prompt",
+          }),
+        }),
+      ],
+    })) {
+      events.push(ev);
+    }
+
+    expect(fq.callCount()).toBe(0);
+    expect(events).toEqual([
+      { type: "error", content: "[Guardrail] secret-like prompt", stopReason: "error" },
+    ]);
+  });
+
+  it("returns a guardrail tool result without executing the blocked tool", async () => {
+    const fq = fakeQuery([
+      [
+        {
+          type: "tool_use",
+          content: "",
+          toolName: "Bash",
+          toolCallId: "danger",
+          toolInput: { command: "git push --force origin main" },
+        },
+        { type: "done", content: "" },
+      ],
+      [{ type: "done", content: "" }],
+    ]);
+    let executed = false;
+    const events: AgentEvent[] = [];
+
+    for await (const ev of runAgent({
+      prompt: "ship it",
+      context: [],
+      query: fq.query,
+      executeTool: async () => {
+        executed = true;
+        return "ran";
+      },
+      guardrails: [
+        defineToolGuardrail({
+          name: "no-force-push",
+          evaluate: (target) => ({
+            tripwireTriggered:
+              target.scope === "tool" &&
+              target.toolName === "Bash" &&
+              String(target.args["command"]).includes("push --force"),
+            message: "force push blocked",
+          }),
+        }),
+      ],
+    })) {
+      events.push(ev);
+    }
+
+    expect(executed).toBe(false);
+    expect(
+      events.some(
+        (event) =>
+          "kind" in event &&
+          event.kind === "tool_result" &&
+          event.result === "[Guardrail] force push blocked",
+      ),
+    ).toBe(true);
+    expect(fq.seen()[1]?.context.some((message) => message.content === "[Guardrail] force push blocked")).toBe(
+      true,
+    );
   });
 });

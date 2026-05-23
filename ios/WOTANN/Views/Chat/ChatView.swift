@@ -129,7 +129,7 @@ struct ChatViewContent: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { chatToolbar }
         .fullScreenCover(isPresented: $showVoiceInline) {
-            VoiceInlineSheet { text in
+            VoiceInlineSheet(rpcClient: connectionManager.rpcClient) { text in
                 viewModel.inputText = text
                 viewModel.sendMessage()
             }

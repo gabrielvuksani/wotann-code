@@ -47,7 +47,7 @@ describe("makeHandoff", () => {
     const h = makeHandoff({ agentId: agentB_id, agentName: "billing" });
     expect(h.agentId).toBe(agentB_id);
     expect(h.agentName).toBe("billing");
-    expect(h.toolName).toBe("handoff_to_billing");
+    expect(h.toolName).toBe("transfer_to_billing");
     expect(h.toolDescription).toContain("billing");
   });
 
@@ -224,6 +224,20 @@ describe("performHandoff", () => {
     expect(result.context.to).toBe(agentB_id);
     expect(result.context.performedAt).toBe(1234);
     expect(result.context.handoff).toBe(handoff);
+  });
+
+  it("invokes onHandoff after filtering with the final downstream input", async () => {
+    let observed = "";
+    const withCallback = makeHandoff({
+      agentId: agentB_id,
+      agentName: "billing",
+      onHandoff: (result) => {
+        const downstream = result.downstreamInput.input_items ?? [];
+        observed = `${result.context.from}->${result.context.to}:${downstream.length}`;
+      },
+    });
+    await performHandoff(agentA_id, agentB_id, withCallback, data);
+    expect(observed).toBe("agent-a->agent-b:2");
   });
 
   it("rejects no-op handoff where from === to", async () => {

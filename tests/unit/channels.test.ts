@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { DMPairingManager, NodeRegistry, WebChatAdapter } from "../../src/channels/adapter.js";
+import { ChannelGateway, type ChannelAdapter, type ChannelMessage } from "../../src/channels/gateway.js";
 import { KairosDaemon } from "../../src/daemon/kairos.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -158,6 +159,94 @@ describe("Multi-Channel Messaging (Phase 13)", () => {
   });
 
   describe("Channel gateway integration", () => {
+    class MemoryAdapter implements ChannelAdapter {
+      readonly type = "slack";
+      readonly name = "memory-slack";
+      connected = true;
+      readonly sent: { channelId: string; content: string; replyTo?: string }[] = [];
+      private handler: ((message: ChannelMessage) => void) | null = null;
+
+      async send(channelId: string, content: string, replyTo?: string): Promise<boolean> {
+        this.sent.push({ channelId, content, ...(replyTo ? { replyTo } : {}) });
+        return this.connected;
+      }
+
+      onMessage(handler: (message: ChannelMessage) => void): void {
+        this.handler = handler;
+      }
+
+      async connect(): Promise<boolean> {
+        this.connected = true;
+        return true;
+      }
+
+      async disconnect(): Promise<void> {
+        this.connected = false;
+      }
+
+      receive(message: ChannelMessage): void {
+        this.handler?.(message);
+      }
+    }
+
+    it("agent-initiated messages require pairing for unknown DM recipients", async () => {
+      const gateway = new ChannelGateway({ requirePairing: true, allowedChannels: ["slack"] });
+      const adapter = new MemoryAdapter();
+      gateway.registerAdapter(adapter);
+
+      const result = await gateway.sendAgentMessage({
+        channelType: "slack",
+        channelId: "C1",
+        recipientId: "U1",
+        content: "real response",
+        replyTo: "m1",
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.ok === false ? result.reason : "").toBe("pairing_required");
+      expect(result.ok === false ? result.pairingCode : undefined).toMatch(/^[A-Z0-9]{6}$/);
+      expect(adapter.sent).toHaveLength(1);
+      expect(adapter.sent[0]?.content).toContain("pairing code");
+      expect(adapter.sent[0]?.content).not.toContain("real response");
+    });
+
+    it("agent-initiated messages deliver after the recipient is verified", async () => {
+      const gateway = new ChannelGateway({ requirePairing: true, allowedChannels: ["slack"] });
+      const adapter = new MemoryAdapter();
+      gateway.registerAdapter(adapter);
+      gateway.verifySender("U1");
+
+      const result = await gateway.sendAgentMessage({
+        channelType: "slack",
+        channelId: "C1",
+        recipientId: "U1",
+        content: "Build complete",
+      });
+
+      expect(result.ok).toBe(true);
+      expect(adapter.sent).toEqual([{ channelId: "C1", content: "Build complete" }]);
+    });
+
+    it("creates a Message-tool sender bound to the active conversation", async () => {
+      const gateway = new ChannelGateway({ requirePairing: true, allowedChannels: ["slack"] });
+      const adapter = new MemoryAdapter();
+      gateway.registerAdapter(adapter);
+      gateway.verifySender("U1");
+
+      const sendMessage = gateway.createMessageToolSender({
+        id: "m1",
+        channelType: "slack",
+        channelId: "C1",
+        senderId: "U1",
+        content: "hello",
+        timestamp: Date.now(),
+      });
+      const result = await sendMessage({ content: "Follow-up" });
+
+      expect(result.ok).toBe(true);
+      expect(adapter.sent).toEqual([{ channelId: "C1", content: "Follow-up", replyTo: "m1" }]);
+    });
+
     it("receives and responds to a webchat message end-to-end", async () => {
       cleanupDir = mkdtempSync(join(tmpdir(), "wotann-channels-"));
       const daemon = new KairosDaemon(join(cleanupDir, "logs"));

@@ -179,6 +179,79 @@ final class EpisodesService {
             Self.log.error("episodes.patterns failed: \(msg, privacy: .public)")
         }
     }
+
+    // MARK: - Lifecycle
+
+    func start(title: String, taskDescription: String) async -> String? {
+        guard let rpcClient else {
+            errorMessage = "RPC client not configured."
+            return nil
+        }
+        do {
+            let id = try await rpcClient.startEpisode(title: title, taskDescription: taskDescription)
+            errorMessage = nil
+            return id
+        } catch {
+            let msg = error.localizedDescription
+            errorMessage = "Could not start episode: \(msg)"
+            Self.log.error("episodes.start failed: \(msg, privacy: .public)")
+            return nil
+        }
+    }
+
+    @discardableResult
+    func recordEvent(
+        episodeId: String,
+        type: String,
+        description: String,
+        file: String? = nil,
+        tokensUsed: Int? = nil,
+        cost: Double? = nil
+    ) async -> Bool {
+        guard let rpcClient else {
+            errorMessage = "RPC client not configured."
+            return false
+        }
+        do {
+            try await rpcClient.recordEpisodeEvent(
+                episodeId: episodeId,
+                type: type,
+                description: description,
+                file: file,
+                tokensUsed: tokensUsed,
+                cost: cost
+            )
+            errorMessage = nil
+            return true
+        } catch {
+            let msg = error.localizedDescription
+            errorMessage = "Could not record episode event: \(msg)"
+            Self.log.error("episodes.recordEvent failed: \(msg, privacy: .public)")
+            return false
+        }
+    }
+
+    func complete(id: String, outcome: EpisodeOutcome) async -> EpisodeFull? {
+        guard let rpcClient else {
+            errorMessage = "RPC client not configured."
+            return nil
+        }
+        do {
+            guard let object = try await rpcClient.completeEpisode(id: id, outcome: outcome.rawValue) else {
+                detail = nil
+                return nil
+            }
+            let completed = EpisodeFull(rpcObject: object)
+            detail = completed
+            errorMessage = nil
+            return completed
+        } catch {
+            let msg = error.localizedDescription
+            errorMessage = "Could not complete episode: \(msg)"
+            Self.log.error("episodes.complete failed: \(msg, privacy: .public)")
+            return nil
+        }
+    }
 }
 
 // MARK: - Models

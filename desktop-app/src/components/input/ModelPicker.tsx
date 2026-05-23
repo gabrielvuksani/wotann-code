@@ -4,11 +4,28 @@
  * Designed to sit in the Header and open downward.
  */
 
+import type { CSSProperties } from "react";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useStore } from "../../store";
 import { color } from "../../design/tokens.generated";
 
-export function ModelPicker() {
+interface ModelPickerProps {
+  readonly buttonClassName?: string;
+  readonly buttonStyle?: CSSProperties;
+  readonly emptyLabel?: string;
+  readonly ariaAction?: string;
+  readonly showStatusDot?: boolean;
+  readonly placement?: "bottom" | "top";
+}
+
+export function ModelPicker({
+  buttonClassName = "btn-press",
+  buttonStyle,
+  emptyLabel = "No model",
+  ariaAction = "Click to change.",
+  showStatusDot = true,
+  placement = "bottom",
+}: ModelPickerProps = {}) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const ref = useRef<HTMLDivElement>(null);
@@ -105,12 +122,13 @@ export function ModelPicker() {
 
   const activeProvider = providers.find((p) => p.id === currentProvider);
   const activeModel = activeProvider?.models.find((m) => m.id === currentModel);
+  const displayLabel = activeModel?.name ?? (currentModel || emptyLabel);
 
   return (
     <div className="relative" ref={ref} onKeyDown={handleKeyDown}>
       <button
         onClick={() => setOpen(!open)}
-        className="btn-press"
+        className={buttonClassName}
         style={{
           display: "flex",
           alignItems: "center",
@@ -123,14 +141,17 @@ export function ModelPicker() {
           border: "1px solid rgba(255,255,255,0.06)",
           cursor: "pointer",
           transition: "background 150ms ease, border-color 150ms ease",
+          ...buttonStyle,
         }}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`Current model: ${activeModel?.name ?? currentModel}. Click to change.`}
+        aria-label={`Current model: ${displayLabel}. ${ariaAction}`}
       >
-        <span style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--green)", flexShrink: 0 }} aria-hidden="true" />
+        {showStatusDot && (
+          <span style={{ width: 5, height: 5, borderRadius: "50%", background: "var(--green)", flexShrink: 0 }} aria-hidden="true" />
+        )}
         <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {activeModel?.name ?? (currentModel || "No model")}
+          {displayLabel}
         </span>
         <svg width="8" height="8" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }} aria-hidden="true">
           <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
@@ -141,7 +162,7 @@ export function ModelPicker() {
         <div
           className="absolute z-50 animate-scaleIn"
           style={{
-            top: "100%",
+            ...(placement === "top" ? { bottom: "100%" } : { top: "100%" }),
             right: 0,
             marginTop: 4,
             width: 280,

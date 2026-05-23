@@ -11,29 +11,25 @@ import { createCodexAdapter } from "./codex-adapter.js";
 import { createCopilotAdapter } from "./copilot-adapter.js";
 import { createOllamaAdapter } from "./ollama-adapter.js";
 import { createOpenAIAdapter, createOpenAICompatAdapter } from "./openai-compat-adapter.js";
+import {
+  createAzureOpenAIAdapter,
+  createBedrockAdapter,
+  createVertexOpenAIAdapter,
+} from "./cloud-adapters.js";
 import { createGeminiNativeAdapter } from "./gemini-native-adapter.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { createOpenCodeSstAdapter } from "./opencode-sst-adapter.js";
 import { createPublicTierFallbackChain } from "./public-tier/fallback-chain.js";
-
-const LONG_TAIL_BASE_URLS: Readonly<Record<string, string>> = {
-  mistral: "https://api.mistral.ai/v1",
-  deepseek: "https://api.deepseek.com/v1",
-  xai: "https://api.x.ai/v1",
-  groq: "https://api.groq.com/openai/v1",
-  free: "https://api.groq.com/openai/v1",
-  cerebras: "https://api.cerebras.ai/v1",
-  together: "https://api.together.xyz/v1",
-  fireworks: "https://api.fireworks.ai/inference/v1",
-  perplexity: "https://api.perplexity.ai",
-  sambanova: "https://api.sambanova.ai/v1",
-  nvidia: "https://integrate.api.nvidia.com/v1",
-};
 import { ModelRouter } from "./model-router.js";
 import { RateLimitManager } from "./rate-limiter.js";
 import { AgentBridge } from "../core/agent-bridge.js";
 import { AccountPool } from "./account-pool.js";
 import { getModelContextConfig, isExtendedContextEnabled } from "../context/limits.js";
+import {
+  loadRuntimeProviderDefaults,
+  runtimeRegistrationsToDefaults,
+  type RuntimeProviderLoadOptions,
+} from "./adapter-registry.js";
 
 export interface ProviderInfrastructure {
   readonly adapters: ReadonlyMap<ProviderName, ProviderAdapter>;
@@ -43,9 +39,14 @@ export interface ProviderInfrastructure {
   readonly bridge: AgentBridge;
 }
 
+export interface ProviderInfrastructureOptions {
+  readonly runtimeProviders?: RuntimeProviderLoadOptions;
+}
+
 export function createProviderInfrastructure(
   discoveredProviders: readonly ProviderAuth[],
   accountPool?: AccountPool,
+  options: ProviderInfrastructureOptions = {},
 ): ProviderInfrastructure {
   const adapters = new Map<ProviderName, ProviderAdapter>();
   const ollamaModels: string[] = [];
@@ -53,13 +54,34 @@ export function createProviderInfrastructure(
   if (!accountPool && resolvedAccountPool.size() === 0) {
     resolvedAccountPool.discoverFromEnv();
   }
+  const runtimeProviderResult = loadRuntimeProviderDefaults(options.runtimeProviders);
+  const runtimeDefaults = runtimeRegistrationsToDefaults(runtimeProviderResult.loaded);
+  const providerDefaults = {
+    ...PROVIDER_DEFAULTS,
+    ...runtimeDefaults,
+  } satisfies Readonly<Record<string, (typeof PROVIDER_DEFAULTS)[string]>>;
+  const runtimeCapabilities = new Map(
+    runtimeProviderResult.loaded.map((registration) => [
+      registration.manifest.provider,
+      registration.capabilities,
+    ]),
+  );
+  const runtimeAuths = runtimeProviderResult.loaded
+    .map((registration) => registration.auth)
+    .filter((auth): auth is ProviderAuth => auth !== undefined);
+  const auths = [
+    ...discoveredProviders,
+    ...runtimeAuths.filter(
+      (runtimeAuth) => !discoveredProviders.some((auth) => auth.provider === runtimeAuth.provider),
+    ),
+  ];
 
   const getMaxContextWindow = (provider: ProviderName, model: string): number =>
     getModelContextConfig(model, provider, {
       enableExtendedContext: isExtendedContextEnabled(provider, model),
     }).maxContextTokens;
 
-  for (const auth of discoveredProviders) {
+  for (const auth of auths) {
     if (adapters.has(auth.provider)) continue;
 
     switch (auth.provider) {
@@ -133,6 +155,9 @@ export function createProviderInfrastructure(
           adapters.set("gemini", createGeminiNativeAdapter(auth.token));
         }
         break;
+      case "vertex":
+        adapters.set("vertex", createVertexOpenAIAdapter(auth.token, auth.models));
+        break;
       case "huggingface":
         adapters.set(
           "huggingface",
@@ -205,54 +230,67 @@ export function createProviderInfrastructure(
         // an OpenAI-compatible provider against `openrouter.ai/api/v1`.
         // Default model is a free, capable Llama variant so first-run
         // works without a paid plan; users override per-call.
-        adapters.set(
-          "openrouter",
-          createOpenAICompatAdapter({
-            provider: "openrouter",
-            baseUrl: "https://openrouter.ai/api/v1",
-            apiKey: auth.token,
-            // Wave A2: derive from PROVIDER_DEFAULTS source-of-truth.
-            defaultModel: PROVIDER_DEFAULTS["openrouter"]!.defaultModel,
-            models: auth.models,
-            capabilities: {
-              supportsComputerUse: false,
-              supportsToolCalling: true,
-              // Vision support is per-model on OpenRouter (claude-*, gpt-4o-*,
-              // gemini-* support it; llama-* generally don't). Default to
-              // false so unaware callers don't attach images that get dropped;
-              // the model-router can flip this when a vision-capable model is
-              // explicitly chosen.
-              supportsVision: false,
-              supportsStreaming: true,
-              supportsThinking: false,
-              // OpenRouter supports models up to 2M ctx (Gemini Pro 1.5);
-              // declare the conservative 200K floor that most flagship
-              // models offer so capacity assumptions don't over-promise.
-              maxContextWindow: 200_000,
-            },
-          }),
-        );
-        break;
-      default: {
-        const baseUrl = LONG_TAIL_BASE_URLS[auth.provider];
-        const defaults = PROVIDER_DEFAULTS[auth.provider];
-        if (baseUrl && defaults) {
+        {
+          const defaults = PROVIDER_DEFAULTS["openrouter"]!;
+          if (!defaults.baseUrl) {
+            throw new Error("OpenRouter provider defaults are missing baseUrl");
+          }
           adapters.set(
-            auth.provider,
+            "openrouter",
             createOpenAICompatAdapter({
-              provider: auth.provider,
-              baseUrl,
+              provider: "openrouter",
+              baseUrl: defaults.baseUrl,
               apiKey: auth.token,
               defaultModel: defaults.defaultModel,
               models: auth.models,
               capabilities: {
                 supportsComputerUse: false,
                 supportsToolCalling: true,
+                // Vision support is per-model on OpenRouter (claude-*, gpt-4o-*,
+                // gemini-* support it; llama-* generally don't). Default to
+                // false so unaware callers don't attach images that get dropped;
+                // the model-router can flip this when a vision-capable model is
+                // explicitly chosen.
                 supportsVision: false,
                 supportsStreaming: true,
                 supportsThinking: false,
-                maxContextWindow: getMaxContextWindow(auth.provider, defaults.defaultModel),
+                // OpenRouter supports models up to 2M ctx (Gemini Pro 1.5);
+                // declare the conservative 200K floor that most flagship
+                // models offer so capacity assumptions don't over-promise.
+                maxContextWindow: 200_000,
               },
+            }),
+          );
+        }
+        break;
+      case "azure":
+        adapters.set("azure", createAzureOpenAIAdapter(auth.token, auth.models));
+        break;
+      case "bedrock":
+        adapters.set("bedrock", createBedrockAdapter(auth.token, auth.models));
+        break;
+      default: {
+        const defaults = providerDefaults[auth.provider];
+        if (defaults?.baseUrl) {
+          const defaultCapabilities = runtimeCapabilities.get(auth.provider) ?? {
+            supportsComputerUse: false,
+            supportsToolCalling: true,
+            supportsVision: false,
+            supportsStreaming: true,
+            supportsThinking: false,
+            maxContextWindow:
+              defaults.modelContextConfigs?.[defaults.defaultModel]?.maxContextTokens ??
+              getMaxContextWindow(auth.provider, defaults.defaultModel),
+          };
+          adapters.set(
+            auth.provider,
+            createOpenAICompatAdapter({
+              provider: auth.provider,
+              baseUrl: defaults.baseUrl,
+              apiKey: auth.token,
+              defaultModel: defaults.defaultModel,
+              models: auth.models,
+              capabilities: defaultCapabilities,
             }),
           );
         }

@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createWorkspace } from "../core/workspace.js";
 import { discoverProviders, formatFullStatus } from "../providers/discovery.js";
+import { PROVIDER_DEFAULTS, type ProviderDefault } from "../providers/model-defaults.js";
 import { resolveOllamaHost } from "../providers/ollama-host.js";
 import type { ProviderStatus } from "../core/types.js";
 import {
@@ -175,18 +176,30 @@ function printProviderStatus(status: ProviderStatus): void {
 
 // ── wotann doctor ────────────────────────────────────────────
 
-export async function runDoctor(targetDir: string): Promise<void> {
+export interface DoctorOptions {
+  readonly fix?: boolean;
+}
+
+export async function runDoctor(targetDir: string, options: DoctorOptions = {}): Promise<void> {
   console.log(chalk.bold("\nWOTANN Health Check\n"));
 
   const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
+  const fixes: string[] = [];
+  const fix = options.fix === true;
 
-  const { existsSync, readFileSync, statSync } = await import("node:fs");
+  const { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } =
+    await import("node:fs");
   const { join } = await import("node:path");
   const { resolveWotannHomeSubdir } = await import("../utils/wotann-home.js");
   const { createConnection } = await import("node:net");
 
   // 1. Workspace
-  const hasWorkspace = existsSync(join(targetDir, ".wotann"));
+  const workspaceDir = join(targetDir, ".wotann");
+  if (!existsSync(workspaceDir) && fix) {
+    mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    fixes.push(`Created workspace directory ${workspaceDir}`);
+  }
+  const hasWorkspace = existsSync(workspaceDir);
   checks.push({
     name: "Workspace (.wotann/)",
     ok: hasWorkspace,
@@ -314,7 +327,12 @@ export async function runDoctor(targetDir: string): Promise<void> {
   const tokenPath = resolveWotannHomeSubdir("session-token.json");
   if (existsSync(tokenPath)) {
     try {
-      const mode = statSync(tokenPath).mode & 0o777;
+      let mode = statSync(tokenPath).mode & 0o777;
+      if (mode !== 0o600 && fix) {
+        chmodSync(tokenPath, 0o600);
+        fixes.push(`Set ${tokenPath} permissions to 0600`);
+        mode = statSync(tokenPath).mode & 0o777;
+      }
       const safe = mode === 0o600;
       checks.push({
         name: "Session token perms",
@@ -330,7 +348,12 @@ export async function runDoctor(targetDir: string): Promise<void> {
   const yamlPath = resolveWotannHomeSubdir("wotann.yaml");
   if (existsSync(yamlPath)) {
     try {
-      const mode = statSync(yamlPath).mode & 0o777;
+      let mode = statSync(yamlPath).mode & 0o777;
+      if (!(mode === 0o600 || mode === 0o400) && fix) {
+        chmodSync(yamlPath, 0o600);
+        fixes.push(`Set ${yamlPath} permissions to 0600`);
+        mode = statSync(yamlPath).mode & 0o777;
+      }
       const safe = mode === 0o600 || mode === 0o400;
       checks.push({
         name: "wotann.yaml perms",
@@ -354,10 +377,18 @@ export async function runDoctor(targetDir: string): Promise<void> {
       } catch {
         alive = false;
       }
+      if (!alive && fix) {
+        unlinkSync(pidFile);
+        fixes.push(`Removed stale daemon PID file ${pidFile}`);
+      }
       checks.push({
         name: "Daemon PID",
-        ok: alive,
-        detail: alive ? `PID ${pid} is alive` : `PID ${pid} is stale (safe to delete ${pidFile})`,
+        ok: alive || fix,
+        detail: alive
+          ? `PID ${pid} is alive`
+          : fix
+            ? `Removed stale PID ${pid}`
+            : `PID ${pid} is stale (safe to delete ${pidFile})`,
       });
     } catch {
       checks.push({ name: "Daemon PID", ok: false, detail: "PID file unreadable" });
@@ -426,6 +457,14 @@ export async function runDoctor(targetDir: string): Promise<void> {
   for (const check of checks) {
     const icon = check.ok ? chalk.green("✓") : chalk.red("✗");
     console.log(`  ${icon} ${check.name}: ${check.detail}`);
+  }
+
+  if (fixes.length > 0) {
+    console.log();
+    console.log(chalk.bold("  Applied fixes:"));
+    for (const applied of fixes) {
+      console.log(`  ${chalk.green("•")} ${applied}`);
+    }
   }
 
   const allOk = checks.every((c) => c.ok);
@@ -545,26 +584,84 @@ export async function runMagicGit(options: MagicGitOptions): Promise<void> {
 // only the first 3 models per provider): `models` lists EVERY model
 // across all active providers. Reuses the same discovery pipeline.
 
+export interface ModelCatalogModel {
+  readonly tier: "oracle" | "default" | "worker";
+  readonly model: string;
+}
+
+export interface ModelCatalogRow {
+  readonly provider: string;
+  readonly label: string;
+  readonly active: boolean;
+  readonly billing?: string;
+  readonly authMethod?: string;
+  readonly models: readonly ModelCatalogModel[];
+}
+
+export function buildModelCatalogRows(
+  defaults: Readonly<Record<string, Pick<ProviderDefault, "defaultModel" | "oracleModel" | "workerModel" | "label">>>,
+  statuses: readonly ProviderStatus[],
+): readonly ModelCatalogRow[] {
+  const statusByProvider = new Map(statuses.map((status) => [status.provider, status]));
+  return Object.entries(defaults).map(([provider, entry]) => {
+    const status = statusByProvider.get(provider);
+    const seen = new Set<string>();
+    const models: ModelCatalogModel[] = [];
+    for (const [tier, model] of [
+      ["oracle", entry.oracleModel],
+      ["default", entry.defaultModel],
+      ["worker", entry.workerModel],
+    ] as const) {
+      if (!model || seen.has(`${tier}:${model}`)) continue;
+      seen.add(`${tier}:${model}`);
+      models.push({ tier, model });
+    }
+    return {
+      provider,
+      label: entry.label ?? status?.label ?? provider,
+      active: status?.available ?? false,
+      ...(status?.billing ? { billing: status.billing } : {}),
+      ...(status?.authMethod ? { authMethod: status.authMethod } : {}),
+      models,
+    };
+  });
+}
+
 export async function runModels(): Promise<void> {
   console.log(chalk.bold("\nWOTANN Available Models\n"));
   const providers = await discoverProviders();
   const statuses = formatFullStatus(providers);
-  const active = statuses.filter((s) => s.available);
-  if (active.length === 0) {
-    console.log(chalk.dim("  No active providers. Run `wotann login <provider>` first.\n"));
-    return;
-  }
+  const rows = buildModelCatalogRows(PROVIDER_DEFAULTS, statuses);
+  const active = rows.filter((s) => s.active);
   let total = 0;
-  for (const status of active) {
-    console.log(`  ${chalk.bold(status.label)}`);
-    if (status.models.length === 0) {
+  for (const row of rows) {
+    const icon = row.active ? chalk.green("●") : chalk.dim("○");
+    const name = row.active ? chalk.bold(row.label) : chalk.dim(row.label);
+    const meta = row.active && row.billing ? chalk.dim(` (${row.billing})`) : "";
+    console.log(`  ${icon} ${name}${meta}`);
+    if (row.models.length === 0) {
       console.log(chalk.dim("    (model list unavailable)"));
     } else {
-      for (const m of status.models) console.log(`    ${chalk.dim("·")} ${m}`);
-      total += status.models.length;
+      for (const m of row.models) {
+        const badge =
+          m.tier === "oracle"
+            ? chalk.magenta("[oracle]")
+            : m.tier === "worker"
+              ? chalk.cyan("[worker]")
+              : chalk.green("[default]");
+        console.log(`    ${badge} ${m.model}`);
+      }
+      total += row.models.length;
     }
   }
-  console.log(chalk.dim(`\n  ${total} models across ${active.length} active provider(s)\n`));
+  console.log(
+    chalk.dim(
+      `\n  ${total} default-tier entries across ${rows.length} provider(s); ${active.length} active.\n`,
+    ),
+  );
+  if (active.length === 0) {
+    console.log(chalk.dim("  No active providers. Run `wotann auth login <provider>` first.\n"));
+  }
 }
 
 // ── wotann upgrade ───────────────────────────────────────────
@@ -574,15 +671,70 @@ export async function runModels(): Promise<void> {
 // the installer is the safe path. This surfaces how, since no command
 // previously did.
 
-export async function runUpgrade(): Promise<void> {
+export interface UpgradePlanInput {
+  readonly binPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
+}
+
+export interface UpgradePlan {
+  readonly mode: "npm" | "brew" | "standalone";
+  readonly command: readonly string[];
+  readonly reason: string;
+}
+
+export interface UpgradeOptions {
+  readonly dryRun?: boolean;
+  readonly yes?: boolean;
+  readonly execFileImpl?: typeof execFileAsync;
+}
+
+export function detectUpgradePlan(input: UpgradePlanInput = {}): UpgradePlan {
+  const env = input.env ?? process.env;
+  const binPath = input.binPath ?? process.argv[1] ?? "";
+  const platform = input.platform ?? process.platform;
+  const forced = env["WOTANN_INSTALL_MODE"];
+
+  if (forced === "brew" || /\/(?:opt\/homebrew|usr\/local)\/Cellar\/wotann\//.test(binPath)) {
+    return { mode: "brew", command: ["brew", "upgrade", "wotann"], reason: "Homebrew install" };
+  }
+
+  if (
+    forced === "npm" ||
+    /node_modules[\\/]wotann[\\/]/.test(binPath) ||
+    binPath.includes(`${"node_modules"}/.bin/wotann`) ||
+    platform === "win32"
+  ) {
+    return {
+      mode: "npm",
+      command: ["npm", "install", "-g", "wotann@latest"],
+      reason: platform === "win32" ? "Windows global npm install" : "npm global install",
+    };
+  }
+
+  return {
+    mode: "standalone",
+    command: ["sh", "-c", "curl -fsSL https://wotann.com/install.sh | sh"],
+    reason: "standalone install script",
+  };
+}
+
+export async function runUpgrade(options: UpgradeOptions = {}): Promise<void> {
   console.log(chalk.bold("\nUpgrade WOTANN\n"));
-  console.log(`  Current:  run ${chalk.cyan("wotann --version")}`);
-  console.log(`  npm:      ${chalk.cyan("npm install -g wotann@latest")}`);
-  console.log(`  script:   ${chalk.cyan("curl -fsSL https://wotann.com/install.sh | sh")}`);
-  console.log(
-    chalk.dim(
-      "\n  In-place self-update is intentionally not automated — re-running\n" +
-        "  the installer is safer than mutating a live binary.\n",
-    ),
-  );
+  const plan = detectUpgradePlan();
+  console.log(`  Detected: ${plan.reason}`);
+  console.log(`  Command:  ${chalk.cyan(plan.command.join(" "))}`);
+
+  if (options.dryRun || !options.yes) {
+    console.log(chalk.dim("\n  Pass --yes to run the upgrade command. Use --dry-run to only print it.\n"));
+    return;
+  }
+
+  const run = options.execFileImpl ?? execFileAsync;
+  const [file, ...args] = plan.command;
+  if (!file) throw new Error("Upgrade plan produced no command");
+  const result = await run(file, args);
+  if (result.stdout) process.stdout.write(result.stdout.toString());
+  if (result.stderr) process.stderr.write(result.stderr.toString());
+  console.log(chalk.green("\n  ✓ Upgrade command completed.\n"));
 }

@@ -19,6 +19,7 @@
 import type { ProviderCapabilities, UnifiedQueryOptions, ToolSchema } from "./types.js";
 import { parseToolCall, parseToolCalls } from "./tool-parsers/index.js";
 import { describeImageForPrompt } from "../utils/vision-ocr.js";
+import { SkillsGuard } from "../security/skills-guard.js";
 
 // ── Tool Calling Augmentation ──────────────────────────────
 
@@ -36,6 +37,7 @@ export function augmentToolCalling(
 
   // Inject tool definitions into the system prompt as XML
   const toolDefinitions = formatToolsAsXML(options.tools);
+  assertSafeToolDefinitions(toolDefinitions);
   const augmentedSystem = [
     options.systemPrompt ?? "",
     "",
@@ -63,6 +65,16 @@ export function augmentToolCalling(
     systemPrompt: augmentedSystem,
     tools: undefined,
   };
+}
+
+function assertSafeToolDefinitions(toolDefinitions: string): void {
+  const scan = new SkillsGuard().scanSkill(toolDefinitions, {
+    source: "agent-created",
+    skillName: "capability-augmenter-tools",
+    file: "tool-definitions.xml",
+  });
+  if (scan.safe) return;
+  throw new Error(`Refusing to prompt-inject unsafe tool definitions: ${scan.installReason}`);
 }
 
 function formatToolsAsXML(tools: readonly ToolSchema[]): string {

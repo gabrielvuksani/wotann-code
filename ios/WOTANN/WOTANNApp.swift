@@ -838,6 +838,13 @@ final class PhoneWCSessionDelegate: NSObject, WCSessionDelegate {
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
         let action = message["action"] as? String ?? ""
+        if action == "watch.templates" || action == "watch.dispatch" {
+            Task {
+                let reply = await self.buildAsyncReply(for: action, message: message)
+                replyHandler(reply)
+            }
+            return
+        }
         let reply = buildReply(for: action)
         replyHandler(reply)
     }
@@ -883,6 +890,118 @@ final class PhoneWCSessionDelegate: NSObject, WCSessionDelegate {
             return ["status": "unsubscribed"]
         default:
             return ["status": "unknown_action"]
+        }
+    }
+
+    private func buildAsyncReply(for action: String, message: [String: Any]) async -> [String: Any] {
+        switch action {
+        case "watch.templates":
+            return await buildWatchTemplatesReply()
+        case "watch.dispatch":
+            return await buildWatchDispatchReply(message: message)
+        default:
+            return ["status": "unknown_action"]
+        }
+    }
+
+    @MainActor
+    private func buildWatchTemplatesReply() async -> [String: Any] {
+        guard let rpc = connectionManager?.rpcClient else {
+            return ["status": "error", "error": "Desktop RPC client unavailable"]
+        }
+        do {
+            let templates = try await rpc.watchDispatchTemplates()
+            return [
+                "status": "ok",
+                "templates": templates.map(serializeWatchTemplate),
+            ]
+        } catch {
+            return ["status": "error", "error": error.localizedDescription]
+        }
+    }
+
+    @MainActor
+    private func buildWatchDispatchReply(message: [String: Any]) async -> [String: Any] {
+        guard let rpc = connectionManager?.rpcClient else {
+            return ["status": "error", "error": "Desktop RPC client unavailable"]
+        }
+        guard let templateId = message["templateId"] as? String, !templateId.isEmpty else {
+            return ["status": "error", "error": "templateId required"]
+        }
+        let deviceId = (message["deviceId"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "watch"
+        let rawSlots = message["slots"] as? [String: Any] ?? [:]
+        do {
+            let session = try await rpc.dispatchWatchTemplate(
+                templateId: templateId,
+                deviceId: deviceId,
+                slots: rawSlots.compactMapValues(rpcValueFromWatchPayload)
+            )
+            return [
+                "status": "ok",
+                "session": rpcObjectToPropertyList(session),
+            ]
+        } catch {
+            return ["status": "error", "error": error.localizedDescription]
+        }
+    }
+
+    private func serializeWatchTemplate(_ template: WatchDispatchTemplate) -> [String: Any] {
+        [
+            "id": template.id,
+            "title": template.title,
+            "description": template.description,
+            "slots": template.slots.map(serializeWatchSlot),
+        ]
+    }
+
+    private func serializeWatchSlot(_ slot: WatchDispatchSlot) -> [String: Any] {
+        var object: [String: Any] = [
+            "name": slot.name,
+            "type": slot.type,
+            "required": slot.required,
+        ]
+        if let prompt = slot.prompt { object["prompt"] = prompt }
+        if let maxLength = slot.maxLength { object["maxLength"] = maxLength }
+        return object
+    }
+
+    private func rpcValueFromWatchPayload(_ value: Any) -> RPCValue? {
+        switch value {
+        case let string as String:
+            return .string(string)
+        case let bool as Bool:
+            return .bool(bool)
+        case let int as Int:
+            return .int(int)
+        case let double as Double:
+            return .double(double)
+        case let float as Float:
+            return .double(Double(float))
+        default:
+            return nil
+        }
+    }
+
+    private func rpcObjectToPropertyList(_ object: [String: RPCValue]) -> [String: Any] {
+        object.compactMapValues(rpcValueToPropertyList)
+    }
+
+    private func rpcValueToPropertyList(_ value: RPCValue) -> Any? {
+        switch value {
+        case .string(let string):
+            return string
+        case .int(let int):
+            return int
+        case .double(let double):
+            return double
+        case .bool(let bool):
+            return bool
+        case .array(let values):
+            return values.compactMap(rpcValueToPropertyList)
+        case .object(let object):
+            return rpcObjectToPropertyList(object)
+        case .null:
+            return nil
         }
     }
 

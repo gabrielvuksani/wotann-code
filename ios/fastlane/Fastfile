@@ -1,0 +1,32 @@
+default_platform(:ios)
+
+platform :ios do
+  desc "Build the iOS app for simulator CI without code signing"
+  lane :simulator_build do
+    sh(
+      "xcrun xcodebuild " \
+      "-project WOTANN.xcodeproj " \
+      "-scheme WOTANN " \
+      "-destination 'generic/platform=iOS Simulator' " \
+      "-configuration Debug " \
+      "-skipPackagePluginValidation " \
+      "CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= " \
+      "build"
+    )
+  end
+
+  desc "Archive a signed iOS release build using WOTANN_APPLE_TEAM_ID"
+  lane :release_archive do
+    team_id = ENV.fetch("WOTANN_APPLE_TEAM_ID")
+    sh(
+      "xcrun xcodebuild " \
+      "-project WOTANN.xcodeproj " \
+      "-scheme WOTANN " \
+      "-configuration Release " \
+      "-archivePath build/WOTANN.xcarchive " \
+      "-skipPackagePluginValidation " \
+      "DEVELOPMENT_TEAM=#{team_id} " \
+      "archive"
+    )
+  end
+end
