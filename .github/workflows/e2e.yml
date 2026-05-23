@@ -108,6 +108,12 @@ jobs:
         working-directory: desktop-app
         run: npm ci --ignore-scripts
 
+      - name: Build root TS bundle for Tauri daemon bundling
+        # bundle-daemon-for-tauri.mjs (called by tauri's beforeBuildCommand)
+        # copies <repo>/dist/ into the Tauri build. Without root build,
+        # dist/ doesn't exist and Tauri build fails. This step builds it.
+        run: npm run build
+
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked
 
