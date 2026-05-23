@@ -196,8 +196,8 @@ describe("AppV3 — fresh session (no messages)", () => {
             providers openai *
 
 
-          ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens tokens 0 (0%) | cost $0.00 | goal — |
-            uptime 0s
+          ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens 0 (0%) | cost $0.00 | goal — | uptime
+            0s
         ╭───────────────────╮
         │  ❯ Ask anything█  │
         ╰───────────────────╯
@@ -308,8 +308,8 @@ describe("AppV3 — session with messages", () => {
 
 
 
-          ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens tokens 8 (0%) | cost $0.00 | goal — |
-            uptime 0s
+          ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens 8 (0%) | cost $0.00 | goal — | uptime
+            0s
         ╭───────────────────╮
         │  ❯ Ask anything█  │
         ╰───────────────────╯
