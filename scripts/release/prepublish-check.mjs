@@ -203,6 +203,11 @@ async function main() {
     // nothing, so /secret/i below caught the real module and BROKE every
     // npm publish from v0.5.46 onward (the #100 release-pipeline outage).
     /[\\/]secret-redactor\./,
+    // 2026-05-23: scientific skills documentation can include files
+    // ABOUT secrets management (e.g. modal/references/secrets.md describes
+    // Modal's secrets-management feature). These are doc/reference .md
+    // files in skills/scientific/*/references/, never actual credentials.
+    /skills[\\/]scientific[\\/][^\\/]+[\\/]references[\\/].*\.md$/,
   ];
   const secretPatterns = [
     /\.env(\..*)?$/,
