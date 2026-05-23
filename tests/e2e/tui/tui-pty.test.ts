@@ -27,7 +27,12 @@ function stripAnsi(input: string): string {
     .replace(/\x1B[()][A-Za-z0-9]/g, "");
 }
 
-function waitFor(buffer: () => string, pattern: RegExp, timeoutMs = 45_000): Promise<string> {
+// CI runners — especially the ubuntu free-tier pool with cold cache —
+// can take 60-90s for the PTY-spawned `npx tsx start --no-fullscreen`
+// to print the first frame. The original 45s default tripped at 45142ms
+// (just past the bound). Bumped to 120_000 to give 2× headroom while
+// preserving fast-fail for genuine breakage (TUI never renders).
+function waitFor(buffer: () => string, pattern: RegExp, timeoutMs = 120_000): Promise<string> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {
