@@ -1104,15 +1104,13 @@ function AppV3Inner({
   );
 
   return (
-    <Box flexDirection="column" height={rows}>
+    <Box flexDirection="column">
       {statusBarPosition === "top" && statusBarRow}
-      {/* Sticky-layout (Phase H, Codex+PR#10 merge): outer Box fills the
-          viewport via `height={rows}`; the middle row absorbs slack via
-          `flexGrow:1`; composer + statusline below keep intrinsic size
-          (yoga flexShrink defaults to 0). This pins the composer to the
-          bottom and lets the transcript fill the middle, matching
-          Claude Code / Codex / OpenCode chrome behavior. */}
-      <Box flexDirection={sidePaneVisible && columns >= 80 ? "row" : "column"} gap={1} flexGrow={1} flexShrink={1} overflow="hidden">
+      {/* Sticky-layout deferred to follow-up PR: naive height={rows}+flexGrow
+          conflicted with Codex's Transcript visibleCount/scrollOffset scroll
+          model. Need proper height-measurement coordination between layout
+          and Transcript before re-enabling. */}
+      <Box flexDirection={sidePaneVisible && columns >= 80 ? "row" : "column"} gap={1}>
         <Box flexDirection="column" flexGrow={1} flexShrink={1}>
           {mainSurface}
         </Box>
