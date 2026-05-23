@@ -157,7 +157,11 @@ describe("E2E: TUI pseudo-terminal", { timeout: 90_000 }, () => {
     rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
-  it("boots the real TUI and dispatches slash commands through the interactive surface", async () => {
+  // CI runners can take 60-90s for first-frame on cold cache + ESM
+  // import resolution. Vitest's default per-test timeout is 5s, which
+  // doesn't matter here (waitFor uses its own 120s), but the suite
+  // default got tripped at 90s by some CI runners — explicit 240s.
+  it("boots the real TUI and dispatches slash commands through the interactive surface", { timeout: 240_000 }, async () => {
     const env = cleanEnv({
         WOTANN_HOME: join(tempDir, ".wotann"),
         WOTANN_FULLSCREEN: "0",
