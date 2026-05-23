@@ -106,6 +106,11 @@ const EXTERNAL = [
   // ESM-only with top-level await — can't be inlined into CJS.
   "ink",
   "yoga-layout",
+  // @opentui (added by Codex Phase 17 for advanced TUI primitives) —
+  // uses top-level await + import attributes that esbuild's CJS output
+  // can't produce. Externalized; loaded via require() at runtime.
+  "@opentui/core",
+  "@opentui/react",
   // Optional peer deps — only resolved under specific runtime flags.
   "react-devtools-core",
   // Heavy optional runtime — only loaded when configured.
