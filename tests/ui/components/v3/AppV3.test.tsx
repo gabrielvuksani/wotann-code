@@ -41,16 +41,16 @@ process.env["WOTANN_TUI_HEAVY"] = "1";
 const TIER_A = detectCapabilityProfile({ KITTY_WINDOW_ID: "1", TERM: "xterm-kitty" });
 const TIER_C = detectCapabilityProfile({ TMUX: "/tmp/tmux/0,1,0" });
 const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms));
-// 2026-05-23: bumped 800 → 5000 to absorb Ubuntu CI runtime jitter.
-// Local macOS runs comfortably within 800ms but the GitHub Actions
-// ubuntu-latest pool produces enough variance that frame propagation
-// for runtime-mock + Ink reconciliation occasionally exceeds 800ms,
-// causing flake-failures in the 5 runtime tests (runs ordinary prompts,
-// /model+/provider switch, /help registration, /side fork, /snippets use).
+// 2026-05-23: bumped 800 → 5000 → 10000 to absorb Ubuntu CI runtime jitter.
+// First bump to 5000 fixed most flakes; the "queues a follow-up typed while
+// streaming and drains it after the active turn" test hit 5103ms exactly —
+// the multi-turn streaming + queue-drain pipeline genuinely takes longer.
+// Local macOS runs in <1s; CI runners need real headroom for multi-step
+// runtime mock + Ink reconciliation cycles.
 const waitForFrame = async (
   lastFrame: () => string | undefined,
   predicate: (frame: string) => boolean,
-  timeoutMs = 5000,
+  timeoutMs = 10000,
 ): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
