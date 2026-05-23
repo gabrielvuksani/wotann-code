@@ -96,6 +96,14 @@ const MODEL_PAIRS: ReadonlyArray<{
     label: "Claude Opus→Sonnet (highest quality)",
   },
   {
+    // OpenAI-only fallback (2026-05-23): GPT oracle → GPT worker. Covers
+    // users who only have an OpenAI API key — without this pair they fall
+    // through to copilot→ollama which requires both subscription + local.
+    architect: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.oracleModel },
+    editor: { provider: "openai", model: PROVIDER_DEFAULTS["openai"]!.workerModel },
+    label: "GPT oracle→GPT worker (OpenAI-only)",
+  },
+  {
     // Cross-vendor hybrid: Anthropic worker as planner, Gemini Flash as
     // editor. Cost-optimised — Gemini Flash is currently the cheapest
     // 1M-context tool-capable editor.
