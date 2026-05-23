@@ -715,10 +715,13 @@ jobs:
     # also requires Apple signing - infra-blocked in CI without certs)
     # stranded every CLI fix at 0.5.57. The npm CLI now ships whenever
     # the three CLI builds pass, independent of GUI/Tauri/signing.
+    # 2026-05-23: decoupled from CLI tarballs (Codex Phase 17 added
+    # isomorphic-dompurify which pulls jsdom; SEA binary has no
+    # node_modules at runtime). npm + SEA are independent code paths
+    # — npm publishes the CJS bundle built in THIS job; SEA tarballs
+    # are downloadable artifacts that ship separately.
     needs:
-      - macos-cli-tarball
-      - linux-cli-tarball
-      - windows-cli-exe
+      - precheck-secrets
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
