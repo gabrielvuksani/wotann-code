@@ -86,13 +86,9 @@ describe("Architect/Editor Pipeline", () => {
       expect(pair?.architect.provider).toBe("anthropic");
     });
 
-    // 2026-05-22: MODEL_PAIRS in src/orchestration/architect-editor.ts
-    // no longer includes an openai-architect pair after Codex's Phase 17
-    // restructuring (architects are now anthropic, anthropic, copilot).
-    // With only "openai" available, no pair matches → selectModelPair
-    // correctly returns null. Skip until the openai pair is restored OR
-    // the fallback strategy is redesigned.
-    it.skip("falls back to alternative pairs", () => {
+    // 2026-05-23: re-enabled. Restored OpenAI→OpenAI pair to MODEL_PAIRS
+    // (architect-editor.ts) covers the OpenAI-only user case.
+    it("falls back to alternative pairs", () => {
       const pair = selectModelPair(new Set(["openai"]) as ReadonlySet<any>);
       expect(pair).not.toBeNull();
       expect(pair?.architect.provider).toBe("openai");
