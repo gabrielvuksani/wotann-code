@@ -1264,6 +1264,7 @@ function AppV3Inner({
 
       {/* Chrome row — default bottom statusline, configurable via tui-layout.json. */}
       {statusBarPosition === "bottom" && statusBarRow}
+      </Box>
     </Box>
   );
 }
