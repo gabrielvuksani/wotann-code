@@ -71,11 +71,15 @@ function formatPercent(used: number, total: number): string {
 }
 
 function formatTokens(used: number, total: number): string {
+  // Value-only — the segment renderer already prepends the "tokens" label
+  // (spec.key + " " + spec.text). Returning "tokens X" produced
+  // "tokens tokens X" in the rendered bar (visible in TUI snapshot
+  // 2026-05-22 against v0.5.73 dist).
   if (total <= 0 || !Number.isFinite(total)) {
-    if (!Number.isFinite(used) || used <= 0) return "tokens ?";
-    return `tokens ${compactNumber(used)}`;
+    if (!Number.isFinite(used) || used <= 0) return "?";
+    return compactNumber(used);
   }
-  return `tokens ${compactNumber(used)} (${formatPercent(used, total)})`;
+  return `${compactNumber(used)} (${formatPercent(used, total)})`;
 }
 
 function compactNumber(n: number): string {
