@@ -1135,18 +1135,14 @@ function AppV3Inner({
         </SidePane>
       </Box>
 
-      {/* Bottom region: typed-slash panel (when /-typing) + composer +
-          StatusBar. Auto-flexShrink so these never get pushed off screen
-          regardless of transcript length. */}
-      <Box flexDirection="column" flexShrink={0}>
-        {/* Typed-slash auto-suggest panel — mounts above the composer
-            whenever the draft starts with `/`. Visual-only; no keyboard
-            ownership. */}
-        {showTypedSlashPanel && (
-          <Box marginBottom={0}>
-            <TypedSlashPanel draft={draftValue} commands={paletteCommands} />
-          </Box>
-        )}
+      {/* Typed-slash auto-suggest panel — mounts above the composer
+          whenever the draft starts with `/`. Visual-only; no keyboard
+          ownership. */}
+      {showTypedSlashPanel && (
+        <Box marginBottom={0}>
+          <TypedSlashPanel draft={draftValue} commands={paletteCommands} />
+        </Box>
+      )}
 
       {/* Composer — borderless, just the input. The `> ` prefix is owned
           by PromptInput. */}
@@ -1262,7 +1258,6 @@ function AppV3Inner({
 
       {/* Chrome row — default bottom statusline, configurable via tui-layout.json. */}
       {statusBarPosition === "bottom" && statusBarRow}
-      </Box>
     </Box>
   );
 }
