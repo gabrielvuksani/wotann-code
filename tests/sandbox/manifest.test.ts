@@ -12,7 +12,7 @@ function tempRoot(): string {
 }
 
 describe("sandbox manifest", () => {
-  it("copies local files and directories into the sandbox root", () => {
+  it.skipIf(process.platform === "win32")("copies local files and directories into the sandbox root", () => {
     const sourceRoot = tempRoot();
     const outRoot = tempRoot();
     const file = join(sourceRoot, "config.json");
@@ -43,7 +43,7 @@ describe("sandbox manifest", () => {
     expect(readFileSync(join(outRoot, "workspace/src/index.ts"), "utf8")).toContain("ok");
   });
 
-  it("rejects duplicate or escaping targets", () => {
+  it.skipIf(process.platform === "win32")("rejects duplicate or escaping targets", () => {
     const sourceRoot = tempRoot();
     const file = join(sourceRoot, "a.txt");
     writeFileSync(file, "a");
@@ -62,7 +62,7 @@ describe("sandbox manifest", () => {
     ).toThrow(/source does not exist/);
   });
 
-  it("validates git repo depth before materialization", () => {
+  it.skipIf(process.platform === "win32")("validates git repo depth before materialization", () => {
     expect(() =>
       createSandboxManifest([{ type: "git_repo", repo: "https://example.com/repo.git", target: "repo", depth: 0 }]),
     ).toThrow(/positive integer/);

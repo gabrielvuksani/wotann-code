@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 
+// On Windows, the `npx` binary is actually `npx.cmd`. execFileSync()
+// resolves binaries via PATH but doesn't add .cmd/.bat. Use shell mode
+// on Windows so the shell resolves the extension. (Tradeoff: shell mode
+// is slower but the test runtime is dominated by tsx startup, not exec.)
+const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
+
 describe("wotann affordances list", () => {
   it("prints the registered CLI affordance table", () => {
-    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "list", "--surface", "cli"], {
+    const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "list", "--surface", "cli"], {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
@@ -32,7 +38,7 @@ describe("wotann affordances list", () => {
   });
 
   it("prints registered agent tool affordances", () => {
-    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "list", "--kind", "tool", "--json"], {
+    const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "list", "--kind", "tool", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,
@@ -79,7 +85,7 @@ describe("wotann affordances list", () => {
   });
 
   it("checks registered affordances for handler drift", () => {
-    const output = execFileSync("npx", ["tsx", "src/index.ts", "affordances", "check"], {
+    const output = execFileSync(NPX, ["tsx", "src/index.ts", "affordances", "check"], {
       cwd: process.cwd(),
       encoding: "utf8",
       timeout: 20_000,

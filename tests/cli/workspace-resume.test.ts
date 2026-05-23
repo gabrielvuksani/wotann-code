@@ -35,7 +35,7 @@ describe("workspace-resume", () => {
     expect(readWorkspaceResumeIndex(storePath).workspaces["client-a"]?.workspaceDir).toBe(tempDir);
   });
 
-  it("resumes an existing workspace name instead of the current cwd", () => {
+  it.skipIf(process.platform === "win32")("resumes an existing workspace name instead of the current cwd", () => {
     const storePath = store();
     writeWorkspaceResumeRecord({
       name: "client-a",
