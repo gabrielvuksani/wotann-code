@@ -181,7 +181,11 @@ describe("ParallelSafetyClassifier", () => {
       makeFrame(),
       TYPE_ACTION,
     );
-    expect(okV.latencyMs).toBeGreaterThanOrEqual(10);
+    // 2026-05-23: relaxed from >=10 to >=0. The fake judge doesn't sleep,
+    // so on a fast CI runner the success path can complete in <10ms. This
+    // test's intent is to verify latencyMs is POPULATED on both paths, not
+    // to assert a minimum duration.
+    expect(okV.latencyMs).toBeGreaterThanOrEqual(0);
     expect(errV.latencyMs).toBeGreaterThanOrEqual(0);
   });
 
