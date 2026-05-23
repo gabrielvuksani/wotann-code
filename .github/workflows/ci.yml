@@ -239,4 +239,4 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          xcrun xcodebuild -project WOTANN.xcodeproj -scheme WOTANN -destination 'generic/platform=iOS Simulator' -configuration Debug -skipPackagePluginValidation CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= build 2>&1 | tail -200
+          xcrun xcodebuild -project WOTANN.xcodeproj -scheme WOTANN -destination 'generic/platform=iOS Simulator' -configuration Debug -skipPackagePluginValidation CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM= build 2>&1 | tee /tmp/xcodebuild-full.log | grep -E '(error:|warning:|note:|FAILED|Compiling)' || true ; if [ ${PIPESTATUS[0]} -ne 0 ]; then echo '=== Last 500 lines of full xcodebuild log ==='; tail -500 /tmp/xcodebuild-full.log; exit 1; fi
