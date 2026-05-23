@@ -114,7 +114,7 @@ describe("dag-runner.runDag", () => {
     //   parallel:   3 sequential waves × 100ms = 300ms
     //   serialised: 4 tasks × 100ms = 400ms
     // 350ms threshold still catches serialization (≥400ms) with 50ms
-    // of CI scheduler jitter headroom.
+    // of CI scheduler jitter headroom (4× the prior tolerance).
     const startTimes = new Map<string, number>();
     const runner: TaskRunner = async (input) => {
       startTimes.set(input.task.id, Date.now());

@@ -32,11 +32,10 @@ import { AppV3 } from "../../../../src/ui/components/v3/index.js";
 import { detectCapabilityProfile } from "../../../../src/ui/capability-tier.js";
 import { SnippetStore } from "../../../../src/snippets/snippet-store.js";
 
-// These tests were designed around the heavy-chrome contract
-// (GradientBanner + ModeCycle + ProviderStrip on welcome). The 2026-05-22
-// minimal-chrome change (a13194ad) gates that chrome behind
-// WOTANN_TUI_HEAVY=1. We set the flag here so this file's assertions stay
-// honest while the default user experience is minimal.
+// These tests assert the heavy-chrome contract (GradientBanner +
+// ModeCycle + ProviderStrip on welcome). The 2026-05-22 minimal-chrome
+// change gates that chrome behind WOTANN_TUI_HEAVY=1. Set the flag here
+// so existing assertions stay honest while the default UX is minimal.
 process.env["WOTANN_TUI_HEAVY"] = "1";
 
 const TIER_A = detectCapabilityProfile({ KITTY_WINDOW_ID: "1", TERM: "xterm-kitty" });
