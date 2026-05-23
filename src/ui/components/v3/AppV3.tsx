@@ -1104,14 +1104,15 @@ function AppV3Inner({
   );
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" height={rows}>
       {statusBarPosition === "top" && statusBarRow}
-      {/* Minimal chrome — the gradient banner + mode-cycle stepper are
-          the WELCOME screen ONLY. Claude Code / Codex / OpenCode keep
-          the conversation surface clean: no persistent banner/stepper.
-          During an active transcript the top is empty; model · mode ·
-          context live in the single bottom statusline. */}
-      <Box flexDirection={sidePaneVisible && columns >= 80 ? "row" : "column"} gap={1}>
+      {/* Sticky-layout (Phase H, Codex+PR#10 merge): outer Box fills the
+          viewport via `height={rows}`; the middle row absorbs slack via
+          `flexGrow:1`; composer + statusline below keep intrinsic size
+          (yoga flexShrink defaults to 0). This pins the composer to the
+          bottom and lets the transcript fill the middle, matching
+          Claude Code / Codex / OpenCode chrome behavior. */}
+      <Box flexDirection={sidePaneVisible && columns >= 80 ? "row" : "column"} gap={1} flexGrow={1} flexShrink={1} overflow="hidden">
         <Box flexDirection="column" flexGrow={1} flexShrink={1}>
           {mainSurface}
         </Box>
