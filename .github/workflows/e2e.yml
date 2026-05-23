@@ -92,11 +92,17 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install Linux WebKit dependencies
+      - name: Install Linux WebKit dependencies + Xvfb
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev webkit2gtk-driver libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
+          # Start a virtual display on :99 — tauri GTK app needs one.
+          # The Tauri WebDriver test would otherwise fail with
+          # "Failed to initialize gtk backend!".
+          Xvfb :99 -screen 0 1280x1024x24 &
+          sleep 1
+          echo "DISPLAY=:99" >> $GITHUB_ENV
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
