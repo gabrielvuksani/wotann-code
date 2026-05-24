@@ -68,6 +68,20 @@ export interface MemoryContextInputs {
   readonly memoryHits?: ReadonlyArray<MemoryHit>;
   /** Whether to include core memory blocks. Defaults to true. */
   readonly includeBlocks?: boolean;
+  /**
+   * Where this context will be injected. Default "system" produces the
+   * historical `<memory_context>...</memory_context>` block for system-
+   * prompt injection. "user-message" produces
+   * `<wotann-user-memory>...</wotann-user-memory>` for USER-message-level
+   * injection (Hermes Honcho-style cache-stable pattern — system prompt
+   * stays identical across turns, dynamic memory rides on the user
+   * message so prompt-cache hit-rate stays high).
+   *
+   * Stage 1: only the fence name changes; actual injection-site rewiring
+   * is Stage 2 (out of scope here). Inner block content is byte-identical
+   * across modes.
+   */
+  readonly injectionMode?: "system" | "user-message";
 }
 
 export interface MemoryContextBudget {
@@ -80,7 +94,11 @@ export interface MemoryContextBudget {
 }
 
 export interface MemoryContextResult {
-  /** Rendered <memory_context> block, ready for prompt injection. */
+  /**
+   * Rendered block, ready for prompt injection. Fence is
+   * `<memory_context>` for `injectionMode: "system"` (default) and
+   * `<wotann-user-memory>` for `injectionMode: "user-message"`.
+   */
   readonly rendered: string;
   /** Total chars in the rendered block. */
   readonly chars: number;
@@ -234,7 +252,8 @@ export function buildMemoryContext(
   }
 
   const inner = sections.join("\n\n");
-  const rendered = `<memory_context>\n${inner}\n</memory_context>`;
+  const fence = inputs.injectionMode === "user-message" ? "wotann-user-memory" : "memory_context";
+  const rendered = `<${fence}>\n${inner}\n</${fence}>`;
   return {
     rendered,
     chars: rendered.length,
