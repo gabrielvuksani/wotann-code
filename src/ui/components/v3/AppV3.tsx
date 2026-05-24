@@ -43,7 +43,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useInput } from "ink";
 import type { AgentMessage, ProviderName, ProviderStatus } from "../../../core/types.js";
 import type { WotannRuntime } from "../../../core/runtime.js";
-import { runAgent } from "../../../core/runtime-agent-loop.js";
+import { InMemoryRedirectChannel, runAgent } from "../../../core/runtime-agent-loop.js";
 import { buildAgentToolContext } from "../../../core/agent-tool-context.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../../../tools/agent-tools.js";
 import { ThemeProvider, useThemeTone } from "../../theme/context.js";
@@ -403,6 +403,13 @@ function AppV3Inner({
   const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
   const activeRunRef = useRef<AbortController | null>(null);
   const sideActiveRunRef = useRef<AbortController | null>(null);
+  // Hermes Gap 2 — interrupt-and-redirect: persistent channel for the
+  // host composer's mid-stream redirects. Ctrl+R captures the current
+  // draft and pushes it here; runAgent's iteration loop drains pending
+  // redirects at the next iteration boundary and appends them to
+  // context as new user turns. One channel per AppV3Inner instance so
+  // pending redirects survive within a session.
+  const redirectChannelRef = useRef<InMemoryRedirectChannel>(new InMemoryRedirectChannel());
   const [sidePaneDraft, setSidePaneDraft] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -435,6 +442,16 @@ function AppV3Inner({
   // composer is empty so we don't intercept the dot from a typed
   // slash-command argument or filename.
   useInput((input, key) => {
+    // Hermes Gap 2 — Ctrl+R: queue the composer draft as a mid-stream
+    // redirect. ONLY fires when the agent is currently streaming AND
+    // the draft has non-whitespace content. The channel's drain runs
+    // at the next iteration boundary, so the user sees a system
+    // "redirect queued" bubble within ~1 turn.
+    if (key.ctrl && input === "r" && isStreaming && draftValue.trim().length > 0) {
+      redirectChannelRef.current.push(draftValue);
+      setDraftValue("");
+      return;
+    }
     if (key.ctrl && (input === "k" || input === "p")) {
       overlay.open("palette");
       return;
@@ -551,6 +568,7 @@ function AppV3Inner({
             provider: initialProvider || undefined,
             tools: AGENT_TOOL_DEFINITIONS,
             signal: abortController.signal,
+            redirectChannel: redirectChannelRef.current,
             query: (o) => runtime.query(o),
             executeTool: (name, input) =>
               executeAgentTool(
@@ -574,6 +592,19 @@ function AppV3Inner({
                     content: `${ev.toolName}: ${previewToolResult(ev.result)}`,
                   },
                 ]);
+              } else if (ev.kind === "redirect_received") {
+                // Hermes Gap 2 — UI breadcrumb so user sees the directive
+                // landed. The loop already appended it to context; we
+                // ONLY render here (do NOT push to context again).
+                for (const message of ev.messages) {
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      role: "system",
+                      content: `↳ redirect queued: ${message}`,
+                    },
+                  ]);
+                }
               }
               continue;
             }

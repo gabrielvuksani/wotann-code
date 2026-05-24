@@ -16,7 +16,11 @@ import {
   type GuardrailCheck,
   type GuardrailContext,
 } from "../guardrails/tripwire.js";
-import { IntelligenceAmplifier, updateDoomLoopState, type DoomLoopState } from "../intelligence/amplifier.js";
+import {
+  IntelligenceAmplifier,
+  updateDoomLoopState,
+  type DoomLoopState,
+} from "../intelligence/amplifier.js";
 
 /**
  * Structured loop-control events interleaved with the model's
@@ -42,8 +46,66 @@ export interface ToolResultEvent {
   readonly toolName: string;
   readonly result: string;
 }
-export type RunAgentControlEvent = IterationStartEvent | ToolResultEvent;
+
+/**
+ * Emitted at an iteration boundary after the loop drained one or more
+ * user-side redirects (Hermes Gap 2 — interrupt-and-redirect). UI
+ * consumers can render a system bubble showing the redirected text so
+ * the user has visual confirmation the directive landed. The redirect
+ * is ALREADY appended to context by the loop before this event fires;
+ * receivers MUST NOT re-append it themselves.
+ */
+export interface RedirectReceivedEvent {
+  readonly kind: "redirect_received";
+  readonly count: number;
+  readonly messages: readonly string[];
+}
+
+export type RunAgentControlEvent = IterationStartEvent | ToolResultEvent | RedirectReceivedEvent;
 export type AgentEvent = StreamChunk | RunAgentControlEvent;
+
+/**
+ * Channel for user-side redirects (Hermes Gap 2). The TUI / RPC client
+ * pushes messages when the user sends a new directive WHILE the agent
+ * is streaming. The runAgent loop drains at each iteration boundary
+ * and appends them to context as new user turns, so the model absorbs
+ * the directive on the next turn — no context loss, no abort needed.
+ *
+ * Implementations MUST be safe to call concurrently (push from the
+ * UI thread, drain from the loop's async generator).
+ */
+export interface RedirectChannel {
+  /** Drain all pending redirects. Returns empty array when none queued. */
+  drain(): readonly string[];
+}
+
+/**
+ * Default in-memory channel. Pushes are appended to a queue; drain
+ * empties the queue atomically. The queue ignores empty-string pushes
+ * so an accidental Ctrl+R on an empty composer doesn't inject a blank
+ * user turn into the model context.
+ */
+export class InMemoryRedirectChannel implements RedirectChannel {
+  private queue: string[] = [];
+
+  push(message: string): void {
+    const trimmed = message.trim();
+    if (trimmed.length === 0) return;
+    this.queue.push(trimmed);
+  }
+
+  drain(): readonly string[] {
+    if (this.queue.length === 0) return [];
+    const out = this.queue;
+    this.queue = [];
+    return out;
+  }
+
+  /** Snapshot of pending count — for status-bar indicators. Read-only. */
+  get pending(): number {
+    return this.queue.length;
+  }
+}
 
 export interface RunAgentOptions {
   readonly prompt: string;
@@ -56,6 +118,14 @@ export interface RunAgentOptions {
   readonly signal?: AbortSignal;
   readonly guardrails?: readonly GuardrailCheck[];
   readonly guardrailContext?: GuardrailContext;
+  /**
+   * Optional user-redirect channel. When provided, the loop drains
+   * pending messages BEFORE each iteration's query and appends them
+   * to context as new user turns. Lets the user redirect a streaming
+   * agent without losing context (Hermes Gap 2). See
+   * {@link InMemoryRedirectChannel} for the default implementation.
+   */
+  readonly redirectChannel?: RedirectChannel;
   readonly query: (o: WotannQueryOptions) => AsyncGenerator<StreamChunk>;
   readonly executeTool: (name: string, input: Record<string, unknown>) => Promise<string>;
 }
@@ -85,6 +155,24 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
   while (iteration < maxIterations) {
     iteration++;
     yield { kind: "iteration_start", iteration };
+
+    // Hermes Gap 2 — drain user-side redirects BEFORE this iteration's
+    // query. Each pending message becomes a new user turn appended to
+    // context, so the model sees the directive on its next turn. No
+    // abort, no context loss. We emit a `redirect_received` control
+    // event so UI consumers can render a system breadcrumb.
+    if (opts.redirectChannel !== undefined) {
+      const pending = opts.redirectChannel.drain();
+      if (pending.length > 0) {
+        const next: AgentMessage[] = [...context];
+        for (const msg of pending) {
+          next.push({ role: "user", content: msg });
+        }
+        context = next;
+        yield { kind: "redirect_received", count: pending.length, messages: pending };
+      }
+    }
+
     let fullContent = "";
     let model: string | undefined;
     let provider: ProviderName | undefined;
@@ -182,7 +270,10 @@ export async function* runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEven
             )
           : { ok: true as const, checked: [] };
       const result = guardrailResult.ok
-        ? await opts.executeTool(call.toolName, amplifier.correctToolCall(call.toolName, call.toolInput))
+        ? await opts.executeTool(
+            call.toolName,
+            amplifier.correctToolCall(call.toolName, call.toolInput),
+          )
         : `[Guardrail] ${guardrailResult.message}`;
       yield {
         kind: "tool_result",
