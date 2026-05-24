@@ -66,6 +66,14 @@ export interface MountInteractiveResult {
  * degraded-terminal case — it returns `{ instance: null, refused: true }`
  * after writing actionable guidance, so the caller exits cleanly
  * instead of hanging.
+ *
+ * Ink-render-throws backstop (added 2026-05-23, npx pitch-black fix):
+ * even with the raw-mode-guard probe in front, Ink's reconciler can
+ * still throw during its first `useInput` commit on terminal combos
+ * where `setRawMode` exists, passes the probe, then fails on the
+ * *specific* `(true)` call Ink makes. Catching here and returning
+ * `refused: true` lets the caller exit the alt-buffer + show the
+ * user the actual failure instead of a frozen black screen.
  */
 export async function mountInteractiveInk(
   element: ReactElement,
@@ -85,6 +93,19 @@ export async function mountInteractiveInk(
   }
 
   const inkRender: InkRender = opts.inkRender ?? (await import("ink")).render;
-  const instance = inkRender(element, { stdin: inputStdin });
-  return { instance, refused: false };
+  try {
+    const instance = inkRender(element, { stdin: inputStdin });
+    return { instance, refused: false };
+  } catch (error) {
+    const sink = opts.stderr ?? process.stderr;
+    const message = error instanceof Error ? error.message : String(error);
+    sink.write(
+      `[wotann] Interactive TUI failed to mount: ${message}\n` +
+        "  This usually means the terminal accepted setRawMode but Ink's\n" +
+        "  first input commit threw under this launcher. Options:\n" +
+        "    • `npm i -g wotann` then run `wotann` in a fresh terminal\n" +
+        '    • non-interactive: `wotann -p "your prompt"`\n',
+    );
+    return { instance: null, refused: true };
+  }
 }

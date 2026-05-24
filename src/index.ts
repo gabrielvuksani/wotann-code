@@ -350,7 +350,9 @@ program
           const { createRuntime } = await import("./core/runtime.js");
           const { runRuntimeQuery } = await import("./cli/runtime-query.js");
           const jsonSchema =
-            options.jsonSchema !== undefined ? parseJsonSchemaOption(options.jsonSchema) : undefined;
+            options.jsonSchema !== undefined
+              ? parseJsonSchemaOption(options.jsonSchema)
+              : undefined;
           const prContext =
             options.fromPr !== undefined ? loadPullRequestContext(options.fromPr) : undefined;
           const runtime = await createRuntime(process.cwd(), undefined, {
@@ -402,7 +404,9 @@ program
                 onToolResult:
                   options.includeHookEvents === true
                     ? (event) => {
-                        process.stderr.write(`${JSON.stringify({ type: "tool_result", ...event })}\n`);
+                        process.stderr.write(
+                          `${JSON.stringify({ type: "tool_result", ...event })}\n`,
+                        );
                       }
                     : undefined,
               },
@@ -499,17 +503,29 @@ program
       }
 
       if (options.renderer !== undefined && options.renderer !== "ink") {
-        process.stderr.write("[wotann] Unknown renderer. Use --renderer ink or --renderer opentui.\n");
+        process.stderr.write(
+          "[wotann] Unknown renderer. Use --renderer ink or --renderer opentui.\n",
+        );
         return;
       }
 
-      // Switch to the alternate screen buffer before Ink takes over
-      // so the TUI gets the entire viewport and the user's scrollback
-      // is preserved untouched. Crash-safe — alt-buffer.ts wires
-      // SIGINT/SIGTERM/uncaughtException to always restore the main
-      // buffer. Default ON; disable with `--no-fullscreen` or
-      // `WOTANN_FULLSCREEN=0`.
-      const { isAltBufferRequested, enterAltBuffer } = await import("./ui/alt-buffer.js");
+      // Pre-load the heavy UI modules BEFORE entering alt-buffer so the
+      // window between alt-buffer entry and first Ink frame is near-zero.
+      // Otherwise the user stares at a pitch-black alt-buffer while
+      // AppV3 + Ink + react-reconciler hydrate, which is exactly the
+      // "npx wotann hangs and shows a black screen" symptom users have
+      // reported (2026-05-23 P0). Parallel imports cut the wait further.
+      const [{ AppV3 }, { mountInteractiveInk }, altBufferModule] = await Promise.all([
+        import("./ui/components/v3/index.js"),
+        import("./ui/mount-interactive-ink.js"),
+        import("./ui/alt-buffer.js"),
+      ]);
+      const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
+
+      // Switch to the alternate screen buffer NOW that the heavy modules
+      // are loaded. Crash-safe — alt-buffer.ts wires SIGINT/SIGTERM/
+      // uncaughtException to always restore the main buffer. Default ON;
+      // disable with `--no-fullscreen` or `WOTANN_FULLSCREEN=0`.
       if (isAltBufferRequested(options.fullscreen !== false)) {
         enterAltBuffer();
       }
@@ -521,18 +537,39 @@ program
       // (process.stdin → /dev/tty → none), and refuse-cleanly-with-
       // guidance instead of mounting Ink into the error-render-loop
       // hang ("npx wotann just hangs"). See ui/mount-interactive-ink.ts.
-      const { AppV3 } = await import("./ui/components/v3/index.js");
-      const { mountInteractiveInk } = await import("./ui/mount-interactive-ink.js");
-      const { refused } = await mountInteractiveInk(
-        React.createElement(AppV3, {
-          version: VERSION,
-          providers: interactive.providers,
-          initialModel: interactive.initialModel,
-          initialProvider: interactive.initialProvider,
-          runtime: interactive.runtime,
-        }),
-      );
-      if (refused) return;
+      //
+      // The try/catch + exitAltBuffer pair is the recovery contract:
+      // if Ink throws (e.g. setRawMode passes the guard probe but
+      // fails on Ink's first useInput commit on some terminal combos),
+      // we ALWAYS restore the main buffer first so the user sees the
+      // diagnostic instead of a frozen black screen.
+      let mountResult: Awaited<ReturnType<typeof mountInteractiveInk>>;
+      try {
+        mountResult = await mountInteractiveInk(
+          React.createElement(AppV3, {
+            version: VERSION,
+            providers: interactive.providers,
+            initialModel: interactive.initialModel,
+            initialProvider: interactive.initialProvider,
+            runtime: interactive.runtime,
+          }),
+        );
+      } catch (error) {
+        exitAltBuffer();
+        process.stderr.write(
+          `[wotann] Interactive TUI failed to mount: ${
+            error instanceof Error ? error.message : String(error)
+          }\n`,
+        );
+        return;
+      }
+      if (mountResult.refused) {
+        // mountInteractiveInk already wrote actionable guidance to
+        // stderr. Restore main buffer so guidance is visible instead
+        // of trapped behind an alt-buffer Ink never painted into.
+        exitAltBuffer();
+        return;
+      }
     },
   );
 
@@ -1605,9 +1642,7 @@ program
     try {
       const result = await runInterview(mode, async (question, context) => {
         console.log(
-          chalk.bold(
-            `\n[${context.indexInMode + 1}/${context.totalInMode}] ${question.prompt}`,
-          ),
+          chalk.bold(`\n[${context.indexInMode + 1}/${context.totalInMode}] ${question.prompt}`),
         );
         console.log(chalk.gray(`Push for: ${question.pushFor}`));
         const answer = await askLine(chalk.cyan("> "));
@@ -2378,10 +2413,16 @@ program
     const ReactModule = await import("react");
     const React = ReactModule.default;
 
-    // Same fullscreen-mode hook as `wotann start` — env var only here
-    // (no CLI flag on `wotann resume`). Default ON; disable via
-    // `WOTANN_FULLSCREEN=0`.
-    const { isAltBufferRequested, enterAltBuffer } = await import("./ui/alt-buffer.js");
+    // Pre-load heavy UI modules in parallel BEFORE entering alt-buffer
+    // (npx pitch-black fix 2026-05-23). Same fullscreen-mode hook as
+    // `wotann start` — env var only here (no CLI flag on `wotann
+    // resume`). Default ON; disable via `WOTANN_FULLSCREEN=0`.
+    const [{ AppV3 }, { mountInteractiveInk }, altBufferModule] = await Promise.all([
+      import("./ui/components/v3/index.js"),
+      import("./ui/mount-interactive-ink.js"),
+      import("./ui/alt-buffer.js"),
+    ]);
+    const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
     if (isAltBufferRequested(true)) {
       enterAltBuffer();
     }
@@ -2390,19 +2431,33 @@ program
     // resumed session continues where it left off (AppV3 wires it via
     // useState([...initialMessages])). Same guarded gate as the start
     // path: viewport repair + raw-mode stdin + refuse-instead-of-hang.
-    const { AppV3 } = await import("./ui/components/v3/index.js");
-    const { mountInteractiveInk } = await import("./ui/mount-interactive-ink.js");
-    const { refused } = await mountInteractiveInk(
-      React.createElement(AppV3, {
-        version: VERSION,
-        providers: interactive.providers,
-        initialModel: session.model,
-        initialProvider: session.provider,
-        initialMessages: session.messages,
-        runtime: interactive.runtime,
-      }),
-    );
-    if (refused) return;
+    // try/catch + exitAltBuffer pair ensures the user always sees the
+    // diagnostic on Ink-mount failure instead of a frozen black screen.
+    let mountResult: Awaited<ReturnType<typeof mountInteractiveInk>>;
+    try {
+      mountResult = await mountInteractiveInk(
+        React.createElement(AppV3, {
+          version: VERSION,
+          providers: interactive.providers,
+          initialModel: session.model,
+          initialProvider: session.provider,
+          initialMessages: session.messages,
+          runtime: interactive.runtime,
+        }),
+      );
+    } catch (error) {
+      exitAltBuffer();
+      process.stderr.write(
+        `[wotann] Interactive TUI failed to mount: ${
+          error instanceof Error ? error.message : String(error)
+        }\n`,
+      );
+      return;
+    }
+    if (mountResult.refused) {
+      exitAltBuffer();
+      return;
+    }
   });
 
 // ── wotann rewind ───────────────────────────────────────────
@@ -2776,7 +2831,9 @@ async function runDaemonStatus(): Promise<void> {
         console.log(chalk.green(`KAIROS daemon running (PID ${pid})`));
         console.log(chalk.dim("  IPC: reachable"));
       } else {
-        console.log(chalk.yellow(`KAIROS daemon process alive (PID ${pid}), but IPC is unreachable`));
+        console.log(
+          chalk.yellow(`KAIROS daemon process alive (PID ${pid}), but IPC is unreachable`),
+        );
         console.log(chalk.dim("  IPC: not reachable"));
         console.log(chalk.dim("  Run `wotann daemon start` to repair it."));
       }
@@ -3795,7 +3852,11 @@ memoryEmbeddingsCmd
     console.log(chalk.dim(`  Model: ${metadata.model}`));
     console.log(chalk.dim(`  Cache: ${metadata.cacheDir}`));
     console.log(chalk.dim(`  Device: ${metadata.device}`));
-    console.log(chalk.dim(`  DType: ${typeof metadata.dtype === "string" ? metadata.dtype : JSON.stringify(metadata.dtype)}`));
+    console.log(
+      chalk.dim(
+        `  DType: ${typeof metadata.dtype === "string" ? metadata.dtype : JSON.stringify(metadata.dtype)}`,
+      ),
+    );
     console.log(chalk.dim(`  Pooling: ${metadata.pooling}`));
     console.log(chalk.dim(`  Normalize: ${metadata.normalize ? "yes" : "no"}`));
     console.log(chalk.dim(`  Dimensions: ${metadata.dimensions}`));
@@ -3844,11 +3905,15 @@ memoryEmbeddingsCmd
       });
       const vector = await model.embed(text);
       if (options.json) {
-        console.log(JSON.stringify({ model: model.metadata().model, dimensions: vector.length, vector }));
+        console.log(
+          JSON.stringify({ model: model.metadata().model, dimensions: vector.length, vector }),
+        );
         return;
       }
       const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
-      console.log(chalk.green(`Embedded ${vector.length} dimensions with ${model.metadata().model}`));
+      console.log(
+        chalk.green(`Embedded ${vector.length} dimensions with ${model.metadata().model}`),
+      );
       console.log(chalk.dim(`Norm: ${norm.toFixed(4)}`));
     },
   );
@@ -4359,7 +4424,9 @@ costCmd
     ) => {
       const taskText = (options.task ?? taskParts?.join(" ") ?? "").trim();
       if (taskText.length === 0) {
-        console.error(chalk.red("error: provide task text via `wotann cost preview <task>` or --task"));
+        console.error(
+          chalk.red("error: provide task text via `wotann cost preview <task>` or --task"),
+        );
         process.exit(2);
       }
 
@@ -4382,7 +4449,9 @@ costCmd
         .slice(0, 5);
 
       if (options.json === true) {
-        console.log(JSON.stringify({ task: taskText, cycles, estimate, cheapest: comparisons }, null, 2));
+        console.log(
+          JSON.stringify({ task: taskText, cycles, estimate, cheapest: comparisons }, null, 2),
+        );
         return;
       }
 
@@ -4561,8 +4630,14 @@ const affordancesCmd = program
 affordancesCmd
   .command("list")
   .description("List registered user-facing affordances")
-  .option("--surface <surface>", "Filter by surface: cli | tui | desktop | ios | android | mcp | daemon")
-  .option("--kind <kind>", "Filter by kind: command | slash | palette | menu | shortcut | tray | rpc | tool")
+  .option(
+    "--surface <surface>",
+    "Filter by surface: cli | tui | desktop | ios | android | mcp | daemon",
+  )
+  .option(
+    "--kind <kind>",
+    "Filter by kind: command | slash | palette | menu | shortcut | tray | rpc | tool",
+  )
   .option("--json", "Emit JSON instead of a table", false)
   .action(async (options: { surface?: string; kind?: string; json?: boolean }) => {
     const { renderAffordanceList } = await import("./affordances/registry.js");
@@ -4582,7 +4657,8 @@ affordancesCmd
   .description("Fail when shipped command handlers have no registered affordance")
   .option("--json", "Emit JSON instead of a table", false)
   .action(async (options: { json?: boolean }) => {
-    const { renderAffordanceCheckSummary, runAffordanceChecks } = await import("./affordances/checks.js");
+    const { renderAffordanceCheckSummary, runAffordanceChecks } =
+      await import("./affordances/checks.js");
     const summary = runAffordanceChecks();
     if (options.json === true) {
       process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
@@ -4607,204 +4683,208 @@ mcpCmd
   .option("--transport <transport>", "MCP transport: stdio | http", "stdio")
   .option("--host <host>", "HTTP bind host (default: 127.0.0.1)")
   .option("--port <port>", "HTTP bind port (default: 0)")
-  .action(async (opts: { workspace?: string; transport?: string; host?: string; port?: string }) => {
-    const { WotannMcpServer } = await import("./mcp/mcp-server.js");
-    const { createWotannMcpAdapter } = await import("./mcp/servers/wotann-tools.js");
-    const { SkillRegistry } = await import("./skills/loader.js");
-    const { MemoryStore } = await import("./memory/store.js");
-    const {
-      createMemoryStoreLike,
-      readWorkspaceGitDelta,
-      resolveMcpServeSkillRoots,
-      resolveMcpServeWorkspaceDir,
-    } = await import("./cli/mcp-serve.js");
+  .action(
+    async (opts: { workspace?: string; transport?: string; host?: string; port?: string }) => {
+      const { WotannMcpServer } = await import("./mcp/mcp-server.js");
+      const { createWotannMcpAdapter } = await import("./mcp/servers/wotann-tools.js");
+      const { SkillRegistry } = await import("./skills/loader.js");
+      const { MemoryStore } = await import("./memory/store.js");
+      const {
+        createMemoryStoreLike,
+        readWorkspaceGitDelta,
+        resolveMcpServeSkillRoots,
+        resolveMcpServeWorkspaceDir,
+      } = await import("./cli/mcp-serve.js");
 
-    const workspace = resolveMcpServeWorkspaceDir({
-      workspace: opts.workspace,
-      env: process.env,
-      cwd: process.cwd(),
-    });
-    if (!workspace.ok) {
-      process.stderr.write(chalk.red(`error: ${workspace.error}\n`));
-      process.exitCode = 1;
-      return;
-    }
-
-    const skillRegistry = SkillRegistry.createWithDefaults(join(workspace.workspaceDir, "skills"));
-    const pluginSkillRoots = resolveMcpServeSkillRoots({
-      env: process.env,
-      cwd: workspace.workspaceDir,
-    });
-    for (const root of pluginSkillRoots) {
-      const count = skillRegistry.scanDirectory(root.path);
-      if (count > 0) {
-        process.stderr.write(
-          `[mcp] loaded ${count} skill${count === 1 ? "" : "s"} from ${root.source}: ${root.path}\n`,
-        );
-      }
-    }
-    const memoryStore = new MemoryStore(join(workspace.workspaceDir, ".wotann", "memory.db"));
-    let memoryStoreClosed = false;
-    const closeMemoryStore = () => {
-      if (memoryStoreClosed) return;
-      memoryStore.close();
-      memoryStoreClosed = true;
-    };
-
-    // V9 T3.2 Wave 1 wire: thread the runtime's actual collaborators
-    // through to the adapter so the tools call WOTANN infrastructure
-    // rather than returning their honest "not wired" errors where a
-    // public runtime collaborator exists.
-    const adapter = createWotannMcpAdapter({
-      searchMemory: async (query, opts) => {
-        const maxResults = opts?.maxResults ?? 10;
-        const minConfidence = opts?.minConfidence ?? 0;
-        const hits = memoryStore
-          .search(query, maxResults)
-          .filter((h) => Math.abs(h.score) >= minConfidence);
-        return hits.map((h) => ({
-          key: h.entry.key,
-          value: h.entry.value,
-          score: h.score,
-        }));
-      },
-      loadSkill: async (id) => {
-        const loaded = skillRegistry.loadSkill(id);
-        return loaded ? { id: loaded.metadata.name, body: loaded.content } : null;
-      },
-      shadowGitStatus: async () => {
-        return readWorkspaceGitDelta(workspace.workspaceDir);
-      },
-      endSession: async () => {
-        closeMemoryStore();
-        return { ended: true };
-      },
-      memoryShim: {
-        store: createMemoryStoreLike(memoryStore),
-      },
-      // approval_request and the higher-order orchestration tools stay
-      // honest-unavailable here until their runtime collaborators expose
-      // a public, non-UI-specific dependency surface.
-    });
-    const server = new WotannMcpServer({
-      info: { name: "wotann", version: VERSION },
-      adapter,
-      skillRegistry,
-    });
-
-    if (opts.transport === "http") {
-      const { startMcpHttpServer } = await import("./mcp/http-server.js");
-      const port = opts.port ? Number(opts.port) : 0;
-      if (!Number.isInteger(port) || port < 0 || port > 65535) {
-        process.stderr.write(chalk.red("error: --port must be an integer between 0 and 65535\n"));
+      const workspace = resolveMcpServeWorkspaceDir({
+        workspace: opts.workspace,
+        env: process.env,
+        cwd: process.cwd(),
+      });
+      if (!workspace.ok) {
+        process.stderr.write(chalk.red(`error: ${workspace.error}\n`));
         process.exitCode = 1;
         return;
       }
-      const handle = await startMcpHttpServer({
+
+      const skillRegistry = SkillRegistry.createWithDefaults(
+        join(workspace.workspaceDir, "skills"),
+      );
+      const pluginSkillRoots = resolveMcpServeSkillRoots({
+        env: process.env,
+        cwd: workspace.workspaceDir,
+      });
+      for (const root of pluginSkillRoots) {
+        const count = skillRegistry.scanDirectory(root.path);
+        if (count > 0) {
+          process.stderr.write(
+            `[mcp] loaded ${count} skill${count === 1 ? "" : "s"} from ${root.source}: ${root.path}\n`,
+          );
+        }
+      }
+      const memoryStore = new MemoryStore(join(workspace.workspaceDir, ".wotann", "memory.db"));
+      let memoryStoreClosed = false;
+      const closeMemoryStore = () => {
+        if (memoryStoreClosed) return;
+        memoryStore.close();
+        memoryStoreClosed = true;
+      };
+
+      // V9 T3.2 Wave 1 wire: thread the runtime's actual collaborators
+      // through to the adapter so the tools call WOTANN infrastructure
+      // rather than returning their honest "not wired" errors where a
+      // public runtime collaborator exists.
+      const adapter = createWotannMcpAdapter({
+        searchMemory: async (query, opts) => {
+          const maxResults = opts?.maxResults ?? 10;
+          const minConfidence = opts?.minConfidence ?? 0;
+          const hits = memoryStore
+            .search(query, maxResults)
+            .filter((h) => Math.abs(h.score) >= minConfidence);
+          return hits.map((h) => ({
+            key: h.entry.key,
+            value: h.entry.value,
+            score: h.score,
+          }));
+        },
+        loadSkill: async (id) => {
+          const loaded = skillRegistry.loadSkill(id);
+          return loaded ? { id: loaded.metadata.name, body: loaded.content } : null;
+        },
+        shadowGitStatus: async () => {
+          return readWorkspaceGitDelta(workspace.workspaceDir);
+        },
+        endSession: async () => {
+          closeMemoryStore();
+          return { ended: true };
+        },
+        memoryShim: {
+          store: createMemoryStoreLike(memoryStore),
+        },
+        // approval_request and the higher-order orchestration tools stay
+        // honest-unavailable here until their runtime collaborators expose
+        // a public, non-UI-specific dependency surface.
+      });
+      const server = new WotannMcpServer({
         info: { name: "wotann", version: VERSION },
         adapter,
         skillRegistry,
-        host: opts.host ?? "127.0.0.1",
-        port,
       });
+
+      if (opts.transport === "http") {
+        const { startMcpHttpServer } = await import("./mcp/http-server.js");
+        const port = opts.port ? Number(opts.port) : 0;
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          process.stderr.write(chalk.red("error: --port must be an integer between 0 and 65535\n"));
+          process.exitCode = 1;
+          return;
+        }
+        const handle = await startMcpHttpServer({
+          info: { name: "wotann", version: VERSION },
+          adapter,
+          skillRegistry,
+          host: opts.host ?? "127.0.0.1",
+          port,
+        });
+        process.stderr.write(
+          chalk.green(
+            `✓ wotann MCP server listening on ${handle.url} (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
+          ),
+        );
+        process.once("SIGINT", () => {
+          void handle.close().then(() => closeMemoryStore());
+        });
+        process.once("SIGTERM", () => {
+          void handle.close().then(() => closeMemoryStore());
+        });
+        return;
+      }
+
+      if (opts.transport !== undefined && opts.transport !== "stdio") {
+        process.stderr.write(chalk.red("error: --transport must be stdio or http\n"));
+        process.exitCode = 1;
+        return;
+      }
+
+      // V9 Wave 5-DD (H-39c) — wire a real elicitation handler so the
+      // server advertises the `elicitation` capability and returns
+      // structured user input instead of the honest "no-handler"
+      // cancel envelope. The MCP server holds stdin for the JSON-RPC
+      // wire, so we open the controlling TTY (`/dev/tty`) directly.
+      // When there's no TTY (CI, daemon, host without forwarding) we
+      // honestly decline with a stable reason — no silent acceptance.
+      const elicitationRegistry = server.getElicitationRegistry();
+      elicitationRegistry.register(async (request) => {
+        // Open /dev/tty for synchronous prompt — never touches stdin
+        // (which is owned by the MCP JSON-RPC reader).
+        const fs = await import("node:fs");
+        const readline = await import("node:readline");
+        let ttyIn: NodeJS.ReadableStream | null = null;
+        let ttyOut: NodeJS.WritableStream | null = null;
+        try {
+          const fdIn = fs.openSync("/dev/tty", "r");
+          const fdOut = fs.openSync("/dev/tty", "w");
+          ttyIn = fs.createReadStream("", { fd: fdIn });
+          ttyOut = fs.createWriteStream("", { fd: fdOut });
+        } catch (err) {
+          // No controlling TTY — honest decline with a stable reason.
+          process.stderr.write(
+            `[mcp] elicitation/create: no TTY available (${err instanceof Error ? err.message : String(err)}), declining\n`,
+          );
+          return { action: "decline" };
+        }
+
+        const rl = readline.createInterface({ input: ttyIn, output: ttyOut });
+        try {
+          ttyOut.write(`\n${request.params.message}\n`);
+          const required = request.params.requestedSchema.required ?? [];
+          const properties = (request.params.requestedSchema.properties ?? {}) as Record<
+            string,
+            unknown
+          >;
+          const collected: Record<string, unknown> = {};
+          // Iterate in spec'd order: required first, then any other declared properties.
+          const propertyKeys = Array.from(new Set([...required, ...Object.keys(properties)]));
+          for (const key of propertyKeys) {
+            const propSchema = (properties[key] ?? {}) as { type?: string };
+            const expectedType = propSchema.type ?? "string";
+            const answer: string = await new Promise((resolveAnswer) => {
+              rl.question(`${key} (${expectedType}): `, (input) => resolveAnswer(input));
+            });
+            if (answer.length === 0 && required.includes(key)) {
+              // User skipped a required field — cancel (don't fabricate).
+              return { action: "cancel" };
+            }
+            if (answer.length === 0) continue;
+            // Coerce primitives per requestedSchema.type. Honest fallback: pass
+            // raw string when the coercion fails so the server can validate.
+            if (expectedType === "number" || expectedType === "integer") {
+              const num = Number(answer);
+              collected[key] = Number.isFinite(num) ? num : answer;
+            } else if (expectedType === "boolean") {
+              collected[key] = answer === "true" || answer === "yes" || answer === "y";
+            } else {
+              collected[key] = answer;
+            }
+          }
+          return { action: "accept", content: collected };
+        } finally {
+          rl.close();
+        }
+      });
+
       process.stderr.write(
         chalk.green(
-          `✓ wotann MCP server listening on ${handle.url} (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
+          `✓ wotann MCP server listening on stdio (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
         ),
       );
-      process.once("SIGINT", () => {
-        void handle.close().then(() => closeMemoryStore());
-      });
-      process.once("SIGTERM", () => {
-        void handle.close().then(() => closeMemoryStore());
-      });
-      return;
-    }
-
-    if (opts.transport !== undefined && opts.transport !== "stdio") {
-      process.stderr.write(chalk.red("error: --transport must be stdio or http\n"));
-      process.exitCode = 1;
-      return;
-    }
-
-    // V9 Wave 5-DD (H-39c) — wire a real elicitation handler so the
-    // server advertises the `elicitation` capability and returns
-    // structured user input instead of the honest "no-handler"
-    // cancel envelope. The MCP server holds stdin for the JSON-RPC
-    // wire, so we open the controlling TTY (`/dev/tty`) directly.
-    // When there's no TTY (CI, daemon, host without forwarding) we
-    // honestly decline with a stable reason — no silent acceptance.
-    const elicitationRegistry = server.getElicitationRegistry();
-    elicitationRegistry.register(async (request) => {
-      // Open /dev/tty for synchronous prompt — never touches stdin
-      // (which is owned by the MCP JSON-RPC reader).
-      const fs = await import("node:fs");
-      const readline = await import("node:readline");
-      let ttyIn: NodeJS.ReadableStream | null = null;
-      let ttyOut: NodeJS.WritableStream | null = null;
       try {
-        const fdIn = fs.openSync("/dev/tty", "r");
-        const fdOut = fs.openSync("/dev/tty", "w");
-        ttyIn = fs.createReadStream("", { fd: fdIn });
-        ttyOut = fs.createWriteStream("", { fd: fdOut });
-      } catch (err) {
-        // No controlling TTY — honest decline with a stable reason.
-        process.stderr.write(
-          `[mcp] elicitation/create: no TTY available (${err instanceof Error ? err.message : String(err)}), declining\n`,
-        );
-        return { action: "decline" };
-      }
-
-      const rl = readline.createInterface({ input: ttyIn, output: ttyOut });
-      try {
-        ttyOut.write(`\n${request.params.message}\n`);
-        const required = request.params.requestedSchema.required ?? [];
-        const properties = (request.params.requestedSchema.properties ?? {}) as Record<
-          string,
-          unknown
-        >;
-        const collected: Record<string, unknown> = {};
-        // Iterate in spec'd order: required first, then any other declared properties.
-        const propertyKeys = Array.from(new Set([...required, ...Object.keys(properties)]));
-        for (const key of propertyKeys) {
-          const propSchema = (properties[key] ?? {}) as { type?: string };
-          const expectedType = propSchema.type ?? "string";
-          const answer: string = await new Promise((resolveAnswer) => {
-            rl.question(`${key} (${expectedType}): `, (input) => resolveAnswer(input));
-          });
-          if (answer.length === 0 && required.includes(key)) {
-            // User skipped a required field — cancel (don't fabricate).
-            return { action: "cancel" };
-          }
-          if (answer.length === 0) continue;
-          // Coerce primitives per requestedSchema.type. Honest fallback: pass
-          // raw string when the coercion fails so the server can validate.
-          if (expectedType === "number" || expectedType === "integer") {
-            const num = Number(answer);
-            collected[key] = Number.isFinite(num) ? num : answer;
-          } else if (expectedType === "boolean") {
-            collected[key] = answer === "true" || answer === "yes" || answer === "y";
-          } else {
-            collected[key] = answer;
-          }
-        }
-        return { action: "accept", content: collected };
+        await server.run();
       } finally {
-        rl.close();
+        closeMemoryStore();
       }
-    });
-
-    process.stderr.write(
-      chalk.green(
-        `✓ wotann MCP server listening on stdio (workspace: ${workspace.workspaceDir}, tools: ${adapter.listTools().length})\n`,
-      ),
-    );
-    try {
-      await server.run();
-    } finally {
-      closeMemoryStore();
-    }
-  });
+    },
+  );
 
 mcpCmd
   .command("list")
@@ -5142,7 +5222,9 @@ mcpCmd
       console.log(chalk.dim(`  transport: ${transport}`));
       console.log(chalk.dim(`  enabled: ${String(trusted)}`));
       if (!trusted) {
-        console.log(chalk.yellow("  added disabled; rerun with --trust after reviewing the server"));
+        console.log(
+          chalk.yellow("  added disabled; rerun with --trust after reviewing the server"),
+        );
       }
       console.log(
         chalk.dim(`Restart the engine for changes to take effect: wotann engine restart`),
@@ -7304,7 +7386,11 @@ program
 program
   .command("guard <skillPath>")
   .description("Security scan a skill file or directory for vulnerabilities")
-  .option("--source <source>", "Source identifier for trust policy (e.g. openai/skills, community)", "community")
+  .option(
+    "--source <source>",
+    "Source identifier for trust policy (e.g. openai/skills, community)",
+    "community",
+  )
   .action(async (skillPath: string, options: { source?: string }) => {
     const { SkillsGuard } = await import("./security/skills-guard.js");
     const { existsSync } = await import("node:fs");
@@ -7323,7 +7409,9 @@ program
     console.log(chalk.dim(`  Source: ${result.source} (${result.trustLevel})`));
     console.log(chalk.dim(`  Verdict: ${result.verdict}`));
     console.log(chalk.dim(`  Decision: ${result.installDecision} — ${result.installReason}`));
-    console.log(chalk.dim(`  Safe to install: ${result.safe ? chalk.green("yes") : chalk.red("no")}`));
+    console.log(
+      chalk.dim(`  Safe to install: ${result.safe ? chalk.green("yes") : chalk.red("no")}`),
+    );
     console.log(chalk.dim(`  Severity: ${result.severity}`));
     console.log(chalk.dim(`  Issues: ${result.issues.length}\n`));
 
@@ -11190,8 +11278,12 @@ agentsCmd
             : task.status === "cancelled"
               ? chalk.yellow(task.status)
               : chalk.cyan(task.status);
-      const project = String(task.repoRoot ?? task.projectDir ?? "").replace(process.env["HOME"] ?? "", "~");
-      const desc = task.description.length > 72 ? `${task.description.slice(0, 69)}...` : task.description;
+      const project = String(task.repoRoot ?? task.projectDir ?? "").replace(
+        process.env["HOME"] ?? "",
+        "~",
+      );
+      const desc =
+        task.description.length > 72 ? `${task.description.slice(0, 69)}...` : task.description;
       console.log(`${chalk.cyan(task.id.padEnd(24))} ${status.padEnd(18)} ${chalk.dim(project)}`);
       console.log(`  ${desc}`);
       if (task.branchName) console.log(chalk.dim(`  branch: ${task.branchName}`));

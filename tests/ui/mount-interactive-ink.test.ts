@@ -101,4 +101,50 @@ describe("mountInteractiveInk", () => {
     expect(order.indexOf("resolve")).toBe(order.length - 1);
     expect(order.filter((s) => s === "viewport").length).toBeGreaterThanOrEqual(2);
   });
+
+  // ── Ink-render-throws backstop (P0 pitch-black mount fix 2026-05-23) ──
+  //
+  // Reproduces the symptom users reported: Ink mounts but its first
+  // useInput commit throws (the raw-mode-guard PROBE caught most of
+  // these, but the backstop here catches the residual class where the
+  // probe call succeeds yet Ink's specific (true) call fails). The
+  // expected outcome is `refused: true` + a diagnostic written to the
+  // stderr sink — so the caller exits the alt-buffer instead of
+  // leaving the terminal stuck on a frozen black screen.
+  it("returns refused: true with a diagnostic when Ink render throws", async () => {
+    const stream = fakeRawStream();
+    const writes: string[] = [];
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => stream,
+      inkRender: (() => {
+        throw new Error("Raw mode is not supported on the current process.stdin");
+      }) as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+    });
+
+    expect(result.refused).toBe(true);
+    expect(result.instance).toBeNull();
+    const joined = writes.join("");
+    expect(joined).toMatch(/Interactive TUI failed to mount/);
+    expect(joined).toMatch(/Raw mode is not supported/);
+  });
+
+  it("returns refused: true even when Ink render throws a non-Error value", async () => {
+    const stream = fakeRawStream();
+    const writes: string[] = [];
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => stream,
+      inkRender: (() => {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        throw "plain string failure"; // non-Error throw — must not crash the wrapper
+      }) as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+    });
+
+    expect(result.refused).toBe(true);
+    expect(result.instance).toBeNull();
+    expect(writes.join("")).toMatch(/plain string failure/);
+  });
 });
