@@ -13,9 +13,9 @@
  *
  * Security: we intentionally do NOT emit `dangerouslySetInnerHTML`. The raw
  * HTML and CSS from a handoff bundle are treated as untrusted — they're
- * exported as string constants so the caller can feed them through DOMPurify
- * or an equivalent sanitizer before rendering. The default render path
- * surfaces metadata only.
+ * exported as string constants so the caller can feed them through
+ * `sanitize-html` (or an equivalent sanitizer) before rendering. The default
+ * render path surfaces metadata only.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -191,7 +191,7 @@ function escapeForTemplate(value: string): string {
  * variant list so Workshop can preview the import without executing raw
  * HTML. Raw HTML and CSS are exported as string constants (`RAW_HTML`,
  * `RAW_CSS`) so downstream consumers can feed them through a sanitizer
- * (e.g. DOMPurify) before rendering.
+ * (e.g. `sanitize-html`) before rendering.
  */
 export function renderComponentTsx(component: ImportedComponent): string {
   const name = pascalCase(component.name);
@@ -229,7 +229,7 @@ export function renderComponentTsx(component: ImportedComponent): string {
     }`,
     ` *`,
     ` * Raw HTML and CSS are exported as RAW_HTML / RAW_CSS so consumers can`,
-    ` * sanitize them (e.g. with DOMPurify) before rendering. The default`,
+    ` * sanitize them (e.g. with sanitize-html) before rendering. The default`,
     ` * render path is metadata-only.`,
     ` *`,
     ` * Regenerated on re-import — edits outside this file are preserved.`,
