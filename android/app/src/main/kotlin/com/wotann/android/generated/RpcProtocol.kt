@@ -123,6 +123,7 @@ object RpcProtocol {
     )
 
     val DAEMON_METHODS: Set<String> = setOf(
+        "agent.run",
         "agentless.cancel",
         "agentless.run",
         "agents.cancel",
@@ -439,5 +440,5 @@ object RpcProtocol {
         "workspace.untrust",
         "workspaces.list"
     )
-    const val DAEMON_METHOD_SET_HASH: String = "e577e7d196083f738d5326c9bb62556abb9c6dce21f2f12712d52ef0d48dce18"
+    const val DAEMON_METHOD_SET_HASH: String = "71bc2276167e87ef233f69f7f22198425d941a2e0b588477445b360d158bb891"
 }

@@ -6,7 +6,7 @@
     "description": "Generated JSON-RPC 2.0 protocol surface for companion and daemon transports."
   },
   "x-wotann-protocol-version": 2,
-  "x-wotann-daemon-method-set-hash": "e577e7d196083f738d5326c9bb62556abb9c6dce21f2f12712d52ef0d48dce18",
+  "x-wotann-daemon-method-set-hash": "71bc2276167e87ef233f69f7f22198425d941a2e0b588477445b360d158bb891",
   "paths": {
     "/rpc/companion/auth.handshake": {
       "post": {
@@ -644,6 +644,148 @@
                     }
                   ],
                   "description": "security.keyExchange JSON-RPC response envelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/daemon/agent.run": {
+      "post": {
+        "tags": [
+          "daemon"
+        ],
+        "operationId": "agent_run",
+        "summary": "agent.run",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "jsonrpc",
+                  "id",
+                  "method",
+                  "params"
+                ],
+                "properties": {
+                  "jsonrpc": {
+                    "const": "2.0"
+                  },
+                  "id": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "method": {
+                    "const": "agent.run"
+                  },
+                  "params": {
+                    "type": "object",
+                    "additionalProperties": true,
+                    "description": "agent.run daemon params. Strict high-risk runtime validation lives in src/daemon/rpc-protocol.ts."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC response envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "jsonrpc",
+                        "id",
+                        "result"
+                      ],
+                      "properties": {
+                        "jsonrpc": {
+                          "const": "2.0"
+                        },
+                        "id": {
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "result": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "description": "agent.run daemon result"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "jsonrpc",
+                        "id",
+                        "error"
+                      ],
+                      "properties": {
+                        "jsonrpc": {
+                          "const": "2.0"
+                        },
+                        "id": {
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "error": {
+                          "type": "object",
+                          "required": [
+                            "code",
+                            "message"
+                          ],
+                          "properties": {
+                            "code": {
+                              "type": "integer"
+                            },
+                            "message": {
+                              "type": "string"
+                            },
+                            "data": {}
+                          },
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  ],
+                  "description": "agent.run JSON-RPC response envelope"
                 }
               }
             }

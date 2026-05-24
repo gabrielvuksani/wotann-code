@@ -105,6 +105,7 @@ enum RPCProtocol {
         "security.keyExchange"
     ]
     static let daemonMethods: Set<String> = [
+        "agent.run",
         "agentless.cancel",
         "agentless.run",
         "agents.cancel",
@@ -421,7 +422,7 @@ enum RPCProtocol {
         "workspace.untrust",
         "workspaces.list"
     ]
-    static let daemonMethodSetHash = "e577e7d196083f738d5326c9bb62556abb9c6dce21f2f12712d52ef0d48dce18"
+    static let daemonMethodSetHash = "71bc2276167e87ef233f69f7f22198425d941a2e0b588477445b360d158bb891"
     static let hkdfSalt = "wotann-v1"
     static let hkdfKeyByteCount = 32
 }

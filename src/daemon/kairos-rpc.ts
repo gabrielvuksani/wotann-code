@@ -920,10 +920,7 @@ function getCompanionDeviceId(context: RPCDispatchContext | undefined): string |
   return context?.companionAuth?.deviceId ?? null;
 }
 
-function isCompanionSessionParticipant(
-  session: ComputerSessionRecord,
-  deviceId: string,
-): boolean {
+function isCompanionSessionParticipant(session: ComputerSessionRecord, deviceId: string): boolean {
   if (session.creatorDeviceId === deviceId) return true;
   if (session.claimedByDeviceId === deviceId) return true;
   const pendingHandoff = session.handoffs.find(
@@ -991,6 +988,12 @@ function assertCompanionVoiceStreamCaller(
 }
 
 const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
+  // Hermes Gap 6 — `agent.run` is local-only because it executes
+  // tools (Bash, Write, Edit, Read) against the runtime workspace
+  // and is intended for scriptable pipelines on the same host as
+  // the daemon. Paired companion devices use `chat.send` instead,
+  // which already has per-session auth + streaming.
+  "agent.run",
   "agents.cancel",
   "agents.kill",
   "agents.status",
@@ -1082,7 +1085,9 @@ function validateKnownDaemonRpcParams(
     return validateRpcDaemonParams(method as RpcDaemonMethod, params);
   } catch (error) {
     throw Object.assign(
-      new Error(`Invalid params for ${method}: ${error instanceof Error ? error.message : String(error)}`),
+      new Error(
+        `Invalid params for ${method}: ${error instanceof Error ? error.message : String(error)}`,
+      ),
       { code: RPC_INVALID_PARAMS },
     );
   }
@@ -6223,9 +6228,16 @@ export class KairosRPCHandler {
     this.handlers.set("voice.stream.start", async (params, context) => {
       const p = (params ?? {}) as Record<string, unknown>;
       const audioPath = typeof p["audioPath"] === "string" ? (p["audioPath"] as string) : null;
-      const source = typeof p["source"] === "string" ? (p["source"] as string) : audioPath ? "audioPath" : "daemonMic";
+      const source =
+        typeof p["source"] === "string"
+          ? (p["source"] as string)
+          : audioPath
+            ? "audioPath"
+            : "daemonMic";
       const isClientTranscriptSource =
-        source === "ios-duplex" || source === "ios-local-transcript" || source === "clientTranscript";
+        source === "ios-duplex" ||
+        source === "ios-local-transcript" ||
+        source === "clientTranscript";
       pruneStaleVoiceStreams();
       const streamId = `vstream-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const now = Date.now();
@@ -7500,8 +7512,7 @@ export class KairosRPCHandler {
       const list = this.computerSessionStore
         .list(status ? { status } : undefined)
         .filter(
-          (session) =>
-            !callerDeviceId || isCompanionSessionParticipant(session, callerDeviceId),
+          (session) => !callerDeviceId || isCompanionSessionParticipant(session, callerDeviceId),
         );
       return list.map(serializeSession);
     });
@@ -8971,7 +8982,11 @@ export class KairosRPCHandler {
       try {
         const existing = this.approvalQueue.getRecord(approvalId);
         if (existing) {
-          assertCompanionSessionIdParticipant(context, this.computerSessionStore, existing.sessionId);
+          assertCompanionSessionIdParticipant(
+            context,
+            this.computerSessionStore,
+            existing.sessionId,
+          );
         }
         const record = this.approvalQueue.decide({
           approvalId,
@@ -9071,7 +9086,11 @@ export class KairosRPCHandler {
       try {
         const existing = this.fileDelivery.getRecord(deliveryId);
         if (existing) {
-          assertCompanionSessionIdParticipant(context, this.computerSessionStore, existing.sessionId);
+          assertCompanionSessionIdParticipant(
+            context,
+            this.computerSessionStore,
+            existing.sessionId,
+          );
         }
         const record = this.fileDelivery.acknowledge({ deliveryId, deviceId });
         return { delivery: serializeDeliveryRecord(record) };
@@ -9373,10 +9392,9 @@ export class KairosRPCHandler {
         assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
       }
       if (getCompanionDeviceId(context) && typeof params["id"] === "string") {
-        throw Object.assign(
-          new Error("id is daemon-owned for paired companion memory.add calls"),
-          { code: RPC_APP_ERROR_BASE - 1 },
-        );
+        throw Object.assign(new Error("id is daemon-owned for paired companion memory.add calls"), {
+          code: RPC_APP_ERROR_BASE - 1,
+        });
       }
       const id =
         typeof params["id"] === "string" && (params["id"] as string).trim().length > 0
@@ -11540,6 +11558,145 @@ export class KairosRPCHandler {
         "agentless does not support mid-run cancel; orchestrator is fire-and-forget. Wait for current run to finish.",
     }));
 
+    // ── agent.run — Hermes Gap 6: Scriptable Subagent RPC ─────────
+    //
+    // One-shot agent invocation for scriptable pipelines. Lets users
+    // collapse multi-step bash/python pipelines into a single RPC
+    // call: prompt in → final result out. The handler runs the full
+    // runAgent loop (tools, iterations, guardrails) but collects the
+    // entire text output into a single response — no streaming, no
+    // partial events. Pairs with `wotann daemon` running locally so a
+    // script can ask "what's wrong with this code?" / "summarize this
+    // log" / "draft a commit message" without any agent state of its
+    // own.
+    //
+    // SECURITY: `agent.run` is local-only (see COMPANION_LOCAL_ONLY_*
+    // below) because it can execute arbitrary tool calls (Bash, Write,
+    // Edit) against the runtime's workspace. Paired companion devices
+    // (phone, watch) MUST NOT be able to drive this surface; iOS
+    // chat.send already covers their use case with proper streaming
+    // and per-session bookkeeping.
+    //
+    // FAILURE MODE: on any failure (no runtime, runAgent throws, error
+    // chunk, empty prompt) the handler returns
+    // `{ ok: false, error: <message> }` — never throws, never returns
+    // a partial `{ ok: true, ... }` with empty output (QB#4 honest
+    // failure).
+    this.handlers.set("agent.run", async (params) => {
+      const startedAt = Date.now();
+      const promptRaw =
+        typeof params["prompt"] === "string"
+          ? (params["prompt"] as string)
+          : typeof params["content"] === "string"
+            ? (params["content"] as string)
+            : "";
+      const prompt = promptRaw.trim();
+      if (prompt.length === 0) {
+        return {
+          ok: false,
+          error: "prompt is required and must be a non-empty string",
+        };
+      }
+
+      if (!this.runtime) {
+        return { ok: false, error: "Runtime not initialized" };
+      }
+      if (this.runtimeReady) {
+        try {
+          await this.runtimeReady;
+        } catch (err) {
+          return {
+            ok: false,
+            error: `Runtime initialization failed: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      }
+
+      const options = (params["options"] ?? {}) as Record<string, unknown>;
+      const model =
+        typeof options["model"] === "string" && options["model"]
+          ? (options["model"] as string)
+          : typeof params["model"] === "string"
+            ? (params["model"] as string)
+            : undefined;
+      const providerRaw =
+        typeof options["provider"] === "string" && options["provider"]
+          ? (options["provider"] as string)
+          : typeof params["provider"] === "string"
+            ? (params["provider"] as string)
+            : undefined;
+      const maxIterationsRaw =
+        typeof options["maxIterations"] === "number"
+          ? (options["maxIterations"] as number)
+          : typeof params["maxIterations"] === "number"
+            ? (params["maxIterations"] as number)
+            : undefined;
+      const maxIterations =
+        typeof maxIterationsRaw === "number" &&
+        Number.isFinite(maxIterationsRaw) &&
+        maxIterationsRaw >= 1
+          ? Math.min(32, Math.floor(maxIterationsRaw))
+          : undefined;
+
+      const rt = this.runtime;
+      let output = "";
+      let tokensUsed = 0;
+      try {
+        for await (const ev of runAgent({
+          prompt,
+          context: [],
+          ...(model !== undefined ? { model } : {}),
+          ...(providerRaw !== undefined ? { provider: providerRaw as never } : {}),
+          ...(maxIterations !== undefined ? { maxIterations } : {}),
+          tools: AGENT_TOOL_DEFINITIONS,
+          query: (o) => rt.query(o),
+          executeTool: (name, input) =>
+            executeAgentTool(
+              name,
+              input,
+              buildAgentToolContext(rt, {
+                workingDir: rt.getWorkingDir(),
+                permissionMode: rt.getPermissionMode() as
+                  | "ask-always"
+                  | "smart"
+                  | "auto-approve"
+                  | "autonomous"
+                  | undefined,
+              }),
+            ),
+        })) {
+          if ("kind" in ev) continue; // loop-control events: no RPC payload
+          if (ev.type === "text") {
+            output += ev.content ?? "";
+          }
+          if (typeof ev.tokensUsed === "number" && Number.isFinite(ev.tokensUsed)) {
+            tokensUsed += ev.tokensUsed;
+          }
+          if (ev.type === "error") {
+            return {
+              ok: false,
+              error: ev.content || "Query error",
+              durationMs: Date.now() - startedAt,
+              tokensUsed,
+            };
+          }
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          durationMs: Date.now() - startedAt,
+          tokensUsed,
+        };
+      }
+      return {
+        ok: true,
+        output,
+        tokensUsed,
+        durationMs: Date.now() - startedAt,
+      };
+    });
+
     // ── build ─────────────────────────────────────────────────
     this.handlers.set("build.run", async (params) => {
       const prompt =
@@ -11596,9 +11753,10 @@ export class KairosRPCHandler {
     });
 
     this.handlers.set("build.annotate", async (params) => {
-      const id = typeof params["id"] === "string" && params["id"].trim()
-        ? (params["id"] as string)
-        : randomUUID();
+      const id =
+        typeof params["id"] === "string" && params["id"].trim()
+          ? (params["id"] as string)
+          : randomUUID();
       const tabId = typeof params["tabId"] === "string" ? (params["tabId"] as string).trim() : "";
       const instruction =
         typeof params["instruction"] === "string" ? (params["instruction"] as string).trim() : "";
