@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { runAgent, type AgentEvent } from "../../src/core/runtime-agent-loop.js";
+import {
+  InMemoryRedirectChannel,
+  runAgent,
+  type AgentEvent,
+  type RedirectChannel,
+} from "../../src/core/runtime-agent-loop.js";
 import { defineInputGuardrail, defineToolGuardrail } from "../../src/guardrails/tripwire.js";
 import type { StreamChunk } from "../../src/providers/types.js";
 import type { WotannQueryOptions } from "../../src/core/types.js";
@@ -367,5 +372,169 @@ describe("runtime-agent-loop runAgent", () => {
     expect(fq.seen()[1]?.context.some((message) => message.content === "[Guardrail] force push blocked")).toBe(
       true,
     );
+  });
+});
+
+// ── Hermes Gap 2 — interrupt-and-redirect channel ───────────────────
+
+describe("InMemoryRedirectChannel", () => {
+  it("starts empty and drains to an empty array", () => {
+    const ch = new InMemoryRedirectChannel();
+    expect(ch.pending).toBe(0);
+    expect(ch.drain()).toEqual([]);
+  });
+
+  it("queues a non-empty message and drains it once", () => {
+    const ch = new InMemoryRedirectChannel();
+    ch.push("look at file X first");
+    expect(ch.pending).toBe(1);
+    const drained = ch.drain();
+    expect(drained).toEqual(["look at file X first"]);
+    expect(ch.pending).toBe(0);
+    // Second drain produces nothing — channel is empty.
+    expect(ch.drain()).toEqual([]);
+  });
+
+  it("trims whitespace and ignores empty / whitespace-only pushes", () => {
+    const ch = new InMemoryRedirectChannel();
+    ch.push("");
+    ch.push("   ");
+    ch.push("  use bun  ");
+    expect(ch.pending).toBe(1);
+    expect(ch.drain()).toEqual(["use bun"]);
+  });
+
+  it("preserves FIFO order across multiple pushes", () => {
+    const ch = new InMemoryRedirectChannel();
+    ch.push("a");
+    ch.push("b");
+    ch.push("c");
+    expect(ch.drain()).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("runAgent — redirect channel integration", () => {
+  it("drains the channel at the iteration boundary and emits redirect_received", async () => {
+    const ch = new InMemoryRedirectChannel();
+    ch.push("actually, use jq instead of grep");
+
+    const fq = fakeQuery([
+      [
+        { type: "text", content: "checking" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    const events: AgentEvent[] = [];
+    for await (const ev of runAgent({
+      prompt: "find foo in the logs",
+      context: [],
+      redirectChannel: ch,
+      query: fq.query,
+      executeTool: async () => "unused",
+    })) {
+      events.push(ev);
+    }
+
+    const redirectEvent = events.find(
+      (event) => "kind" in event && event.kind === "redirect_received",
+    );
+    expect(redirectEvent).toBeDefined();
+    if (redirectEvent !== undefined && "kind" in redirectEvent && redirectEvent.kind === "redirect_received") {
+      expect(redirectEvent.count).toBe(1);
+      expect(redirectEvent.messages).toEqual(["actually, use jq instead of grep"]);
+    }
+
+    // Channel must be empty after the drain.
+    expect(ch.pending).toBe(0);
+  });
+
+  it("does NOT emit redirect_received when nothing was queued", async () => {
+    const ch = new InMemoryRedirectChannel();
+    const fq = fakeQuery([
+      [
+        { type: "text", content: "hi" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    const events: AgentEvent[] = [];
+    for await (const ev of runAgent({
+      prompt: "hi",
+      context: [],
+      redirectChannel: ch,
+      query: fq.query,
+      executeTool: async () => "unused",
+    })) {
+      events.push(ev);
+    }
+    expect(
+      events.some((event) => "kind" in event && event.kind === "redirect_received"),
+    ).toBe(false);
+  });
+
+  it("absorbs a mid-stream redirect by appending it as a new user turn for the NEXT query", async () => {
+    // First turn requests a tool; second turn the loop drains a redirect
+    // and the third turn (after tool) sees the redirect in the context.
+    const fq = fakeQuery([
+      [
+        { type: "text", content: "" },
+        {
+          type: "tool_use",
+          content: "",
+          toolName: "Bash",
+          toolCallId: "call_1",
+          toolInput: { command: "echo first" },
+        },
+        { type: "done", content: "" },
+      ],
+      [
+        { type: "text", content: "okay redirecting" },
+        { type: "done", content: "" },
+      ],
+    ]);
+
+    // Push a redirect AFTER the first iteration starts but before the
+    // second iteration drains. We simulate this by pushing before the
+    // generator starts and letting the second iteration's drain pick it
+    // up (the channel is drained at every iteration boundary, including
+    // the first — so to test the "absorbs mid-stream" case we push
+    // after the first iteration has begun via a custom channel impl).
+    const seen: string[] = [];
+    const channel: RedirectChannel = {
+      drain(): readonly string[] {
+        if (seen.length === 0) {
+          // First call (iteration 1): nothing queued yet.
+          seen.push("call_1");
+          return [];
+        }
+        // Second call (iteration 2): user pressed Ctrl+R mid-stream.
+        seen.push("call_2");
+        return ["please also check the staging env"];
+      },
+    };
+
+    const events: AgentEvent[] = [];
+    for await (const ev of runAgent({
+      prompt: "investigate the bug",
+      context: [],
+      redirectChannel: channel,
+      query: fq.query,
+      executeTool: async () => "no output",
+    })) {
+      events.push(ev);
+    }
+
+    // The redirect was drained on iteration 2 (so by the SECOND model
+    // query the context has the new user turn).
+    expect(seen).toEqual(["call_1", "call_2"]);
+    // The second query MUST have the redirect message as a user turn
+    // in its context.
+    const secondQueryContext = fq.seen()[1]?.context ?? [];
+    expect(
+      secondQueryContext.some(
+        (m) => m.role === "user" && m.content === "please also check the staging env",
+      ),
+    ).toBe(true);
   });
 });
