@@ -35,23 +35,29 @@ describe("workspace-resume", () => {
     expect(readWorkspaceResumeIndex(storePath).workspaces["client-a"]?.workspaceDir).toBe(tempDir);
   });
 
-  it.skipIf(process.platform === "win32")("resumes an existing workspace name instead of the current cwd", () => {
+  it("resumes an existing workspace name instead of the current cwd", () => {
     const storePath = store();
+    // Use platform-portable tmpdir-based paths so this case runs on
+    // Windows too (Hermes Gap 12 / handoff §8 P12). The earlier
+    // skipIf(win32) was a band-aid for the hardcoded "/tmp/original"
+    // string — replaced with portable join() calls.
+    const originalDir = join(tmpdir(), "wotann-workspace-resume-original");
+    const elsewhereDir = join(tmpdir(), "wotann-workspace-resume-elsewhere");
     writeWorkspaceResumeRecord({
       name: "client-a",
-      workspaceDir: "/tmp/original",
+      workspaceDir: originalDir,
       storePath,
       updatedAt: "2026-05-20T00:00:00.000Z",
     });
 
     const result = resolveWorkspaceResume({
       name: "client-a",
-      cwd: "/tmp/elsewhere",
+      cwd: elsewhereDir,
       storePath,
     });
 
     expect(result.created).toBe(false);
-    expect(result.workspaceDir).toBe("/tmp/original");
+    expect(result.workspaceDir).toBe(originalDir);
   });
 
   it("rejects unsafe workspace names", () => {
