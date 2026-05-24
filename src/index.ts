@@ -4343,6 +4343,33 @@ curatorCmd
     process.exit(mod.runUnpin(name));
   });
 
+// ── wotann insights ──────────────────────────────────────────
+//
+// Hermes Gap 3 port — deterministic metrics over saved sessions:
+// top tools, common query prefixes, error patterns. Pure-data MVP;
+// LLM-graded review deferred to a follow-up (aux-cred pattern).
+// Module lives at src/learning/insights.ts; CLI shell in
+// src/cli/commands/insights.ts.
+
+program
+  .command("insights")
+  .description("Show session metrics — top tools, common query prefixes, error patterns")
+  .option(
+    "--days <n>",
+    "Only include sessions started within the last N days (default: all time)",
+    (v: string) => parseInt(v, 10),
+  )
+  .option("--json", "Emit the full report as JSON instead of formatted text")
+  .action(async (opts: { days?: number; json?: boolean }) => {
+    const mod = await import("./cli/commands/insights.js");
+    const cliOpts: { days?: number; json?: boolean } = {};
+    if (opts.days !== undefined && Number.isFinite(opts.days) && opts.days > 0) {
+      cliOpts.days = opts.days;
+    }
+    if (opts.json === true) cliOpts.json = true;
+    process.exit(mod.runInsights(cliOpts));
+  });
+
 // ── wotann cost ──────────────────────────────────────────────
 //
 // Wave 4G: the cost command now accepts an optional `period` argument
