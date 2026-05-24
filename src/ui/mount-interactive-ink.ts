@@ -47,6 +47,20 @@ export interface MountInteractiveOptions {
   readonly stderr?: { write(s: string): unknown };
   /** Replace the default refusal guidance text. */
   readonly refusalMessage?: string;
+  /**
+   * Fires AFTER stdin resolution succeeds and BEFORE Ink's `render`
+   * commits its first frame. Lets the caller enter the alt-buffer
+   * ONLY when we're committed to mounting — avoiding the
+   * "enter-alt-buffer, write refusal in alt-buffer, exit-alt-buffer,
+   * refusal swallowed" bug fixed in v0.5.89 (user-reported regression
+   * in v0.5.88 where `npx wotann` exited silently because the
+   * diagnostic was lost in the alt-buffer tear-down).
+   *
+   * When the guard refuses or Ink throws, this callback DOES NOT fire,
+   * so any caller-side side effects (alt-buffer entry) are skipped and
+   * the stderr diagnostic stays visible in the main buffer.
+   */
+  readonly onResolved?: () => void;
 }
 
 export interface MountInteractiveResult {
@@ -93,6 +107,10 @@ export async function mountInteractiveInk(
   }
 
   const inkRender: InkRender = opts.inkRender ?? (await import("ink")).render;
+  // We are committed to mounting — fire the caller's pre-mount hook so
+  // it can enter alt-buffer (or any other render-time setup) NOW, after
+  // the guard passed and before Ink's first frame paints.
+  opts.onResolved?.();
   try {
     const instance = inkRender(element, { stdin: inputStdin });
     return { instance, refused: false };
