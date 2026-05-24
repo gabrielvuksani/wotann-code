@@ -22,17 +22,40 @@ import { ReadStream } from "node:tty";
 
 export interface RawModeStream {
   readonly isTTY?: unknown;
+  readonly isRaw?: unknown;
   setRawMode?: unknown;
 }
 
 /**
- * True iff `stream` is a TTY that exposes a `setRawMode` function —
- * exactly Ink's precondition for `useInput()`. Never throws.
+ * True iff `stream` is a TTY that exposes a `setRawMode` function AND
+ * that function works when invoked — exactly Ink's runtime precondition
+ * for `useInput()`. Never throws.
+ *
+ * The shape check (`isTTY === true` + `typeof setRawMode === "function"`)
+ * caught one silent-failure class — degraded stdin — but missed a
+ * second one: some `npx`/terminal combinations expose `setRawMode` as
+ * a function that THROWS the moment Ink invokes it during the first
+ * `useInput` hook. The property-only check passed, Ink mounted into
+ * an alt-buffer, Ink's reconciler error-looped on the rejected raw
+ * mode call, and the user saw the reported "pitch-black screen, TUI
+ * never paints" symptom. The probe below catches that case: call
+ * `setRawMode` with the CURRENT raw-state (idempotent — terminal
+ * state is preserved when it works) inside a try/catch. If it throws
+ * here, the resolver falls through to `/dev/tty` or refuses cleanly
+ * instead of mounting Ink into the silent loop.
  */
 export function isRawModeCapable(stream: unknown): boolean {
   if (stream === null || typeof stream !== "object") return false;
   const s = stream as RawModeStream;
-  return s.isTTY === true && typeof s.setRawMode === "function";
+  if (s.isTTY !== true || typeof s.setRawMode !== "function") return false;
+  try {
+    const setRawMode = s.setRawMode as (mode: boolean) => unknown;
+    const currentIsRaw = s.isRaw === true;
+    setRawMode(currentIsRaw);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -28,6 +28,22 @@ function fakeStream(isTTY: unknown, hasSetRawMode: boolean): unknown {
   return s;
 }
 
+/**
+ * Stream whose `setRawMode` throws on invocation — models the "pitch-
+ * black screen" failure on certain npx/terminal combinations where
+ * `setRawMode` exists as a function but throws when actually called.
+ * The 2026-05-23 P0 hardening added a probe so this case is detected
+ * BEFORE Ink mounts into an alt-buffer it can never paint.
+ */
+function fakeThrowingStream(isTTY: unknown = true): unknown {
+  return {
+    isTTY,
+    setRawMode(): never {
+      throw new Error("Raw mode is not supported on the current process.stdin");
+    },
+  };
+}
+
 describe("isRawModeCapable", () => {
   it("true only for a TTY stream with a setRawMode function", () => {
     expect(isRawModeCapable(fakeStream(true, true) as never)).toBe(true);
@@ -43,6 +59,34 @@ describe("isRawModeCapable", () => {
     expect(isRawModeCapable(null as never)).toBe(false);
     expect(isRawModeCapable(undefined as never)).toBe(false);
     expect(isRawModeCapable(42 as never)).toBe(false);
+  });
+  it("false when setRawMode exists but throws on invocation (P0 pitch-black probe)", () => {
+    expect(isRawModeCapable(fakeThrowingStream() as never)).toBe(false);
+  });
+  it("probe preserves current raw state on streams that work", () => {
+    const calls: boolean[] = [];
+    const s = {
+      isTTY: true,
+      isRaw: true,
+      setRawMode(mode: boolean) {
+        calls.push(mode);
+        return s;
+      },
+    };
+    expect(isRawModeCapable(s as never)).toBe(true);
+    expect(calls).toEqual([true]); // probe called with current isRaw=true
+  });
+  it("probe defaults to setRawMode(false) when isRaw is unset", () => {
+    const calls: boolean[] = [];
+    const s = {
+      isTTY: true,
+      setRawMode(mode: boolean) {
+        calls.push(mode);
+        return s;
+      },
+    };
+    expect(isRawModeCapable(s as never)).toBe(true);
+    expect(calls).toEqual([false]); // probe called with default false
   });
 });
 
