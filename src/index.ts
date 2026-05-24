@@ -4283,6 +4283,66 @@ skillsCmd
     },
   );
 
+// ── wotann skills curator ────────────────────────────────────
+//
+// Hermes Gap 1 port — inactivity-triggered lifecycle manager for
+// agent-created skills. State machine lives in src/learning/
+// skill-curator.ts; this is the thin CLI wrapper. See the module
+// docblock there for the full lifecycle / invariants discussion.
+
+const curatorCmd = skillsCmd
+  .command("curator")
+  .description("Manage the inactivity-triggered skill lifecycle (active/stale/archived)");
+
+curatorCmd
+  .command("status")
+  .description("Show curator scheduler state + per-skill lifecycle counts")
+  .action(async () => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runStatus());
+  });
+
+curatorCmd
+  .command("run")
+  .description("Execute one curator pass (apply auto-transitions)")
+  .option("--dry-run", "Compute would-be transitions without mutating the library")
+  .action(async (opts: { dryRun?: boolean }) => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runRun({ dryRun: opts.dryRun === true }));
+  });
+
+curatorCmd
+  .command("pause")
+  .description("Pause the curator (scheduler will not run automatic passes)")
+  .action(async () => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runPause());
+  });
+
+curatorCmd
+  .command("resume")
+  .description("Resume the curator after a pause")
+  .action(async () => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runResume());
+  });
+
+curatorCmd
+  .command("pin <name>")
+  .description("Pin a skill so it bypasses auto-transitions (stale + archive)")
+  .action(async (name: string) => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runPin(name));
+  });
+
+curatorCmd
+  .command("unpin <name>")
+  .description("Unpin a skill so it resumes auto-transitions")
+  .action(async (name: string) => {
+    const mod = await import("./cli/commands/skills-curator.js");
+    process.exit(mod.runUnpin(name));
+  });
+
 // ── wotann cost ──────────────────────────────────────────────
 //
 // Wave 4G: the cost command now accepts an optional `period` argument
