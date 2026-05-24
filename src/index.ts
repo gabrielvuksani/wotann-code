@@ -521,28 +521,22 @@ program
         import("./ui/alt-buffer.js"),
       ]);
       const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
-
-      // Switch to the alternate screen buffer NOW that the heavy modules
-      // are loaded. Crash-safe — alt-buffer.ts wires SIGINT/SIGTERM/
-      // uncaughtException to always restore the main buffer. Default ON;
-      // disable with `--no-fullscreen` or `WOTANN_FULLSCREEN=0`.
-      if (isAltBufferRequested(options.fullscreen !== false)) {
-        enterAltBuffer();
-      }
+      const wantsAltBuffer = isAltBufferRequested(options.fullscreen !== false);
 
       // Mount the single V3 shell through the ONE guarded gate every
-      // interactive Ink mount must use: viewport repair (Ink reads
-      // stdout.columns directly — undefined under npx collapses the
-      // root box to width 0), raw-mode-capable stdin resolution
-      // (process.stdin → /dev/tty → none), and refuse-cleanly-with-
-      // guidance instead of mounting Ink into the error-render-loop
-      // hang ("npx wotann just hangs"). See ui/mount-interactive-ink.ts.
+      // interactive Ink mount must use: viewport repair, raw-mode-
+      // capable stdin resolution, refuse-cleanly-with-guidance.
+      // See src/ui/mount-interactive-ink.ts for the full contract.
       //
-      // The try/catch + exitAltBuffer pair is the recovery contract:
-      // if Ink throws (e.g. setRawMode passes the guard probe but
-      // fails on Ink's first useInput commit on some terminal combos),
-      // we ALWAYS restore the main buffer first so the user sees the
-      // diagnostic instead of a frozen black screen.
+      // v0.5.89 hotfix: alt-buffer entry is now gated through
+      // `onResolved`, which fires AFTER the guard probe succeeds and
+      // BEFORE Ink's first paint. Entering eagerly (v0.5.85 → v0.5.88
+      // behavior) meant any guard refusal would write the diagnostic
+      // INTO the alt-buffer, then exitAltBuffer would tear it down,
+      // leaving the user with no visible error message ("npx wotann
+      // exits silently" — user-reported 2026-05-24). Now: refusal
+      // path NEVER enters alt-buffer, so the diagnostic stays visible
+      // in the main buffer.
       let mountResult: Awaited<ReturnType<typeof mountInteractiveInk>>;
       try {
         mountResult = await mountInteractiveInk(
@@ -553,8 +547,16 @@ program
             initialProvider: interactive.initialProvider,
             runtime: interactive.runtime,
           }),
+          {
+            onResolved: () => {
+              if (wantsAltBuffer) enterAltBuffer();
+            },
+          },
         );
       } catch (error) {
+        // If onResolved fired, alt-buffer is up; restore main buffer
+        // so the error message is visible. Idempotent — no-op if
+        // alt-buffer was never entered.
         exitAltBuffer();
         process.stderr.write(
           `[wotann] Interactive TUI failed to mount: ${
@@ -564,9 +566,10 @@ program
         return;
       }
       if (mountResult.refused) {
-        // mountInteractiveInk already wrote actionable guidance to
-        // stderr. Restore main buffer so guidance is visible instead
-        // of trapped behind an alt-buffer Ink never painted into.
+        // onResolved did NOT fire (guard refused or Ink threw before
+        // commit). Alt-buffer was never entered. exitAltBuffer is
+        // still safe (idempotent), but the diagnostic mountInteractiveInk
+        // wrote to stderr is already visible in the main buffer.
         exitAltBuffer();
         return;
       }
@@ -2423,16 +2426,11 @@ program
       import("./ui/alt-buffer.js"),
     ]);
     const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
-    if (isAltBufferRequested(true)) {
-      enterAltBuffer();
-    }
+    const wantsAltBuffer = isAltBufferRequested(true);
 
-    // Single V3 shell — initialMessages seeds the transcript so the
-    // resumed session continues where it left off (AppV3 wires it via
-    // useState([...initialMessages])). Same guarded gate as the start
-    // path: viewport repair + raw-mode stdin + refuse-instead-of-hang.
-    // try/catch + exitAltBuffer pair ensures the user always sees the
-    // diagnostic on Ink-mount failure instead of a frozen black screen.
+    // v0.5.89 hotfix: alt-buffer entry is now gated through `onResolved`
+    // so a guard refusal never swallows the diagnostic. See start
+    // command for the full discussion.
     let mountResult: Awaited<ReturnType<typeof mountInteractiveInk>>;
     try {
       mountResult = await mountInteractiveInk(
@@ -2444,6 +2442,11 @@ program
           initialMessages: session.messages,
           runtime: interactive.runtime,
         }),
+        {
+          onResolved: () => {
+            if (wantsAltBuffer) enterAltBuffer();
+          },
+        },
       );
     } catch (error) {
       exitAltBuffer();

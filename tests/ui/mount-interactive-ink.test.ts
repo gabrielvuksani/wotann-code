@@ -147,4 +147,76 @@ describe("mountInteractiveInk", () => {
     expect(result.instance).toBeNull();
     expect(writes.join("")).toMatch(/plain string failure/);
   });
+
+  // ── onResolved gating (v0.5.89 hotfix) ───────────────────────────
+  //
+  // Locks in the contract that `onResolved` fires ONLY when stdin
+  // resolution succeeds AND BEFORE Ink renders. The bug it fixes:
+  // v0.5.85–v0.5.88 entered alt-buffer eagerly in src/index.ts; when
+  // the guard refused, the diagnostic was written into the alt-buffer
+  // and immediately torn down → user saw nothing → "npx wotann exits
+  // silently" regression. With this gating, callers can move their
+  // alt-buffer entry into `onResolved` and the diagnostic stays
+  // visible in the main buffer on refusal.
+
+  it("does NOT fire onResolved when stdin resolution refuses", async () => {
+    const calls: string[] = [];
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: vi.fn() as never,
+      ensureViewport: () => undefined,
+      stderr: { write: () => undefined },
+      onResolved: () => {
+        calls.push("onResolved");
+      },
+    });
+    expect(result.refused).toBe(true);
+    expect(calls).toEqual([]); // onResolved never fired
+  });
+
+  it("fires onResolved AFTER stdin resolves and BEFORE inkRender is called", async () => {
+    const stream = fakeRawStream();
+    const order: string[] = [];
+    const inkRender = (() => {
+      order.push("inkRender");
+      return { unmount: () => undefined };
+    }) as never;
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => {
+        order.push("resolveStdin");
+        return stream;
+      },
+      inkRender,
+      ensureViewport: () => undefined,
+      stderr: { write: () => undefined },
+      onResolved: () => {
+        order.push("onResolved");
+      },
+    });
+    expect(result.refused).toBe(false);
+    expect(order).toEqual(["resolveStdin", "onResolved", "inkRender"]);
+  });
+
+  it("fires onResolved BEFORE inkRender even when inkRender will throw", async () => {
+    const stream = fakeRawStream();
+    const order: string[] = [];
+    const inkRender = (() => {
+      order.push("inkRender");
+      throw new Error("setRawMode failed");
+    }) as never;
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => stream,
+      inkRender,
+      ensureViewport: () => undefined,
+      stderr: { write: () => undefined },
+      onResolved: () => {
+        order.push("onResolved");
+      },
+    });
+    // onResolved fired BEFORE the throwing inkRender, so any caller
+    // side-effect (alt-buffer entry) needs the caller's catch path
+    // to roll it back.
+    expect(order).toEqual(["onResolved", "inkRender"]);
+    expect(result.refused).toBe(true);
+  });
 });
