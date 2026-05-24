@@ -38,6 +38,7 @@ export const RPC_COMPANION_METHODS = [
 export type RpcCompanionMethod = (typeof RPC_COMPANION_METHODS)[number];
 
 export const RPC_DAEMON_METHODS = [
+  "agent.run",
   "agentless.cancel",
   "agentless.run",
   "agents.cancel",
@@ -361,7 +362,7 @@ export const RPC_HKDF_SALT = "wotann-v1" as const;
 
 export const RPC_HKDF_KEY_BYTE_COUNT = 32 as const;
 
-export const RPC_DAEMON_METHOD_SET_HASH = "e577e7d196083f738d5326c9bb62556abb9c6dce21f2f12712d52ef0d48dce18" as const;
+export const RPC_DAEMON_METHOD_SET_HASH = "71bc2276167e87ef233f69f7f22198425d941a2e0b588477445b360d158bb891" as const;
 
 export const RPC_PROTOCOL = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
