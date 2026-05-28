@@ -197,6 +197,74 @@ describe("mountInteractiveInk", () => {
     expect(order).toEqual(["resolveStdin", "onResolved", "inkRender"]);
   });
 
+  // ── Per-step diagnosis appended to DEFAULT refusal (2026-05-28) ──
+  //
+  // When the guard refuses with no custom message, the user sees not
+  // just "no raw-mode-capable terminal" but ALSO a per-step diagnosis
+  // (stdin probe result, /dev/tty open result, /dev/tty probe result).
+  // Future "refusal under apparently-raw-capable stdin" reports
+  // include the evidence without shipping a custom diag build.
+
+  it("appends a per-step diagnosis when refusing with the DEFAULT message", async () => {
+    const writes: string[] = [];
+    await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: vi.fn() as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+      diagnoseStdinFn: () => ({
+        stdinIsTTY: false,
+        stdinHasSetRawMode: false,
+        stdinProbeResult: "missing",
+        ttyOpenResult: "ENXIO no controlling tty",
+      }),
+    });
+    const joined = writes.join("");
+    expect(joined).toMatch(/raw-mode-capable terminal/i);
+    expect(joined).toContain("Diagnostic:");
+    expect(joined).toContain("stdin: isTTY=false setRawMode=no probe=missing");
+    expect(joined).toContain("/dev/tty: open=ENXIO no controlling tty");
+  });
+
+  it("does NOT append the diagnosis when a custom refusal message is provided", async () => {
+    const writes: string[] = [];
+    const diagnoseCalled = vi.fn();
+    await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: vi.fn() as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+      refusalMessage: "JUST-THIS\n",
+      diagnoseStdinFn: () => {
+        diagnoseCalled();
+        return {
+          stdinIsTTY: false,
+          stdinHasSetRawMode: false,
+          stdinProbeResult: "missing",
+          ttyOpenResult: "not-attempted",
+        };
+      },
+    });
+    expect(writes.join("")).toBe("JUST-THIS\n");
+    expect(diagnoseCalled).not.toHaveBeenCalled();
+  });
+
+  it("never crashes the refusal when the diagnostic walker throws", async () => {
+    const writes: string[] = [];
+    const result = await mountInteractiveInk(ELEMENT, {
+      resolveStdin: () => null,
+      inkRender: vi.fn() as never,
+      ensureViewport: () => undefined,
+      stderr: { write: (s: string) => writes.push(s) },
+      diagnoseStdinFn: () => {
+        throw new Error("diagnostic walker exploded");
+      },
+    });
+    expect(result.refused).toBe(true);
+    // The default refusal was still written, even though the diagnostic threw
+    expect(writes.join("")).toMatch(/raw-mode-capable terminal/i);
+  });
+
   it("fires onResolved BEFORE inkRender even when inkRender will throw", async () => {
     const stream = fakeRawStream();
     const order: string[] = [];

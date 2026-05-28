@@ -20,6 +20,8 @@ import { describe, expect, it } from "vitest";
 import {
   isRawModeCapable,
   resolveInteractiveStdin,
+  diagnoseStdin,
+  formatStdinDiagnosis,
 } from "../../src/ui/raw-mode-guard.js";
 
 function fakeStream(isTTY: unknown, hasSetRawMode: boolean): unknown {
@@ -130,5 +132,104 @@ describe("resolveInteractiveStdin", () => {
       openControllingTty: () => notRaw as never,
     });
     expect(r).toBeNull();
+  });
+});
+
+describe("diagnoseStdin", () => {
+  it("records ok and skips /dev/tty when stdin probe succeeds", () => {
+    const d = diagnoseStdin(fakeStream(true, true) as never);
+    expect(d.stdinIsTTY).toBe(true);
+    expect(d.stdinHasSetRawMode).toBe(true);
+    expect(d.stdinProbeResult).toBe("ok");
+    expect(d.ttyOpenResult).toBe("not-attempted");
+    expect(d.ttyIsTTY).toBeUndefined();
+    expect(d.ttyProbeResult).toBeUndefined();
+  });
+
+  it("captures the probe throw when stdin claims TTY+setRawMode but throws", () => {
+    const d = diagnoseStdin(fakeThrowingStream() as never, {
+      openControllingTty: () => null,
+    });
+    expect(d.stdinIsTTY).toBe(true);
+    expect(d.stdinHasSetRawMode).toBe(true);
+    expect(d.stdinProbeResult).toContain("Raw mode is not supported");
+    // We attempted /dev/tty since the stdin probe failed
+    expect(d.ttyOpenResult).toBe("returned null");
+  });
+
+  it("walks the full chain when stdin is not raw-capable and /dev/tty works", () => {
+    const bad = fakeStream(false, false);
+    const goodTty = fakeStream(true, true);
+    const d = diagnoseStdin(bad as never, {
+      openControllingTty: () => goodTty as never,
+    });
+    expect(d.stdinIsTTY).toBe(false);
+    expect(d.stdinHasSetRawMode).toBe(false);
+    expect(d.stdinProbeResult).toBe("missing");
+    expect(d.ttyOpenResult).toBe("ok");
+    expect(d.ttyIsTTY).toBe(true);
+    expect(d.ttyHasSetRawMode).toBe(true);
+    expect(d.ttyProbeResult).toBe("ok");
+  });
+
+  it("captures the /dev/tty open error when it throws", () => {
+    const bad = fakeStream(false, false);
+    const d = diagnoseStdin(bad as never, {
+      openControllingTty: () => {
+        throw new Error("ENXIO no controlling tty");
+      },
+    });
+    expect(d.ttyOpenResult).toContain("ENXIO");
+    expect(d.ttyProbeResult).toBeUndefined();
+  });
+
+  it("never throws on null/garbage stdin", () => {
+    const d1 = diagnoseStdin(null as never, { openControllingTty: () => null });
+    expect(d1.stdinIsTTY).toBeNull();
+    expect(d1.stdinHasSetRawMode).toBe(false);
+    expect(d1.stdinProbeResult).toBe("missing");
+    const d2 = diagnoseStdin(42 as never, { openControllingTty: () => null });
+    expect(d2.stdinHasSetRawMode).toBe(false);
+  });
+});
+
+describe("formatStdinDiagnosis", () => {
+  it("renders the no-tty branch concisely", () => {
+    const out = formatStdinDiagnosis({
+      stdinIsTTY: true,
+      stdinHasSetRawMode: true,
+      stdinProbeResult: "ok",
+      ttyOpenResult: "not-attempted",
+    });
+    expect(out).toContain("Diagnostic:");
+    expect(out).toContain("stdin: isTTY=true setRawMode=yes probe=ok");
+    expect(out).toContain("/dev/tty: open=not-attempted");
+    // No tty-line when not attempted
+    expect(out).not.toMatch(/^\s*isTTY=/m);
+  });
+
+  it("renders the tty-attempted branch with both lines", () => {
+    const out = formatStdinDiagnosis({
+      stdinIsTTY: false,
+      stdinHasSetRawMode: false,
+      stdinProbeResult: "missing",
+      ttyOpenResult: "ok",
+      ttyIsTTY: true,
+      ttyHasSetRawMode: true,
+      ttyProbeResult: "ok",
+    });
+    expect(out).toContain("stdin: isTTY=false setRawMode=no probe=missing");
+    expect(out).toContain("/dev/tty: open=ok");
+    expect(out).toContain("isTTY=true setRawMode=yes probe=ok");
+  });
+
+  it("ends with a newline so it concatenates cleanly", () => {
+    const out = formatStdinDiagnosis({
+      stdinIsTTY: undefined,
+      stdinHasSetRawMode: false,
+      stdinProbeResult: "missing",
+      ttyOpenResult: "returned null",
+    });
+    expect(out.endsWith("\n")).toBe(true);
   });
 });

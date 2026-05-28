@@ -446,10 +446,27 @@ program
         // else fall through to full runtime
       }
 
-      const ReactModule = await import("react");
-      const { bootstrapInteractiveSession } = await import("./ui/bootstrap.js");
+      // Parallel-load the 3 heavy boot modules + the lightweight npx
+      // self-update-hint module, then fire the hint check in parallel
+      // with the runtime bootstrap. Net cost: zero added latency in the
+      // common case (the registry call completes during bootstrap);
+      // worst case: a sub-second wait if the network is slow.
+      const [ReactModule, { bootstrapInteractiveSession }, { printNpxUpgradeHint }] =
+        await Promise.all([
+          import("react"),
+          import("./ui/bootstrap.js"),
+          import("./cli/npx-self-update-hint.js"),
+        ]);
       const React = ReactModule.default;
+      const npxHintPromise = printNpxUpgradeHint({
+        currentVersion: VERSION,
+        currentDirname: dirname(fileURLToPath(import.meta.url)),
+      }).catch(() => null);
       let interactive = await bootstrapInteractiveSession(process.cwd(), options);
+      // Drain the hint promise so the line lands BEFORE the TUI takes
+      // the screen (or before we exit on refusal). It's a best-effort
+      // no-op when not applicable.
+      await npxHintPromise;
       if (options.workspace !== undefined) {
         const { writeWorkspaceResumeRecord } = await import("./cli/workspace-resume.js");
         writeWorkspaceResumeRecord({
