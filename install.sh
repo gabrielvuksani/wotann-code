@@ -96,10 +96,42 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
+# ---------------------------------------------------------------- Disk-space pre-flight
+# Partial installs are the #1 silent-failure class on disk-pressured
+# systems: `npm install -g` exits 0, but dist/index.js gets truncated
+# during the atomic rename, leaving a wotann binary on PATH that runs
+# `node empty.js` → exits 0 with zero output. Refuse install when free
+# space is below 5GB so the user notices BEFORE the install pretends
+# to succeed. Override with WOTANN_FORCE_INSTALL=1 if you know better.
+AVAIL_KB="$(df -k "$HOME" 2>/dev/null | awk 'NR==2 {print $4}')"
+if [ -n "${AVAIL_KB:-}" ] && [ "$AVAIL_KB" -lt 5242880 ]; then
+  AVAIL_GB="$(( AVAIL_KB / 1048576 ))"
+  echo -e "${YELLOW}WARN: Only ${AVAIL_GB}GB free on \$HOME — risky for npm install -g.${NC}"
+  echo -e "${DIM}      Below 5GB, partial installs can leave a broken binary on PATH"
+  echo -e "${DIM}      (causes 'wotann does nothing'). Free some space or override:${NC}"
+  echo -e "${DIM}        WOTANN_FORCE_INSTALL=1 ./install.sh${NC}"
+  if [ "${WOTANN_FORCE_INSTALL:-0}" != "1" ]; then
+    exit 1
+  fi
+fi
+
 # ---------------------------------------------------------------- Idempotency
+# Broken-install detection: if wotann is on PATH but `--version` doesn't
+# print a `\d+\.\d+\.\d+` within 5 seconds, the previous install is
+# half-applied. Uninstall before reinstalling so we don't keep the
+# broken bin on PATH and shadow the fresh `npm install -g` we're about
+# to run. This is the failure mode that masked 3 prior "fixes" — see
+# case_npm_install_global_postinstall.md.
 if command -v wotann >/dev/null 2>&1; then
-  CURRENT="$(wotann --version 2>/dev/null || echo unknown)"
-  echo -e "${DIM}Existing install detected: ${CURRENT}. Reinstalling...${NC}"
+  CURRENT="$(perl -e 'alarm 5; exec @ARGV' wotann --version 2>/dev/null || true)"
+  if [ -z "$CURRENT" ] || ! printf "%s" "$CURRENT" | grep -qE "^[0-9]+\.[0-9]+\.[0-9]+"; then
+    echo -e "${YELLOW}Existing wotann install is broken (no version output).${NC}"
+    echo -e "${DIM}Uninstalling before fresh install...${NC}"
+    npm uninstall -g wotann >/dev/null 2>&1 || true
+    hash -r 2>/dev/null || true
+  else
+    echo -e "${DIM}Existing install detected: ${CURRENT}. Reinstalling...${NC}"
+  fi
 fi
 
 # ---------------------------------------------------------------- Install
@@ -161,7 +193,20 @@ if ! command -v wotann >/dev/null 2>&1; then
   case ":$PATH:" in *":$NPM_BIN:"*) ;; *) PATH="$NPM_BIN:$PATH" ;; esac
 fi
 if command -v wotann >/dev/null 2>&1; then
-  echo -e "${GREEN}OK: WOTANN $(wotann --version) installed${NC}"
+  # Post-install verification: a successful `npm install -g` doesn't
+  # imply a working binary. Time-limit the version probe so a hang
+  # from a partially-installed dist/index.js doesn't lock the script.
+  VERIFY_OUT="$(perl -e 'alarm 10; exec @ARGV' wotann --version 2>&1 || true)"
+  if [ -z "$VERIFY_OUT" ] || ! printf "%s" "$VERIFY_OUT" | grep -qE "^[0-9]+\.[0-9]+\.[0-9]+"; then
+    echo -e "${RED}ERROR: wotann installed but \`--version\` returned no version string.${NC}"
+    echo -e "${DIM}        Captured output: ${VERIFY_OUT:-<empty>}${NC}"
+    echo -e "${DIM}        This is the partial-install class — likely disk pressure or"
+    echo -e "${DIM}        a postinstall script that didn't complete. Recovery:${NC}"
+    echo -e "${DIM}          npm uninstall -g wotann${NC}"
+    echo -e "${DIM}          # free disk space (need ≥5GB), then re-run install.sh${NC}"
+    exit 1
+  fi
+  echo -e "${GREEN}OK: WOTANN ${VERIFY_OUT} installed and verified${NC}"
 else
   echo -e "${RED}wotann command still not on PATH. Add npm global bin to PATH:${NC}"
   echo -e "${DIM}  export PATH=\"\$(npm bin -g):\$PATH\"${NC}"

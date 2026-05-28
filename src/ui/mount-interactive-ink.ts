@@ -23,7 +23,12 @@
 import type { ReactElement } from "react";
 import type { Instance } from "ink";
 import { ensureRenderableViewport } from "./viewport-guard.js";
-import { resolveInteractiveStdin } from "./raw-mode-guard.js";
+import {
+  resolveInteractiveStdin,
+  diagnoseStdin,
+  formatStdinDiagnosis,
+  type StdinDiagnosis,
+} from "./raw-mode-guard.js";
 
 /** Actionable guidance when there is no raw-mode-capable terminal. */
 export const DEFAULT_REFUSAL_MESSAGE =
@@ -61,6 +66,14 @@ export interface MountInteractiveOptions {
    * the stderr diagnostic stays visible in the main buffer.
    */
   readonly onResolved?: () => void;
+  /**
+   * Override the stdin diagnostic walker (tests). Default: the real
+   * `diagnoseStdin` from raw-mode-guard. The diagnosis is appended to
+   * the DEFAULT refusal message — when a `refusalMessage` is provided
+   * explicitly, the diagnosis is NOT appended (preserve strict-equality
+   * test contracts and let callers control the full output).
+   */
+  readonly diagnoseStdinFn?: () => StdinDiagnosis;
 }
 
 export interface MountInteractiveResult {
@@ -102,7 +115,22 @@ export async function mountInteractiveInk(
   const inputStdin = resolve();
   if (inputStdin === null) {
     const sink = opts.stderr ?? process.stderr;
-    sink.write(opts.refusalMessage ?? DEFAULT_REFUSAL_MESSAGE);
+    if (opts.refusalMessage !== undefined) {
+      // Caller provided a full custom message — write it verbatim, no
+      // diagnosis appended (preserves strict-equality test contracts).
+      sink.write(opts.refusalMessage);
+    } else {
+      sink.write(DEFAULT_REFUSAL_MESSAGE);
+      // Append a per-step diagnosis so the user sees WHY the guard
+      // refused (which step failed and what it observed). Future bug
+      // reports include the evidence automatically.
+      try {
+        const diagnose = opts.diagnoseStdinFn ?? diagnoseStdin;
+        sink.write(formatStdinDiagnosis(diagnose()));
+      } catch {
+        // Diagnostic must never block the refusal — swallow.
+      }
+    }
     return { instance: null, refused: true };
   }
 

@@ -102,3 +102,130 @@ export function resolveInteractiveStdin(
   }
   return isRawModeCapable(tty) ? tty : null;
 }
+
+/**
+ * Structured per-step diagnosis of why the resolver did or did not return
+ * a raw-capable stream. The shape mirrors the steps of
+ * `resolveInteractiveStdin` so a "guard refused under a raw-capable
+ * terminal" report carries enough evidence to identify which step failed
+ * without shipping a custom diagnostic build.
+ */
+export interface StdinDiagnosis {
+  /** Whatever `stdin.isTTY` returned (true/false/undefined/etc.). */
+  readonly stdinIsTTY: unknown;
+  /** Whether `stdin.setRawMode` is a function (not whether it works). */
+  readonly stdinHasSetRawMode: boolean;
+  /** "ok" if the probe call succeeded, "missing" if no setRawMode, else the error message. */
+  readonly stdinProbeResult: string;
+  /** "ok", "not-attempted", "returned null", or the open error message. */
+  readonly ttyOpenResult: string;
+  /** Whatever the opened /dev/tty stream's `isTTY` returned, when applicable. */
+  readonly ttyIsTTY?: unknown;
+  /** Whether the opened /dev/tty stream has a `setRawMode` function. */
+  readonly ttyHasSetRawMode?: boolean;
+  /** "ok", "missing", or the error message — only set when /dev/tty open succeeded. */
+  readonly ttyProbeResult?: string;
+}
+
+/**
+ * Same observation pattern as `isRawModeCapable` but captures the
+ * probe outcome instead of collapsing to true/false. Pure, never throws.
+ */
+function probeStdinDetail(stream: unknown): {
+  readonly isTTY: unknown;
+  readonly hasSetRawMode: boolean;
+  readonly probeResult: string;
+} {
+  if (stream === null || typeof stream !== "object") {
+    return { isTTY: stream, hasSetRawMode: false, probeResult: "missing" };
+  }
+  const s = stream as RawModeStream;
+  const hasSetRawMode = typeof s.setRawMode === "function";
+  if (s.isTTY !== true || !hasSetRawMode) {
+    return {
+      isTTY: s.isTTY,
+      hasSetRawMode,
+      probeResult: hasSetRawMode ? "skipped (isTTY!=true)" : "missing",
+    };
+  }
+  try {
+    const setRawMode = s.setRawMode as (mode: boolean) => unknown;
+    const currentIsRaw = s.isRaw === true;
+    setRawMode(currentIsRaw);
+    return { isTTY: true, hasSetRawMode: true, probeResult: "ok" };
+  } catch (e) {
+    return {
+      isTTY: true,
+      hasSetRawMode: true,
+      probeResult: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+/**
+ * Walks the same `resolveInteractiveStdin` steps and records what each
+ * one saw. Use this when the resolver returns `null` to print a
+ * self-explanatory refusal — future bug reports will include the
+ * diagnosis automatically instead of just "guard refused, why?".
+ */
+export function diagnoseStdin(
+  stdin: unknown = process.stdin,
+  opts: ResolveStdinOptions = {},
+): StdinDiagnosis {
+  const stdinProbe = probeStdinDetail(stdin);
+  if (stdinProbe.probeResult === "ok") {
+    return {
+      stdinIsTTY: stdinProbe.isTTY,
+      stdinHasSetRawMode: stdinProbe.hasSetRawMode,
+      stdinProbeResult: stdinProbe.probeResult,
+      ttyOpenResult: "not-attempted",
+    };
+  }
+  const open = opts.openControllingTty ?? defaultOpenControllingTty;
+  let tty: NodeJS.ReadStream | null = null;
+  let ttyOpenResult: string;
+  try {
+    tty = open();
+    ttyOpenResult = tty === null ? "returned null" : "ok";
+  } catch (e) {
+    ttyOpenResult = e instanceof Error ? e.message : String(e);
+  }
+  if (tty === null) {
+    return {
+      stdinIsTTY: stdinProbe.isTTY,
+      stdinHasSetRawMode: stdinProbe.hasSetRawMode,
+      stdinProbeResult: stdinProbe.probeResult,
+      ttyOpenResult,
+    };
+  }
+  const ttyProbe = probeStdinDetail(tty);
+  return {
+    stdinIsTTY: stdinProbe.isTTY,
+    stdinHasSetRawMode: stdinProbe.hasSetRawMode,
+    stdinProbeResult: stdinProbe.probeResult,
+    ttyOpenResult,
+    ttyIsTTY: ttyProbe.isTTY,
+    ttyHasSetRawMode: ttyProbe.hasSetRawMode,
+    ttyProbeResult: ttyProbe.probeResult,
+  };
+}
+
+/**
+ * Format a `StdinDiagnosis` as a short multi-line human-readable block
+ * suitable for stderr. Compact (~4 lines) so it doesn't dominate the
+ * refusal output but carries every piece of evidence needed to
+ * identify which step failed.
+ */
+export function formatStdinDiagnosis(d: StdinDiagnosis): string {
+  const lines: string[] = [
+    "  Diagnostic:",
+    `    stdin: isTTY=${String(d.stdinIsTTY)} setRawMode=${d.stdinHasSetRawMode ? "yes" : "no"} probe=${d.stdinProbeResult}`,
+    `    /dev/tty: open=${d.ttyOpenResult}`,
+  ];
+  if (d.ttyProbeResult !== undefined) {
+    lines.push(
+      `      isTTY=${String(d.ttyIsTTY)} setRawMode=${d.ttyHasSetRawMode ? "yes" : "no"} probe=${d.ttyProbeResult}`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
