@@ -90,6 +90,34 @@ describe("isRawModeCapable", () => {
     expect(isRawModeCapable(s as never)).toBe(true);
     expect(calls).toEqual([false]); // probe called with default false
   });
+
+  // Node 25 `_handle` init-defer (added 2026-05-28): empirical user
+  // report — under Node v25.x, the probe throws
+  //   "Cannot read properties of undefined (reading '_handle')"
+  // because libuv's TTY binding isn't initialized at probe time, even
+  // though Ink's later setRawMode call at render time succeeds.
+  // Treat this specific failure as "passes" so the mount proceeds;
+  // mount-interactive-ink's Ink-throw backstop covers the residual
+  // case where the same error fires at render time.
+  it("treats _handle init-defer probe error as raw-capable (Node 25 workaround)", () => {
+    const handleErrorStream = {
+      isTTY: true,
+      setRawMode(): never {
+        throw new Error("Cannot read properties of undefined (reading '_handle')");
+      },
+    };
+    expect(isRawModeCapable(handleErrorStream as never)).toBe(true);
+  });
+
+  it("does NOT treat unrelated Error.message as raw-capable", () => {
+    const otherErrorStream = {
+      isTTY: true,
+      setRawMode(): never {
+        throw new Error("EIO: i/o error");
+      },
+    };
+    expect(isRawModeCapable(otherErrorStream as never)).toBe(false);
+  });
 });
 
 describe("resolveInteractiveStdin", () => {
