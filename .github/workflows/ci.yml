@@ -53,6 +53,21 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Upload dist/ artifact so the `test` job (and any e2e job that
+      # needs a built binary) can use the COMPILED entrypoint instead of
+      # `tsx src/index.ts`. The artifact is only published from the
+      # ubuntu shard to avoid 3x duplicate uploads — dist is portable
+      # (the only native dep, better-sqlite3, is rebuilt per OS at
+      # install time, not bundled). Cf. docs/SKIPPED_TESTS_INVESTIGATION_2026-05-24.md.
+      - name: Upload dist artifact (for e2e tests)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: wotann-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   # Round 9 (2026-04-30): re-promoted Tests to a HARD gate via vitest
   # `--shard=N/M` matrix. The Wave 6.99-AP retry-loop and single-runner
   # approaches were both preempted by GH Actions free-tier mid-run
@@ -120,11 +135,25 @@ jobs:
           key: vitest-${{ runner.os }}-node22-${{ hashFiles('**/package-lock.json', 'vitest.config.ts') }}
           restore-keys: |
             vitest-${{ runner.os }}-node22-
+      # Pull the dist/ artifact built by `typecheck-build` (ubuntu shard
+      # only). This is what tests/e2e/tui/tui-pty.test.ts needs to run
+      # the COMPILED entrypoint via `node dist/index.js` instead of
+      # `node tsx src/index.ts` — which the test rejects (CI-only flake
+      # window) when no dist is present. WOTANN_E2E_USE_DIST=1 below
+      # makes the test use the artifact path. Cf.
+      # docs/SKIPPED_TESTS_INVESTIGATION_2026-05-24.md §"Recommended
+      # production-side fixes".
+      - name: Download dist artifact (for e2e tests)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: wotann-dist
+          path: dist/
       - name: Test
         run: npx vitest run --reporter=default
         env:
           NODE_OPTIONS: --max-old-space-size=6144
           WOTANN_TEST_TRACE_LOAD: "0"
+          WOTANN_E2E_USE_DIST: "1"
 
   coverage:
     name: Coverage gate
