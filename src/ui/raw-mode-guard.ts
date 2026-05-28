@@ -43,6 +43,20 @@ export interface RawModeStream {
  * state is preserved when it works) inside a try/catch. If it throws
  * here, the resolver falls through to `/dev/tty` or refuses cleanly
  * instead of mounting Ink into the silent loop.
+ *
+ * Node 25 `_handle` exception (added 2026-05-28 — empirical evidence
+ * from user diagnostic): on Node v25.x, the probe call throws
+ *   "Cannot read properties of undefined (reading '_handle')"
+ * because the libuv TTY binding (`this._handle`) isn't initialized at
+ * probe time — Node 25 lazily binds it on first I/O. The same
+ * `setRawMode` call AT INK'S RENDER COMMIT succeeds because by then
+ * Ink has read from the stream and the binding is live. Treating
+ * this specific error as "passes" (optimistic) lets the mount
+ * proceed; the `mount-interactive-ink` Ink-throw backstop catches
+ * any genuine failure at render time and writes the same actionable
+ * guidance. False-positive cost: a runtime error message instead of
+ * a guard refusal — same end UX. True-positive value: working TUI
+ * under Node 25, which is the user's current default.
  */
 export function isRawModeCapable(stream: unknown): boolean {
   if (stream === null || typeof stream !== "object") return false;
@@ -53,9 +67,21 @@ export function isRawModeCapable(stream: unknown): boolean {
     const currentIsRaw = s.isRaw === true;
     setRawMode(currentIsRaw);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return isNode25HandleInitDefer(e);
   }
+}
+
+/**
+ * Detect the Node 25+ "_handle is undefined at probe time" pattern.
+ * Matches both the literal `_handle` reference and the broader libuv
+ * binding init-order race that surfaces under the same wording. Kept
+ * separate from `isRawModeCapable` so the rationale lives next to
+ * the matcher and the same logic can drive `probeStdinDetail`.
+ */
+function isNode25HandleInitDefer(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return e.message.includes("_handle");
 }
 
 /**
