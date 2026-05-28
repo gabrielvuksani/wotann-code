@@ -111,11 +111,10 @@ const EXTERNAL = [
   // can't produce. Externalized; loaded via require() at runtime.
   "@opentui/core",
   "@opentui/react",
-  // jsdom (Codex Phase 17 src/browser/cursor-overlay.ts) — its
-  // default-stylesheet.css is loaded via __dirname which gets baked to
-  // the build machine's path during bundling, missing at runtime.
-  // Externalized so jsdom's own resolution at runtime works.
-  "jsdom",
+  // (jsdom EXTERNAL entry removed 2026-05-28: PR #31 replaced
+  // `isomorphic-dompurify` with `sanitize-html` and the cursor-overlay
+  // module now only references jsdom in test-environment comments, not
+  // in any runtime import. esbuild has nothing to externalize.)
   // Optional peer deps — only resolved under specific runtime flags.
   "react-devtools-core",
   // Heavy optional runtime — only loaded when configured.
