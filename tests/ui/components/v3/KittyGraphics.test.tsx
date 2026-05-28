@@ -29,6 +29,28 @@ import {
 
 const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Poll `predicate()` every `interval` ms until it returns truthy or
+ * `timeout` elapses. Replaces fixed-wait `await tick(120)` patterns
+ * that flake on busy CI runners (CI-failed 2026-05-28 run 26568032153:
+ * sixel test asserted stdoutWrite was called after 120ms but the runner
+ * was loaded and observed 0 calls in that window). Polling cuts the
+ * false-negative window to ~`interval` ms while still capping total
+ * wait at `timeout`.
+ */
+async function tickUntil(
+  predicate: () => boolean,
+  { timeout = 2000, interval = 10 }: { timeout?: number; interval?: number } = {},
+): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (predicate()) return;
+    await tick(interval);
+  }
+  // Time-budget exhausted. The caller's `expect()` follows and will
+  // surface a clear assertion failure — don't swallow it here.
+}
+
 const KITTY_CAPS: TerminalCapabilities = detectTerminalCapabilities({
   KITTY_WINDOW_ID: "1",
   TERM: "xterm-kitty",
@@ -64,7 +86,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(120);
+    await tickUntil(() => stdoutWrite.mock.calls.length > 0);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     expect(chunk).toContain("_Ga=T");
@@ -82,7 +104,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(120);
+    await tickUntil(() => stdoutWrite.mock.calls.length > 0);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     expect(chunk).toContain("1337");
@@ -100,7 +122,7 @@ describe("KittyGraphics — strategy emission", () => {
         />,
       ),
     );
-    await tick(120);
+    await tickUntil(() => stdoutWrite.mock.calls.length > 0);
     expect(stdoutWrite).toHaveBeenCalled();
     const chunk = stdoutWrite.mock.calls[0]?.[0] as string;
     // Sixel framebuffers start with `Pq`.
