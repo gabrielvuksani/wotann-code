@@ -93,31 +93,56 @@ describe("isRawModeCapable", () => {
 });
 
 describe("resolveInteractiveStdin", () => {
-  it("returns the given stdin unchanged when it is already raw-capable", () => {
-    const good = fakeStream(true, true);
-    expect(resolveInteractiveStdin(good as never)).toBe(good);
+  // Reorder 2026-05-28: /dev/tty is now PRIMARY, stdin is fallback.
+  // Rationale: under npx/sudo/etc., stdin can pass the static shape
+  // check but still confuse Ink at render time. /dev/tty is unaffected.
+
+  it("prefers /dev/tty over stdin even when both are raw-capable", () => {
+    const stdinStream = fakeStream(true, true);
+    const ttyStream = fakeStream(true, true);
+    const r = resolveInteractiveStdin(stdinStream as never, {
+      openControllingTty: () => ttyStream as never,
+    });
+    expect(r).toBe(ttyStream);
+    expect(r).not.toBe(stdinStream);
   });
 
-  it("returns null (no hang) when stdin is not raw-capable AND /dev/tty open is forced to fail", () => {
-    const bad = fakeStream(false, false);
-    const r = resolveInteractiveStdin(bad as never, {
+  it("falls back to stdin when /dev/tty open returns null", () => {
+    const stdinStream = fakeStream(true, true);
+    const r = resolveInteractiveStdin(stdinStream as never, {
+      openControllingTty: () => null,
+    });
+    expect(r).toBe(stdinStream);
+  });
+
+  it("falls back to stdin when /dev/tty open throws (never propagates)", () => {
+    const stdinStream = fakeStream(true, true);
+    const r = resolveInteractiveStdin(stdinStream as never, {
+      openControllingTty: () => {
+        throw new Error("ENXIO");
+      },
+    });
+    expect(r).toBe(stdinStream);
+  });
+
+  it("falls back to stdin when the opened /dev/tty stream is not raw-capable", () => {
+    const stdinStream = fakeStream(true, true);
+    const notRaw = fakeStream(true, false);
+    const r = resolveInteractiveStdin(stdinStream as never, {
+      openControllingTty: () => notRaw as never,
+    });
+    expect(r).toBe(stdinStream);
+  });
+
+  it("returns null when /dev/tty is unreachable AND stdin is also not raw-capable", () => {
+    const r = resolveInteractiveStdin(fakeStream(false, false) as never, {
       openControllingTty: () => null,
     });
     expect(r).toBeNull();
   });
 
-  it("falls back to a raw-capable /dev/tty stream when stdin is degraded", () => {
-    const bad = fakeStream(false, false);
-    const tty = fakeStream(true, true);
-    const r = resolveInteractiveStdin(bad as never, {
-      openControllingTty: () => tty as never,
-    });
-    expect(r).toBe(tty);
-  });
-
-  it("returns null if the /dev/tty opener throws (never propagates)", () => {
-    const bad = fakeStream(false, false);
-    const r = resolveInteractiveStdin(bad as never, {
+  it("returns null when /dev/tty throws AND stdin is not raw-capable", () => {
+    const r = resolveInteractiveStdin(fakeStream(false, false) as never, {
       openControllingTty: () => {
         throw new Error("ENXIO");
       },
@@ -125,25 +150,32 @@ describe("resolveInteractiveStdin", () => {
     expect(r).toBeNull();
   });
 
-  it("ignores a /dev/tty stream that is itself not raw-capable", () => {
-    const bad = fakeStream(false, false);
-    const notRaw = fakeStream(true, false);
-    const r = resolveInteractiveStdin(bad as never, {
-      openControllingTty: () => notRaw as never,
+  it("uses /dev/tty when stdin is degraded but /dev/tty works (the core npx fix)", () => {
+    const ttyStream = fakeStream(true, true);
+    const r = resolveInteractiveStdin(fakeStream(false, false) as never, {
+      openControllingTty: () => ttyStream as never,
     });
-    expect(r).toBeNull();
+    expect(r).toBe(ttyStream);
   });
 });
 
 describe("diagnoseStdin", () => {
-  it("records ok and skips /dev/tty when stdin probe succeeds", () => {
-    const d = diagnoseStdin(fakeStream(true, true) as never);
+  // After the 2026-05-28 reorder + always-walk-both refactor, diagnose
+  // always reports both stdin AND /dev/tty state — informative even
+  // when one source short-circuits. The format function elides the
+  // /dev/tty detail lines when /dev/tty was unreachable.
+
+  it("walks both sources when both succeed (always-walk-both)", () => {
+    const d = diagnoseStdin(fakeStream(true, true) as never, {
+      openControllingTty: () => fakeStream(true, true) as never,
+    });
     expect(d.stdinIsTTY).toBe(true);
     expect(d.stdinHasSetRawMode).toBe(true);
     expect(d.stdinProbeResult).toBe("ok");
-    expect(d.ttyOpenResult).toBe("not-attempted");
-    expect(d.ttyIsTTY).toBeUndefined();
-    expect(d.ttyProbeResult).toBeUndefined();
+    expect(d.ttyOpenResult).toBe("ok");
+    expect(d.ttyIsTTY).toBe(true);
+    expect(d.ttyHasSetRawMode).toBe(true);
+    expect(d.ttyProbeResult).toBe("ok");
   });
 
   it("captures the probe throw when stdin claims TTY+setRawMode but throws", () => {
@@ -153,15 +185,22 @@ describe("diagnoseStdin", () => {
     expect(d.stdinIsTTY).toBe(true);
     expect(d.stdinHasSetRawMode).toBe(true);
     expect(d.stdinProbeResult).toContain("Raw mode is not supported");
-    // We attempted /dev/tty since the stdin probe failed
     expect(d.ttyOpenResult).toBe("returned null");
   });
 
+  it("records 'returned null' when /dev/tty open returns null but stdin works", () => {
+    const d = diagnoseStdin(fakeStream(true, true) as never, {
+      openControllingTty: () => null,
+    });
+    expect(d.stdinProbeResult).toBe("ok");
+    expect(d.ttyOpenResult).toBe("returned null");
+    expect(d.ttyIsTTY).toBeUndefined();
+    expect(d.ttyProbeResult).toBeUndefined();
+  });
+
   it("walks the full chain when stdin is not raw-capable and /dev/tty works", () => {
-    const bad = fakeStream(false, false);
-    const goodTty = fakeStream(true, true);
-    const d = diagnoseStdin(bad as never, {
-      openControllingTty: () => goodTty as never,
+    const d = diagnoseStdin(fakeStream(false, false) as never, {
+      openControllingTty: () => fakeStream(true, true) as never,
     });
     expect(d.stdinIsTTY).toBe(false);
     expect(d.stdinHasSetRawMode).toBe(false);
@@ -173,8 +212,7 @@ describe("diagnoseStdin", () => {
   });
 
   it("captures the /dev/tty open error when it throws", () => {
-    const bad = fakeStream(false, false);
-    const d = diagnoseStdin(bad as never, {
+    const d = diagnoseStdin(fakeStream(false, false) as never, {
       openControllingTty: () => {
         throw new Error("ENXIO no controlling tty");
       },

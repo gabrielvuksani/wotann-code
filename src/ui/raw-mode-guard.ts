@@ -82,25 +82,42 @@ export interface ResolveStdinOptions {
 
 /**
  * Resolve an input stream Ink can drive `useInput()` with:
- *   1. `stdin` itself if it is already raw-capable.
- *   2. else the controlling terminal (`/dev/tty`) if raw-capable.
+ *   1. controlling terminal (`/dev/tty`) if raw-capable — preferred.
+ *   2. else `stdin` if it is raw-capable — fallback for CI / Windows /
+ *      detached processes that have no controlling terminal.
  *   3. else `null` — caller MUST NOT mount the interactive Ink app
  *      (it would hang); print guidance + exit instead.
+ *
+ * Why /dev/tty FIRST (changed 2026-05-28 from stdin-first):
+ * Under `npx wotann`, `npm exec`, `sudo`, and other launchers, the
+ * subprocess's `process.stdin` can pass the static shape check
+ * (`isTTY === true`, `setRawMode` is a function) yet behave oddly
+ * when Ink actually drives it — the probe's no-op `setRawMode(false)`
+ * succeeds while Ink's `setRawMode(true)` then fails, the stream is in
+ * flowing mode because some boot import attached a `data` listener,
+ * the launcher transformed the descriptor, etc. The controlling
+ * terminal is the canonical "user's keyboard" source and is
+ * unaffected by any of that — the same pattern `less`, `vim`, `sudo`,
+ * and `git rebase -i` use for stdin-needs-tty scenarios. The fallback
+ * to `stdin` covers the no-`/dev/tty` cases (CI containers, Windows
+ * without a console, detached processes).
+ *
  * Never throws.
  */
 export function resolveInteractiveStdin(
   stdin: unknown = process.stdin,
   opts: ResolveStdinOptions = {},
 ): NodeJS.ReadStream | null {
-  if (isRawModeCapable(stdin)) return stdin as NodeJS.ReadStream;
   const open = opts.openControllingTty ?? defaultOpenControllingTty;
   let tty: NodeJS.ReadStream | null = null;
   try {
     tty = open();
   } catch {
-    return null;
+    tty = null;
   }
-  return isRawModeCapable(tty) ? tty : null;
+  if (tty !== null && isRawModeCapable(tty)) return tty;
+  if (isRawModeCapable(stdin)) return stdin as NodeJS.ReadStream;
+  return null;
 }
 
 /**
@@ -163,24 +180,19 @@ function probeStdinDetail(stream: unknown): {
 }
 
 /**
- * Walks the same `resolveInteractiveStdin` steps and records what each
- * one saw. Use this when the resolver returns `null` to print a
- * self-explanatory refusal — future bug reports will include the
- * diagnosis automatically instead of just "guard refused, why?".
+ * Records the full state of BOTH potential input sources — /dev/tty
+ * (the preferred source after the 2026-05-28 reorder) and `stdin`
+ * (the fallback). Always walks both regardless of whether the
+ * resolver would have short-circuited, because the diagnostic is most
+ * useful when something looks wrong with one source: the user / next
+ * agent gets the full picture, not "stdin worked, didn't look at tty".
+ *
+ * Never throws.
  */
 export function diagnoseStdin(
   stdin: unknown = process.stdin,
   opts: ResolveStdinOptions = {},
 ): StdinDiagnosis {
-  const stdinProbe = probeStdinDetail(stdin);
-  if (stdinProbe.probeResult === "ok") {
-    return {
-      stdinIsTTY: stdinProbe.isTTY,
-      stdinHasSetRawMode: stdinProbe.hasSetRawMode,
-      stdinProbeResult: stdinProbe.probeResult,
-      ttyOpenResult: "not-attempted",
-    };
-  }
   const open = opts.openControllingTty ?? defaultOpenControllingTty;
   let tty: NodeJS.ReadStream | null = null;
   let ttyOpenResult: string;
@@ -190,6 +202,7 @@ export function diagnoseStdin(
   } catch (e) {
     ttyOpenResult = e instanceof Error ? e.message : String(e);
   }
+  const stdinProbe = probeStdinDetail(stdin);
   if (tty === null) {
     return {
       stdinIsTTY: stdinProbe.isTTY,
