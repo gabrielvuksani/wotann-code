@@ -522,6 +522,10 @@ function AppV3Inner({
     [messages],
   );
   const maxTokens = runtime?.getMaxContextTokens?.() ?? 200_000;
+  // Real session cost from the runtime CostTracker (climbs as turns run);
+  // falls back to 0 when no runtime/tracker is present. Replaces the prior
+  // hardcoded costUsd={0}/cost={0} that made "$0.000" never move.
+  const sessionCostUsd = runtime?.getCostTracker?.().getTotalCost?.() ?? 0;
   const [contextTrend, setContextTrend] = useState<readonly number[]>([usedTokens]);
   const [queuedPrompts, setQueuedPrompts] = useState<readonly QueuedPrompt[]>([]);
   const [pendingImages, setPendingImages] = useState<readonly TuiImageAttachment[]>([]);
@@ -1162,7 +1166,7 @@ function AppV3Inner({
         mode={currentMode}
         usedTokens={usedTokens}
         maxTokens={maxTokens}
-        costUsd={0}
+        costUsd={sessionCostUsd}
         reads={0}
         edits={0}
         bashCalls={0}
@@ -1237,7 +1241,7 @@ function AppV3Inner({
             sandbox={runtime?.getPermissionMode?.() ?? "—"}
             tokensUsed={usedTokens}
             tokensTotal={maxTokens}
-            cost={0}
+            cost={sessionCostUsd}
             goal={activeGoal}
             uptimeMs={nowMs - sessionStartedAt}
           />
