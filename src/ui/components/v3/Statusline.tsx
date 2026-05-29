@@ -100,13 +100,16 @@ function formatCost(cost: number | undefined): string {
 
 function formatUptime(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
-  const totalSeconds = Math.floor(ms / 1000);
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
+  // Minute-granularity: session uptime is ambient, so the clock that feeds
+  // this ticks at 10s (P2 idle-flicker fix) and we never render seconds —
+  // a seconds display would step visibly at the coarse cadence. Sub-minute
+  // reads "<1m".
+  const totalMinutes = Math.floor(ms / 60_000);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
   if (h > 0) return `${h}h${m.toString().padStart(2, "0")}m`;
-  if (m > 0) return `${m}m${s.toString().padStart(2, "0")}s`;
-  return `${s}s`;
+  if (m > 0) return `${m}m`;
+  return `<1m`;
 }
 
 function truncateWith(value: string, max: number): string {

@@ -118,7 +118,7 @@ function normalizeFrame(frame: string | undefined): string {
   return (frame ?? "")
     .replace(/\x1b\[[0-9;]*m/g, "")
     .replace(/;\d+m/g, "")
-    .replace(/uptime \d+s/g, "uptime 0s")
+    .replace(/uptime (?:<1m|\d+h\d{2}m|\d+m|\d+s)/g, "uptime <1m")
     .split("\n")
     .map((line) => line.trimEnd())
     .join("\n")
@@ -203,7 +203,7 @@ describe("AppV3 — fresh session (no messages)", () => {
 
 
           ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens 0 (0%) | cost $0.00 | goal — | uptime
-            0s
+            <1m
         ╭───────────────────╮
         │  ❯ Ask anything█  │
         ╰───────────────────╯
@@ -324,7 +324,7 @@ describe.skipIf(Boolean(process.env["CI"]))("AppV3 — session with messages", (
 
 
           ᚠ model gpt-5 | effort ask | sandbox — | branch — | tokens 8 (0%) | cost $0.00 | goal — | uptime
-            0s
+            <1m
         ╭───────────────────╮
         │  ❯ Ask anything█  │
         ╰───────────────────╯

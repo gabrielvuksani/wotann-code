@@ -451,8 +451,15 @@ function AppV3Inner({
     [],
   );
 
+  // P2 — coarse uptime clock. In the alt-screen buffer, Ink erase-rewrites
+  // the WHOLE live frame on any state change, so a 1Hz tick forced a
+  // full-frame repaint (visible idle flicker) every second. Session uptime
+  // is ambient info that does not need second precision, so tick every 10s
+  // (paired with minute-granularity formatUptime). The COMPLETE streaming
+  // flicker fix is the inline + <Static> pivot (the AppV4 rebuild — see
+  // docs/phase-0-redesign/renderer-decision.md).
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const id = setInterval(() => setNowMs(Date.now()), 10_000);
     return () => clearInterval(id);
   }, []);
 
@@ -520,7 +527,16 @@ function AppV3Inner({
   const pendingImagesRef = useRef(pendingImages);
   pendingImagesRef.current = pendingImages;
   const submitGateRef = useRef<{ readonly value: string; readonly at: number } | null>(null);
+  // P4 — throttle context-trend sampling. `usedTokens` recomputes on every
+  // streamed token, and the unthrottled effect fired a SECOND state update
+  // (on top of setMessages) per token, doubling React reconciliation work
+  // during a stream. Sample at most every 500ms so the sparkline still
+  // trends without the per-token double-render.
+  const lastTrendSampleRef = useRef(0);
   useEffect(() => {
+    const now = Date.now();
+    if (now - lastTrendSampleRef.current < 500) return;
+    lastTrendSampleRef.current = now;
     setContextTrend((prev) => {
       const last = prev[prev.length - 1];
       if (last === usedTokens) return prev;
