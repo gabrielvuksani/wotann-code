@@ -48,6 +48,7 @@ import { buildAgentToolContext } from "../../../core/agent-tool-context.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../../../tools/agent-tools.js";
 import { ThemeProvider, useThemeTone } from "../../theme/context.js";
 import { PALETTES, ThemeManager } from "../../themes.js";
+import { unhandledCommandReason } from "../../help-registry.js";
 import { detectCapabilityProfile, type CapabilityProfile } from "../../capability-tier.js";
 import { detectTerminalCapabilities } from "../../terminal-capabilities.js";
 import {
@@ -731,7 +732,7 @@ function AppV3Inner({
               const formatted = formatSlashResultMessage({
                 command: cmd,
                 ok: false,
-                reason: `Unknown command: ${cmd}. Type /help for the registered list.`,
+                reason: unhandledCommandReason(cmd),
               });
               setMessages((prev) => [...prev, { role: "system", content: formatted }]);
               stampSigil("error");
