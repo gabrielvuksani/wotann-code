@@ -70,6 +70,99 @@ describe("v3 intrinsic slash commands", () => {
     expect(setProvider).toHaveBeenCalledWith("openai");
   });
 
+  function themeState(setTheme?: (name: string) => boolean): ShellStateAccessor {
+    return {
+      getModel: () => "gpt-5",
+      getProvider: () => "openai",
+      getMode: () => "ask",
+      listProviders: () => [],
+      listCommands: () => [],
+      getTheme: () => "dark",
+      listThemes: () => ["dark", "sepia"],
+      ...(setTheme !== undefined ? { setTheme } : {}),
+    };
+  }
+
+  it("switches the theme through the shell accessor", async () => {
+    const setTheme = vi.fn((name: string) => name === "dark" || name === "sepia");
+    const router = makeRouter(themeState(setTheme));
+
+    const ok = await router.dispatch("/theme", "sepia", makeCtx());
+    expect(setTheme).toHaveBeenCalledWith("sepia");
+    expect(ok?.ok).toBe(true);
+    expect(ok?.ok && ok.message).toContain("Theme switched");
+  });
+
+  it("lists themes with a current marker when /theme has no arg", async () => {
+    const router = makeRouter(themeState(() => true));
+    const listed = await router.dispatch("/theme", "", makeCtx());
+    expect(listed?.ok).toBe(true);
+    expect(listed?.ok && listed.message).toContain("* dark");
+    expect(listed?.ok && listed.message).toContain("sepia");
+  });
+
+  it("rejects an unknown theme with the available list", async () => {
+    const router = makeRouter(themeState(() => false));
+    const bad = await router.dispatch("/theme", "neon", makeCtx());
+    expect(bad?.ok).toBe(false);
+    expect(bad && !bad.ok ? bad.reason : "").toContain("Unknown theme");
+  });
+
+  it("honestly reports when theme switching is not wired", async () => {
+    const router = makeRouter(themeState(undefined));
+    const unwired = await router.dispatch("/theme", "dark", makeCtx());
+    expect(unwired?.ok).toBe(false);
+    expect(unwired && !unwired.ok ? unwired.reason : "").toContain("not wired");
+  });
+
+  function permState(setPermission?: (mode: string) => boolean): ShellStateAccessor {
+    return {
+      getModel: () => "gpt-5",
+      getProvider: () => "openai",
+      getMode: () => "ask",
+      listProviders: () => [],
+      listCommands: () => [],
+      getPermission: () => "smart",
+      listPermissions: () => ["ask-always", "smart", "auto-approve", "autonomous"],
+      ...(setPermission !== undefined ? { setPermission } : {}),
+    };
+  }
+
+  it("sets the approval mode through the shell accessor", async () => {
+    const setPermission = vi.fn((m: string) => m === "ask-always");
+    const ok = await makeRouter(permState(setPermission)).dispatch(
+      "/permission",
+      "ask-always",
+      makeCtx(),
+    );
+    expect(setPermission).toHaveBeenCalledWith("ask-always");
+    expect(ok?.ok).toBe(true);
+    expect(ok?.ok && ok.message).toContain("Approval mode set");
+  });
+
+  it("lists approval modes with a current marker when /permission has no arg", async () => {
+    const listed = await makeRouter(permState(() => true)).dispatch("/permission", "", makeCtx());
+    expect(listed?.ok).toBe(true);
+    expect(listed?.ok && listed.message).toContain("* smart");
+    expect(listed?.ok && listed.message).toContain("autonomous");
+  });
+
+  it("rejects an unknown approval mode", async () => {
+    const bad = await makeRouter(permState(() => false)).dispatch("/permission", "yolo", makeCtx());
+    expect(bad?.ok).toBe(false);
+    expect(bad && !bad.ok ? bad.reason : "").toContain("Unknown approval mode");
+  });
+
+  it("honestly reports when approval-mode switching is not wired", async () => {
+    const unwired = await makeRouter(permState(undefined)).dispatch(
+      "/permission",
+      "smart",
+      makeCtx(),
+    );
+    expect(unwired?.ok).toBe(false);
+    expect(unwired && !unwired.ok ? unwired.reason : "").toContain("not wired");
+  });
+
   it("toggles Vim composer mode through the shell accessor", async () => {
     let enabled = false;
     const setVimMode = vi.fn((next: boolean) => {

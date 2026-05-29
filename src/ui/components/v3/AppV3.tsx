@@ -48,6 +48,7 @@ import { buildAgentToolContext } from "../../../core/agent-tool-context.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../../../tools/agent-tools.js";
 import { ThemeProvider, useThemeTone } from "../../theme/context.js";
 import { PALETTES, ThemeManager } from "../../themes.js";
+import { unhandledCommandReason } from "../../help-registry.js";
 import { detectCapabilityProfile, type CapabilityProfile } from "../../capability-tier.js";
 import { detectTerminalCapabilities } from "../../terminal-capabilities.js";
 import {
@@ -152,22 +153,42 @@ export interface AppV3Props {
 }
 
 /**
- * Map an AgentMessage onto a v3 TranscriptMessage. The role taxonomy
- * matches one-to-one across v1/v2/v3; we just wrap each message with
- * a stable id (using the index since AgentMessage doesn't carry one).
+ * Map an AgentMessage onto a v3 TranscriptMessage, PRESERVING each
+ * message's stable id. AgentMessage.id is assigned at creation (see
+ * makeMessageId / the assistant `assistantId`); we fall back to a
+ * positional id only for legacy messages that predate id assignment.
+ *
+ * Why a stable, non-positional id matters: it is the prerequisite for
+ * the Ink <Static> committed-history split (P1). <Static> keys items
+ * by identity to decide which rows it has ALREADY emitted, so a
+ * positional id would make it mis-detect new rows the moment a message
+ * is inserted mid-array. Preserving the message's own id also lets the
+ * assistant row keep one identity across its streamed deltas.
  *
  * Role coercion: AgentMessage's role is a wider union than v3's
  * TranscriptRole. The runtime mostly emits `user`/`assistant`; anything
  * else (e.g. `developer`) falls back to `system` so the row still
  * renders without a missing-style crash.
  */
-function toTranscriptMessages(messages: readonly AgentMessage[]): readonly TranscriptMessageV3[] {
+export function toTranscriptMessages(
+  messages: readonly AgentMessage[],
+): readonly TranscriptMessageV3[] {
   return messages.map((msg, i) => ({
-    id: `msg-${i}`,
+    id: msg.id ?? `msg-${i}`,
     role: normaliseRole(msg.role),
     content: msg.content,
     ...(msg.attachments !== undefined ? { attachments: msg.attachments } : {}),
   }));
+}
+
+/**
+ * Stable unique id for a host-created message, matching the side-pane
+ * id idiom (`${role}-${Date.now()}-${random}`). Assigned at creation so
+ * the transcript and the <Static> committed-history split key rows by a
+ * stable identity rather than array position.
+ */
+function makeMessageId(role: string): string {
+  return `${role}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function normaliseRole(role: string): TranscriptRole {
@@ -178,6 +199,10 @@ function normaliseRole(role: string): TranscriptRole {
 }
 
 type AgentPermissionMode = "ask-always" | "smart" | "auto-approve" | "autonomous";
+
+/** Selectable tool-approval modes (ascending autonomy), mirroring the
+ *  runtime's RuntimePermissionMode — used by the /permission slash handler. */
+const PERMISSION_MODES: readonly string[] = ["ask-always", "smart", "auto-approve", "autonomous"];
 
 interface QueuedPrompt {
   readonly prompt: string;
@@ -431,8 +456,15 @@ function AppV3Inner({
     [],
   );
 
+  // P2 — coarse uptime clock. In the alt-screen buffer, Ink erase-rewrites
+  // the WHOLE live frame on any state change, so a 1Hz tick forced a
+  // full-frame repaint (visible idle flicker) every second. Session uptime
+  // is ambient info that does not need second precision, so tick every 10s
+  // (paired with minute-granularity formatUptime). The COMPLETE streaming
+  // flicker fix is the inline + <Static> pivot (the AppV4 rebuild — see
+  // docs/phase-0-redesign/renderer-decision.md).
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const id = setInterval(() => setNowMs(Date.now()), 10_000);
     return () => clearInterval(id);
   }, []);
 
@@ -494,13 +526,26 @@ function AppV3Inner({
     [messages],
   );
   const maxTokens = runtime?.getMaxContextTokens?.() ?? 200_000;
+  // Real session cost from the runtime CostTracker (climbs as turns run);
+  // falls back to 0 when no runtime/tracker is present. Replaces the prior
+  // hardcoded costUsd={0}/cost={0} that made "$0.000" never move.
+  const sessionCostUsd = runtime?.getCostTracker?.().getTotalCost?.() ?? 0;
   const [contextTrend, setContextTrend] = useState<readonly number[]>([usedTokens]);
   const [queuedPrompts, setQueuedPrompts] = useState<readonly QueuedPrompt[]>([]);
   const [pendingImages, setPendingImages] = useState<readonly TuiImageAttachment[]>([]);
   const pendingImagesRef = useRef(pendingImages);
   pendingImagesRef.current = pendingImages;
   const submitGateRef = useRef<{ readonly value: string; readonly at: number } | null>(null);
+  // P4 — throttle context-trend sampling. `usedTokens` recomputes on every
+  // streamed token, and the unthrottled effect fired a SECOND state update
+  // (on top of setMessages) per token, doubling React reconciliation work
+  // during a stream. Sample at most every 500ms so the sparkline still
+  // trends without the per-token double-render.
+  const lastTrendSampleRef = useRef(0);
   useEffect(() => {
+    const now = Date.now();
+    if (now - lastTrendSampleRef.current < 500) return;
+    lastTrendSampleRef.current = now;
     setContextTrend((prev) => {
       const last = prev[prev.length - 1];
       if (last === usedTokens) return prev;
@@ -518,6 +563,7 @@ function AppV3Inner({
     (trimmed: string, imagesForTurn: readonly TuiImageAttachment[]): void => {
       const attachments = toTranscriptAttachments(imagesForTurn);
       const userMessage: AgentMessage = {
+        id: makeMessageId("user"),
         role: "user",
         content: trimmed,
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -586,6 +632,7 @@ function AppV3Inner({
                 setMessages((prev) => [
                   ...prev,
                   {
+                    id: makeMessageId("tool"),
                     role: "tool",
                     toolName: ev.toolName,
                     toolCallId: ev.toolCallId,
@@ -693,7 +740,7 @@ function AppV3Inner({
               const formatted = formatSlashResultMessage({
                 command: cmd,
                 ok: false,
-                reason: `Unknown command: ${cmd}. Type /help for the registered list.`,
+                reason: unhandledCommandReason(cmd),
               });
               setMessages((prev) => [...prev, { role: "system", content: formatted }]);
               stampSigil("error");
@@ -1123,7 +1170,7 @@ function AppV3Inner({
         mode={currentMode}
         usedTokens={usedTokens}
         maxTokens={maxTokens}
-        costUsd={0}
+        costUsd={sessionCostUsd}
         reads={0}
         edits={0}
         bashCalls={0}
@@ -1198,7 +1245,7 @@ function AppV3Inner({
             sandbox={runtime?.getPermissionMode?.() ?? "—"}
             tokensUsed={usedTokens}
             tokensTotal={maxTokens}
-            cost={0}
+            cost={sessionCostUsd}
             goal={activeGoal}
             uptimeMs={nowMs - sessionStartedAt}
           />
@@ -1461,6 +1508,25 @@ export function AppV3({
         vimModeRef.current = enabled;
         setVimMode(enabled);
         themeManager.persist({ vimKeymap: enabled });
+      },
+      // /theme — mirror the Ctrl+Y cycle (themeManager.setTheme + setPalette)
+      // so the slash command and the keybind switch themes identically.
+      getTheme: () => themeManager.getCurrent().name,
+      listThemes: () => themeManager.getThemeNames(),
+      setTheme: (name) => {
+        const ok = themeManager.setTheme(name);
+        if (ok) setPalette(themeManager.getCurrent().colors);
+        return ok;
+      },
+      // /permission — approval mode via the runtime's get/setPermissionMode
+      // (the same modes startRuntimeTurn threads into the agent loop).
+      getPermission: () => runtime?.getPermissionMode?.() ?? "smart",
+      listPermissions: () => PERMISSION_MODES,
+      setPermission: (mode) => {
+        if (!PERMISSION_MODES.includes(mode)) return false;
+        if (runtime?.setPermissionMode === undefined) return false;
+        runtime.setPermissionMode(mode as AgentPermissionMode);
+        return true;
       },
       // Quit is intentionally NOT wired here — the user
       // expects Ctrl+C to exit, and /quit prints an informational

@@ -323,3 +323,25 @@ export function searchHelp(query: string): readonly HelpEntry[] {
  * added or removed without test updates.
  */
 export const HELP_ENTRY_COUNT = ALL_HELP_ENTRIES.length;
+
+/**
+ * Canonical ids of every advertised slash command — first token only, so a
+ * help entry like "/save [name]" normalizes to "/save". Used at dispatch
+ * time to distinguish a *recognized-but-unwired* command (a real feature the
+ * TUI advertises but has not yet wired a handler for) from a genuine typo,
+ * so the failure message is honest instead of a misleading "Unknown command".
+ */
+export const ADVERTISED_COMMAND_IDS: ReadonlySet<string> = new Set(
+  ALL_HELP_ENTRIES.map((entry) => entry.command.split(/\s+/)[0] ?? entry.command),
+);
+
+/**
+ * Honest failure reason for a slash command that resolved to no router
+ * handler. QB#6: never silent-success; here we also avoid mislabelling a
+ * real-but-unwired feature as a typo.
+ */
+export function unhandledCommandReason(command: string): string {
+  return ADVERTISED_COMMAND_IDS.has(command)
+    ? `${command} is a known command that isn't wired into the TUI yet. Type /help for commands you can run now.`
+    : `Unknown command: ${command}. Type /help for the registered list.`;
+}
