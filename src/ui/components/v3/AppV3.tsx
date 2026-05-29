@@ -1500,6 +1500,15 @@ export function AppV3({
         setVimMode(enabled);
         themeManager.persist({ vimKeymap: enabled });
       },
+      // /theme — mirror the Ctrl+Y cycle (themeManager.setTheme + setPalette)
+      // so the slash command and the keybind switch themes identically.
+      getTheme: () => themeManager.getCurrent().name,
+      listThemes: () => themeManager.getThemeNames(),
+      setTheme: (name) => {
+        const ok = themeManager.setTheme(name);
+        if (ok) setPalette(themeManager.getCurrent().colors);
+        return ok;
+      },
       // Quit is intentionally NOT wired here — the user
       // expects Ctrl+C to exit, and /quit prints an informational
       // message explaining that.

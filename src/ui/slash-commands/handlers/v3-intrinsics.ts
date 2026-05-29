@@ -51,6 +51,12 @@ export interface ShellStateAccessor {
   readonly clearTranscript?: () => void;
   /** Enable/disable Vim composer mode for the active shell. */
   readonly setVimMode?: (enabled: boolean) => void;
+  /** Current theme name (e.g. "dark"). */
+  readonly getTheme?: () => string;
+  /** All selectable theme names — for `/theme` listing + validation. */
+  readonly listThemes?: () => readonly string[];
+  /** Switch the active theme; returns false if the name is unknown. */
+  readonly setTheme?: (name: string) => boolean;
   /**
    * Optional quit handler. When provided, /quit and /exit will invoke
    * it; otherwise the handler returns an informational message.
@@ -215,6 +221,33 @@ function buildVimHandler(state: ShellStateAccessor): SlashHandler {
   };
 }
 
+/** Build the canonical `/theme` handler bound to a state accessor. */
+function buildThemeHandler(state: ShellStateAccessor): SlashHandler {
+  return (_ctx: SlashContext, arg: string): ReturnType<SlashHandler> => {
+    const arg0 = arg.trim();
+    const names = state.getTheme !== undefined ? (state.listThemes?.() ?? []) : [];
+    if (arg0.length === 0 || arg0.toLowerCase() === "list") {
+      const current = state.getTheme?.() ?? "";
+      const lines = ["Themes:"];
+      for (const n of names) lines.push(`${n === current ? "* " : "  "}${n}`);
+      lines.push("");
+      lines.push("Usage: `/theme <name>` switches the active theme (Ctrl+Y cycles).");
+      return { ok: true, message: lines.join("\n") };
+    }
+    if (typeof state.setTheme !== "function") {
+      return { ok: false, reason: "Theme switching is not wired in this shell." };
+    }
+    if (!state.setTheme(arg0)) {
+      return {
+        ok: false,
+        reason:
+          `Unknown theme "${arg0}".` + (names.length > 0 ? ` Available: ${names.join(", ")}.` : ""),
+      };
+    }
+    return { ok: true, message: `Theme switched to "${arg0}".` };
+  };
+}
+
 /** Build the canonical `/quit` handler (also bound to `/exit`). */
 function buildQuitHandler(state: ShellStateAccessor): SlashHandler {
   return (): ReturnType<SlashHandler> => {
@@ -265,6 +298,12 @@ export function buildV3IntrinsicCommands(state: ShellStateAccessor): readonly Sl
       description: "Toggle Vim composer keybindings",
       category: "Config",
       handler: buildVimHandler(state),
+    },
+    {
+      id: "/theme",
+      description: "Show or switch the color theme (Ctrl+Y cycles)",
+      category: "Config",
+      handler: buildThemeHandler(state),
     },
     {
       id: "/clear",

@@ -70,6 +70,51 @@ describe("v3 intrinsic slash commands", () => {
     expect(setProvider).toHaveBeenCalledWith("openai");
   });
 
+  function themeState(setTheme?: (name: string) => boolean): ShellStateAccessor {
+    return {
+      getModel: () => "gpt-5",
+      getProvider: () => "openai",
+      getMode: () => "ask",
+      listProviders: () => [],
+      listCommands: () => [],
+      getTheme: () => "dark",
+      listThemes: () => ["dark", "sepia"],
+      ...(setTheme !== undefined ? { setTheme } : {}),
+    };
+  }
+
+  it("switches the theme through the shell accessor", async () => {
+    const setTheme = vi.fn((name: string) => name === "dark" || name === "sepia");
+    const router = makeRouter(themeState(setTheme));
+
+    const ok = await router.dispatch("/theme", "sepia", makeCtx());
+    expect(setTheme).toHaveBeenCalledWith("sepia");
+    expect(ok?.ok).toBe(true);
+    expect(ok?.ok && ok.message).toContain("Theme switched");
+  });
+
+  it("lists themes with a current marker when /theme has no arg", async () => {
+    const router = makeRouter(themeState(() => true));
+    const listed = await router.dispatch("/theme", "", makeCtx());
+    expect(listed?.ok).toBe(true);
+    expect(listed?.ok && listed.message).toContain("* dark");
+    expect(listed?.ok && listed.message).toContain("sepia");
+  });
+
+  it("rejects an unknown theme with the available list", async () => {
+    const router = makeRouter(themeState(() => false));
+    const bad = await router.dispatch("/theme", "neon", makeCtx());
+    expect(bad?.ok).toBe(false);
+    expect(bad && !bad.ok ? bad.reason : "").toContain("Unknown theme");
+  });
+
+  it("honestly reports when theme switching is not wired", async () => {
+    const router = makeRouter(themeState(undefined));
+    const unwired = await router.dispatch("/theme", "dark", makeCtx());
+    expect(unwired?.ok).toBe(false);
+    expect(unwired && !unwired.ok ? unwired.reason : "").toContain("not wired");
+  });
+
   it("toggles Vim composer mode through the shell accessor", async () => {
     let enabled = false;
     const setVimMode = vi.fn((next: boolean) => {
