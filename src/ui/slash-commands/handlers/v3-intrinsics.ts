@@ -57,6 +57,12 @@ export interface ShellStateAccessor {
   readonly listThemes?: () => readonly string[];
   /** Switch the active theme; returns false if the name is unknown. */
   readonly setTheme?: (name: string) => boolean;
+  /** Current tool-approval mode (e.g. "smart"). */
+  readonly getPermission?: () => string;
+  /** All selectable approval modes — for /permission listing + validation. */
+  readonly listPermissions?: () => readonly string[];
+  /** Switch the approval mode; returns false if the mode is unknown. */
+  readonly setPermission?: (mode: string) => boolean;
   /**
    * Optional quit handler. When provided, /quit and /exit will invoke
    * it; otherwise the handler returns an informational message.
@@ -248,6 +254,34 @@ function buildThemeHandler(state: ShellStateAccessor): SlashHandler {
   };
 }
 
+/** Build the canonical `/permission` handler bound to a state accessor. */
+function buildPermissionHandler(state: ShellStateAccessor): SlashHandler {
+  return (_ctx: SlashContext, arg: string): ReturnType<SlashHandler> => {
+    const arg0 = arg.trim().toLowerCase();
+    const modes = state.getPermission !== undefined ? (state.listPermissions?.() ?? []) : [];
+    if (arg0.length === 0 || arg0 === "status") {
+      const current = state.getPermission?.() ?? "";
+      const lines = ["Approval modes:"];
+      for (const m of modes) lines.push(`${m === current ? "* " : "  "}${m}`);
+      lines.push("");
+      lines.push("Usage: `/permission <mode>` sets how tool calls are approved.");
+      return { ok: true, message: lines.join("\n") };
+    }
+    if (typeof state.setPermission !== "function") {
+      return { ok: false, reason: "Approval-mode switching is not wired in this shell." };
+    }
+    if (!state.setPermission(arg0)) {
+      return {
+        ok: false,
+        reason:
+          `Unknown approval mode "${arg0}".` +
+          (modes.length > 0 ? ` Available: ${modes.join(", ")}.` : ""),
+      };
+    }
+    return { ok: true, message: `Approval mode set to "${arg0}".` };
+  };
+}
+
 /** Build the canonical `/quit` handler (also bound to `/exit`). */
 function buildQuitHandler(state: ShellStateAccessor): SlashHandler {
   return (): ReturnType<SlashHandler> => {
@@ -304,6 +338,13 @@ export function buildV3IntrinsicCommands(state: ShellStateAccessor): readonly Sl
       description: "Show or switch the color theme (Ctrl+Y cycles)",
       category: "Config",
       handler: buildThemeHandler(state),
+    },
+    {
+      id: "/permission",
+      aliases: ["/permissions"],
+      description: "Show or set the tool-approval mode",
+      category: "Config",
+      handler: buildPermissionHandler(state),
     },
     {
       id: "/clear",

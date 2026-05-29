@@ -200,6 +200,10 @@ function normaliseRole(role: string): TranscriptRole {
 
 type AgentPermissionMode = "ask-always" | "smart" | "auto-approve" | "autonomous";
 
+/** Selectable tool-approval modes (ascending autonomy), mirroring the
+ *  runtime's RuntimePermissionMode — used by the /permission slash handler. */
+const PERMISSION_MODES: readonly string[] = ["ask-always", "smart", "auto-approve", "autonomous"];
+
 interface QueuedPrompt {
   readonly prompt: string;
   readonly images: readonly TuiImageAttachment[];
@@ -1513,6 +1517,16 @@ export function AppV3({
         const ok = themeManager.setTheme(name);
         if (ok) setPalette(themeManager.getCurrent().colors);
         return ok;
+      },
+      // /permission — approval mode via the runtime's get/setPermissionMode
+      // (the same modes startRuntimeTurn threads into the agent loop).
+      getPermission: () => runtime?.getPermissionMode?.() ?? "smart",
+      listPermissions: () => PERMISSION_MODES,
+      setPermission: (mode) => {
+        if (!PERMISSION_MODES.includes(mode)) return false;
+        if (runtime?.setPermissionMode === undefined) return false;
+        runtime.setPermissionMode(mode as AgentPermissionMode);
+        return true;
       },
       // Quit is intentionally NOT wired here — the user
       // expects Ctrl+C to exit, and /quit prints an informational
