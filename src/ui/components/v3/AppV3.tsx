@@ -152,22 +152,42 @@ export interface AppV3Props {
 }
 
 /**
- * Map an AgentMessage onto a v3 TranscriptMessage. The role taxonomy
- * matches one-to-one across v1/v2/v3; we just wrap each message with
- * a stable id (using the index since AgentMessage doesn't carry one).
+ * Map an AgentMessage onto a v3 TranscriptMessage, PRESERVING each
+ * message's stable id. AgentMessage.id is assigned at creation (see
+ * makeMessageId / the assistant `assistantId`); we fall back to a
+ * positional id only for legacy messages that predate id assignment.
+ *
+ * Why a stable, non-positional id matters: it is the prerequisite for
+ * the Ink <Static> committed-history split (P1). <Static> keys items
+ * by identity to decide which rows it has ALREADY emitted, so a
+ * positional id would make it mis-detect new rows the moment a message
+ * is inserted mid-array. Preserving the message's own id also lets the
+ * assistant row keep one identity across its streamed deltas.
  *
  * Role coercion: AgentMessage's role is a wider union than v3's
  * TranscriptRole. The runtime mostly emits `user`/`assistant`; anything
  * else (e.g. `developer`) falls back to `system` so the row still
  * renders without a missing-style crash.
  */
-function toTranscriptMessages(messages: readonly AgentMessage[]): readonly TranscriptMessageV3[] {
+export function toTranscriptMessages(
+  messages: readonly AgentMessage[],
+): readonly TranscriptMessageV3[] {
   return messages.map((msg, i) => ({
-    id: `msg-${i}`,
+    id: msg.id ?? `msg-${i}`,
     role: normaliseRole(msg.role),
     content: msg.content,
     ...(msg.attachments !== undefined ? { attachments: msg.attachments } : {}),
   }));
+}
+
+/**
+ * Stable unique id for a host-created message, matching the side-pane
+ * id idiom (`${role}-${Date.now()}-${random}`). Assigned at creation so
+ * the transcript and the <Static> committed-history split key rows by a
+ * stable identity rather than array position.
+ */
+function makeMessageId(role: string): string {
+  return `${role}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function normaliseRole(role: string): TranscriptRole {
@@ -518,6 +538,7 @@ function AppV3Inner({
     (trimmed: string, imagesForTurn: readonly TuiImageAttachment[]): void => {
       const attachments = toTranscriptAttachments(imagesForTurn);
       const userMessage: AgentMessage = {
+        id: makeMessageId("user"),
         role: "user",
         content: trimmed,
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -586,6 +607,7 @@ function AppV3Inner({
                 setMessages((prev) => [
                   ...prev,
                   {
+                    id: makeMessageId("tool"),
                     role: "tool",
                     toolName: ev.toolName,
                     toolCallId: ev.toolCallId,
