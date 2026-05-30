@@ -295,7 +295,11 @@ program
   // `--no-fullscreen` or `WOTANN_FULLSCREEN=0`.
   .option("--fullscreen", "Use the alternate screen buffer (default: on)", true)
   .option("--no-fullscreen", "Render in main scrollback (legacy mode)")
-  .option("--renderer <renderer>", "TUI renderer: ink | opentui", "ink")
+  .option(
+    "--renderer <renderer>",
+    "TUI renderer: ink (alt-screen) | inline (no-flicker main-buffer)",
+    "ink",
+  )
   .action(
     async (options: {
       provider?: string;
@@ -501,27 +505,18 @@ program
         );
       }
 
-      if (options.renderer === "opentui") {
-        if (!isInteractiveTTY) {
-          process.stderr.write("[wotann] --renderer opentui requires an interactive TTY.\n");
-          return;
-        }
-        const { mountOpenTuiChat } = await import("./ui/opentui-chat.js");
-        const handle = await mountOpenTuiChat({
-          version: VERSION,
-          providers: interactive.providers,
-          initialModel: interactive.initialModel,
-          initialProvider: interactive.initialProvider,
-          runtime: interactive.runtime,
-          fullscreen: options.fullscreen,
-        });
-        await handle.waitUntilExit;
-        return;
-      }
-
-      if (options.renderer !== undefined && options.renderer !== "ink") {
+      // The `opentui` renderer was retired (docs/phase-0-redesign/
+      // renderer-decision.md): @opentui loads its Zig core via bun:ffi, so
+      // it was dead-on-arrival under stock Node — it typechecked but threw
+      // on import for every user. The no-flicker win is delivered on Ink
+      // instead via `--renderer inline` (main-buffer + <Static>).
+      if (
+        options.renderer !== undefined &&
+        options.renderer !== "ink" &&
+        options.renderer !== "inline"
+      ) {
         process.stderr.write(
-          "[wotann] Unknown renderer. Use --renderer ink or --renderer opentui.\n",
+          "[wotann] Unknown renderer. Use --renderer ink (alt-screen) or --renderer inline (no-flicker main-buffer).\n",
         );
         return;
       }
@@ -542,9 +537,9 @@ program
       const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
       // Inline (main-buffer + <Static>) mode skips alt-buffer entry — the
       // two are mutually exclusive (the alt buffer has no scrollback for
-      // <Static> to write committed history into). Phased rollout behind
-      // WOTANN_TUI_INLINE=1; see src/ui/inline-render.ts.
-      const inlineMode = isInlineRenderRequested();
+      // <Static> to write committed history into). Opt in via
+      // `--renderer inline` OR WOTANN_TUI_INLINE=1; see src/ui/inline-render.ts.
+      const inlineMode = options.renderer === "inline" || isInlineRenderRequested();
       const wantsAltBuffer = isAltBufferRequested(options.fullscreen !== false) && !inlineMode;
 
       // Mount the single V3 shell through the ONE guarded gate every
