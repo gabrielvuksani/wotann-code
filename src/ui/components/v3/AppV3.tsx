@@ -114,6 +114,15 @@ export interface AppV3Props {
   readonly initialMessages?: readonly AgentMessage[];
   readonly runtime?: WotannRuntime;
   /**
+   * AppV4 inline render mode — committed history renders in Ink `<Static>`
+   * (written once into the terminal's native scrollback) and only the
+   * in-flight turn repaints, eliminating streaming flicker. The mount path
+   * (src/index.ts) also skips the alt-screen buffer when this is set, since
+   * `<Static>` needs main-buffer scrollback. Phased rollout behind
+   * `WOTANN_TUI_INLINE=1`; defaults off.
+   */
+  readonly inline?: boolean;
+  /**
    * Optional capability-profile override — primarily for tests so the
    * tier is deterministic without manipulating `process.env`. When
    * absent, the profile is detected from the live environment.
@@ -373,6 +382,8 @@ function AppV3Inner({
   vimMode,
   petMode,
   statusBarPosition,
+  inline,
+  staticEpoch,
 }: {
   readonly providers: readonly ProviderStatus[];
   readonly initialModel: string;
@@ -412,6 +423,8 @@ function AppV3Inner({
   readonly vimMode: boolean;
   readonly petMode: PetMode;
   readonly statusBarPosition: StatusBarPosition;
+  readonly inline: boolean;
+  readonly staticEpoch: number;
 }): React.ReactElement {
   const { tone } = useThemeTone();
   const overlay = useOverlayManager();
@@ -427,6 +440,11 @@ function AppV3Inner({
   const maxTranscriptScrollOffset = Math.max(0, transcriptMessages.length - transcriptVisibleCount);
   const [transcriptScrollOffset, setTranscriptScrollOffset] = useState(0);
   const activeRunRef = useRef<AbortController | null>(null);
+  // AppV4 inline render — the committed-prefix length captured at turn
+  // start. While streaming, messages[0..streamBoundary) stay frozen in
+  // <Static> and only the in-flight turn (the suffix) repaints. See the
+  // `committedCount` derivation below.
+  const streamBoundaryRef = useRef(0);
   const sideActiveRunRef = useRef<AbortController | null>(null);
   // Hermes Gap 2 — interrupt-and-redirect: persistent channel for the
   // host composer's mid-stream redirects. Ctrl+R captures the current
@@ -437,6 +455,14 @@ function AppV3Inner({
   const redirectChannelRef = useRef<InMemoryRedirectChannel>(new InMemoryRedirectChannel());
   const [sidePaneDraft, setSidePaneDraft] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // AppV4 inline render boundary. Streaming → freeze the committed prefix
+  // at the turn-start length (only the in-flight turn repaints). Idle →
+  // everything is committed (→ <Static>). The min() guards against a stale
+  // boundary briefly exceeding the live length (e.g. right after /clear).
+  const committedCount = isStreaming
+    ? Math.min(streamBoundaryRef.current, transcriptMessages.length)
+    : transcriptMessages.length;
 
   useEffect(() => {
     setTranscriptScrollOffset(0);
@@ -599,6 +625,12 @@ function AppV3Inner({
       const turnContext = messages;
       const abortController = new AbortController();
       activeRunRef.current = abortController;
+      // Freeze the inline-render commit boundary at the pre-turn length so
+      // the prior history stays in <Static> and only this turn (user msg +
+      // streaming assistant + tool rows) repaints live. On finalize,
+      // isStreaming flips false and committedCount jumps to the full
+      // length, committing the whole turn to scrollback at once.
+      streamBoundaryRef.current = messages.length;
       setIsStreaming(true);
       setMessages((prev) => [...prev, userMessage]);
 
@@ -1155,6 +1187,9 @@ function AppV3Inner({
         terminalCapabilities={terminalCapabilities}
         visibleCount={transcriptVisibleCount}
         scrollOffset={transcriptScrollOffset}
+        inline={inline}
+        committedCount={committedCount}
+        staticEpoch={staticEpoch}
       />
     </Box>
   );
@@ -1352,6 +1387,7 @@ export function AppV3({
   initialProvider = "" as ProviderName,
   initialMessages = [],
   runtime,
+  inline = false,
   profileOverride,
   columnsOverride,
   rowsOverride,
@@ -1363,6 +1399,11 @@ export function AppV3({
   const themeManager = useThemeManager(uiStatePathOverride);
   const [palette, setPalette] = useState(themeManager.getCurrent().colors);
   const [messages, setMessages] = useState<readonly AgentMessage[]>([...initialMessages]);
+  // AppV4 inline render: bumping this remounts the <Static> committed-
+  // history region with a fresh append-index. Bumped by clearTranscript
+  // (/clear) — Static only appends, so without a remount it would silently
+  // drop every row added after a clear (its lastIndex stays stale).
+  const [staticEpoch, setStaticEpoch] = useState(0);
   const [isStreaming, setIsStreaming] = useState(false);
   const [draftValue, setDraftValue] = useState("");
   const [activeModel, setActiveModel] = useState(initialModel);
@@ -1503,7 +1544,13 @@ export function AppV3({
         providerRef.current = next;
         setActiveProvider(next);
       },
-      clearTranscript: () => setMessages([]),
+      clearTranscript: () => {
+        setMessages([]);
+        // Remount <Static> so the inline-render append-index resets; the
+        // already-emitted rows remain in native scrollback (Claude-Code
+        // semantics: /clear starts a fresh surface below).
+        setStaticEpoch((epoch) => epoch + 1);
+      },
       setVimMode: (enabled) => {
         vimModeRef.current = enabled;
         setVimMode(enabled);
@@ -1735,6 +1782,8 @@ export function AppV3({
             vimMode={vimMode}
             petMode={petMode}
             statusBarPosition={statusBarPosition}
+            inline={inline}
+            staticEpoch={staticEpoch}
           />
         </OverlayManager>
       </WidthAwareLayout>

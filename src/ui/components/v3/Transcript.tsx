@@ -16,15 +16,13 @@
  */
 
 import React from "react";
-import { Box, Text } from "ink";
-import { glyph } from "../../theme/tokens.js";
+import { Box, Static, Text } from "ink";
 import { useThemeTone } from "../../theme/context.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
 import { spacingForWidth } from "../../theme/tokens-v3.js";
 import type { TerminalCapabilities } from "../../terminal-capabilities.js";
 import { useTerminalWidth } from "./WidthAwareLayout.js";
-import { parseSlashResultMessage, SystemMessageCard } from "./SystemMessageCard.js";
-import { KittyGraphics } from "./KittyGraphics.js";
+import { TranscriptRow } from "./TranscriptRow.js";
 
 export type TranscriptRole = "user" | "assistant" | "system" | "tool";
 
@@ -57,6 +55,26 @@ export interface TranscriptProps {
    */
   readonly scrollOffset?: number;
   readonly terminalCapabilities: TerminalCapabilities;
+  /**
+   * AppV4 inline mode: render committed history via Ink `<Static>`
+   * (write-once into native terminal scrollback) and only the in-flight
+   * turn live. Off (default) keeps the legacy windowed alt-buffer render.
+   */
+  readonly inline?: boolean;
+  /**
+   * Count of finalized (committed) messages. In inline mode,
+   * `messages[0..committedCount)` render in `<Static>` and
+   * `messages[committedCount..)` render live. Defaults to `messages.length`
+   * (everything committed — the idle state) when omitted.
+   */
+  readonly committedCount?: number;
+  /**
+   * Monotonic epoch that remounts the `<Static>` region. Bumped on
+   * `/clear` so Static's internal append-index resets to 0 — required
+   * because Static only ever appends and would otherwise silently drop
+   * every row added after a clear.
+   */
+  readonly staticEpoch?: number;
 }
 
 export interface TranscriptWindow {
@@ -64,42 +82,6 @@ export interface TranscriptWindow {
   readonly hiddenBefore: number;
   readonly hiddenAfter: number;
   readonly scrollOffset: number;
-}
-
-interface RoleStyle {
-  /** Glyph rendered in the left gutter. */
-  readonly gutterTone: "primary" | "rune" | "muted" | "warning";
-  /** Glyph rendered as the role badge. */
-  readonly badge: string;
-  /** Spelled-out role label. */
-  readonly label: string;
-}
-
-// Minimal role markers — Claude Code / Codex parity. User gets a
-// single subtle ❯ (same glyph as the composer prompt); the assistant
-// is PURE content (no badge, no label, no gutter) — the biggest
-// declutter; system/tool get a dim · marker. No per-message gutter
-// bar, no Norse runes, nothing bold.
-const ROLE_STYLES_AB: Readonly<Record<TranscriptRole, RoleStyle>> = {
-  user: { gutterTone: "primary", badge: glyph.prompt, label: "" },
-  assistant: { gutterTone: "muted", badge: "", label: "" },
-  system: { gutterTone: "warning", badge: "·", label: "system" },
-  tool: { gutterTone: "muted", badge: "·", label: "tool" },
-};
-
-const ROLE_STYLES_C: Readonly<Record<TranscriptRole, RoleStyle>> = {
-  user: { gutterTone: "primary", badge: ">", label: "" },
-  assistant: { gutterTone: "muted", badge: "", label: "" },
-  system: { gutterTone: "warning", badge: "*", label: "system" },
-  tool: { gutterTone: "muted", badge: "*", label: "tool" },
-};
-
-function formatTime(timestamp: number | undefined): string | null {
-  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return null;
-  const d = new Date(timestamp);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
 }
 
 export function selectTranscriptWindow(
@@ -138,77 +120,66 @@ export function Transcript({
   visibleCount,
   scrollOffset = 0,
   terminalCapabilities,
+  inline = false,
+  committedCount,
+  staticEpoch = 0,
 }: TranscriptProps): React.ReactElement {
   const { tone } = useThemeTone();
   const { breakpoint } = useTerminalWidth();
   const spacing = spacingForWidth(breakpoint);
-  const styles = profile.tier === "C" ? ROLE_STYLES_C : ROLE_STYLES_AB;
-  const window = selectTranscriptWindow(messages, visibleCount, scrollOffset);
 
+  // AppV4 inline render: committed history → Ink <Static> (written once
+  // into the terminal's native scrollback), and ONLY the in-flight turn
+  // repaints. This is the streaming-flicker fix. It requires the main
+  // buffer (the alt buffer has no scrollback); the mount path guarantees
+  // alt-buffer is skipped whenever inline is on. The windowed
+  // selectTranscriptWindow paging below is replaced by native scrollback.
+  if (inline) {
+    const boundary = Math.max(0, Math.min(committedCount ?? messages.length, messages.length));
+    const committed = messages.slice(0, boundary);
+    const live = messages.slice(boundary);
+    const pad = spacing.transcriptRowPaddingX;
+    return (
+      <Box flexDirection="column">
+        <Static key={staticEpoch} items={committed}>
+          {(msg) => (
+            <Box key={msg.id} paddingX={pad}>
+              <TranscriptRow
+                msg={msg}
+                profile={profile}
+                terminalCapabilities={terminalCapabilities}
+              />
+            </Box>
+          )}
+        </Static>
+        {live.length > 0 && (
+          <Box flexDirection="column" paddingX={pad}>
+            {live.map((msg) => (
+              <TranscriptRow
+                key={msg.id}
+                msg={msg}
+                profile={profile}
+                terminalCapabilities={terminalCapabilities}
+              />
+            ))}
+          </Box>
+        )}
+      </Box>
+    );
+  }
+
+  const window = selectTranscriptWindow(messages, visibleCount, scrollOffset);
   return (
     <Box flexDirection="column" paddingX={spacing.transcriptRowPaddingX}>
       {window.hiddenBefore > 0 && <Text color={tone.muted}>↑ {window.hiddenBefore} earlier</Text>}
-      {window.messages.map((msg) => {
-        // Route slash-command results to the richer SystemMessageCard so
-        // a `/model` dispatch reads as a harness response rather than a
-        // user message. The marker-based handshake keeps the Transcript
-        // schema unchanged — system messages without the marker fall
-        // through to the default render below.
-        if (msg.role === "system") {
-          const payload = parseSlashResultMessage(msg.content);
-          if (payload !== null) {
-            return <SystemMessageCard key={msg.id} payload={payload} profile={profile} />;
-          }
-        }
-        const style = styles[msg.role];
-        const gutterColor = tone[style.gutterTone];
-        const timeString = formatTime(msg.timestamp);
-        const lines = msg.content.length === 0 ? [""] : msg.content.split("\n");
-        const attachments = msg.attachments ?? [];
-
-        const hasHeader = style.badge !== "" || style.label !== "" || timeString !== null;
-        return (
-          <Box key={msg.id} flexDirection="column" marginBottom={1}>
-            {/* Minimal header — only when there's a marker/label/time.
-                Assistant rows render as PURE content (no header row),
-                Claude-Code-style. No gutter bar, no bold. */}
-            {hasHeader && (
-              <Box justifyContent="space-between">
-                <Box gap={1}>
-                  {style.badge !== "" && <Text color={gutterColor}>{style.badge}</Text>}
-                  {style.label !== "" && <Text color={gutterColor}>{style.label}</Text>}
-                </Box>
-                {timeString !== null && <Text color={tone.muted}>{timeString}</Text>}
-              </Box>
-            )}
-            {lines.map((line, i) => (
-              <Text key={`msg-${msg.id}-line-${i}`} color={tone.text}>
-                {line.length === 0 ? " " : line}
-              </Text>
-            ))}
-            {attachments.map((attachment, i) => {
-              if (attachment.kind === "image" && attachment.dataUri !== undefined) {
-                return (
-                  <KittyGraphics
-                    key={`msg-${msg.id}-att-${i}`}
-                    source={attachment.dataUri}
-                    capabilities={terminalCapabilities}
-                    rows={profile.tier === "C" ? 3 : 5}
-                    columns={profile.tier === "C" ? 28 : 40}
-                    caption={attachment.path}
-                  />
-                );
-              }
-              const label = attachment.kind === "image" ? "image" : "file";
-              return (
-                <Text key={`msg-${msg.id}-att-${i}`} color={tone.muted} italic>
-                  [{label}: {attachment.path}]
-                </Text>
-              );
-            })}
-          </Box>
-        );
-      })}
+      {window.messages.map((msg) => (
+        <TranscriptRow
+          key={msg.id}
+          msg={msg}
+          profile={profile}
+          terminalCapabilities={terminalCapabilities}
+        />
+      ))}
       {window.hiddenAfter > 0 && <Text color={tone.muted}>↓ {window.hiddenAfter} newer</Text>}
     </Box>
   );
