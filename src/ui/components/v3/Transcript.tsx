@@ -16,7 +16,7 @@
  */
 
 import React from "react";
-import { Box, Text } from "ink";
+import { Box, Static, Text } from "ink";
 import { useThemeTone } from "../../theme/context.js";
 import type { CapabilityProfile } from "../../capability-tier.js";
 import { spacingForWidth } from "../../theme/tokens-v3.js";
@@ -55,6 +55,26 @@ export interface TranscriptProps {
    */
   readonly scrollOffset?: number;
   readonly terminalCapabilities: TerminalCapabilities;
+  /**
+   * AppV4 inline mode: render committed history via Ink `<Static>`
+   * (write-once into native terminal scrollback) and only the in-flight
+   * turn live. Off (default) keeps the legacy windowed alt-buffer render.
+   */
+  readonly inline?: boolean;
+  /**
+   * Count of finalized (committed) messages. In inline mode,
+   * `messages[0..committedCount)` render in `<Static>` and
+   * `messages[committedCount..)` render live. Defaults to `messages.length`
+   * (everything committed — the idle state) when omitted.
+   */
+  readonly committedCount?: number;
+  /**
+   * Monotonic epoch that remounts the `<Static>` region. Bumped on
+   * `/clear` so Static's internal append-index resets to 0 — required
+   * because Static only ever appends and would otherwise silently drop
+   * every row added after a clear.
+   */
+  readonly staticEpoch?: number;
 }
 
 export interface TranscriptWindow {
@@ -100,12 +120,55 @@ export function Transcript({
   visibleCount,
   scrollOffset = 0,
   terminalCapabilities,
+  inline = false,
+  committedCount,
+  staticEpoch = 0,
 }: TranscriptProps): React.ReactElement {
   const { tone } = useThemeTone();
   const { breakpoint } = useTerminalWidth();
   const spacing = spacingForWidth(breakpoint);
-  const window = selectTranscriptWindow(messages, visibleCount, scrollOffset);
 
+  // AppV4 inline render: committed history → Ink <Static> (written once
+  // into the terminal's native scrollback), and ONLY the in-flight turn
+  // repaints. This is the streaming-flicker fix. It requires the main
+  // buffer (the alt buffer has no scrollback); the mount path guarantees
+  // alt-buffer is skipped whenever inline is on. The windowed
+  // selectTranscriptWindow paging below is replaced by native scrollback.
+  if (inline) {
+    const boundary = Math.max(0, Math.min(committedCount ?? messages.length, messages.length));
+    const committed = messages.slice(0, boundary);
+    const live = messages.slice(boundary);
+    const pad = spacing.transcriptRowPaddingX;
+    return (
+      <Box flexDirection="column">
+        <Static key={staticEpoch} items={committed}>
+          {(msg) => (
+            <Box key={msg.id} paddingX={pad}>
+              <TranscriptRow
+                msg={msg}
+                profile={profile}
+                terminalCapabilities={terminalCapabilities}
+              />
+            </Box>
+          )}
+        </Static>
+        {live.length > 0 && (
+          <Box flexDirection="column" paddingX={pad}>
+            {live.map((msg) => (
+              <TranscriptRow
+                key={msg.id}
+                msg={msg}
+                profile={profile}
+                terminalCapabilities={terminalCapabilities}
+              />
+            ))}
+          </Box>
+        )}
+      </Box>
+    );
+  }
+
+  const window = selectTranscriptWindow(messages, visibleCount, scrollOffset);
   return (
     <Box flexDirection="column" paddingX={spacing.transcriptRowPaddingX}>
       {window.hiddenBefore > 0 && <Text color={tone.muted}>↑ {window.hiddenBefore} earlier</Text>}

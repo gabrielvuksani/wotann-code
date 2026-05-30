@@ -532,13 +532,20 @@ program
       // AppV3 + Ink + react-reconciler hydrate, which is exactly the
       // "npx wotann hangs and shows a black screen" symptom users have
       // reported (2026-05-23 P0). Parallel imports cut the wait further.
-      const [{ AppV3 }, { mountInteractiveInk }, altBufferModule] = await Promise.all([
-        import("./ui/components/v3/index.js"),
-        import("./ui/mount-interactive-ink.js"),
-        import("./ui/alt-buffer.js"),
-      ]);
+      const [{ AppV3 }, { mountInteractiveInk }, altBufferModule, { isInlineRenderRequested }] =
+        await Promise.all([
+          import("./ui/components/v3/index.js"),
+          import("./ui/mount-interactive-ink.js"),
+          import("./ui/alt-buffer.js"),
+          import("./ui/inline-render.js"),
+        ]);
       const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
-      const wantsAltBuffer = isAltBufferRequested(options.fullscreen !== false);
+      // Inline (main-buffer + <Static>) mode skips alt-buffer entry — the
+      // two are mutually exclusive (the alt buffer has no scrollback for
+      // <Static> to write committed history into). Phased rollout behind
+      // WOTANN_TUI_INLINE=1; see src/ui/inline-render.ts.
+      const inlineMode = isInlineRenderRequested();
+      const wantsAltBuffer = isAltBufferRequested(options.fullscreen !== false) && !inlineMode;
 
       // Mount the single V3 shell through the ONE guarded gate every
       // interactive Ink mount must use: viewport repair, raw-mode-
@@ -563,6 +570,7 @@ program
             initialModel: interactive.initialModel,
             initialProvider: interactive.initialProvider,
             runtime: interactive.runtime,
+            inline: inlineMode,
           }),
           {
             onResolved: () => {
@@ -2437,13 +2445,18 @@ program
     // (npx pitch-black fix 2026-05-23). Same fullscreen-mode hook as
     // `wotann start` — env var only here (no CLI flag on `wotann
     // resume`). Default ON; disable via `WOTANN_FULLSCREEN=0`.
-    const [{ AppV3 }, { mountInteractiveInk }, altBufferModule] = await Promise.all([
-      import("./ui/components/v3/index.js"),
-      import("./ui/mount-interactive-ink.js"),
-      import("./ui/alt-buffer.js"),
-    ]);
+    const [{ AppV3 }, { mountInteractiveInk }, altBufferModule, { isInlineRenderRequested }] =
+      await Promise.all([
+        import("./ui/components/v3/index.js"),
+        import("./ui/mount-interactive-ink.js"),
+        import("./ui/alt-buffer.js"),
+        import("./ui/inline-render.js"),
+      ]);
     const { isAltBufferRequested, enterAltBuffer, exitAltBuffer } = altBufferModule;
-    const wantsAltBuffer = isAltBufferRequested(true);
+    // Inline main-buffer + <Static> rendering is mutually exclusive with
+    // the alt buffer (phased rollout behind WOTANN_TUI_INLINE=1).
+    const inlineMode = isInlineRenderRequested();
+    const wantsAltBuffer = isAltBufferRequested(true) && !inlineMode;
 
     // v0.5.89 hotfix: alt-buffer entry is now gated through `onResolved`
     // so a guard refusal never swallows the diagnostic. See start
@@ -2458,6 +2471,7 @@ program
           initialProvider: session.provider,
           initialMessages: session.messages,
           runtime: interactive.runtime,
+          inline: inlineMode,
         }),
         {
           onResolved: () => {
