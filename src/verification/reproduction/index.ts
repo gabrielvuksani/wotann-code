@@ -39,3 +39,11 @@ export {
   type ReproduceOutput,
 } from "./reproduce.js";
 export { buildExecReplayRunner } from "./exec-runner.js";
+export {
+  prepareVerifierCheckout,
+  buildExecGitRunner,
+  type GitRunner,
+  type PrepareCheckoutInput,
+  type VerifierCheckout,
+  type CheckoutResult,
+} from "./checkout-prep.js";
