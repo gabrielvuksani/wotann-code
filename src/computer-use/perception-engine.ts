@@ -23,6 +23,8 @@ import {
   redactPerceptionForModel,
   type ScreenshotRedactionOptions,
 } from "./screenshot-redactor.js";
+import type { ProvenanceTracker } from "../security/provenance-tracker.js";
+import { registerOcrSource } from "../security/visual-taint.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -108,16 +110,19 @@ export class PerceptionEngine {
   private readonly gridRows: number;
   private readonly gridCols: number;
   private readonly redactionOptions: ScreenshotRedactionOptions;
+  private readonly provenanceTracker: ProvenanceTracker | undefined;
 
   constructor(
     platformOverride?: PlatformType,
     gridSize?: { rows: number; cols: number },
     redactionOptions: ScreenshotRedactionOptions = {},
+    provenanceTracker?: ProvenanceTracker,
   ) {
     this.platform = platformOverride ?? detectPlatform();
     this.gridRows = gridSize?.rows ?? 10;
     this.gridCols = gridSize?.cols ?? 10;
     this.redactionOptions = Object.freeze({ ...redactionOptions });
+    this.provenanceTracker = provenanceTracker;
   }
 
   async perceive(): Promise<Perception> {
@@ -439,13 +444,15 @@ export class PerceptionEngine {
       // 6. Generate structured text
       const structuredText = redactComputerUseText(this.buildStructuredText(elements, grid, dimensions));
 
-      return {
+      const result: OCRResult = {
         regions,
         grid,
         structuredText,
         elementCount: elements.length,
         processingMs: Date.now() - startTime,
       };
+      if (this.provenanceTracker) registerOcrSource(this.provenanceTracker, result);
+      return result;
     } finally {
       await unlink(tmpPath).catch(() => {});
     }

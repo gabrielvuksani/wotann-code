@@ -7,6 +7,7 @@ import {
   normalizeComputerAction,
   validateComputerAction,
 } from "../../src/computer-use/driver-contract.js";
+import { classifyComputerUseSink } from "../../src/security/taint-sink-gate.js";
 
 describe("computer driver contract", () => {
   it("normalizes OpenAI/Anthropic-style click actions into desktop routes", () => {
@@ -115,5 +116,16 @@ describe("computer driver contract", () => {
     expect(executeDesktopAction).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);
     expect(result.changed).toBe(false);
+  });
+
+  it("classifies GUI mutation actions distinctly from read-only and external actions", () => {
+    expect(classifyComputerUseSink({ type: "type", text: "copied-ocr-target-42" })).toBe(
+      "gui-mutation",
+    );
+    expect(classifyComputerUseSink({ type: "click", x: 10, y: 20 })).toBe("gui-mutation");
+    expect(classifyComputerUseSink({ type: "screenshot" })).toBe("read-only");
+    expect(classifyComputerUseSink({ type: "open_url", url: "https://example.com" })).toBe(
+      "external-communication",
+    );
   });
 });

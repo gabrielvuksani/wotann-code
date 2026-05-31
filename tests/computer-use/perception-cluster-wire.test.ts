@@ -27,6 +27,7 @@ import type {
   LLMResolver,
 } from "../../src/intelligence/perception/element-resolver.js";
 import type { AnchoredObservation } from "../../src/intelligence/perception/screenshot-anchored-memory.js";
+import { ProvenanceTracker } from "../../src/security/provenance-tracker.js";
 
 // ── Test fixtures ─────────────────────────────────────────────────────
 
@@ -351,5 +352,33 @@ describe("perception-cluster-wire — anchored-memory via computer-agent", () =>
     const heir = makeAgent({ anchoredIndex: seeded });
     expect(heir.getAnchoredIndex()).toBe(seeded);
     expect(heir.lookupScreenshotPoint({ screenshotId: "s1", x: 5, y: 5 })[0]?.id).toBe("seed");
+  });
+});
+
+// ── screenshot OCR provenance wire (perception-engine) ──────────────
+
+describe("perception-cluster-wire — OCR provenance via perception-engine", () => {
+  it("registers extracted OCR spans when a provenance tracker is wired", async () => {
+    const tracker = new ProvenanceTracker();
+    const perception = new PerceptionEngine("linux", { rows: 1, cols: 1 }, {}, tracker);
+    vi.spyOn(perception as unknown as { extractTextRegions: (path: string) => Promise<unknown> }, "extractTextRegions")
+      .mockResolvedValue([
+        {
+          text: "copied-ocr-target-42",
+          x: 10,
+          y: 10,
+          width: 100,
+          height: 18,
+          confidence: 0.99,
+        },
+      ]);
+    vi.spyOn(perception as unknown as { getImageDimensions: (path: string) => Promise<unknown> }, "getImageDimensions")
+      .mockResolvedValue({ width: 200, height: 100 });
+
+    await perception.ocrFromBase64(Buffer.from("fake-image").toString("base64"));
+
+    expect(tracker.traceArguments({ text: "copied-ocr-target-42" }).sources[0]?.kind).toBe(
+      "screenshot-ocr",
+    );
   });
 });
