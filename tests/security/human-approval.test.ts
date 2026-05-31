@@ -261,4 +261,17 @@ describe("HumanApprovalManager - security hardening", () => {
     expect(entry.result.approved).toBe(true);
     expect(entry.result.approvedBy).toBe("tester");
   });
+
+  it("carries an exact-bytes binding hash through to the audit log", async () => {
+    const mgr = new HumanApprovalManager();
+    const req: ApprovalRequest = {
+      ...makeRequest({ id: "h1", tool: "bash", args: "rm -rf /tmp/x", timeoutMs: 5000 }),
+      hash: "deadbeefcafe",
+    };
+    const p = mgr.requestApproval(req);
+    queueMicrotask(() => mgr.respond(req.id, "approve"));
+    await p;
+    const log = mgr.getAuditLog();
+    expect(log[log.length - 1]!.request.hash).toBe("deadbeefcafe");
+  });
 });

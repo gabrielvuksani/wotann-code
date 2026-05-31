@@ -22,6 +22,8 @@ export interface ApprovalRequest {
   readonly tool: string;
   readonly args: string;
   readonly reason: string;
+  /** Optional exact-bytes approval-binding hash (see security/approval-binding.ts). */
+  readonly hash?: string;
   readonly risk: "low" | "medium" | "high" | "critical";
   readonly riskLevel: "moderate" | "high" | "critical";
   readonly createdAt: number;
