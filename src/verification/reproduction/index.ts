@@ -27,3 +27,14 @@ export {
   type MutationGateResult,
   type MutationRunner,
 } from "./mutation-gate.js";
+export {
+  enforceReproductionVerdict,
+  type EnforcementAction,
+  type EnforcementDecision,
+} from "./enforcement.js";
+export {
+  reproduceRun,
+  type ReproduceInput,
+  type ReproduceRunners,
+  type ReproduceOutput,
+} from "./reproduce.js";
