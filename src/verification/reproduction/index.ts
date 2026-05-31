@@ -19,3 +19,11 @@ export {
   type ReplayInput,
 } from "./replay-runner.js";
 export { buildProofArtifact, type ProofArtifact } from "./proof-artifact.js";
+export {
+  gateMutation,
+  runMutationGate,
+  DEFAULT_MUTATION_THRESHOLD,
+  type MutationResult,
+  type MutationGateResult,
+  type MutationRunner,
+} from "./mutation-gate.js";
