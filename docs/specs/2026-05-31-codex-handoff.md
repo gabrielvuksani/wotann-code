@@ -6,6 +6,8 @@
 
 ## §0 — START HERE (the one-paragraph truth + how to work)
 
+**The north star:** the durable goal + definition-of-done is **`docs/specs/2026-05-31-wotann-goal.md`** — read it first. This handoff is the *map* (history, current state, next steps); the goal is the *destination*.
+
 **What WOTANN is now:** a **verification-first, cross-surface command center for autonomous AI agents** (coding *and* general computer-use) that run on the **user's own machine**, authenticated with the **user's own subscriptions (ChatGPT/Codex + Claude) or API keys — NO local models**, supervised from a macOS desktop cockpit + a novel iOS app. The moat is a **trust layer**: taint-aware (data-flow) approvals + verify-by-reproduction + multi-model judging — a combination no shipping competitor has. This is a **product pivot** (2026-05-31) away from "a cross-surface agent harness with a flickery TUI." The TUI is no longer the product.
 
 **What just shipped (this is real, verified, merged):** sub-project #1, the **Verification & Enforcement Core** — PR #41, squash-merged to `main`. It turns the dormant verifier into a real verify-by-reproduction engine (§4). Six sub-projects make up the pivot; #1 is done, **five remain** (§7).
