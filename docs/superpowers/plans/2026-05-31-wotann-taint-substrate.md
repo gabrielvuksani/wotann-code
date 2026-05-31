@@ -896,4 +896,3 @@ After milestone #2 is merged and published:
 - re-read the north-star roadmap
 - open a fresh branch for milestone #3
 - begin relay-blind cross-surface channel and canonical session/task object with a new spec -> plan -> TDD cycle
-
