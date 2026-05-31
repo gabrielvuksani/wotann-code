@@ -77,6 +77,7 @@ function makeRuntime(
       getMaxContextTokens: () => 200_000,
       getWorkingDir: () => process.cwd(),
       getPermissionMode: () => "smart",
+      registerUserTaintSource: vi.fn(),
     } as unknown as WotannRuntime,
     query,
   };
@@ -699,6 +700,7 @@ describe.skipIf(Boolean(process.env["CI"]))("AppV3 — session with messages", (
       getWorkingDir: () => process.cwd(),
       getPermissionMode: () => "ask",
       getMaxContextTokens: () => 200_000,
+      registerUserTaintSource: vi.fn(),
     } as unknown as WotannRuntime;
 
     const { stdin, lastFrame } = render(
