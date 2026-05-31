@@ -10491,8 +10491,8 @@ program
 // through the full security pipeline (URL guard, content quarantine,
 // hidden-text detector, trifecta guard) on a heuristic single-step plan.
 //
-// Default: dry-run (no real browser). --enable-driver wires a real
-// browser driver (production wires chrome-bridge.ts at the call site).
+// Default: dry-run (no real browser). --enable-driver fails closed until
+// this CLI owns a real driver wire (production callers inject one directly).
 program
   .command("browse <task...>")
   .description("Agentic browser session with mandatory P0 security gates (V9 T10.1)")
@@ -10501,7 +10501,7 @@ program
   .option("--always-ask", "Require human approval for every action", false)
   .option(
     "--enable-driver",
-    "Use a real browser driver (default dry-run with synthetic page)",
+    "Fail closed until the CLI real-browser driver wire ships",
     false,
   )
   .option("--trace", "Pretty-print cursor frames to stderr", false)
