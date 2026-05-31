@@ -77,4 +77,14 @@ describe("provenance label lattice", () => {
       }
     }
   });
+
+  it("freezes joined labels and their origin arrays at runtime", () => {
+    const joined = joinLabels(
+      { integrity: "trusted", confidentiality: "public", origins: ["sha256:a"] },
+      { integrity: "unknown", confidentiality: "private", origins: ["sha256:b"] },
+    );
+
+    expect(Object.isFrozen(joined)).toBe(true);
+    expect(Object.isFrozen(joined.origins)).toBe(true);
+  });
 });

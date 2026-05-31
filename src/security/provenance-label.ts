@@ -30,9 +30,17 @@ export function joinConfidentiality(
 }
 
 export function joinLabels(left: ProvenanceLabel, right: ProvenanceLabel): ProvenanceLabel {
-  return {
+  return freezeProvenanceLabel({
     integrity: joinIntegrity(left.integrity, right.integrity),
     confidentiality: joinConfidentiality(left.confidentiality, right.confidentiality),
     origins: [...new Set([...left.origins, ...right.origins])].sort(),
-  };
+  });
+}
+
+export function freezeProvenanceLabel(label: ProvenanceLabel): ProvenanceLabel {
+  return Object.freeze({
+    integrity: label.integrity,
+    confidentiality: label.confidentiality,
+    origins: Object.freeze([...label.origins]),
+  });
 }
