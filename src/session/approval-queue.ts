@@ -51,6 +51,8 @@
 
 import { randomUUID } from "node:crypto";
 import type { UnifiedEvent } from "../channels/fan-out.js";
+import type { ApprovalBinding } from "../security/approval-binding.js";
+import type { TaintReceipt } from "../security/taint-receipt.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
 
 // ── Typed payloads ────────────────────────────────────────
@@ -123,12 +125,24 @@ export interface BrowserActionPayload {
   readonly createdAt: number;
 }
 
+/**
+ * Deterministic provenance sink approval. The receipt is the durable,
+ * redacted explanation; the binding is the secret-key HMAC pin that must be
+ * verified again immediately before execution.
+ */
+export interface TaintSinkPayload {
+  readonly kind: "taint-sink";
+  readonly receipt: TaintReceipt;
+  readonly binding: ApprovalBinding;
+}
+
 export type ApprovalPayload =
   | ShellExecPayload
   | FileWritePayload
   | DestructivePayload
   | CustomPayload
-  | BrowserActionPayload;
+  | BrowserActionPayload
+  | TaintSinkPayload;
 
 export type ApprovalState = "pending" | "decided" | "expired";
 export type ApprovalDecision = "allow" | "deny";
@@ -361,6 +375,9 @@ export class ApprovalQueue {
       throw new Error("summary (string) required");
     }
     const payload = this.validatePayload(params.payload);
+    if (payload.kind === "taint-sink" && payload.receipt.sessionId !== params.sessionId) {
+      throw new ErrorInvalidPayload("taint-sink receipt sessionId must match request sessionId");
+    }
     const now = this.clock();
     const ttl = params.ttlMs ?? this.config.defaultTtlMs;
     const record: ApprovalRecord = {
@@ -611,6 +628,51 @@ export class ApprovalQueue {
         }
         if (payload.type !== "browser.action") {
           throw new ErrorInvalidPayload("browser-action requires type='browser.action'");
+        }
+        return payload;
+      }
+      case "taint-sink": {
+        if (!payload.receipt || typeof payload.receipt !== "object") {
+          throw new ErrorInvalidPayload("taint-sink requires receipt object");
+        }
+        if (typeof payload.receipt.id !== "string" || payload.receipt.id.trim() === "") {
+          throw new ErrorInvalidPayload("taint-sink receipt requires non-empty id");
+        }
+        if (
+          typeof payload.receipt.sessionId !== "string" ||
+          payload.receipt.sessionId.trim() === ""
+        ) {
+          throw new ErrorInvalidPayload("taint-sink receipt requires non-empty sessionId");
+        }
+        if (payload.receipt.verdict !== "require-approval") {
+          throw new ErrorInvalidPayload("taint-sink receipt requires verdict='require-approval'");
+        }
+        if (
+          typeof payload.receipt.actionDigest !== "string" ||
+          !/^sha256:[0-9a-f]{64}$/.test(payload.receipt.actionDigest)
+        ) {
+          throw new ErrorInvalidPayload("taint-sink receipt requires full SHA-256 actionDigest");
+        }
+        if (!payload.binding || typeof payload.binding !== "object") {
+          throw new ErrorInvalidPayload("taint-sink requires binding object");
+        }
+        if (typeof payload.binding.bindingId !== "string" || payload.binding.bindingId.trim() === "") {
+          throw new ErrorInvalidPayload("taint-sink binding requires non-empty bindingId");
+        }
+        if (
+          typeof payload.binding.actionHash !== "string" ||
+          !/^[0-9a-f]{64}$/.test(payload.binding.actionHash)
+        ) {
+          throw new ErrorInvalidPayload("taint-sink binding requires full SHA-256 HMAC actionHash");
+        }
+        if (typeof payload.binding.nonce !== "string" || payload.binding.nonce.trim() === "") {
+          throw new ErrorInvalidPayload("taint-sink binding requires non-empty nonce");
+        }
+        if (
+          typeof payload.binding.expiresAt !== "number" ||
+          !Number.isFinite(payload.binding.expiresAt)
+        ) {
+          throw new ErrorInvalidPayload("taint-sink binding requires finite expiresAt");
         }
         return payload;
       }

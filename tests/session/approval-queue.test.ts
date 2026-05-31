@@ -48,6 +48,8 @@ import {
 } from "../../src/session/approval-queue.js";
 import { KairosRPCHandler, type RPCResponse } from "../../src/daemon/kairos-rpc.js";
 import type { UnifiedEvent } from "../../src/channels/fan-out.js";
+import type { ApprovalBinding } from "../../src/security/approval-binding.js";
+import type { TaintReceipt } from "../../src/security/taint-receipt.js";
 
 // ── Deterministic clock ────────────────────────────────────
 
@@ -59,6 +61,31 @@ class FakeClock {
   advance(ms: number): void {
     this.t += ms;
   }
+}
+
+function sampleTaintReceipt(): TaintReceipt {
+  return {
+    id: "receipt-1",
+    sessionId: "cs-1",
+    createdAt: "1970-01-01T00:00:01.000Z",
+    sink: "local-exec",
+    verdict: "require-approval",
+    actionDigest: `sha256:${"a".repeat(64)}`,
+    tool: "Bash",
+    cwd: "/tmp",
+    label: { integrity: "untrusted", confidentiality: "public", origins: ["sha256:web"] },
+    originPreviews: [],
+    reason: "untrusted command",
+  };
+}
+
+function sampleApprovalBinding(): ApprovalBinding {
+  return {
+    bindingId: "bind-1",
+    actionHash: "b".repeat(64),
+    nonce: "nonce-1",
+    expiresAt: 2_000_000,
+  };
 }
 
 // ── Queue-level tests ──────────────────────────────────────
@@ -264,6 +291,90 @@ describe("ApprovalQueue — F6 typed approval + subscription", () => {
         payload: { kind: "custom", schemaId: "", data: {} },
         summary: "bad",
         riskLevel: "low",
+      }),
+    ).toThrow(ErrorInvalidPayload);
+  });
+
+  it("taint-sink payload preserves the receipt and approval binding", () => {
+    const receipt = sampleTaintReceipt();
+    const binding = sampleApprovalBinding();
+    const record = queue.enqueue({
+      sessionId: "cs-1",
+      payload: { kind: "taint-sink", receipt, binding } as unknown as ApprovalPayload,
+      summary: "tainted local command",
+      riskLevel: "high",
+    });
+
+    expect(record.payload).toEqual({ kind: "taint-sink", receipt, binding });
+  });
+
+  it("taint-sink payload rejects malformed receipts and bindings", () => {
+    expect(() =>
+      queue.enqueue({
+        sessionId: "cs-1",
+        payload: {
+          kind: "taint-sink",
+          receipt: { ...sampleTaintReceipt(), actionDigest: "" },
+          binding: sampleApprovalBinding(),
+        } as unknown as ApprovalPayload,
+        summary: "bad receipt",
+        riskLevel: "high",
+      }),
+    ).toThrow(ErrorInvalidPayload);
+
+    expect(() =>
+      queue.enqueue({
+        sessionId: "cs-1",
+        payload: {
+          kind: "taint-sink",
+          receipt: sampleTaintReceipt(),
+          binding: { ...sampleApprovalBinding(), nonce: "" },
+        } as unknown as ApprovalPayload,
+        summary: "bad binding",
+        riskLevel: "high",
+      }),
+    ).toThrow(ErrorInvalidPayload);
+  });
+
+  it("taint-sink payload rejects a receipt from a different session", () => {
+    expect(() =>
+      queue.enqueue({
+        sessionId: "cs-2",
+        payload: {
+          kind: "taint-sink",
+          receipt: sampleTaintReceipt(),
+          binding: sampleApprovalBinding(),
+        } as unknown as ApprovalPayload,
+        summary: "wrong session",
+        riskLevel: "high",
+      }),
+    ).toThrow(ErrorInvalidPayload);
+  });
+
+  it("taint-sink payload rejects impossible approval verdicts and malformed HMAC pins", () => {
+    expect(() =>
+      queue.enqueue({
+        sessionId: "cs-1",
+        payload: {
+          kind: "taint-sink",
+          receipt: { ...sampleTaintReceipt(), verdict: "allow" },
+          binding: sampleApprovalBinding(),
+        } as unknown as ApprovalPayload,
+        summary: "already allowed",
+        riskLevel: "high",
+      }),
+    ).toThrow(ErrorInvalidPayload);
+
+    expect(() =>
+      queue.enqueue({
+        sessionId: "cs-1",
+        payload: {
+          kind: "taint-sink",
+          receipt: sampleTaintReceipt(),
+          binding: { ...sampleApprovalBinding(), actionHash: "not-a-full-hmac" },
+        } as unknown as ApprovalPayload,
+        summary: "malformed binding",
+        riskLevel: "high",
       }),
     ).toThrow(ErrorInvalidPayload);
   });
