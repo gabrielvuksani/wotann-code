@@ -2,7 +2,10 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { reproduceAutonomousRun } from "../../../src/verification/reproduction/autonomous-gate.js";
+import {
+  reproduceAutonomousRun,
+  runWorkspaceReproduction,
+} from "../../../src/verification/reproduction/autonomous-gate.js";
 import { buildExecGitRunner, type GitRunner } from "../../../src/verification/reproduction/checkout-prep.js";
 import { buildExecReplayRunner } from "../../../src/verification/reproduction/exec-runner.js";
 import type { ReplayRunner } from "../../../src/verification/reproduction/replay-runner.js";
@@ -85,6 +88,35 @@ describe("reproduceAutonomousRun (REAL git + REAL exec — full chain)", () => {
       expect(out.result.verdict).toBe("contradicted");
       expect(out.enforcement.action).toBe("block");
       expect(out.proof.chainExport.valid).toBe(true);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("runWorkspaceReproduction captures HEAD+uncommitted-diff and catches a false claim", async () => {
+    const repo = tmp();
+    const git = buildExecGitRunner();
+    try {
+      await git.run(repo, ["init", "-q"]);
+      await git.run(repo, ["config", "user.email", "t@t.t"]);
+      await git.run(repo, ["config", "user.name", "t"]);
+      writeFileSync(join(repo, "app.js"), "module.exports = 1;\n");
+      await git.run(repo, ["add", "."]);
+      await git.run(repo, ["commit", "-q", "-m", "base"]);
+      // the agent makes an UNCOMMITTED change in the workspace
+      writeFileSync(join(repo, "app.js"), "module.exports = 2;\n");
+
+      const out = await runWorkspaceReproduction(
+        {
+          cwd: repo,
+          claimed,
+          commands: { test: [process.execPath, "-e", "process.exit(1)"] },
+          worktreeDir: join(tmp(), "vbox"),
+        },
+        { git, replay: buildExecReplayRunner() },
+      );
+      expect(out.result.verdict).toBe("contradicted");
+      expect(out.enforcement.action).toBe("block");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

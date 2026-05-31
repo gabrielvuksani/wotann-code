@@ -19,6 +19,8 @@ export interface AutonomousReproduceInput {
   readonly commands: ReplayCommands;
   /** A fresh, non-existent directory for the verifier-box worktree. */
   readonly worktreeDir: string;
+  /** Paths to symlink from repoDir into the worktree (e.g. ["node_modules"]). */
+  readonly linkFromRepo?: readonly string[];
 }
 
 export interface AutonomousReproduceRunners {
@@ -49,6 +51,7 @@ export async function reproduceAutonomousRun(
       baseRef: input.baseRef,
       diffText: input.diffText,
       worktreeDir: input.worktreeDir,
+      ...(input.linkFromRepo ? { linkFromRepo: input.linkFromRepo } : {}),
     },
     runners.git,
   );
@@ -83,4 +86,46 @@ export async function reproduceAutonomousRun(
   } finally {
     await checkout.checkout.cleanup();
   }
+}
+
+export interface WorkspaceReproduceInput {
+  /** The agent's workspace (its uncommitted changes are captured as the diff). */
+  readonly cwd: string;
+  readonly claimed: ClaimedChecks;
+  readonly commands: ReplayCommands;
+  /** A fresh, non-existent directory for the verifier-box worktree. */
+  readonly worktreeDir: string;
+  /** Paths to symlink from the workspace into the worktree (e.g. ["node_modules"]). */
+  readonly linkFromRepo?: readonly string[];
+}
+
+/**
+ * Capture the workspace's git state (HEAD as base + the uncommitted diff) and
+ * reproduce. Assumes the agent's changes are UNCOMMITTED (the common autonomous
+ * case): HEAD is the base and `git diff` is the agent's work. If the agent
+ * committed mid-run, the diff is empty and the clean base is reproduced.
+ */
+export async function runWorkspaceReproduction(
+  input: WorkspaceReproduceInput,
+  runners: AutonomousReproduceRunners,
+): Promise<AutonomousReproduceOutput> {
+  const baseRef = (await runners.git.run(input.cwd, ["rev-parse", "HEAD"])).stdout.trim();
+  const diffText = (await runners.git.run(input.cwd, ["diff"])).stdout;
+  const changedPaths = (await runners.git.run(input.cwd, ["diff", "--name-only"])).stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return reproduceAutonomousRun(
+    {
+      repoDir: input.cwd,
+      baseRef,
+      diffText,
+      changedPaths,
+      claimed: input.claimed,
+      commands: input.commands,
+      worktreeDir: input.worktreeDir,
+      ...(input.linkFromRepo ? { linkFromRepo: input.linkFromRepo } : {}),
+    },
+    runners,
+  );
 }

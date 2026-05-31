@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { writeFileSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -57,6 +57,13 @@ export interface PrepareCheckoutInput {
   readonly diffText: string;
   /** A fresh, non-existent directory for the detached worktree. */
   readonly worktreeDir: string;
+  /**
+   * Paths (relative to repoDir) to symlink into the worktree after checkout —
+   * e.g. ["node_modules"]. A fresh worktree lacks gitignored deps, so without
+   * this the replay's `npm test` would fail on missing modules (a FALSE
+   * 'contradicted'). Deps are not the grading surface, so sharing them is safe.
+   */
+  readonly linkFromRepo?: readonly string[];
 }
 
 export interface VerifierCheckout {
@@ -108,6 +115,20 @@ export async function prepareVerifierCheckout(
         ok: false,
         error: `apply-failed:exit=${apply.exitCode}:${apply.stderr.trim().slice(0, 240)}`,
       };
+    }
+  }
+
+  for (const rel of input.linkFromRepo ?? []) {
+    const src = join(input.repoDir, rel);
+    const dst = join(input.worktreeDir, rel);
+    // Best-effort: skip when the source is absent or the target already exists.
+    if (existsSync(src) && !existsSync(dst)) {
+      try {
+        symlinkSync(src, dst, "dir");
+      } catch {
+        // A failed symlink just means the replay may hit missing deps and
+        // report a result the verdict logic handles — never a silent pass.
+      }
     }
   }
 

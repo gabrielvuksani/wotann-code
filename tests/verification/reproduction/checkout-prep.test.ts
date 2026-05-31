@@ -100,4 +100,37 @@ describe("prepareVerifierCheckout (REAL git — proves isolation)", () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it("symlinks linkFromRepo (node_modules) into the worktree; cleanup does NOT delete the real deps", async () => {
+    const git = buildExecGitRunner();
+    const repo = tmp();
+    try {
+      await git.run(repo, ["init", "-q"]);
+      await git.run(repo, ["config", "user.email", "t@t.t"]);
+      await git.run(repo, ["config", "user.name", "t"]);
+      writeFileSync(join(repo, "app.js"), "1\n");
+      await git.run(repo, ["add", "."]);
+      await git.run(repo, ["commit", "-q", "-m", "base"]);
+      const base = (await git.run(repo, ["rev-parse", "HEAD"])).stdout.trim();
+      // installed deps in the workspace (gitignored in real repos)
+      mkdirSync(join(repo, "node_modules", "dep"), { recursive: true });
+      writeFileSync(join(repo, "node_modules", "dep", "index.js"), "module.exports = 42;\n");
+
+      const wt = join(tmp(), "vbox");
+      const r = await prepareVerifierCheckout(
+        { repoDir: repo, baseRef: base, diffText: "", worktreeDir: wt, linkFromRepo: ["node_modules"] },
+        git,
+      );
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        // deps reachable in the verifier box through the symlink
+        expect(readFileSync(join(wt, "node_modules", "dep", "index.js"), "utf-8")).toContain("42");
+        await r.checkout.cleanup();
+        // CRITICAL: removing the worktree must not follow the symlink and delete the real deps
+        expect(existsSync(join(repo, "node_modules", "dep", "index.js"))).toBe(true);
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

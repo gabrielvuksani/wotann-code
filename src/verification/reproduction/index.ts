@@ -49,7 +49,9 @@ export {
 } from "./checkout-prep.js";
 export {
   reproduceAutonomousRun,
+  runWorkspaceReproduction,
   type AutonomousReproduceInput,
   type AutonomousReproduceRunners,
   type AutonomousReproduceOutput,
+  type WorkspaceReproduceInput,
 } from "./autonomous-gate.js";
