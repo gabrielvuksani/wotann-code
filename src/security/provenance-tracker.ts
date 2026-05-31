@@ -100,12 +100,12 @@ export class ProvenanceTracker {
   traceArguments(args: unknown): ProvenanceTrace {
     const outgoing = extractOutgoingStrings(args);
     const matchingSources = new Map<string, SourceSummary>();
-    let label = UNKNOWN_PUBLIC;
+    let label: ProvenanceLabel | null = null;
 
     for (const source of this.sources) {
       if (!hasExactCandidateMatch(outgoing, source.candidates)) continue;
       matchingSources.set(source.summary.origin, source.summary);
-      label = joinLabels(label, source.summary.label);
+      label = label ? joinLabels(label, source.summary.label) : source.summary.label;
     }
 
     const secretPatterns = [
@@ -116,15 +116,16 @@ export class ProvenanceTracker {
       ),
     ].sort();
 
-    if (secretPatterns.length > 0 && label.confidentiality !== "private") {
-      label = freezeProvenanceLabel({ ...label, confidentiality: "private" });
+    const tracedLabel = label ?? UNKNOWN_PUBLIC;
+    if (secretPatterns.length > 0 && tracedLabel.confidentiality !== "private") {
+      label = freezeProvenanceLabel({ ...tracedLabel, confidentiality: "private" });
     }
 
     const sources = Object.freeze(
       [...matchingSources.values()].sort((left, right) => left.origin.localeCompare(right.origin)),
     );
     return Object.freeze({
-      label: freezeProvenanceLabel(label),
+      label: freezeProvenanceLabel(label ?? tracedLabel),
       sources,
       secretPatterns: Object.freeze(secretPatterns),
     });

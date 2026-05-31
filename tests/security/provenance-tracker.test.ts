@@ -45,6 +45,21 @@ describe("ProvenanceTracker", () => {
     expect(trace.sources).toEqual([source]);
   });
 
+  it("preserves trusted integrity when the only matching origin is trusted", () => {
+    const tracker = new ProvenanceTracker();
+    const source = tracker.registerSource({
+      kind: "user-input",
+      content: "npm test -- provenance",
+      integrity: "trusted",
+    });
+
+    expect(tracker.traceArguments({ command: "npm test -- provenance" }).label).toEqual({
+      integrity: "trusted",
+      confidentiality: "public",
+      origins: [source.origin],
+    });
+  });
+
   it("does not taint outgoing arguments from candidates shorter than eight characters", () => {
     const tracker = new ProvenanceTracker();
     tracker.registerSource({
