@@ -1,0 +1,21 @@
+export {
+  decideReproductionVerdict,
+  type ReproductionVerdict,
+  type ClaimedChecks,
+  type ObservedChecks,
+  type ReproductionInput,
+  type ReproductionResult,
+} from "./verdict.js";
+export {
+  checkDiff,
+  DEFAULT_PROTECTED_PATTERNS,
+  type DiffCheckResult,
+  type TestAuthorship,
+} from "./diff-checker.js";
+export {
+  runReplay,
+  type ReplayRunner,
+  type ReplayCommands,
+  type ReplayInput,
+} from "./replay-runner.js";
+export { buildProofArtifact, type ProofArtifact } from "./proof-artifact.js";
