@@ -38,3 +38,4 @@ export {
   type ReproduceRunners,
   type ReproduceOutput,
 } from "./reproduce.js";
+export { buildExecReplayRunner } from "./exec-runner.js";
