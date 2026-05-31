@@ -888,6 +888,7 @@ export class KairosDaemon {
             ? {
                 ...baseOpts,
                 llmQuery: async (prompt: string): Promise<string> => {
+                  runtime.registerInboundTaintSource(prompt);
                   let out = "";
                   for await (const chunk of runtime.query({ prompt })) {
                     if (chunk.type === "text") out += chunk.content;
@@ -926,6 +927,7 @@ export class KairosDaemon {
       if (hasChannelCreds && this.runtime) {
         const rt = this.runtime;
         this.startChannelGateway(async (msg) => {
+          rt.registerInboundTaintSource(msg.content);
           let response = "";
           for await (const chunk of rt.query({ prompt: msg.content })) {
             if (chunk.type === "text") response += chunk.content;

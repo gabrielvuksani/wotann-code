@@ -26,7 +26,7 @@ export interface RuntimeQueryResult {
 }
 
 type RuntimeQueryLike = Pick<WotannRuntime, "query" | "getStatus"> &
-  Partial<Pick<WotannRuntime, "getWorkingDir" | "getPermissionMode">>;
+  Partial<Pick<WotannRuntime, "getWorkingDir" | "getPermissionMode" | "registerUserTaintSource">>;
 
 /**
  * Execute a query through WotannRuntime and return aggregated output, errors,
@@ -78,6 +78,7 @@ export async function runRuntimeQuery(
     ...(agentOptions.context ?? []),
     { role: "system", content: bootstrapContext },
   ];
+  runtime.registerUserTaintSource?.(agentOptions.prompt);
 
   for await (const event of runAgent({
     prompt: agentOptions.prompt,
@@ -146,16 +147,19 @@ export async function runRuntimeQuery(
 function detectGitBootstrap(
   cwd: string,
 ): { readonly gitRoot?: string; readonly gitStatus?: string } {
+  const timeout = 2_000;
   try {
     const gitRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       cwd,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
+      timeout,
     }).trim();
-    const gitStatus = execFileSync("git", ["status", "--short"], {
+    const gitStatus = execFileSync("git", ["status", "--short", "--untracked-files=no"], {
       cwd,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
+      timeout,
     })
       .trim()
       .split("\n")

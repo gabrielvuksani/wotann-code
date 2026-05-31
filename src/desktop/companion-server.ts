@@ -1519,6 +1519,7 @@ export class CompanionServer {
     this.taskMonitor = new TaskMonitorHandler(async (prompt: string) => {
       try {
         if (this.runtimeReady) await this.runtimeReady;
+        runtime.registerInboundTaintSource?.(prompt);
         let collected = "";
         for await (const ev of runAgent({
           prompt,
@@ -2500,6 +2501,7 @@ export class CompanionServer {
 
     const beforeSession = this.runtime.getSession();
     const rt = this.runtime;
+    rt.registerInboundTaintSource?.(prompt);
     let content = "";
     const beforeTokens = beforeSession.totalTokens;
     const beforeCost = beforeSession.totalCost;
@@ -3098,6 +3100,7 @@ export class CompanionServer {
 
       let summary = "";
       const prompt = `Summarize this meeting transcript. Extract decisions, action items, and follow-ups.\n\n${transcript}`;
+      this.runtime.registerInboundTaintSource?.(transcript);
       for await (const chunk of this.runtime.query({ prompt })) {
         if (chunk.type === "text") {
           summary += chunk.content;
@@ -3677,6 +3680,7 @@ export class CompanionServer {
       // execute in the runtime's canonical workspace under its
       // permission mode — same safe paths as the daemon chat.send wire.
       const rt = this.runtime;
+      rt.registerInboundTaintSource?.(prompt);
       const chunks: string[] = [];
       for await (const ev of runAgent({
         prompt,
@@ -3729,6 +3733,7 @@ export class CompanionServer {
 
       const chunks: string[] = [];
       const rt = this.runtime;
+      rt.registerInboundTaintSource?.(input);
       for await (const ev of runAgent({
         prompt: input,
         context: [],

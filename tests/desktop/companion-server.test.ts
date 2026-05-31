@@ -1125,6 +1125,7 @@ describe("CompanionServer", () => {
     const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
     const authToken = server.getAuthTokens().issue("session-ios", "ios-device");
     const sent: string[] = [];
+    const registerInboundTaintSource = vi.fn();
     const session = {
       id: "runtime-session",
       startedAt: new Date(),
@@ -1139,6 +1140,7 @@ describe("CompanionServer", () => {
 
     server.setRuntime({
       getSession: () => session,
+      registerInboundTaintSource,
       query: async function* () {
         session.totalTokens = 42;
         session.totalCost = 0.01;
@@ -1173,6 +1175,7 @@ describe("CompanionServer", () => {
         expect.objectContaining({ result: { content: "desktop reply", conversationId: "conversation-1" } }),
       ]),
     );
+    expect(registerInboundTaintSource).toHaveBeenCalledWith("hello daemon");
 
     const batch = await server.getRPCHandler().handle({
       method: "sync.messages",

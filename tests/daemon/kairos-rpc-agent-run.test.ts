@@ -39,6 +39,8 @@ interface MockRuntimeOptions {
 function makeMockRuntime(opts: MockRuntimeOptions = {}): {
   runtime: WotannRuntime;
   queryFn: ReturnType<typeof vi.fn>;
+  registerUserTaintSource: ReturnType<typeof vi.fn>;
+  registerInboundTaintSource: ReturnType<typeof vi.fn>;
 } {
   const status: RuntimeStatus = {
     providers: ["anthropic"],
@@ -80,15 +82,19 @@ function makeMockRuntime(opts: MockRuntimeOptions = {}): {
     if (opts.queryThrows) throw opts.queryThrows;
     for (const c of chunks) yield c;
   });
+  const registerUserTaintSource = vi.fn();
+  const registerInboundTaintSource = vi.fn();
 
   const runtime = {
     getStatus: vi.fn(() => status),
     query: queryFn,
     getWorkingDir: vi.fn(() => tmpdir()),
     getPermissionMode: vi.fn(() => "smart"),
+    registerUserTaintSource,
+    registerInboundTaintSource,
   } as unknown as WotannRuntime;
 
-  return { runtime, queryFn };
+  return { runtime, queryFn, registerUserTaintSource, registerInboundTaintSource };
 }
 
 function makeRPCRequest(
@@ -121,7 +127,7 @@ describe("agent.run RPC — Hermes Gap 6 (scriptable subagent)", () => {
   });
 
   it("returns ok:true with output, tokens, and durationMs on happy path", async () => {
-    const { runtime } = makeMockRuntime();
+    const { runtime, registerUserTaintSource } = makeMockRuntime();
     handler.setRuntime(runtime);
 
     const result = await handler.handleMessage(
@@ -141,6 +147,7 @@ describe("agent.run RPC — Hermes Gap 6 (scriptable subagent)", () => {
     expect(payload.tokensUsed).toBe(42);
     expect(payload.durationMs).toBeGreaterThanOrEqual(0);
     expect(typeof payload.durationMs).toBe("number");
+    expect(registerUserTaintSource).toHaveBeenCalledWith("summarize the README");
   });
 
   it("returns ok:false with error when runtime emits an error chunk", async () => {
@@ -273,5 +280,17 @@ describe("agent.run RPC — Hermes Gap 6 (scriptable subagent)", () => {
     const resp = result as RPCResponse;
     expect(resp.error).toBeDefined();
     expect(resp.error?.message).toContain("local-only");
+  });
+
+  it("registers paired chat.send prompts as untrusted inbound messages", async () => {
+    const { runtime, registerInboundTaintSource } = makeMockRuntime();
+    handler.setRuntime(runtime);
+
+    const result = (await handler.handleMessage(
+      makeRPCRequest("chat.send", { content: "remote-user-prompt", stream: false }),
+    )) as RPCResponse;
+
+    expect(result.error).toBeUndefined();
+    expect(registerInboundTaintSource).toHaveBeenCalledWith("remote-user-prompt");
   });
 });

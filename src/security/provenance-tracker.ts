@@ -147,7 +147,10 @@ function extractCandidates(content: string, limit: number): readonly string[] {
 
   add(content);
   for (const line of content.split(/\r?\n/)) add(line);
-  for (const match of content.matchAll(TOKEN_PATTERN)) add(match[0]);
+  for (const match of content.matchAll(TOKEN_PATTERN)) {
+    add(match[0]);
+    add(match[0].replace(/^[.!?,;:]+|[.!?,;:]+$/g, ""));
+  }
 
   try {
     collectStructuredStrings(JSON.parse(content) as unknown, add);

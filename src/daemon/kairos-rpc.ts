@@ -159,6 +159,7 @@ import {
   type ApprovalEvent,
   type ApprovalRecord,
 } from "../session/approval-queue.js";
+import { ApprovalQueueDecisionBroker } from "../security/approval-queue-decision-broker.js";
 import {
   FileDelivery,
   ErrorDeliveryNotFound,
@@ -1645,6 +1646,7 @@ export class KairosRPCHandler {
       ? {}
       : { persistPath: resolveWotannHomeSubdir("approvals.sqlite") },
   );
+  private taintDecisionBroker: ApprovalQueueDecisionBroker | null = null;
   private readonly approvalSubscriptions = new Map<
     string,
     {
@@ -1863,6 +1865,15 @@ export class KairosRPCHandler {
       }
       map.clear();
     }
+    this.detachTaintDecisionBroker();
+  }
+
+  private detachTaintDecisionBroker(): void {
+    this.taintDecisionBroker?.dispose();
+    this.taintDecisionBroker = null;
+    if (typeof this.runtime?.setTaintDecisionBroker === "function") {
+      this.runtime.setTaintDecisionBroker(undefined);
+    }
   }
 
   /**
@@ -2028,8 +2039,13 @@ export class KairosRPCHandler {
    * Attach a WotannRuntime instance to route RPC calls to.
    */
   setRuntime(runtime: WotannRuntime, ready?: Promise<void>): void {
+    this.detachTaintDecisionBroker();
     this.runtime = runtime;
     this.runtimeReady = ready ?? null;
+    this.taintDecisionBroker = new ApprovalQueueDecisionBroker(this.approvalQueue);
+    if (typeof runtime.setTaintDecisionBroker === "function") {
+      runtime.setTaintDecisionBroker(this.taintDecisionBroker);
+    }
     // Register self-improvement handlers now that runtime and daemon are available
     this.registerSelfImprovementHandlers();
     // Audit finding #8 closure — wire the 4 previously-zombie port modules
@@ -2333,6 +2349,7 @@ export class KairosRPCHandler {
     }
 
     if (runtimeHasProviders) {
+      this.runtime.registerUserTaintSource?.(prompt);
       for await (const chunk of this.runtime.query({
         prompt,
         model: targetModel,
@@ -2826,6 +2843,7 @@ export class KairosRPCHandler {
       }
 
       if (runtimeHasProviders) {
+        this.runtime.registerInboundTaintSource?.(prompt);
         for await (const chunk of this.runtime.query({
           prompt,
           model: requestedModel || undefined,
@@ -3726,6 +3744,7 @@ export class KairosRPCHandler {
         // Honest fallback: at least one model so the loop has work
         targetModels = ordered.length > 0 ? ordered : ["wotann-harness"];
       }
+      this.runtime.registerUserTaintSource?.(prompt);
       for (const model of targetModels) {
         const start = Date.now();
         try {
@@ -3766,6 +3785,7 @@ export class KairosRPCHandler {
       // Route through runtime query with research mode
       let result = "";
       if (this.runtime) {
+        this.runtime.registerUserTaintSource?.(topic);
         const researchPrompt = `Research the following topic thoroughly: ${topic}`;
         for await (const chunk of this.runtime.query({ prompt: researchPrompt })) {
           if (chunk.type === "text") result += chunk.content ?? "";
@@ -4496,6 +4516,7 @@ export class KairosRPCHandler {
       // instead of the prior one-shot completion. Tools execute in the
       // runtime's canonical workspace root with its permission mode.
       const rt = this.runtime;
+      rt.registerInboundTaintSource?.(prompt);
       let result = "";
       try {
         for await (const ev of runAgent({
@@ -5149,6 +5170,7 @@ export class KairosRPCHandler {
         "data flow, and trade-offs.\n\n",
         prompt,
       ].join(" ");
+      this.runtime.registerUserTaintSource?.(prompt);
       let result = "";
       for await (const chunk of this.runtime.query({ prompt: architectPrompt })) {
         if (chunk.type === "text") result += chunk.content ?? "";
@@ -10217,6 +10239,7 @@ export class KairosRPCHandler {
         }
         if (!text) return { error: "transcript or meetingId required" };
         // Use runtime query for summarization
+        this.runtime.registerInboundTaintSource?.(text);
         let summary = "";
         for await (const chunk of this.runtime.query({
           prompt: `Summarize this meeting transcript with key decisions, action items, and open questions:\n\n${text}`,
@@ -10909,6 +10932,9 @@ export class KairosRPCHandler {
         // prompt to autopilot. The prompt path goes through the normal
         // middleware pipeline + hook guards (DestructiveGuard etc.) so
         // it's the safe default for arbitrary Siri input.
+        this.runtime.registerInboundTaintSource?.(
+          `${action}${args ? " " + JSON.stringify(args) : ""}`,
+        );
         let response = "";
         for await (const chunk of this.runtime.query({
           prompt: `[SIRI ACTION] ${action}${args ? " " + JSON.stringify(args) : ""}`,
@@ -11639,6 +11665,7 @@ export class KairosRPCHandler {
           : undefined;
 
       const rt = this.runtime;
+      rt.registerUserTaintSource?.(prompt);
       let output = "";
       let tokensUsed = 0;
       try {

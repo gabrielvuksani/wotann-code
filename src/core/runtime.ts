@@ -335,6 +335,19 @@ import {
 import type { ContextCapabilityProfile } from "../context/window-intelligence.js";
 import { FileFreezer } from "../security/file-freeze.js";
 import { SecretScanner } from "../security/secret-scanner.js";
+import { ApprovalBinder } from "../security/approval-binding.js";
+import type { TaintDecisionBroker } from "../security/approval-queue-decision-broker.js";
+import { HashAuditChain } from "../security/hash-audit-chain.js";
+import {
+  ProvenanceTracker,
+  type RegisterSourceInput,
+  type SourceSummary,
+} from "../security/provenance-tracker.js";
+import {
+  TaintApprovalCoordinator,
+  type TaintAuthorizationResult,
+} from "../security/taint-approval-coordinator.js";
+import type { TaintAction } from "../security/taint-receipt.js";
 import { ProactiveMemoryEngine } from "../memory/proactive-memory.js";
 import { ConversationBranchManager } from "./conversation-branching.js";
 import { CrossSessionLearner } from "../learning/cross-session.js";
@@ -420,6 +433,7 @@ import {
 } from "../autopilot/completion-oracle.js";
 import type { CompletionCriterion, VerificationEvidence } from "../autopilot/types.js";
 import { TaskDelegationManager } from "../orchestration/task-delegation.js";
+import { randomBytes } from "node:crypto";
 
 // Phase E: Auto-features
 import { AutoClassifier } from "../security/auto-classifier.js";
@@ -972,6 +986,17 @@ function scalarParam(value: unknown): string | undefined {
   return undefined;
 }
 
+function snapshotRuntimeToolInput<T>(input: T): T {
+  return freezeRuntimeToolSnapshot(structuredClone(input));
+}
+
+function freezeRuntimeToolSnapshot<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const nested of Object.values(value)) freezeRuntimeToolSnapshot(nested, seen);
+  return Object.freeze(value);
+}
+
 function executeComputerUseAction(input: Record<string, unknown>): SafeBashDesktopResult {
   const action = typeof input["action"] === "string" ? input["action"] : "";
   const normalized = action.replace(/_/g, "-");
@@ -1182,6 +1207,11 @@ export class WotannRuntime {
   // ── Previously wired subsystems ──
   private fileFreezer: FileFreezer;
   private secretScanner: SecretScanner;
+  private taintTracker!: ProvenanceTracker;
+  private taintBinder!: ApprovalBinder;
+  private taintAuditChain!: HashAuditChain;
+  private taintCoordinator!: TaintApprovalCoordinator;
+  private taintDecisionBroker: TaintDecisionBroker | undefined;
   private proactiveMemory: ProactiveMemoryEngine;
   private activeMemory: ActiveMemoryEngine;
   /**
@@ -1631,6 +1661,7 @@ export class WotannRuntime {
     // provider is resolved per-query by the router — but it flows into
     // telemetry and UI attribution, so honour the resolved default.
     this.session = createSession(bootstrapProvider, config.defaultModel ?? "auto");
+    this.resetTaintSubstrate();
 
     // Initialize memory store (if enabled)
     if (isMemoryEnabled(config)) {
@@ -2621,6 +2652,7 @@ export class WotannRuntime {
       const chosen = userPreferred ?? providers[0];
       if (chosen) {
         this.session = createSession(chosen.provider, chosen.models[0] ?? "auto");
+        this.resetTaintSubstrate();
         this.contextIntelligence.adaptToProvider(this.session.provider, this.session.model);
       }
     }
@@ -2807,6 +2839,7 @@ export class WotannRuntime {
 
     // Wire the dispatch plane to route messages through the runtime query pipeline
     this.dispatchPlane.setMessageHandler(async (msg) => {
+      this.registerInboundTaintSource(msg.content);
       let response = "";
       for await (const chunk of this.query({
         prompt: msg.content,
@@ -3414,6 +3447,7 @@ export class WotannRuntime {
       try {
         const queued: readonly PendingMessage[] = this.messageQueue.drain();
         if (queued.length > 0) {
+          for (const message of queued) this.registerUserTaintSource(message.content);
           const queuedAsMessages: AgentMessage[] = queued.map((m) => ({
             role: "user" as const,
             content: m.content,
@@ -4366,11 +4400,31 @@ export class WotannRuntime {
             // streaming event format, or features the extracted
             // dispatcher doesn't yet support).
             if (toolName === "bash" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
+              const gate = await this.authorizeRuntimeToolAction("bash", chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("Bash", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
+              const input = gate.action.args as Record<string, unknown>;
               const command =
                 typeof input["command"] === "string" ? (input["command"] as string) : "";
               const result = executeSafeBashDesktopCommand(command);
-              const sanitised = await this.fireToolResultReceivedHook("Bash", result.content);
+              const content = this.registerRuntimeToolOutput("bash", result.content);
+              const sanitised = await this.fireToolResultReceivedHook("Bash", content);
               yield {
                 type: "text" as const,
                 content: sanitised.content,
@@ -4389,10 +4443,30 @@ export class WotannRuntime {
             }
 
             if (toolName === "computer_use" && chunk.toolInput) {
-              const result = executeComputerUseAction(chunk.toolInput as Record<string, unknown>);
+              const gate = await this.authorizeRuntimeToolAction("computer_use", chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("computer_use", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
+              const result = executeComputerUseAction(gate.action.args as Record<string, unknown>);
+              const content = this.registerRuntimeToolOutput("computer_use", result.content);
               const sanitised = await this.fireToolResultReceivedHook(
                 "computer_use",
-                result.content,
+                content,
               );
               yield {
                 type: "text" as const,
@@ -4496,6 +4570,23 @@ export class WotannRuntime {
                 typeof input["maxDurationMs"] === "number"
                   ? Math.min(input["maxDurationMs"] as number, MONITOR_MAX_DURATION_MS)
                   : MONITOR_MAX_DURATION_MS;
+              const gate = await this.authorizeRuntimeToolAction("monitor", {
+                command,
+                args,
+                cwd,
+                maxDurationMs,
+              });
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("monitor", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
               let resultContent: string;
               if (!command) {
                 resultContent = `\n[monitor] Error: command is required\n`;
@@ -4536,6 +4627,7 @@ export class WotannRuntime {
                   resultContent = `\n[monitor] Error: ${msg}\n`;
                 }
               }
+              resultContent = this.registerRuntimeToolOutput("monitor", resultContent);
               const sanitised = await this.fireToolResultReceivedHook("monitor", resultContent);
               yield {
                 type: "text" as const,
@@ -4550,12 +4642,31 @@ export class WotannRuntime {
                 ? this.externalMcpTools.find((tool) => tool.name === toolName)
                 : undefined;
             if (externalMcpTool && chunk.toolInput) {
+              const gate = await this.authorizeRuntimeToolAction(toolName, chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook(toolName, gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
               let resultContent: string;
               let success = true;
               try {
                 const mcpResult = await callMcpRuntimeTool(
                   externalMcpTool,
-                  chunk.toolInput as Record<string, unknown>,
+                  gate.action.args as Record<string, unknown>,
                 );
                 success = mcpResult.isError !== true;
                 const text = mcpResult.content
@@ -4568,6 +4679,7 @@ export class WotannRuntime {
                   err instanceof Error ? err.message : String(err)
                 }\n`;
               }
+              resultContent = this.registerRuntimeToolOutput(toolName, resultContent);
               const sanitised = await this.fireToolResultReceivedHook(toolName, resultContent);
               yield {
                 type: "text" as const,
@@ -4595,17 +4707,32 @@ export class WotannRuntime {
             // to the legacy 3-tool path when the bundle is unavailable.
             if (this.lspAgentTools && toolName && chunk.toolInput) {
               if (AGENT_LSP_TOOL_NAMES.includes(toolName)) {
+                const gate = await this.authorizeRuntimeToolAction(toolName, chunk.toolInput);
+                if (!gate.ok) {
+                  const sanitised = await this.fireToolResultReceivedHook(toolName, gate.content);
+                  yield {
+                    type: "text" as const,
+                    content: sanitised.content,
+                    provider: chunk.provider ?? responseProvider,
+                    model: chunk.model ?? responseModel,
+                  };
+                  continue;
+                }
                 try {
                   const result = await this.lspAgentTools.dispatch(
                     toolName,
-                    chunk.toolInput as Record<string, unknown>,
+                    gate.action.args as Record<string, unknown>,
                   );
                   const body = result.success
                     ? JSON.stringify(result.data)
                     : `Error: ${result.error ?? "unknown"}`;
-                  const sanitised = await this.fireToolResultReceivedHook(
+                  const content = this.registerRuntimeToolOutput(
                     toolName,
                     `\n[${toolName}] ${body}\n`,
+                  );
+                  const sanitised = await this.fireToolResultReceivedHook(
+                    toolName,
+                    content,
                   );
                   yield {
                     type: "text" as const,
@@ -6616,6 +6743,7 @@ export class WotannRuntime {
       startedAt: new Date(session.startedAt),
       messages: [...session.messages],
     };
+    this.resetTaintSubstrate();
     this.syncMessageIndex();
     this.contextIntelligence.adaptToProvider(session.provider, session.model);
   }
@@ -6673,6 +6801,47 @@ export class WotannRuntime {
   }
   getSecretScanner(): SecretScanner {
     return this.secretScanner;
+  }
+
+  private resetTaintSubstrate(): void {
+    this.taintTracker = new ProvenanceTracker();
+    this.taintBinder = new ApprovalBinder(randomBytes(32));
+    this.taintAuditChain = new HashAuditChain();
+    this.taintCoordinator = new TaintApprovalCoordinator({
+      tracker: this.taintTracker,
+      binder: this.taintBinder,
+      auditChain: this.taintAuditChain,
+      ...(this.taintDecisionBroker ? { decisionBroker: this.taintDecisionBroker } : {}),
+    });
+  }
+
+  getTaintApprovalCoordinator(): TaintApprovalCoordinator {
+    return this.taintCoordinator;
+  }
+
+  getTaintAuditChain(): HashAuditChain {
+    return this.taintAuditChain;
+  }
+
+  getTaintSessionId(): string {
+    return this.session.id;
+  }
+
+  setTaintDecisionBroker(decisionBroker: TaintDecisionBroker | undefined): void {
+    this.taintDecisionBroker = decisionBroker;
+    this.taintCoordinator.setDecisionBroker(decisionBroker);
+  }
+
+  registerTaintSource(input: RegisterSourceInput): SourceSummary {
+    return this.taintCoordinator.registerSource(input);
+  }
+
+  registerUserTaintSource(content: string): SourceSummary {
+    return this.registerTaintSource({ kind: "user-input", content, integrity: "trusted" });
+  }
+
+  registerInboundTaintSource(content: string): SourceSummary {
+    return this.registerTaintSource({ kind: "inbound-message", content, integrity: "untrusted" });
   }
   getProactiveMemory(): ProactiveMemoryEngine {
     return this.proactiveMemory;
@@ -6787,15 +6956,67 @@ export class WotannRuntime {
    * the caller can fall through to its remaining inline branches
    * (bash / computer_use / monitor / LSP-agent-tools / etc.).
    */
+  private async authorizeRuntimeToolAction(
+    tool: string,
+    args: unknown,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly action: TaintAction;
+        readonly authorization: TaintAuthorizationResult;
+      }
+    | { readonly ok: false; readonly content: string }
+  > {
+    const action = Object.freeze({
+      tool,
+      args: snapshotRuntimeToolInput(args),
+      cwd: this.config.workingDir,
+    });
+    const authorization = await this.taintCoordinator.authorize({
+      sessionId: this.session.id,
+      action,
+    });
+    if (!authorization.authorized) {
+      return {
+        ok: false,
+        content: `\n[${tool}] Error: denied by taint policy: ${authorization.reason}\n`,
+      };
+    }
+    const verification = this.taintCoordinator.verifyExecution({ authorization, action });
+    if (!verification.ok) {
+      return {
+        ok: false,
+        content: `\n[${tool}] Error: denied by taint policy at execution: ${verification.reason}\n`,
+      };
+    }
+    return { ok: true, action, authorization };
+  }
+
+  private registerRuntimeToolOutput(
+    tool: string,
+    content: string,
+    kind: RegisterSourceInput["kind"] = "tool-output",
+  ): string {
+    try {
+      this.registerTaintSource({ kind, content, integrity: "untrusted" });
+      return content;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return `\n[${tool}] Error: tool executed but taint source registration failed; output withheld: ${detail}\n`;
+    }
+  }
+
   private async dispatchAndSanitizeRuntimeTool(
     toolName: string,
     toolInput: Record<string, unknown>,
     ctx: ToolDispatchContext,
     hookLabel: string,
   ): Promise<{ readonly content: string; readonly blocked: boolean } | null> {
+    const gate = await this.authorizeRuntimeToolAction(toolName, toolInput);
+    if (!gate.ok) return this.fireToolResultReceivedHook(hookLabel, gate.content);
     const dispatchResult = await dispatchRuntimeTool(
       toolName,
-      toolInput,
+      gate.action.args as Record<string, unknown>,
       {
         webFetch: this.webFetchTool,
         planStore: this.planStore,
@@ -6804,7 +7025,12 @@ export class WotannRuntime {
       ctx,
     );
     if (!dispatchResult) return null;
-    return this.fireToolResultReceivedHook(hookLabel, dispatchResult.content);
+    const content = this.registerRuntimeToolOutput(
+      toolName,
+      dispatchResult.content,
+      toolName === "web_fetch" || toolName === "x_search" ? "web-content" : "tool-output",
+    );
+    return this.fireToolResultReceivedHook(hookLabel, content);
   }
   getCanvasEditor(): CanvasEditor {
     return this.canvasEditor;

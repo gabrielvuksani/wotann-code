@@ -45,6 +45,20 @@ describe("ProvenanceTracker", () => {
     expect(trace.sources).toEqual([source]);
   });
 
+  it("indexes exact inner tokens when source envelopes add boundary punctuation", () => {
+    const tracker = new ProvenanceTracker();
+    const source = tracker.registerSource({
+      kind: "web-content",
+      content: "[web_fetch] copied-web-value...",
+      integrity: "untrusted",
+    });
+
+    const trace = tracker.traceArguments({ command: "echo copied-web-value" });
+
+    expect(trace.label.origins).toEqual([source.origin]);
+    expect(trace.sources).toEqual([source]);
+  });
+
   it("preserves trusted integrity when the only matching origin is trusted", () => {
     const tracker = new ProvenanceTracker();
     const source = tracker.registerSource({

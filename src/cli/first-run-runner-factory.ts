@@ -172,6 +172,7 @@ export function buildFirstRunRunner(args: BuildFirstRunRunnerArgs): FirstRunQuer
     // import that's >100MB of transitive deps and re-introduce the
     // first-paint cost the lazy-import is meant to avoid).
     type MinimalRuntime = {
+      readonly registerUserTaintSource?: (content: string) => unknown;
       readonly query: (opts: {
         readonly prompt: string;
         readonly provider?: ProviderName;
@@ -205,6 +206,7 @@ export function buildFirstRunRunner(args: BuildFirstRunRunnerArgs): FirstRunQuer
     let totalTokens = 0;
     let aggregateText = "";
     try {
+      runtime.registerUserTaintSource?.(prompt);
       for await (const chunk of runtime.query({
         prompt,
         provider: args.rung.id as ProviderName,
