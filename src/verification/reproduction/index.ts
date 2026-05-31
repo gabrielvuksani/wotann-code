@@ -47,3 +47,9 @@ export {
   type VerifierCheckout,
   type CheckoutResult,
 } from "./checkout-prep.js";
+export {
+  reproduceAutonomousRun,
+  type AutonomousReproduceInput,
+  type AutonomousReproduceRunners,
+  type AutonomousReproduceOutput,
+} from "./autonomous-gate.js";
