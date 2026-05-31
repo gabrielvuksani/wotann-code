@@ -499,3 +499,6 @@ docs/TAURI_RUST_*.md
 
 # Android gradle corruption-quarantine dirs (auto-generated)
 android/.gradle.corrupt-*/
+
+# Local isolated implementation worktrees
+.worktrees/
