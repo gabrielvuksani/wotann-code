@@ -52,6 +52,14 @@ export interface AutonomousProofBundle {
     readonly visualVerificationEnabled: boolean;
     readonly visualExpectation?: string;
     readonly finalChecks: {
+      /**
+       * Provenance of these checks. "self-reported" = copied from the agent's
+       * own cycle result — a CLAIM, not an independently reproduced result. A
+       * green check is a claim, not proof (verify-by-reproduction, V7); a future
+       * verdict re-runs these in a separate trust boundary and reports a
+       * "reproduced" source instead.
+       */
+      readonly source: "self-reported";
       readonly testsPass: boolean;
       readonly typecheckPass: boolean;
       readonly lintPass: boolean;
@@ -117,6 +125,8 @@ export function writeAutonomousProofBundle(input: AutonomousProofBundleInput): s
       visualExpectation: input.visualExpectation,
       finalChecks: lastCycle
         ? {
+            // Self-reported by the agent's own cycle — a claim, not proof (V7).
+            source: "self-reported",
             testsPass: lastCycle.testsPass,
             typecheckPass: lastCycle.typecheckPass,
             lintPass: lastCycle.lintPass,

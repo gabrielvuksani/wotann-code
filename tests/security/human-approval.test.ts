@@ -231,3 +231,47 @@ describe("HumanApprovalManager - addPolicy + askHuman", () => {
     expect(answer).toBe("yes I agree");
   });
 });
+
+describe("HumanApprovalManager - security hardening", () => {
+  it("DEFAULT write_file/edit_file policy is fail-closed (defaultOnTimeout: 'deny')", () => {
+    const mgr = new HumanApprovalManager();
+    // A stalled or absent human must never auto-approve a write/edit on timeout.
+    expect(mgr.requiresApproval("write_file", "/tmp/plain.txt")?.defaultOnTimeout).toBe("deny");
+    expect(mgr.requiresApproval("edit_file", "/tmp/plain.txt")?.defaultOnTimeout).toBe("deny");
+  });
+
+  it("getAuditLog() records the real tool/args/reason, not reconstructed empties", async () => {
+    const mgr = new HumanApprovalManager();
+    const req = makeRequest({
+      id: "audit-1",
+      tool: "bash",
+      args: "rm -rf /tmp/x",
+      reason: "cleanup the temp dir",
+      timeoutMs: 5000,
+    });
+    const p = mgr.requestApproval(req);
+    queueMicrotask(() => mgr.respond(req.id, "approve", "looks fine", "tester"));
+    await p;
+
+    const log = mgr.getAuditLog();
+    const entry = log[log.length - 1]!;
+    expect(entry.request.tool).toBe("bash");
+    expect(entry.request.args).toContain("rm -rf");
+    expect(entry.request.reason).toBe("cleanup the temp dir");
+    expect(entry.result.approved).toBe(true);
+    expect(entry.result.approvedBy).toBe("tester");
+  });
+
+  it("carries an exact-bytes binding hash through to the audit log", async () => {
+    const mgr = new HumanApprovalManager();
+    const req: ApprovalRequest = {
+      ...makeRequest({ id: "h1", tool: "bash", args: "rm -rf /tmp/x", timeoutMs: 5000 }),
+      hash: "deadbeefcafe",
+    };
+    const p = mgr.requestApproval(req);
+    queueMicrotask(() => mgr.respond(req.id, "approve"));
+    await p;
+    const log = mgr.getAuditLog();
+    expect(log[log.length - 1]!.request.hash).toBe("deadbeefcafe");
+  });
+});

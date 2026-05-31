@@ -6543,6 +6543,54 @@ program
         );
         console.log();
 
+        // Independent verify-by-reproduction (opt-in: WOTANN_REPRODUCE=1).
+        // Default-off because re-running the suite in an isolated checkout
+        // roughly doubles run time. Replays the agent's claimed checks in a
+        // clean base+diff worktree (a separate trust boundary, deps symlinked)
+        // and reports a verdict the agent cannot fake. Best-effort — never
+        // breaks the run.
+        if (process.env.WOTANN_REPRODUCE === "1") {
+          try {
+            const [repro, os, path] = await Promise.all([
+              import("./verification/reproduction/index.js"),
+              import("node:os"),
+              import("node:path"),
+            ]);
+            const git = repro.buildExecGitRunner();
+            const lastCycle = result.cycles[result.cycles.length - 1];
+            const verdict = await repro.runWorkspaceReproduction(
+              {
+                cwd: process.cwd(),
+                claimed: {
+                  testsPass: lastCycle?.testsPass ?? false,
+                  typecheckPass: lastCycle?.typecheckPass ?? false,
+                  lintPass: lastCycle?.lintPass ?? false,
+                },
+                commands: { test: ["npm", "test"], typecheck: ["npm", "run", "typecheck"] },
+                worktreeDir: path.join(os.tmpdir(), `wotann-verify-${Date.now()}`),
+                linkFromRepo: ["node_modules"],
+              },
+              { git, replay: repro.buildExecReplayRunner() },
+            );
+            const tag =
+              verdict.enforcement.action === "block"
+                ? chalk.red(`⛔ ${verdict.result.verdict}`)
+                : verdict.enforcement.action === "allow"
+                  ? chalk.green(`✓ ${verdict.result.verdict}`)
+                  : chalk.yellow(`⚠ ${verdict.result.verdict}`);
+            console.log(chalk.bold("Independent reproduction (separate trust boundary):"));
+            console.log(`  ${tag} — ${verdict.enforcement.reason}`);
+            for (const c of verdict.result.contradictions) {
+              console.log(chalk.dim(`    • ${c}`));
+            }
+            console.log();
+          } catch (e) {
+            console.log(
+              chalk.dim(`  Reproduction skipped: ${e instanceof Error ? e.message : String(e)}`),
+            );
+          }
+        }
+
         process.exit(result.success ? 0 : 1);
       } finally {
         runtime.close();

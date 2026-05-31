@@ -22,6 +22,8 @@ export interface ApprovalRequest {
   readonly tool: string;
   readonly args: string;
   readonly reason: string;
+  /** Optional exact-bytes approval-binding hash (see security/approval-binding.ts). */
+  readonly hash?: string;
   readonly risk: "low" | "medium" | "high" | "critical";
   readonly riskLevel: "moderate" | "high" | "critical";
   readonly createdAt: number;
@@ -47,6 +49,16 @@ export interface ApprovalResponse {
 
 export type ApprovalChannel = "cli" | "desktop" | "ios" | "slack" | "email" | "discord";
 
+/**
+ * Internal audit record pairing a request with its final response, so the
+ * audit log reports the REAL tool/args/reason that were approved — never
+ * reconstructed empties (the payload-drift class, OpenClaw CVE-2026-29607).
+ */
+interface ApprovalRecord {
+  readonly request: ApprovalRequest;
+  readonly response: ApprovalResponse;
+}
+
 export interface ApprovalPolicy {
   readonly tools: readonly string[];
   readonly riskLevel: "moderate" | "high" | "critical";
@@ -70,7 +82,10 @@ const DEFAULT_POLICIES: readonly ApprovalPolicy[] = [
     riskLevel: "moderate",
     channels: ["cli", "desktop"],
     timeoutMs: 60_000, // 1 minute
-    defaultOnTimeout: "approve",
+    // Fail CLOSED: an absent/stalled human must never auto-approve a write or
+    // edit. An adversarial agent could otherwise stall past the timeout to win
+    // an automatic approval. (bash is already fail-closed; this matches it.)
+    defaultOnTimeout: "deny",
   },
 ];
 
@@ -78,11 +93,14 @@ const DEFAULT_POLICIES: readonly ApprovalPolicy[] = [
 
 export class HumanApprovalManager {
   private readonly policies: ApprovalPolicy[];
-  private readonly pendingRequests: Map<string, {
-    request: ApprovalRequest;
-    resolve: (response: ApprovalResponse) => void;
-  }> = new Map();
-  private readonly history: ApprovalResponse[] = [];
+  private readonly pendingRequests: Map<
+    string,
+    {
+      request: ApprovalRequest;
+      resolve: (response: ApprovalResponse) => void;
+    }
+  > = new Map();
+  private readonly history: ApprovalRecord[] = [];
 
   constructor(policies?: readonly ApprovalPolicy[]) {
     this.policies = [...(policies ?? DEFAULT_POLICIES)];
@@ -125,7 +143,7 @@ export class HumanApprovalManager {
             feedback: `Approval timed out after ${timeoutMs}ms. Default: ${defaultOnTimeout}.`,
             respondedAt: Date.now(),
           };
-          this.history.push(response);
+          this.history.push({ request, response });
           resolve(response);
         }
       }, timeoutMs);
@@ -135,7 +153,7 @@ export class HumanApprovalManager {
         request,
         resolve: (response) => {
           clearTimeout(timer);
-          this.history.push(response);
+          this.history.push({ request, response });
           resolve(response);
         },
       });
@@ -145,7 +163,12 @@ export class HumanApprovalManager {
   /**
    * Respond to a pending approval request (called from UI/channel).
    */
-  respond(requestId: string, decision: "approve" | "deny", feedback?: string, respondedBy?: string): boolean {
+  respond(
+    requestId: string,
+    decision: "approve" | "deny",
+    feedback?: string,
+    respondedBy?: string,
+  ): boolean {
     const pending = this.pendingRequests.get(requestId);
     if (!pending) return false;
 
@@ -171,7 +194,7 @@ export class HumanApprovalManager {
    * Get approval history.
    */
   getHistory(): readonly ApprovalResponse[] {
-    return this.history;
+    return this.history.map((record) => record.response);
   }
 
   /**
@@ -208,32 +231,18 @@ export class HumanApprovalManager {
    * Get full audit log of all approval decisions (request + result pairs).
    */
   getAuditLog(): readonly { request: ApprovalRequest; result: ApprovalResult }[] {
-    return this.history.map((response) => {
-      // Look up the original request from pending or reconstruct from response
-      const request: ApprovalRequest = {
-        id: response.requestId,
-        action: "tool_call",
-        description: response.feedback ?? "",
-        tool: "",
-        args: "",
-        reason: "",
-        risk: "medium",
-        riskLevel: "moderate",
-        createdAt: response.respondedAt,
-        timestamp: response.respondedAt,
-        timeoutMs: 0,
-        channels: [],
-      };
-
-      const result: ApprovalResult = {
+    // The REAL request is recorded at decision time and read back verbatim —
+    // never reconstructed — so the audit trail can never drift from what was
+    // actually approved.
+    return this.history.map(({ request, response }) => ({
+      request,
+      result: {
         approved: response.decision === "approve",
         approvedBy: response.respondedBy,
         feedback: response.feedback,
         decidedAt: response.respondedAt,
-      };
-
-      return { request, result };
-    });
+      },
+    }));
   }
 
   // ── Private ────────────────────────────────────────────

@@ -46,6 +46,7 @@ describe("Autonomous proof bundles", () => {
         runtimeStatus: {
           providers: ["anthropic"],
           activeProvider: "anthropic",
+          activeModel: FIXTURE_TIER.model,
           hookCount: 19,
           middlewareLayers: 18,
           memoryEnabled: true,
@@ -56,6 +57,8 @@ describe("Autonomous proof bundles", () => {
           traceEntries: 3,
           semanticIndexSize: 2,
           skillCount: 15,
+          contextPercent: 0.115,
+          messageCount: 4,
         },
         contextBudget: {
           totalTokens: 200_000,
@@ -94,6 +97,50 @@ describe("Autonomous proof bundles", () => {
       expect(parsed.summary.exitReason).toBe("tests-pass");
       expect(parsed.runtime?.sessionId).toBe("session-123");
       expect(parsed.cycles[0]?.verificationOutput).toContain("All tests passed");
+    } finally {
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it("labels self-reported finalChecks with explicit provenance (a claim is not proof)", () => {
+    const workingDir = mkdtempSync(join(tmpdir(), "wotann-proof-prov-"));
+    try {
+      const path = writeAutonomousProofBundle({
+        workingDir,
+        task: "Fix failing tests",
+        result: {
+          success: true,
+          totalCycles: 1,
+          totalDurationMs: 800,
+          totalCostUsd: 0.01,
+          totalTokens: 500,
+          exitReason: "tests-pass",
+          strategy: "direct",
+          filesChanged: ["src/index.ts"],
+          cycles: [{
+            cycle: 0,
+            action: "Fix failing tests",
+            output: "Patched",
+            verificationOutput: "self-claimed pass",
+            testsPass: true,
+            typecheckPass: true,
+            lintPass: true,
+            durationMs: 800,
+            strategy: "direct",
+            heartbeatOk: true,
+            contextUsage: 0.2,
+            tokensUsed: 500,
+            costUsd: 0.01,
+          }],
+        },
+      });
+
+      const parsed = JSON.parse(readFileSync(path, "utf-8")) as {
+        verification: { finalChecks: { source: string; testsPass: boolean } | null };
+      };
+      // The agent's own testsPass is a CLAIM until independently reproduced (V7).
+      expect(parsed.verification.finalChecks).not.toBeNull();
+      expect(parsed.verification.finalChecks?.source).toBe("self-reported");
     } finally {
       rmSync(workingDir, { recursive: true, force: true });
     }
