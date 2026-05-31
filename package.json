@@ -65,7 +65,8 @@
     "prepublishOnly": "npm run build:clean",
     "postinstall": "node -e \"try { require('node:fs').chmodSync('dist/index.js', 0o755); } catch {}\"",
     "wotann": "tsx src/index.ts",
-    "test-provider": "tsx src/cli/test-provider.ts"
+    "test-provider": "tsx src/cli/test-provider.ts",
+    "prove:taint": "node scripts/prove-taint-substrate.mjs"
   },
   "keywords": [
     "ai",

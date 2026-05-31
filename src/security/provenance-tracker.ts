@@ -150,6 +150,7 @@ function extractCandidates(content: string, limit: number): readonly string[] {
   for (const match of content.matchAll(TOKEN_PATTERN)) {
     add(match[0]);
     add(match[0].replace(/^[.!?,;:]+|[.!?,;:]+$/g, ""));
+    for (const part of match[0].split(/[=,:;]+/)) add(part);
   }
 
   try {

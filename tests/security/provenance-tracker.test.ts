@@ -59,6 +59,20 @@ describe("ProvenanceTracker", () => {
     expect(trace.sources).toEqual([source]);
   });
 
+  it("indexes exact copied values from environment-style assignments", () => {
+    const tracker = new ProvenanceTracker();
+    const source = tracker.registerSource({
+      kind: "workspace-file",
+      content: `OPENAI_API_KEY=${OPENAI_KEY}`,
+      integrity: "trusted",
+    });
+
+    const trace = tracker.traceArguments({ content: OPENAI_KEY });
+
+    expect(trace.label.origins).toEqual([source.origin]);
+    expect(trace.sources).toEqual([source]);
+  });
+
   it("preserves trusted integrity when the only matching origin is trusted", () => {
     const tracker = new ProvenanceTracker();
     const source = tracker.registerSource({
