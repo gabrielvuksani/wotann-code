@@ -49,6 +49,8 @@ import { buildShellCommand } from "../utils/platform.js";
 import { runSandboxedCommand } from "../sandbox/executor.js";
 import type { SandboxConfig, VolumeMount } from "../sandbox/docker-backend.js";
 import type { SandboxSessionLifecycle } from "../sandbox/session-lifecycle.js";
+import type { TaintApprovalCoordinator } from "../security/taint-approval-coordinator.js";
+import type { TaintAction } from "../security/taint-receipt.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -96,6 +98,10 @@ export interface AgentToolContext {
    * gateway so the agent can proactively DM the user on an approved route.
    */
   readonly sendMessage?: (request: AgentMessageRequest) => Promise<AgentMessageResponse>;
+  /** Optional session-scoped deterministic provenance gate. */
+  readonly taintCoordinator?: TaintApprovalCoordinator;
+  /** Required whenever `taintCoordinator` is installed. */
+  readonly taintSessionId?: string;
 }
 
 export interface AgentToolDockerSandboxSession {
@@ -457,36 +463,52 @@ export async function executeAgentTool(
   ctx: AgentToolContext,
 ): Promise<string> {
   try {
+    const input = snapshotToolInput(toolInput);
+    let result: string;
     switch (toolName) {
       case "Bash":
-        return await execBash(toolInput, ctx);
+        result = await execBash(input, ctx);
+        break;
       case "Read":
-        return await execRead(toolInput, ctx);
+        result = await execRead(input, ctx);
+        break;
       case "Write":
-        return await execWrite(toolInput, ctx);
+        result = await execWrite(input, ctx);
+        break;
       case "Edit":
-        return await execEdit(toolInput, ctx);
+        result = await execEdit(input, ctx);
+        break;
       case "Grep":
-        return await execGrep(toolInput, ctx);
+        result = await execGrep(input, ctx);
+        break;
       case "Glob":
-        return await execGlob(toolInput, ctx);
+        result = await execGlob(input, ctx);
+        break;
       case "NotebookRead":
-        return await execNotebookRead(toolInput, ctx);
+        result = await execNotebookRead(input, ctx);
+        break;
       case "ExitPlanMode":
-        return execExitPlanMode(toolInput);
+        result = execExitPlanMode(input);
+        break;
       case "NotebookEdit":
-        return await execNotebookEdit(toolInput, ctx);
+        result = await execNotebookEdit(input, ctx);
+        break;
       case "WebSearch":
-        return await execWebSearch(toolInput, ctx);
+        result = await execWebSearch(input, ctx);
+        break;
       case "Task":
-        return await execTask(toolInput, ctx);
+        result = await execTask(input, ctx);
+        break;
       case "AskUserQuestion":
-        return await execAskUserQuestion(toolInput, ctx);
+        result = await execAskUserQuestion(input, ctx);
+        break;
       case "Message":
-        return await execMessage(toolInput, ctx);
+        result = await execMessage(input, ctx);
+        break;
       default:
         return `[Error] Unknown tool: ${toolName}`;
     }
+    return result;
 
     async function execMessage(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
       const content = String(input["content"] ?? "").trim();
@@ -494,19 +516,22 @@ export async function executeAgentTool(
       if (!ctx.sendMessage) {
         return "[Error] Message: no outbound messaging adapter is wired for this surface";
       }
-      const result = await ctx.sendMessage({
+      const request = {
         content,
         channelType: stringOrUndefined(input["channel_type"] ?? input["channelType"]),
         channelId: stringOrUndefined(input["channel_id"] ?? input["channelId"]),
         recipientId: stringOrUndefined(input["recipient_id"] ?? input["recipientId"]),
         replyTo: stringOrUndefined(input["reply_to"] ?? input["replyTo"]),
+      };
+      return await executeWithTaintAuthorization(ctx, taintAction("Message", request, ctx), async () => {
+        const result = await ctx.sendMessage!(request);
+        if (!result.ok) {
+          return result.pairingCode
+            ? `[Error] Message denied: ${result.reason}. Pairing code sent: ${result.pairingCode}`
+            : `[Error] Message denied: ${result.reason}`;
+        }
+        return `Message sent to ${result.channelType}/${result.channelId}${result.messageId ? ` (${result.messageId})` : ""}`;
       });
-      if (!result.ok) {
-        return result.pairingCode
-          ? `[Error] Message denied: ${result.reason}. Pairing code sent: ${result.pairingCode}`
-          : `[Error] Message denied: ${result.reason}`;
-      }
-      return `Message sent to ${result.channelType}/${result.channelId}${result.messageId ? ` (${result.messageId})` : ""}`;
     }
   } catch (err) {
     return `[Error] ${toolName} failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -514,6 +539,52 @@ export async function executeAgentTool(
 }
 
 // ── Implementations ─────────────────────────────────────────
+
+async function executeWithTaintAuthorization(
+  ctx: AgentToolContext,
+  action: TaintAction,
+  execute: () => Promise<string>,
+): Promise<string> {
+  if (!ctx.taintCoordinator) return await execute();
+  const sessionId = ctx.taintSessionId?.trim();
+  if (!sessionId) return `[Error] ${action.tool}: taint policy session is unavailable`;
+
+  const authorization = await ctx.taintCoordinator.authorize({ sessionId, action });
+  if (!authorization.authorized) {
+    return `[Error] ${action.tool} denied by taint policy: ${authorization.reason}`;
+  }
+  const verification = ctx.taintCoordinator.verifyExecution({ authorization, action });
+  if (!verification.ok) {
+    return `[Error] ${action.tool} denied by taint policy at execution: ${verification.reason}`;
+  }
+  const result = await execute();
+  try {
+    registerToolOutput(ctx, result);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return `[Error] ${action.tool} executed but taint source registration failed; output withheld: ${detail}`;
+  }
+  return result;
+}
+
+function taintAction(tool: string, args: unknown, ctx: AgentToolContext): TaintAction {
+  return Object.freeze({ tool, args, cwd: ctx.workingDir });
+}
+
+function registerToolOutput(ctx: AgentToolContext, content: string): void {
+  ctx.taintCoordinator?.registerSource({ kind: "tool-output", content, integrity: "untrusted" });
+}
+
+function snapshotToolInput(input: Record<string, unknown>): Record<string, unknown> {
+  return freezeSnapshot(structuredClone(input));
+}
+
+function freezeSnapshot<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const nested of Object.values(value)) freezeSnapshot(nested, seen);
+  return Object.freeze(value);
+}
 
 async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
   const command = String(input["command"] ?? "").trim();
@@ -528,7 +599,8 @@ async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): 
     return `[Permission] Bash command "${command}" requires approval. Re-run with /permission auto-approve or /permission autonomous to allow.`;
   }
 
-  try {
+  return await executeWithTaintAuthorization(ctx, taintAction("Bash", input, ctx), async () => {
+    try {
     // Route through the platform-aware shell builder so the agent's
     // bash tool works on Windows (cmd.exe /c) without breaking the
     // POSIX semantics. The user's command goes through the shell
@@ -574,23 +646,24 @@ async function execBash(input: Record<string, unknown>, ctx: AgentToolContext): 
     const err = (stderr || "").toString();
     const combined = err ? `${out}\n[stderr]\n${err}` : out;
     return truncateOutput(combined.length > 0 ? combined : "(no output)", BASH_OUTPUT_LIMIT);
-  } catch (err: unknown) {
-    const e = err as {
-      code?: number;
-      stdout?: Buffer | string;
-      stderr?: Buffer | string;
-      killed?: boolean;
-      message?: string;
-    };
-    const out = (e.stdout?.toString() || "").trim();
-    const errOut = (e.stderr?.toString() || "").trim();
-    const exitCode = typeof e.code === "number" ? e.code : "killed";
-    const detail = errOut || out || e.message || "exec failed";
-    return truncateOutput(
-      `[exit ${exitCode}] ${detail}${out ? `\n[stdout]\n${out}` : ""}`,
-      BASH_OUTPUT_LIMIT,
-    );
-  }
+    } catch (err: unknown) {
+      const e = err as {
+        code?: number;
+        stdout?: Buffer | string;
+        stderr?: Buffer | string;
+        killed?: boolean;
+        message?: string;
+      };
+      const out = (e.stdout?.toString() || "").trim();
+      const errOut = (e.stderr?.toString() || "").trim();
+      const exitCode = typeof e.code === "number" ? e.code : "killed";
+      const detail = errOut || out || e.message || "exec failed";
+      return truncateOutput(
+        `[exit ${exitCode}] ${detail}${out ? `\n[stdout]\n${out}` : ""}`,
+        BASH_OUTPUT_LIMIT,
+      );
+    }
+  });
 }
 
 function isDockerSessionRequested(input: Record<string, unknown>): boolean {
@@ -657,12 +730,14 @@ async function execRead(input: Record<string, unknown>, ctx: AgentToolContext): 
   const stat = statSync(filePath);
   if (stat.isDirectory()) return `[Error] Read: ${filePath} is a directory; use Glob/Grep instead`;
 
-  const raw = await fs.readFile(filePath, "utf-8");
-  const lines = raw.split("\n");
-  const slice = lines.slice(offset - 1, offset - 1 + limit);
-  const truncated = lines.length > offset - 1 + limit;
-  const numbered = slice.map((line, i) => `${String(offset + i).padStart(6)}\t${line}`).join("\n");
-  return truncated ? `${numbered}\n[…${lines.length - (offset - 1 + limit)} more lines]` : numbered;
+  return await executeWithTaintAuthorization(ctx, taintAction("Read", { filePath, offset, limit }, ctx), async () => {
+    const raw = await fs.readFile(filePath, "utf-8");
+    const lines = raw.split("\n");
+    const slice = lines.slice(offset - 1, offset - 1 + limit);
+    const truncated = lines.length > offset - 1 + limit;
+    const numbered = slice.map((line, i) => `${String(offset + i).padStart(6)}\t${line}`).join("\n");
+    return truncated ? `${numbered}\n[…${lines.length - (offset - 1 + limit)} more lines]` : numbered;
+  });
 }
 
 async function execNotebookRead(
@@ -672,35 +747,37 @@ async function execNotebookRead(
   const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
   if (!filePath) return "[Error] NotebookRead: file_path is required";
   if (!existsSync(filePath)) return `[Error] NotebookRead: file not found: ${filePath}`;
-  let nb: unknown;
-  try {
-    nb = JSON.parse(await fs.readFile(filePath, "utf-8"));
-  } catch (e) {
-    return `[Error] NotebookRead: not a valid .ipynb (JSON parse failed): ${
-      e instanceof Error ? e.message : String(e)
-    }`;
-  }
-  const cells =
-    nb && typeof nb === "object" && Array.isArray((nb as { cells?: unknown }).cells)
-      ? ((nb as { cells: unknown[] }).cells as Array<Record<string, unknown>>)
-      : null;
-  if (!cells) return `[Error] NotebookRead: no \`cells\` array in ${filePath}`;
-  if (cells.length === 0) return `[Error] NotebookRead: notebook has no cells: ${filePath}`;
-  const rendered = cells
-    .map((c, i) => {
-      const src = Array.isArray(c["source"])
-        ? (c["source"] as unknown[]).join("")
-        : String(c["source"] ?? "");
-      return `[cell ${i} · ${String(c["cell_type"] ?? "unknown")}]\n${src}`;
-    })
-    .join("\n\n");
-  const lines = rendered.split("\n");
-  if (lines.length > READ_LINE_LIMIT) {
-    return `${lines.slice(0, READ_LINE_LIMIT).join("\n")}\n[…${
-      lines.length - READ_LINE_LIMIT
-    } more lines]`;
-  }
-  return rendered;
+  return await executeWithTaintAuthorization(ctx, taintAction("NotebookRead", { filePath }, ctx), async () => {
+    let nb: unknown;
+    try {
+      nb = JSON.parse(await fs.readFile(filePath, "utf-8"));
+    } catch (e) {
+      return `[Error] NotebookRead: not a valid .ipynb (JSON parse failed): ${
+        e instanceof Error ? e.message : String(e)
+      }`;
+    }
+    const cells =
+      nb && typeof nb === "object" && Array.isArray((nb as { cells?: unknown }).cells)
+        ? ((nb as { cells: unknown[] }).cells as Array<Record<string, unknown>>)
+        : null;
+    if (!cells) return `[Error] NotebookRead: no \`cells\` array in ${filePath}`;
+    if (cells.length === 0) return `[Error] NotebookRead: notebook has no cells: ${filePath}`;
+    const rendered = cells
+      .map((c, i) => {
+        const src = Array.isArray(c["source"])
+          ? (c["source"] as unknown[]).join("")
+          : String(c["source"] ?? "");
+        return `[cell ${i} · ${String(c["cell_type"] ?? "unknown")}]\n${src}`;
+      })
+      .join("\n\n");
+    const lines = rendered.split("\n");
+    if (lines.length > READ_LINE_LIMIT) {
+      return `${lines.slice(0, READ_LINE_LIMIT).join("\n")}\n[…${
+        lines.length - READ_LINE_LIMIT
+      } more lines]`;
+    }
+    return rendered;
+  });
 }
 
 function execExitPlanMode(input: Record<string, unknown>): string {
@@ -744,8 +821,10 @@ async function execAskUserQuestion(
   if (!ctx.askUserQuestion) {
     return "[Error] AskUserQuestion: no interactive question adapter is wired for this surface";
   }
-  const response = await ctx.askUserQuestion(parsed);
-  return renderAskUserQuestionResponse(parsed, response);
+  return await executeWithTaintAuthorization(ctx, taintAction("AskUserQuestion", parsed, ctx), async () => {
+    const response = await ctx.askUserQuestion!(parsed);
+    return renderAskUserQuestionResponse(parsed, response);
+  });
 }
 
 function parseAskUserQuestionRequest(input: Record<string, unknown>): AskUserQuestionRequest | string {
@@ -836,8 +915,10 @@ async function execNotebookEdit(
   }
   const cell = nb.cells[idx] as Record<string, unknown>;
   cell["source"] = newSource;
-  await fs.writeFile(filePath, `${JSON.stringify(nb, null, 1)}\n`, "utf-8");
-  return `Edited cell ${idx} (${String(cell["cell_type"] ?? "unknown")}) in ${filePath}`;
+  return await executeWithTaintAuthorization(ctx, taintAction("NotebookEdit", { filePath, cellIndex: idx, newSource }, ctx), async () => {
+    await fs.writeFile(filePath, `${JSON.stringify(nb, null, 1)}\n`, "utf-8");
+    return `Edited cell ${idx} (${String(cell["cell_type"] ?? "unknown")}) in ${filePath}`;
+  });
 }
 
 async function execWebSearch(
@@ -849,12 +930,14 @@ async function execWebSearch(
   if (!ctx.webSearch) {
     return "[Error] WebSearch: not available — no search backend is wired in this context (configure a search API key, e.g. BRAVE_API_KEY/TAVILY_API_KEY)";
   }
-  try {
-    const out = await ctx.webSearch(query);
-    return out.trim() ? out : `[Error] WebSearch: no results for "${query}"`;
-  } catch (e) {
-    return `[Error] WebSearch failed: ${e instanceof Error ? e.message : String(e)}`;
-  }
+  return await executeWithTaintAuthorization(ctx, taintAction("WebSearch", { query }, ctx), async () => {
+    try {
+      const out = await ctx.webSearch!(query);
+      return out.trim() ? out : `[Error] WebSearch: no results for "${query}"`;
+    } catch (e) {
+      return `[Error] WebSearch failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  });
 }
 
 async function execTask(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
@@ -869,27 +952,32 @@ async function execTask(input: Record<string, unknown>, ctx: AgentToolContext): 
   const maxIterations = Number.isFinite(requestedMaxIterations)
     ? Math.max(1, Math.min(Math.floor(requestedMaxIterations), 20))
     : undefined;
-  try {
-    const out = await ctx.spawnTask({
-      prompt,
-      subagentType: stringOrUndefined(input["subagent_type"] ?? input["subagentType"]),
-      provider: stringOrUndefined(input["provider"]),
-      model: stringOrUndefined(input["model"]),
-      isolation,
-      ...(maxIterations !== undefined ? { maxIterations } : {}),
-    });
-    return out.trim() ? out : "[Error] Task: sub-agent produced no output";
-  } catch (e) {
-    return `[Error] Task failed: ${e instanceof Error ? e.message : String(e)}`;
-  }
+  const request: AgentTaskRequest = {
+    prompt,
+    subagentType: stringOrUndefined(input["subagent_type"] ?? input["subagentType"]),
+    provider: stringOrUndefined(input["provider"]),
+    model: stringOrUndefined(input["model"]),
+    isolation,
+    ...(maxIterations !== undefined ? { maxIterations } : {}),
+  };
+  return await executeWithTaintAuthorization(ctx, taintAction("Task", request, ctx), async () => {
+    try {
+      const out = await ctx.spawnTask!(request);
+      return out.trim() ? out : "[Error] Task: sub-agent produced no output";
+    } catch (e) {
+      return `[Error] Task failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  });
 }
 
 async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
   const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
   if (!filePath) return "[Error] Write: file_path is required";
   const content = String(input["content"] ?? "");
-  await fs.writeFile(filePath, content, "utf-8");
-  return `Wrote ${content.length} chars to ${filePath}`;
+  return await executeWithTaintAuthorization(ctx, taintAction("Write", { filePath, content }, ctx), async () => {
+    await fs.writeFile(filePath, content, "utf-8");
+    return `Wrote ${content.length} chars to ${filePath}`;
+  });
 }
 
 async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
@@ -905,9 +993,11 @@ async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): 
   if (replaceAll) {
     const updated = original.split(oldStr).join(newStr);
     if (updated === original) return `[Error] Edit: old_string not found in ${filePath}`;
-    await fs.writeFile(filePath, updated, "utf-8");
-    const count = (original.length - updated.length) / Math.max(1, oldStr.length - newStr.length);
-    return `Replaced ${Math.abs(Math.round(count))} occurrence(s) in ${filePath}`;
+    return await executeWithTaintAuthorization(ctx, taintAction("Edit", { filePath, oldString: oldStr, newString: newStr, replaceAll }, ctx), async () => {
+      await fs.writeFile(filePath, updated, "utf-8");
+      const count = (original.length - updated.length) / Math.max(1, oldStr.length - newStr.length);
+      return `Replaced ${Math.abs(Math.round(count))} occurrence(s) in ${filePath}`;
+    });
   }
   const idx = original.indexOf(oldStr);
   if (idx === -1) return `[Error] Edit: old_string not found in ${filePath}`;
@@ -915,8 +1005,10 @@ async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): 
     return `[Error] Edit: old_string is not unique. Pass replace_all=true or include more context.`;
   }
   const updated = original.slice(0, idx) + newStr + original.slice(idx + oldStr.length);
-  await fs.writeFile(filePath, updated, "utf-8");
-  return `Edited ${filePath}`;
+  return await executeWithTaintAuthorization(ctx, taintAction("Edit", { filePath, oldString: oldStr, newString: newStr, replaceAll }, ctx), async () => {
+    await fs.writeFile(filePath, updated, "utf-8");
+    return `Edited ${filePath}`;
+  });
 }
 
 async function execGrep(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
@@ -929,19 +1021,21 @@ async function execGrep(input: Record<string, unknown>, ctx: AgentToolContext): 
   if (glob) args.push("--glob", glob);
   args.push("-e", pattern, path);
 
-  try {
-    const { stdout } = await execFileAsync("rg", args, {
-      cwd: ctx.workingDir,
-      timeout: 30_000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    return stdout.trim() || "[Grep] no matches";
-  } catch (err: unknown) {
-    const e = err as { code?: number; stdout?: Buffer | string };
-    if (e.code === 1) return "[Grep] no matches";
-    if (isMissingExecutableError(err)) return await execGrepNode(pattern, path, glob, ctx);
-    return `[Error] Grep failed: ${(err as Error).message ?? "unknown"}`;
-  }
+  return await executeWithTaintAuthorization(ctx, taintAction("Grep", { pattern, path, glob }, ctx), async () => {
+    try {
+      const { stdout } = await execFileAsync("rg", args, {
+        cwd: ctx.workingDir,
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      return stdout.trim() || "[Grep] no matches";
+    } catch (err: unknown) {
+      const e = err as { code?: number; stdout?: Buffer | string };
+      if (e.code === 1) return "[Grep] no matches";
+      if (isMissingExecutableError(err)) return await execGrepNode(pattern, path, glob, ctx);
+      return `[Error] Grep failed: ${(err as Error).message ?? "unknown"}`;
+    }
+  });
 }
 
 async function execGlob(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
@@ -950,21 +1044,23 @@ async function execGlob(input: Record<string, unknown>, ctx: AgentToolContext): 
   const baseDir = resolveSafePath(String(input["path"] ?? ctx.workingDir), ctx) ?? ctx.workingDir;
 
   // Use ripgrep --files + glob filter — same approach Claude Code uses.
-  try {
-    const { stdout } = await execFileAsync("rg", ["--files", "--glob", pattern, baseDir], {
-      cwd: ctx.workingDir,
-      timeout: 30_000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    const files = stdout.trim().split("\n").filter(Boolean);
-    if (files.length === 0) return "[Glob] no files match";
-    const truncated = files.length > 200 ? files.slice(0, 200) : files;
-    const suffix = files.length > 200 ? `\n[…${files.length - 200} more]` : "";
-    return truncated.join("\n") + suffix;
-  } catch (err) {
-    if (isMissingExecutableError(err)) return await execGlobNode(pattern, baseDir, ctx);
-    return `[Error] Glob failed: ${(err as Error).message ?? "unknown"}`;
-  }
+  return await executeWithTaintAuthorization(ctx, taintAction("Glob", { pattern, baseDir }, ctx), async () => {
+    try {
+      const { stdout } = await execFileAsync("rg", ["--files", "--glob", pattern, baseDir], {
+        cwd: ctx.workingDir,
+        timeout: 30_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      const files = stdout.trim().split("\n").filter(Boolean);
+      if (files.length === 0) return "[Glob] no files match";
+      const truncated = files.length > 200 ? files.slice(0, 200) : files;
+      const suffix = files.length > 200 ? `\n[…${files.length - 200} more]` : "";
+      return truncated.join("\n") + suffix;
+    } catch (err) {
+      if (isMissingExecutableError(err)) return await execGlobNode(pattern, baseDir, ctx);
+      return `[Error] Glob failed: ${(err as Error).message ?? "unknown"}`;
+    }
+  });
 }
 
 // ── Helpers ─────────────────────────────────────────────────

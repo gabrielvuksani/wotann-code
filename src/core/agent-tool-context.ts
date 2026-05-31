@@ -40,6 +40,8 @@ export interface AgentToolContextBase {
   readonly sandboxCommands?: boolean;
   readonly dockerSandboxSession?: AgentToolContext["dockerSandboxSession"];
   readonly sendMessage?: AgentToolContext["sendMessage"];
+  readonly taintCoordinator?: AgentToolContext["taintCoordinator"];
+  readonly taintSessionId?: string;
 }
 
 /** Only the surface buildAgentToolContext needs from a runtime. */
@@ -67,6 +69,8 @@ export function buildAgentToolContext(
     permissionMode: base.permissionMode,
     sandboxCommands: base.sandboxCommands,
     ...(base.dockerSandboxSession ? { dockerSandboxSession: base.dockerSandboxSession } : {}),
+    ...(base.taintCoordinator ? { taintCoordinator: base.taintCoordinator } : {}),
+    ...(base.taintSessionId ? { taintSessionId: base.taintSessionId } : {}),
     webSearch: async (query: string): Promise<string> => {
       const provider = createDefaultWebSearchProvider();
       if (!provider) {
@@ -111,6 +115,8 @@ async function spawnTaskRequest(
     permissionMode: base.permissionMode,
     sandboxCommands: base.sandboxCommands,
     ...(base.dockerSandboxSession ? { dockerSandboxSession: base.dockerSandboxSession } : {}),
+    ...(base.taintCoordinator ? { taintCoordinator: base.taintCoordinator } : {}),
+    ...(base.taintSessionId ? { taintSessionId: base.taintSessionId } : {}),
     webSearch: async (query: string): Promise<string> => {
       const provider_ = createDefaultWebSearchProvider();
       if (!provider_) {
