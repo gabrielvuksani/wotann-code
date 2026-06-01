@@ -461,6 +461,21 @@ describe("ApprovalQueue — F6 typed approval + subscription", () => {
     ).toThrow(ErrorExpired);
   });
 
+  it("closes durable persistence exactly once when disposed repeatedly", () => {
+    const close = vi.fn();
+    const durableQueue = new ApprovalQueue({
+      persistence: {
+        ...fakePersistence(() => true),
+        close,
+      },
+    });
+
+    durableQueue.dispose();
+    durableQueue.dispose();
+
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("taint-sink payload rejects malformed receipts and bindings", () => {
     expect(() =>
       queue.enqueue({
