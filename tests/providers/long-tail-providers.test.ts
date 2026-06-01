@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createProviderInfrastructure } from "../../src/providers/registry.js";
 import { loadConfigFromEnv } from "../../src/core/config.js";
 import { PROVIDER_DEFAULTS } from "../../src/providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../../src/providers/fallback-chain.js";
 import type { ProviderAuth } from "../../src/core/types.js";
 
 function authFor(provider: string, token: string, models: readonly string[] = []): ProviderAuth {
@@ -84,7 +85,8 @@ describe("registry: long-tail providers reach an adapter via openai-compat defau
 
   it("produces adapters for every PROVIDER_DEFAULTS entry that advertises env credentials", () => {
     const envConfiguredProviders = Object.entries(PROVIDER_DEFAULTS)
-      .filter(([, defaults]) => defaults.envKeys.length > 0)
+      .filter(([provider, defaults]) =>
+        defaults.envKeys.length > 0 && !isForbiddenTrustLayerProvider(provider))
       .map(([provider]) => provider);
     const infra = createProviderInfrastructure(
       envConfiguredProviders.map((provider) => authFor(provider, `${provider}-test-key`)),

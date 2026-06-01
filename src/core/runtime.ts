@@ -225,6 +225,7 @@ import {
   createProviderInfrastructure,
   type ProviderInfrastructure,
 } from "../providers/registry.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { HookEngine } from "../hooks/engine.js";
 import { registerBuiltinHooks, clearReadTrackingForSession } from "../hooks/built-in.js";
 import { ActiveMemoryEngine } from "../memory/active-memory.js";
@@ -548,7 +549,6 @@ import {
   type ReplayBudget,
   type ReplayResult,
 } from "../context/context-replay.js";
-import { TurboQuantEngine } from "../context/ollama-kv-compression.js";
 import { VirtualContextManager } from "../context/virtual-context.js";
 
 // Intelligence
@@ -694,8 +694,8 @@ export interface RuntimeConfig {
   /**
    * Provider to use when discovery hasn't run yet and the user hasn't
    * picked one. Historically hardcoded to "anthropic" throughout the
-   * codebase; S1-16/17/18 make this configurable so free-tier users (who
-   * may only have Gemini or a local Ollama model) don't get error
+   * codebase; S1-16/17/18 make this configurable so users with a keyed
+   * remote free tier such as Gemini don't get error
    * chunks attributed to a provider they haven't configured.
    */
   readonly defaultProvider?: ProviderName;
@@ -1263,7 +1263,6 @@ export class WotannRuntime {
   private autonomousContextManager: AutonomousContextManager;
   // Context
   private contextShardManager: ContextShardManager;
-  private turboQuantEngine: TurboQuantEngine;
   private virtualContextManager: VirtualContextManager;
   // Core (conversation tree + command history)
   private conversationTree: ConversationTree;
@@ -1626,14 +1625,14 @@ export class WotannRuntime {
     // S1-16: resolve the default provider honestly — explicit config wins,
     // then env/YAML discovery, then `null` meaning "no provider configured
     // yet". ContextWindowIntelligence needs a concrete provider for its
-    // budget tables, so when nothing is known we use "ollama" as the safest
-    // fallback (local, free, conservative default context window). The
+    // budget tables, so when nothing is known we use "codex" as a remote
+    // subscription-shaped bootstrap profile. The
     // adaptToProvider() call at query time replaces this with the real
     // provider once discovery resolves.
     const bootstrapProvider: ProviderName =
       config.defaultProvider ??
       (resolveDefaultProvider()?.provider as ProviderName | undefined) ??
-      "ollama";
+      "codex";
     this.contextIntelligence = new ContextWindowIntelligence(bootstrapProvider);
 
     // Initialize per-file edit tracker (benchmark engineering: warn at 4, block at 8)
@@ -1867,7 +1866,15 @@ export class WotannRuntime {
     this.symbolOperations = new SymbolOperations({ workspaceRoot: config.workingDir });
 
     // Unified dispatch plane: single entry point for all channel communication
-    this.dispatchPlane = new UnifiedDispatchPlane();
+    this.dispatchPlane = new UnifiedDispatchPlane({ requireOutboundAuthorization: true });
+    this.dispatchPlane.setOutboundAuthorizer(async (payload) => {
+      const result = await this.authorizeTaintAction({
+        tool: "Message",
+        args: payload,
+        cwd: this.config.workingDir,
+      });
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+    });
 
     // Arena leaderboard: tracks blind model comparison wins/losses
     this.arenaLeaderboard = new ArenaLeaderboard();
@@ -1903,8 +1910,6 @@ export class WotannRuntime {
     // Context sharding: topic-based conversation partitioning
     this.contextShardManager = new ContextShardManager();
 
-    // TurboQuant: KV cache compression for local models (Ollama)
-    this.turboQuantEngine = new TurboQuantEngine();
 
     // Virtual context: make small windows feel larger via archiving
     this.virtualContextManager = new VirtualContextManager();
@@ -2646,7 +2651,7 @@ export class WotannRuntime {
       // SB-NEW-3 fix: prefer user-specified bootstrap provider (config.defaultProvider
       // or WOTANN_DEFAULT_PROVIDER env, captured in this.session.provider during the
       // constructor) over the arbitrary first-discovered provider. Without this guard
-      // `WOTANN_DEFAULT_PROVIDER=ollama` got silently overridden to whichever provider
+      // a configured remote provider got silently overridden to whichever provider
       // discovery returned first (typically "anthropic" by priority).
       const userPreferred = providers.find((p) => p.provider === this.session.provider);
       const chosen = userPreferred ?? providers[0];
@@ -2904,6 +2909,17 @@ export class WotannRuntime {
    * 11. Cost tracking + session update
    */
   async *query(options: WotannQueryOptions): AsyncGenerator<StreamChunk> {
+    const taintSource = options.taintSource ?? {
+      kind: "inbound-message",
+      integrity: "untrusted",
+    };
+    this.registerTaintSource({
+      kind: taintSource.kind,
+      content: options.prompt,
+      integrity: taintSource.integrity,
+      ...(taintSource.confidentiality ? { confidentiality: taintSource.confidentiality } : {}),
+    });
+
     // S1-16: attribute errors to the actual targeted provider, falling back
     // through config → discovered default → session provider (honest:
     // whatever the runtime bootstrapped with). Never hardcoded to Anthropic.
@@ -3270,26 +3286,6 @@ export class WotannRuntime {
           content: `[Context Pressure — INFO] Context window is ${contextBudget.usagePercent.toFixed(0)}% full. Consider focusing the conversation.`,
           provider: options.provider ?? this.session.provider,
         };
-      }
-
-      // ── Step 4.6: TurboQuant — KV cache compression for local Ollama models ──
-      const activeProvider = options.provider ?? this.session.provider;
-      let turboQuantOllamaParams: {
-        numCtx: number;
-        kvCacheType: string;
-        flashAttention: boolean;
-      } | null = null;
-      if (activeProvider === "ollama") {
-        try {
-          const ollamaParams = this.turboQuantEngine.generateOllamaParams(
-            options.model ?? this.session.model,
-          );
-          if (ollamaParams.numCtx > 0) {
-            turboQuantOllamaParams = ollamaParams;
-          }
-        } catch {
-          /* TurboQuant failed — continue without compression */
-        }
       }
 
       // ── Step 5: Intelligence amplification ──
@@ -3962,7 +3958,6 @@ export class WotannRuntime {
         systemPrompt: privacySystemPrompt.content,
         tools: effectiveTools,
         reasoningEffort: reasoningEffortHint,
-        ...(turboQuantOllamaParams ? { ollamaParams: turboQuantOllamaParams } : {}),
         // Round 64 — pass merged media (raw `images` already ingested
         // above into VisionInput[]). Conditional spread so absent media
         // doesn't surface as a noisy `media: undefined`. The raw
@@ -4068,6 +4063,18 @@ export class WotannRuntime {
         };
 
         for await (const chunk of this.infra.bridge.query(attemptQueryOptions)) {
+          if (chunk.provider && isForbiddenTrustLayerProvider(chunk.provider)) {
+            yield {
+              type: "error" as const,
+              content:
+                `Provider "${chunk.provider}" is disabled in the WOTANN trust layer. ` +
+                "The runtime rejected a forbidden processor response.",
+              provider: chunk.provider,
+              model: chunk.model,
+              stopReason: "error" as const,
+            };
+            return;
+          }
           const previousResponseProvider = responseProvider;
           if (chunk.provider) responseProvider = chunk.provider;
           if (chunk.model && this.isModelUsableForProvider(responseProvider, chunk.model)) {
@@ -5855,6 +5862,9 @@ export class WotannRuntime {
    * UI status bar) see the switch immediately.
    */
   setActiveProvider(provider: ProviderName, model: string): void {
+    if (isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`Provider "${provider}" is disabled in the WOTANN trust layer.`);
+    }
     const resolvedModel = this.isModelUsableForProvider(provider, model)
       ? model
       : (this.firstDiscoveredModelForProvider(provider) ?? "auto");
@@ -6807,10 +6817,25 @@ export class WotannRuntime {
     this.taintTracker = new ProvenanceTracker();
     this.taintBinder = new ApprovalBinder(randomBytes(32));
     this.taintAuditChain = new HashAuditChain();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(this.session.id)) {
+      throw new Error(`invalid taint audit session id: ${this.session.id}`);
+    }
+    const taintAuditDir = join(this.config.workingDir, ".wotann", "taint-audit");
+    const taintAuditPath = join(taintAuditDir, `${this.session.id}.json`);
+    if (existsSync(taintAuditPath)) {
+      const loaded = this.taintAuditChain.loadFromFile(taintAuditPath);
+      if (!loaded || this.taintAuditChain.getLength() === 0) {
+        throw new Error(`taint audit chain integrity check failed for session ${this.session.id}`);
+      }
+    }
     this.taintCoordinator = new TaintApprovalCoordinator({
       tracker: this.taintTracker,
       binder: this.taintBinder,
       auditChain: this.taintAuditChain,
+      persistAuditChain: () => {
+        mkdirSync(taintAuditDir, { recursive: true });
+        this.taintAuditChain.saveToFile(taintAuditPath);
+      },
       ...(this.taintDecisionBroker ? { decisionBroker: this.taintDecisionBroker } : {}),
     });
   }
@@ -6967,10 +6992,32 @@ export class WotannRuntime {
       }
     | { readonly ok: false; readonly content: string }
   > {
-    const action = Object.freeze({
+    const result = await this.authorizeTaintAction({
       tool,
-      args: snapshotRuntimeToolInput(args),
+      args,
       cwd: this.config.workingDir,
+    });
+    if (!result.ok) {
+      return {
+        ok: false,
+        content: `\n[${tool}] Error: denied by taint policy: ${result.reason}\n`,
+      };
+    }
+    return result;
+  }
+
+  async authorizeTaintAction(input: TaintAction): Promise<
+    | {
+        readonly ok: true;
+        readonly action: TaintAction;
+        readonly authorization: TaintAuthorizationResult;
+      }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const action = Object.freeze({
+      tool: input.tool,
+      args: snapshotRuntimeToolInput(input.args),
+      cwd: input.cwd,
     });
     const authorization = await this.taintCoordinator.authorize({
       sessionId: this.session.id,
@@ -6979,14 +7026,14 @@ export class WotannRuntime {
     if (!authorization.authorized) {
       return {
         ok: false,
-        content: `\n[${tool}] Error: denied by taint policy: ${authorization.reason}\n`,
+        reason: authorization.reason,
       };
     }
     const verification = this.taintCoordinator.verifyExecution({ authorization, action });
     if (!verification.ok) {
       return {
         ok: false,
-        content: `\n[${tool}] Error: denied by taint policy at execution: ${verification.reason}\n`,
+        reason: `execution verification failed: ${verification.reason}`,
       };
     }
     return { ok: true, action, authorization };
@@ -7136,9 +7183,6 @@ export class WotannRuntime {
   // Context
   getContextShardManager(): ContextShardManager {
     return this.contextShardManager;
-  }
-  getTurboQuantEngine(): TurboQuantEngine {
-    return this.turboQuantEngine;
   }
   getVirtualContextManager(): VirtualContextManager {
     return this.virtualContextManager;
@@ -8782,7 +8826,6 @@ export class WotannRuntime {
 
     const available = new Set(this.infra.bridge.getAvailableProviders());
     const preferredOrder: readonly ProviderName[] = [
-      "ollama",
       "huggingface",
       "openrouter",
       "openai",

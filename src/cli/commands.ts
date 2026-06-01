@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { createWorkspace } from "../core/workspace.js";
 import { discoverProviders, formatFullStatus } from "../providers/discovery.js";
 import { PROVIDER_DEFAULTS, type ProviderDefault } from "../providers/model-defaults.js";
-import { resolveOllamaHost } from "../providers/ollama-host.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import type { ProviderStatus } from "../core/types.js";
 import {
   buildPRDescription,
@@ -85,21 +85,12 @@ export async function runInit(targetDir: string, options: InitOptions): Promise<
     }
   }
 
-  // Free-tier guidance
+  // Legacy --free compatibility guidance. Trust-layer inference stays BYO.
   if (options.free) {
     console.log();
-    console.log(chalk.bold("  Free-tier setup:"));
-    console.log(chalk.dim("    Primary:  Ollama local (free, private, offline)"));
-    console.log(chalk.dim("    Overflow: Cerebras → Groq → Google AI Studio"));
-    console.log(chalk.dim("    KV cache: q8_0 (doubles Ollama context window)"));
-
-    const ollamaActive = active.some((p) => p.provider === "ollama");
-    if (!ollamaActive) {
-      console.log();
-      console.log(chalk.yellow("  ⚠ Ollama not detected."));
-      console.log(chalk.dim("    Install: https://ollama.ai"));
-      console.log(chalk.dim("    Then:    ollama pull qwen3-coder-next"));
-    }
+    console.log(chalk.bold("  BYO provider required:"));
+    console.log(chalk.dim("    --free no longer configures local or anonymous model runtimes."));
+    console.log(chalk.dim("    Configure a remote subscription or API key with `wotann login`."));
   }
 
   // Extended context guidance
@@ -126,8 +117,6 @@ function getProviderSetupHint(provider: string): string {
       return 'npx @openai/codex --full-auto "hello"';
     case "copilot":
       return "export GH_TOKEN=ghp_... (GitHub PAT)";
-    case "ollama":
-      return "ollama serve (https://ollama.ai)";
     case "gemini":
       return "export GEMINI_API_KEY=... (free at ai.google.dev)";
     case "huggingface":
@@ -233,7 +222,7 @@ export async function runDoctor(targetDir: string, options: DoctorOptions = {}):
   });
 
   // S4-9: Expanded doctor checks — daemon health, socket, DB integrity,
-  // Ollama reachability, port conflicts, API key validity.
+  // port conflicts, and API key validity.
 
   // 4. Daemon socket reachability
   const { resolveDaemonSocketPath, isNamedPipe } =
@@ -303,27 +292,7 @@ export async function runDoctor(targetDir: string, options: DoctorOptions = {}):
     });
   }
 
-  // 6. Ollama reachability (if configured) — Round 9 single-source-of-truth.
-  const ollamaUrl = resolveOllamaHost();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    const res = await fetch(`${ollamaUrl}/api/version`, { signal: controller.signal });
-    clearTimeout(timer);
-    checks.push({
-      name: "Ollama",
-      ok: res.ok,
-      detail: res.ok ? `Reachable at ${ollamaUrl}` : `HTTP ${res.status}`,
-    });
-  } catch {
-    checks.push({
-      name: "Ollama",
-      ok: false,
-      detail: `Not reachable at ${ollamaUrl} (install ollama or set OLLAMA_URL)`,
-    });
-  }
-
-  // 7. Session token perms (if present) — must be 0o600
+  // 6. Session token perms (if present) — must be 0o600
   const tokenPath = resolveWotannHomeSubdir("session-token.json");
   if (existsSync(tokenPath)) {
     try {
@@ -603,7 +572,7 @@ export function buildModelCatalogRows(
   statuses: readonly ProviderStatus[],
 ): readonly ModelCatalogRow[] {
   const statusByProvider = new Map(statuses.map((status) => [status.provider, status]));
-  return Object.entries(defaults).map(([provider, entry]) => {
+  return Object.entries(defaults).filter(([provider]) => !isForbiddenTrustLayerProvider(provider)).map(([provider, entry]) => {
     const status = statusByProvider.get(provider);
     const seen = new Set<string>();
     const models: ModelCatalogModel[] = [];

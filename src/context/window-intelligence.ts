@@ -155,7 +155,7 @@ export class ContextWindowIntelligence {
   private capabilityNotes?: string;
   private extendedContextEnabled = false;
 
-  constructor(provider: string = "ollama", model?: string) {
+  constructor(provider: string = "codex", model?: string) {
     this.provider = provider;
     this.model = model;
     this.totalBudget = 200_000;

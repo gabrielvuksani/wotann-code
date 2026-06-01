@@ -33,7 +33,7 @@ describe("MEGA-3 CLI command surface", () => {
     expect(sessionId).toBe("newer");
   });
 
-  it("buildModelCatalogRows includes inactive providers from provider defaults", () => {
+  it("buildModelCatalogRows excludes disabled local providers", () => {
     const rows = buildModelCatalogRows(
       {
         openai: { defaultModel: "gpt-default", oracleModel: "gpt-oracle", workerModel: "gpt-worker" },
@@ -51,14 +51,8 @@ describe("MEGA-3 CLI command surface", () => {
       ],
     );
 
-    expect(rows.map((r) => r.provider)).toEqual(["openai", "ollama"]);
+    expect(rows.map((r) => r.provider)).toEqual(["openai"]);
     expect(rows[0]?.active).toBe(true);
-    expect(rows[1]?.active).toBe(false);
-    expect(rows[1]?.models.map((m) => `${m.tier}:${m.model}`)).toEqual([
-      "oracle:qwen-big",
-      "default:gemma",
-      "worker:qwen-small",
-    ]);
   });
 
   it("detectUpgradePlan detects npm and brew installs", () => {

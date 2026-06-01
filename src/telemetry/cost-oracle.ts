@@ -11,6 +11,7 @@ import {
   getProviderDefaults,
   firstProviderKey,
 } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -50,8 +51,7 @@ interface ModelPricing {
 }
 
 // Wave A2: per-model price overrides for IDs with firm public pricing.
-// Anything else falls back to a conservative DEFAULT (remote = paid;
-// local = $0). Adding a provider in model-defaults.ts automatically
+// Anything else falls back to a conservative remote default. Adding a provider in model-defaults.ts automatically
 // extends PRICING_TABLE because we walk PROVIDER_DEFAULTS below.
 
 interface ModelPriceTuple {
@@ -80,17 +80,14 @@ const DEFAULT_REMOTE: ModelPriceTuple = {
   outputPer1k: 0.012,
   thinkingPer1k: 0.003,
 };
-const DEFAULT_LOCAL: ModelPriceTuple = { inputPer1k: 0, outputPer1k: 0, thinkingPer1k: 0 };
-// Free-tier providers: zero-cost regardless of model ID. `free` is the
-// historical Groq alias; `ollama` is the local runner.
+const ZERO_COST: ModelPriceTuple = { inputPer1k: 0, outputPer1k: 0, thinkingPer1k: 0 };
+// Keyed remote free-tier providers: zero-cost regardless of model ID.
 const FREE_PROVIDERS: ReadonlySet<string> = new Set([
-  "free",
-  "ollama",
-  "public",
+  "gemini",
   "groq",
+  "cerebras",
   "huggingface",
 ]);
-const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
 // Free model id suffixes (e.g. OpenRouter ":free" variants) — pricing-free
 // regardless of provider.
 function isFreeModel(model: string): boolean {
@@ -100,6 +97,7 @@ function isFreeModel(model: string): boolean {
 function buildPricingTable(): readonly ModelPricing[] {
   const out: ModelPricing[] = [];
   for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(providerName)) continue;
     const seen = new Set<string>();
     const candidates = [defaults.defaultModel, defaults.workerModel, defaults.oracleModel];
     for (const model of candidates) {
@@ -107,9 +105,9 @@ function buildPricingTable(): readonly ModelPricing[] {
       if (seen.has(key)) continue;
       seen.add(key);
       const override = PRICE_OVERRIDES[model];
-      const isFreeProvider = FREE_PROVIDERS.has(providerName) || LOCAL_PROVIDERS.has(providerName);
-      const fallback = isFreeProvider || isFreeModel(model) ? DEFAULT_LOCAL : DEFAULT_REMOTE;
-      const tuple = override ?? fallback;
+      const isFreeProvider = FREE_PROVIDERS.has(providerName);
+      const fallback = isFreeProvider || isFreeModel(model) ? ZERO_COST : DEFAULT_REMOTE;
+      const tuple = isFreeProvider ? ZERO_COST : (override ?? fallback);
       out.push({
         provider: providerName as ProviderName,
         model,
@@ -181,6 +179,7 @@ export class CostOracle {
    * Estimate cost of a task for a specific provider/model.
    */
   estimateTaskCost(task: string, provider: ProviderName, model: string): CostEstimate {
+    assertRemoteProvider(provider);
     const profile = profileTask(task);
     const pricing = PRICING_TABLE.find((p) => p.provider === provider && p.model === model);
 
@@ -244,6 +243,7 @@ export class CostOracle {
     // literal fallback (was `?? "ollama"` pre-2026-05-17 cleanup).
     const resolvedProvider: ProviderName = (options?.provider ??
       firstProviderKey()) as ProviderName;
+    assertRemoteProvider(resolvedProvider);
     const defaults = getProviderDefaults(resolvedProvider);
     const resolvedModel = options?.model ?? defaults.defaultModel;
 
@@ -302,5 +302,11 @@ export class CostOracle {
       relativeCost: minCost > 0 ? e.estimatedCostUsd / minCost : e.estimatedCostUsd === 0 ? 0 : 1,
       isCheapest: e.estimatedCostUsd === minCost,
     }));
+  }
+}
+
+function assertRemoteProvider(provider: ProviderName): void {
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`cost-oracle: ${provider} is disabled in the WOTANN trust layer`);
   }
 }

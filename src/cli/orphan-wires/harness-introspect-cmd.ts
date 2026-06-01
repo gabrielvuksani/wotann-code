@@ -1,6 +1,6 @@
 /**
  * `wotann ow harness-introspect` — print a self-audit of the WOTANN
- * installation. Provider configuration, free-tier readiness,
+ * installation. Provider configuration, keyed remote readiness,
  * capabilities present on disk, CLI surface, MCP handler count, skill
  * inventory, feature flags.
  *
@@ -27,7 +27,7 @@ interface IntrospectOpts {
 export function registerHarnessIntrospectWire(parent: Command): void {
   parent
     .command("harness-introspect")
-    .description("Self-audit: providers, free tier, capabilities, CLI/MCP/skills")
+    .description("Self-audit: providers, keyed remotes, capabilities, CLI/MCP/skills")
     .option("--json", "Emit as JSON", false)
     .option("--md", "Emit as Markdown", false)
     .option("--root <dir>", "Workspace root (default: cwd)")

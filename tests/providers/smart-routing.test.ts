@@ -80,4 +80,23 @@ describe("smart routing", () => {
     expect(result.lane).toBe("strong");
     expect(result.decision.provider).toBe("mistral");
   });
+
+  it("rejects an explicit local provider", () => {
+    expect(() =>
+      resolveSmartRoute({
+        availableProviders: new Set(["ollama"]),
+        explicitProvider: "ollama",
+        task: utilityTask,
+      }),
+    ).toThrow('provider "ollama" is disabled');
+  });
+
+  it("does not synthesize a route from a local-only snapshot", () => {
+    expect(() =>
+      resolveSmartRoute({
+        availableProviders: new Set(["ollama"]),
+        task: utilityTask,
+      }),
+    ).toThrow("no healthy configured providers");
+  });
 });

@@ -99,11 +99,9 @@ describe("Architect/Editor Pipeline", () => {
       expect(pair).toBeNull();
     });
 
-    it("selects hybrid pair when copilot and ollama available", () => {
+    it("does not select a local hybrid pair", () => {
       const pair = selectModelPair(new Set(["copilot", "ollama"]) as ReadonlySet<any>);
-      expect(pair).not.toBeNull();
-      expect(pair?.architect.provider).toBe("copilot");
-      expect(pair?.editor.provider).toBe("ollama");
+      expect(pair).toBeNull();
     });
   });
 });

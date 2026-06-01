@@ -44,30 +44,23 @@ import { buildFirstRunRunner } from "./first-run-runner-factory.js";
 
 /**
  * Translate the existing `discoverProviders()` snapshot into the
- * wizard's `ProviderAvailability` shape (`Record<rungId, boolean>`).
+ * wizard's `ProviderAvailability` shape (`Record<rungProbe, boolean>`).
  *
  * `discoverProviders()` keys by canonical provider names (anthropic,
- * openai, etc.) — those happen to match the rung ids that
- * `provider-ladder.ts` uses. For rungs not represented in the
- * discovery output (subscription detectors, BYOK paths), we default
- * to `false` so the wizard hides them rather than implying they're
- * available.
+ * openai, etc.). The ladder selection API consumes probe keys, so
+ * each remotely eligible rung maps its probe to whether discovery
+ * verified the corresponding provider. Historical local rows remain
+ * unavailable.
  */
 async function buildAvailabilityFromDiscovery(): Promise<ProviderAvailability> {
   const detected = await discoverProviders();
-  // discoverProviders() returns ONLY providers it could verify
-  // credentials for, so presence in the array = available. The
-  // always-on "public" entry returned by discoverProviders is
-  // intentionally NOT mapped onto a curated ladder rung — it lives
-  // outside the 12-rung ladder so the welcome banner ("no API keys
-  // detected — using free public tier") only fires when no real
-  // provider is configured. The wizard's `hasRealProvider` derivation
-  // also reads ladder probes only, so the public tier never trips
-  // that flag falsely.
+  // discoverProviders() returns only providers whose remote
+  // credentials could be verified, so presence in the array means
+  // available. Local compatibility rows are explicitly quarantined.
   const detectedIds = new Set(detected.map((p) => p.provider));
   const map: Record<string, boolean> = {};
   for (const rung of PROVIDER_LADDER) {
-    map[rung.id] = detectedIds.has(rung.id as never);
+    map[rung.probe] = !rung.fullyLocal && detectedIds.has(rung.id as never);
   }
   return map;
 }

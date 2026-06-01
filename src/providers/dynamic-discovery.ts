@@ -6,7 +6,6 @@
  * - OpenAI: GET /v1/models
  * - Anthropic: GET /v1/models (rich capabilities)
  * - Google Gemini: GET /v1beta/models
- * - Ollama: GET /api/tags (local, no auth)
  * - GitHub Copilot: GET /catalog/models
  */
 
@@ -27,7 +26,6 @@ interface ProviderCredentials {
   readonly openaiKey?: string;
   readonly geminiKey?: string;
   readonly githubToken?: string;
-  readonly ollamaHost?: string;
   readonly groqKey?: string;
 }
 
@@ -40,12 +38,6 @@ export async function discoverModels(
 ): Promise<readonly DiscoveredModel[]> {
   const promises: Promise<readonly DiscoveredModel[]>[] = [];
 
-  if (creds.ollamaHost || isOllamaRunning()) {
-    const { resolveOllamaHost } = await import("./ollama-host.js");
-    // Round 8: route through resolveOllamaHost so OLLAMA_HOST env var
-    // is honored even when no per-credential override is supplied.
-    promises.push(discoverOllamaModels(creds.ollamaHost ?? resolveOllamaHost()));
-  }
   if (creds.anthropicKey) {
     promises.push(discoverAnthropicModels(creds.anthropicKey));
   }
@@ -70,47 +62,6 @@ export async function discoverModels(
     }
   }
   return models;
-}
-
-// ── Ollama (Local) ────────────────────────────────────
-
-async function discoverOllamaModels(host: string): Promise<readonly DiscoveredModel[]> {
-  try {
-    const resp = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(5000) });
-    if (!resp.ok) return [];
-    const data = (await resp.json()) as {
-      models?: Array<{
-        name: string;
-        details?: { parameter_size?: string; family?: string; quantization_level?: string };
-      }>;
-    };
-    return (data.models ?? []).map((m) => ({
-      id: m.name,
-      name: m.name.split(":")[0] ?? m.name,
-      provider: "ollama",
-      capabilities: ["chat", "completion"],
-      tier: "free",
-      maxInputTokens: guessOllamaContext(m.details?.parameter_size),
-    }));
-  } catch {
-    return [];
-  }
-}
-
-function guessOllamaContext(paramSize?: string): number {
-  if (!paramSize) return 8192;
-  const num = parseFloat(paramSize);
-  if (num >= 70) return 131072;
-  if (num >= 27) return 131072;
-  if (num >= 8) return 131072;
-  return 8192;
-}
-
-function isOllamaRunning(): boolean {
-  // Synchronous check not available with fetch; this is an optimistic
-  // pre-flight — the actual async fetch call downstream handles the
-  // connect failure via its own timeout and error path.
-  return true;
 }
 
 // ── Anthropic ─────────────────────────────────────────

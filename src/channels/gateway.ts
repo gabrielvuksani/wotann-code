@@ -93,7 +93,8 @@ export type AgentOutboundMessageResult =
         | "channel_not_allowed"
         | "adapter_not_connected"
         | "missing_recipient_for_pairing"
-        | "pairing_required";
+        | "pairing_required"
+        | "taint_denied";
       readonly pairingCode?: string;
     };
 
@@ -137,6 +138,7 @@ export interface DeviceNode {
 
 export interface GatewayConfig {
   readonly requirePairing: boolean;
+  readonly requireOutboundAuthorization: boolean;
   readonly pairingCodeTTL: number;
   readonly maxQueueSize: number;
   readonly allowedChannels: readonly ChannelType[];
@@ -144,10 +146,23 @@ export interface GatewayConfig {
 
 const DEFAULT_CONFIG: GatewayConfig = {
   requirePairing: true,
+  requireOutboundAuthorization: false,
   pairingCodeTTL: 5 * 60 * 1000, // 5 minutes
   maxQueueSize: 100,
   allowedChannels: ["telegram", "slack", "discord", "webchat", "cli"],
 };
+
+export interface ChannelOutboundPayload {
+  readonly channelType: ChannelType;
+  readonly channelId: string;
+  readonly content: string;
+  readonly replyTo?: string;
+  readonly purpose: "send" | "agent-message" | "broadcast" | "response";
+}
+
+export type ChannelOutboundAuthorizer = (
+  payload: ChannelOutboundPayload,
+) => Promise<{ readonly ok: boolean; readonly reason?: string }>;
 
 export class ChannelGateway {
   private readonly config: GatewayConfig;
@@ -157,6 +172,7 @@ export class ChannelGateway {
   private devices: Map<string, DeviceNode> = new Map();
   private messageQueue: ChannelMessage[] = [];
   private messageHandler: ((message: ChannelMessage) => Promise<string>) | null = null;
+  private outboundAuthorizer: ChannelOutboundAuthorizer | null = null;
 
   // Route-policy engine (optional). When present, every inbound message
   // is gated by the per-channel policy: pairing rules, rate limits, and
@@ -259,6 +275,10 @@ export class ChannelGateway {
    */
   setMessageHandler(handler: (message: ChannelMessage) => Promise<string>): void {
     this.messageHandler = handler;
+  }
+
+  setOutboundAuthorizer(authorizer: ChannelOutboundAuthorizer): void {
+    this.outboundAuthorizer = authorizer;
   }
 
   /**
@@ -389,6 +409,9 @@ export class ChannelGateway {
   ): Promise<boolean> {
     const adapter = this.adapters.get(channelType);
     if (!adapter?.connected) return false;
+    if (!(await this.authorizeOutbound({ channelType, channelId, content, replyTo, purpose: "send" }))) {
+      return false;
+    }
     return adapter.send(channelId, content, replyTo);
   }
 
@@ -421,6 +444,17 @@ export class ChannelGateway {
       }
     }
 
+    if (
+      !(await this.authorizeOutbound({
+        channelType: request.channelType,
+        channelId: request.channelId,
+        content: request.content,
+        replyTo: request.replyTo,
+        purpose: "agent-message",
+      }))
+    ) {
+      return { ok: false, reason: "taint_denied" };
+    }
     const sent = await adapter.send(request.channelId, request.content, request.replyTo);
     if (!sent) return { ok: false, reason: "adapter_not_connected" };
     return {
@@ -454,6 +488,16 @@ export class ChannelGateway {
     const sent: ChannelType[] = [];
     for (const [type, adapter] of this.adapters) {
       if (adapter.connected) {
+        if (
+          !(await this.authorizeOutbound({
+            channelType: type,
+            channelId: "broadcast",
+            content,
+            purpose: "broadcast",
+          }))
+        ) {
+          continue;
+        }
         const ok = await adapter.send("broadcast", content);
         if (ok) sent.push(type);
       }
@@ -587,6 +631,21 @@ export class ChannelGateway {
 
         const adapter = this.adapters.get(message.channelType);
         if (adapter?.connected) {
+          const authorized = await this.authorizeOutbound({
+            channelType: message.channelType,
+            channelId: message.channelId,
+            content: response,
+            replyTo: message.id,
+            purpose: "response",
+          });
+          if (!authorized) {
+            await adapter.send(
+              message.channelId,
+              "denied: outbound_authorization_required",
+              message.id,
+            );
+            return;
+          }
           await adapter.send(message.channelId, response, message.id);
         } else {
           // Queue for later delivery
@@ -604,6 +663,15 @@ export class ChannelGateway {
       this.messageQueue.shift();
     }
     this.messageQueue.push(message);
+  }
+
+  private async authorizeOutbound(payload: ChannelOutboundPayload): Promise<boolean> {
+    if (!this.outboundAuthorizer) return !this.config.requireOutboundAuthorization;
+    try {
+      return (await this.outboundAuthorizer(payload)).ok;
+    } catch {
+      return false;
+    }
   }
 }
 

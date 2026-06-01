@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { discoverProviders, formatFullStatus, discoverOllamaModels } from "../../src/providers/discovery.js";
+import { discoverProviders, formatFullStatus } from "../../src/providers/discovery.js";
 
 // Suppress Claude CLI detection so tests don't depend on local CLI install.
 const NO_CLI = { checkClaudeCli: () => false } as const;
@@ -8,23 +8,12 @@ describe("Provider Discovery", () => {
   beforeEach(() => {
     // Clear all provider env vars.
     //
-    // Round 9 fix (Quality Bar #13): point OLLAMA_HOST at an
-    // unreachable URL so `discoverProviders` doesn't pick up the
-    // dev's actual local Ollama install. Previously this test
-    // blanked OLLAMA_URL/OLLAMA_HOST to "" which falls through to
-    // the default "127.0.0.1:11434" probe — and on a developer
-    // machine running Ollama, that probe succeeds and silently
-    // injects an unexpected provider, breaking the
-    // "no providers configured" + "ollama inactive" assertions.
-    // Using port 99999 forces a connection-refused on every host.
     vi.stubEnv("ANTHROPIC_API_KEY", "");
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("GH_TOKEN", "");
     vi.stubEnv("GITHUB_TOKEN", "");
-    vi.stubEnv("OLLAMA_URL", "http://127.0.0.1:99999");
-    vi.stubEnv("OLLAMA_HOST", "http://127.0.0.1:99999");
     vi.stubEnv("AZURE_OPENAI_API_KEY", "");
     vi.stubEnv("AZURE_OPENAI_ENDPOINT", "");
     vi.stubEnv("AWS_REGION", "");
@@ -43,12 +32,6 @@ describe("Provider Discovery", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("CODEX_HOME", "");
     vi.stubEnv("CODEX_AUTH_JSON_PATH", "/nonexistent/path");
-    // Free public tier (Pollinations.ai anonymous endpoint) is
-    // always-on by design. Disable it for the bare-no-keys
-    // assertions below so the test still pins "no providers
-    // configured" semantics. Coverage of the public tier itself
-    // lives in tests/providers/public-free-tier.test.ts.
-    vi.stubEnv("WOTANN_DISABLE_PUBLIC", "1");
   });
 
   afterEach(() => {
@@ -192,12 +175,8 @@ describe("Provider Discovery", () => {
       const detected = await discoverProviders(NO_CLI);
       const statuses = formatFullStatus(detected);
 
-      // Provider consolidation: 21 → 10 first-class providers
-      // (anthropic, openai, codex, copilot, ollama, gemini, openrouter,
-      // huggingface, nvidia, public). Long-tail providers reach through
-      // OpenRouter; "public" is the always-on Pollinations.ai
-      // anonymous tier so a bare install still has chat.
-      expect(statuses.length).toBe(10);
+      // Picker-visible trust layer: authenticated remote processors only.
+      expect(statuses.length).toBe(8);
 
       // Anthropic should be active
       const anthropic = statuses.find((s) => s.provider === "anthropic");
@@ -211,16 +190,9 @@ describe("Provider Discovery", () => {
       const nvidia = statuses.find((s) => s.provider === "nvidia");
       expect(nvidia?.available).toBe(false);
 
-      // Others should be inactive
-      const ollama = statuses.find((s) => s.provider === "ollama");
-      expect(ollama?.available).toBe(false);
+      expect(statuses.find((s) => s.provider === "ollama")).toBeUndefined();
+      expect(statuses.find((s) => s.provider === "public")).toBeUndefined();
     });
   });
 
-  describe("discoverOllamaModels", () => {
-    it("returns empty array when Ollama is not running", async () => {
-      const models = await discoverOllamaModels("http://localhost:99999");
-      expect(models).toEqual([]);
-    });
-  });
 });

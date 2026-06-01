@@ -22,6 +22,7 @@ import {
 } from "./capability-equalizer.js";
 // (session-5 cleanup: unused adapter re-exports removed)
 import { preserveVariantTag } from "./discovery.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -115,6 +116,7 @@ export class ModelSwitcher {
     toModel: string,
     context: SwitchContext,
   ): ModelSwitchResult {
+    assertTrustLayerProvider(toProvider);
     const fromProvider = session.provider;
     const fromModel = session.model;
     const warnings: string[] = [];
@@ -185,6 +187,14 @@ export class ModelSwitcher {
     toProvider: ProviderName | string,
     toModel: string,
   ): SwitchCompatibility {
+    if (isForbiddenTrustLayerProvider(toProvider as ProviderName)) {
+      return {
+        compatible: false,
+        gaps: [],
+        criticalGaps: [],
+        recommendation: `Switch blocked: ${toProvider} is disabled in the WOTANN trust layer`,
+      };
+    }
     const gaps = this.equalizer.computeGaps(fromProvider, fromModel, toProvider, toModel);
     const criticalGaps = gaps.filter((g) =>
       CRITICAL_CAPABILITIES.includes(g.capability) && g.targetStatus === "unavailable",
@@ -284,7 +294,9 @@ export class ModelSwitcher {
     currentModel: string,
     availableTargets: readonly { provider: ProviderName; model: string; label: string }[],
   ): readonly SwitchOption[] {
-    return availableTargets.map((target) => {
+    return availableTargets
+      .filter((target) => !isForbiddenTrustLayerProvider(target.provider))
+      .map((target) => {
       // Skip the current model — no point switching to itself
       if (target.provider === currentProvider && target.model === currentModel) {
         return {
@@ -308,7 +320,7 @@ export class ModelSwitcher {
         compatible: compat.compatible,
         recommendation: compat.recommendation,
       };
-    });
+      });
   }
 
   /**
@@ -405,6 +417,12 @@ export class ModelSwitcher {
 }
 
 // ── Pure Utility Functions ─────────────────────────────
+
+function assertTrustLayerProvider(provider: ProviderName): void {
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`model-switcher: ${provider} is disabled in the WOTANN trust layer`);
+  }
+}
 
 function getTransportFamily(provider: ProviderName | string): TransportFamily {
   if (ANTHROPIC_FAMILY_PROVIDERS.has(provider)) return "anthropic";

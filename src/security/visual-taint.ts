@@ -1,5 +1,5 @@
 import type { OCRResult } from "../computer-use/perception-engine.js";
-import type { ProvenanceTracker, SourceSummary } from "./provenance-tracker.js";
+import type { ProvenanceSourceRegistrar, SourceSummary } from "./provenance-tracker.js";
 
 export type VisualTaintLane = "ocr" | "dom" | "ax";
 
@@ -22,7 +22,7 @@ const ACTION_IMPERATIVE =
   /\b(?:approve|click|copy|delete|disclose|download|enter|execute|ignore|install|navigate|open|paste|post|run|send|share|submit|transfer|type|upload)\b/i;
 
 export function registerOcrSource(
-  tracker: ProvenanceTracker,
+  tracker: ProvenanceSourceRegistrar,
   ocr: OCRResult,
 ): readonly SourceSummary[] {
   const summaries: SourceSummary[] = [];

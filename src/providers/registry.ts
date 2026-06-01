@@ -9,7 +9,6 @@ import { createAnthropicAdapter } from "./anthropic-adapter.js";
 import { createAnthropicCliAdapter } from "./claude-cli-backend.js";
 import { createCodexAdapter } from "./codex-adapter.js";
 import { createCopilotAdapter } from "./copilot-adapter.js";
-import { createOllamaAdapter } from "./ollama-adapter.js";
 import { createOpenAIAdapter, createOpenAICompatAdapter } from "./openai-compat-adapter.js";
 import {
   createAzureOpenAIAdapter,
@@ -19,11 +18,11 @@ import {
 import { createGeminiNativeAdapter } from "./gemini-native-adapter.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
 import { createOpenCodeSstAdapter } from "./opencode-sst-adapter.js";
-import { createPublicTierFallbackChain } from "./public-tier/fallback-chain.js";
 import { ModelRouter } from "./model-router.js";
 import { RateLimitManager } from "./rate-limiter.js";
 import { AgentBridge } from "../core/agent-bridge.js";
 import { AccountPool } from "./account-pool.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 import { getModelContextConfig, isExtendedContextEnabled } from "../context/limits.js";
 import {
   loadRuntimeProviderDefaults,
@@ -34,7 +33,7 @@ import {
 // 2026-05-23: prepublish-check Gate 4 (dist-all-providers) scans the
 // bundled dist/providers/registry.js for literal provider name strings.
 // The OpenAI-compatible providers (mistral, deepseek, perplexity, xai,
-// together, fireworks, sambanova, groq) are constructed dynamically via
+// together, fireworks, sambanova, groq, nvidia) are constructed dynamically via
 // createOpenAICompatAdapter — their names don't appear in this file
 // without explicit reference. This constant exposes them as a build-
 // time constant the gate can grep-match.
@@ -43,10 +42,10 @@ export const KNOWN_PROVIDER_NAMES = [
   "openai",
   "codex",
   "copilot",
-  "ollama",
-  "free",
   "gemini",
   "huggingface",
+  "openrouter",
+  "nvidia",
   "mistral",
   "deepseek",
   "perplexity",
@@ -75,7 +74,6 @@ export function createProviderInfrastructure(
   options: ProviderInfrastructureOptions = {},
 ): ProviderInfrastructure {
   const adapters = new Map<ProviderName, ProviderAdapter>();
-  const ollamaModels: string[] = [];
   const resolvedAccountPool = accountPool ?? new AccountPool();
   if (!accountPool && resolvedAccountPool.size() === 0) {
     resolvedAccountPool.discoverFromEnv();
@@ -109,6 +107,7 @@ export function createProviderInfrastructure(
 
   for (const auth of auths) {
     if (adapters.has(auth.provider)) continue;
+    if (auth.method === "local" || isForbiddenTrustLayerProvider(auth.provider)) continue;
 
     switch (auth.provider) {
       case "anthropic":
@@ -142,10 +141,6 @@ export function createProviderInfrastructure(
         break;
       case "copilot":
         adapters.set("copilot", createCopilotAdapter(auth.token));
-        break;
-      case "ollama":
-        adapters.set("ollama", createOllamaAdapter(auth.token, auth.models));
-        ollamaModels.push(...auth.models);
         break;
       case "gemini":
         // S3-1: use the native Gemini adapter instead of the
@@ -208,44 +203,6 @@ export function createProviderInfrastructure(
           }),
         );
         break;
-      case "public": {
-        // Free public tier — multi-endpoint fallback chain.
-        //
-        // Wired through createPublicTierFallbackChain() which orders
-        // dedicated anonymous adapters by priority:
-        //   1. Pollinations (text.pollinations.ai/openai, no key)
-        //   2. AI Horde     (oai.aihorde.net, anonymous key 0000000000)
-        //   3. HuggingFace  (no anonymous tier — honest stub, skipped)
-        //
-        // When the first adapter returns 429/queue-full, the chain
-        // falls through to the next anonymous endpoint automatically.
-        // Capabilities are the UNION of participating adapters so the
-        // model-router doesn't under-promise (Pollinations supports
-        // tools even though Horde doesn't).
-        //
-        // Each adapter has its own evidence-cited file under
-        // src/providers/public-tier/ — see those for the source URLs.
-        // Default model preserved as `PROVIDER_DEFAULTS["public"]!.defaultModel`
-        // so existing callers / tests / model-router behavior is unchanged.
-        const chain = createPublicTierFallbackChain();
-        const fallbackAdapter: ProviderAdapter = {
-          id: "public",
-          name: "public",
-          transport: "chat_completions",
-          capabilities: chain.capabilities,
-          query: (opts) => chain.query(opts),
-          listModels: async () => {
-            const fromChain = await chain.listModels();
-            if (fromChain.length > 0) return fromChain;
-            // Honor the discovered models override even when chain
-            // adapters all returned empty (offline / sandbox case).
-            return auth.models.length > 0 ? auth.models : ["openai"];
-          },
-          isAvailable: async () => true,
-        };
-        adapters.set("public", fallbackAdapter);
-        break;
-      }
       case "openrouter":
         // OpenRouter cross-surface gap (independent v9 audit Gap-1):
         // OpenRouter was offered to users in iOS PairingProviderConfig,
@@ -408,7 +365,7 @@ export function createProviderInfrastructure(
   }
 
   const availableProviders = new Set(adapters.keys());
-  const router = new ModelRouter({ availableProviders, ollamaModels });
+  const router = new ModelRouter({ availableProviders, ollamaModels: [] });
   const rateLimiter = new RateLimitManager([...availableProviders]);
   const bridge = new AgentBridge({
     adapters,

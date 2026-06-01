@@ -6,8 +6,7 @@
  * 2. Codex/ChatGPT: PKCE browser flow via auth.openai.com, stores to ~/.codex/auth.json
  * 3. GitHub Copilot: device code flow (shows code, user enters in browser)
  * 4. Gemini: opens browser to AI Studio API key page (user copies key)
- * 5. Ollama: no login needed — verifies server and suggests models
- * 6. OpenAI-compatible API providers: env var check + instructions
+ * 5. OpenAI-compatible API providers: env var check + instructions
  *
  * PORT FALLBACK: If the OAuth callback port is taken (18920-18930),
  * the browser flow falls back to device code flow automatically.
@@ -405,63 +404,12 @@ async function loginApiKeyProvider(provider: string): Promise<LoginResult> {
 // ── Ollama Check ───────────────────────────────────────────
 
 async function loginOllama(): Promise<LoginResult> {
-  console.log(chalk.dim("  Checking Ollama status...\n"));
-
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    const { ollamaUrl } = await import("../providers/ollama-host.js");
-    const response = await fetch(ollamaUrl("/api/tags"), { signal: controller.signal });
-    clearTimeout(timeout);
-
-    if (response.ok) {
-      const data = (await response.json()) as {
-        models?: readonly { name: string; size: number }[];
-      };
-      const models = data.models ?? [];
-      const modelCount = models.length;
-
-      console.log(chalk.green(`  Ollama is running with ${modelCount} model(s):`));
-      for (const m of models.slice(0, 10)) {
-        const sizeGB = (m.size / 1e9).toFixed(1);
-        console.log(chalk.dim(`    - ${m.name} (${sizeGB}GB)`));
-      }
-
-      if (modelCount === 0) {
-        console.log(chalk.yellow("\n  No models installed. Recommended for coding:"));
-        console.log(
-          chalk.dim("    ollama pull qwen3-coder-next    # 80B MoE, best coding (18GB VRAM)"),
-        );
-        console.log(
-          chalk.dim("    ollama pull qwen3.5:27b         # multimodal, 256K context (20GB)"),
-        );
-        console.log(chalk.dim("    ollama pull devstral:24b         # fast coding agent (16GB)"));
-        console.log(chalk.dim("    ollama pull qwen3-coder:7b       # entry level (5GB)"));
-      }
-
-      return {
-        provider: "ollama",
-        success: true,
-        message: `Ollama is running with ${modelCount} model(s). No login needed.`,
-        method: "local-check",
-      };
-    }
-  } catch {
-    // Not running
-  }
-
-  console.log(chalk.yellow("  Ollama is not running."));
-  console.log(chalk.dim("\n  Install:  https://ollama.ai"));
-  console.log(chalk.dim("  Start:    ollama serve"));
-  console.log(chalk.dim("  Pull:     ollama pull qwen3-coder-next"));
-  console.log(chalk.dim("  Verify:   ollama list\n"));
-
   return {
     provider: "ollama",
     success: false,
     message:
-      "Ollama is not running. Install from https://ollama.ai, then: ollama serve && ollama pull qwen3-coder-next",
-    method: "local-check",
+      "Local models are disabled in the WOTANN trust layer. Configure a remote subscription or API key.",
+    method: "disabled",
   };
 }
 
@@ -571,7 +519,6 @@ export async function runLogin(provider?: string, options: RunLoginOptions = {})
   console.log(chalk.dim("           wotann login codex"));
   console.log(chalk.dim("           wotann login copilot"));
   console.log(chalk.dim("           wotann login gemini"));
-  console.log(chalk.dim("           wotann login ollama"));
   console.log(chalk.dim("           wotann login nvidia"));
   console.log(chalk.dim("           wotann login huggingface\n"));
 }

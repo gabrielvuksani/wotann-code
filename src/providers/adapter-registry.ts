@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { BillingType, ProviderAuth, ProviderName } from "../core/types.js";
 import type { ProviderCapabilities } from "./types.js";
 import { type ProviderDefault, PROVIDER_DEFAULTS } from "./model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 const providerNameSchema = z
   .string()
@@ -103,6 +104,14 @@ export function loadRuntimeProviderDefaults(
       skipped.push({ name: entry, reason: parsed.reason });
       continue;
     }
+    if (isForbiddenTrustLayerProvider(parsed.manifest.provider as ProviderName)) {
+      skipped.push({ name: entry, reason: "provider is disabled in the WOTANN trust layer" });
+      continue;
+    }
+    if (parsed.manifest.auth.type === "none") {
+      skipped.push({ name: entry, reason: "unauthenticated provider endpoints are disabled" });
+      continue;
+    }
     if (PROVIDER_DEFAULTS[parsed.manifest.provider] && !options.allowOverride) {
       skipped.push({ name: entry, reason: "refuses to override built-in provider defaults" });
       continue;
@@ -166,17 +175,7 @@ function resolveRuntimeProviderAuth(
   | { readonly ok: true; readonly auth: ProviderAuth }
   | { readonly ok: false; readonly reason: string } {
   if (manifest.auth.type === "none") {
-    return {
-      ok: true,
-      auth: {
-        provider: manifest.provider,
-        method: "local",
-        token: "",
-        billing: manifest.billing ?? "free",
-        label: manifest.label,
-        models: manifest.models,
-      },
-    };
+    return { ok: false, reason: "unauthenticated provider endpoints are disabled" };
   }
   const token = env[manifest.auth.envKey];
   if (typeof token !== "string" || token.length === 0) {

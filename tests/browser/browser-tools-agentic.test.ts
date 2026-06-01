@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   dispatchBrowserTool,
   type BrowserAgenticDep,
+  type BrowserDep,
   type BrowserToolName,
 } from "../../src/browser/browser-tools.js";
 import {
@@ -46,7 +47,21 @@ const dispatch = async (
   tool: BrowserToolName,
   input: Record<string, unknown>,
   agentic?: BrowserAgenticDep,
-) => dispatchBrowserTool(tool, input, agentic ? { agentic } : {});
+) =>
+  dispatchBrowserTool(
+    tool,
+    input,
+    agentic ? { agentic, taint: allowTaint } : {},
+  );
+
+const allowTaint = {
+  coordinator: {
+    authorize: async () => ({ authorized: true }),
+    verifyExecution: () => ({ ok: true }),
+  },
+  sessionId: "browser-agentic-test",
+  cwd: "/work",
+} as unknown as NonNullable<BrowserDep["taint"]>;
 
 describe("dispatchBrowserTool — browser.plan", () => {
   it("returns an array of plan step summaries when a planner is wired", async () => {
@@ -89,6 +104,60 @@ describe("dispatchBrowserTool — browser.plan", () => {
 });
 
 describe("dispatchBrowserTool — browser.spawn_tab", () => {
+  it("denies registry mutation when the taint policy is not wired", async () => {
+    const registry = createTabRegistry({ now: deterministicClock() });
+    const result = await dispatchBrowserTool(
+      "browser.spawn_tab",
+      { ownership: "agent", url: "https://example.com" },
+      { agentic: { tabRegistry: registry, spawnTabId: () => "blocked-tab" } },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: "not_configured",
+      detail: "browser mutation taint policy is unavailable",
+    });
+    expect(registry.get("blocked-tab")).toBeNull();
+  });
+
+  it("binds ownership, destination, and task before registry mutation", async () => {
+    const registry = createTabRegistry({ now: deterministicClock() });
+    const authorized: unknown[] = [];
+    const taint = {
+      coordinator: {
+        authorize: async (input: unknown) => {
+          authorized.push(input);
+          return { authorized: true };
+        },
+        verifyExecution: () => ({ ok: true }),
+      },
+      sessionId: "browser-agentic-binding",
+      cwd: "/work",
+    } as unknown as NonNullable<BrowserDep["taint"]>;
+
+    const result = await dispatchBrowserTool(
+      "browser.spawn_tab",
+      { ownership: "agent", url: "https://example.com", taskId: "task-42" },
+      { agentic: { tabRegistry: registry, spawnTabId: () => "bound-tab" }, taint },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(authorized).toEqual([
+      {
+        sessionId: "browser-agentic-binding",
+        action: {
+          tool: "browser.spawn_tab",
+          args: {
+            ownership: "agent",
+            url: "https://example.com",
+            taskId: "task-42",
+          },
+          cwd: "/work",
+        },
+      },
+    ]);
+  });
+
   it("creates a user tab and registers it in the registry", async () => {
     const registry = createTabRegistry({ now: deterministicClock() });
     const agentic: BrowserAgenticDep = {

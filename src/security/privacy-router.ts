@@ -1,8 +1,8 @@
 /**
  * Privacy Router — Strip PII before routing to cloud providers (DX1).
  *
- * Follows the NemoClaw pattern: local models receive full data (no PII
- * risk), cloud providers receive stripped data by default. Policies are
+ * Cloud providers receive stripped data by default. Disabled local-model
+ * identifiers are blocked rather than treated as a privileged route. Policies are
  * configurable per provider and per content type.
  *
  * Features:
@@ -12,6 +12,8 @@
  * - Full audit trail with statistics
  * - Luhn validation for credit card numbers
  */
+
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Public Types ──────────────────────────────────────
 
@@ -74,15 +76,15 @@ export interface ProviderPrivacyPolicy {
 
 /**
  * Default policies for known providers.
- * Local inference providers get full data. Cloud providers get stripped.
+ * Disabled local inference providers are blocked. Cloud providers get stripped.
  */
 const DEFAULT_POLICIES: Readonly<Record<string, PrivacyPolicy>> = {
-  // Local providers — no PII risk
-  ollama: "full",
-  "llama.cpp": "full",
-  lmstudio: "full",
-  localai: "full",
-  jan: "full",
+  // Legacy local identifiers are blocked.
+  ollama: "local-only",
+  "llama.cpp": "local-only",
+  lmstudio: "local-only",
+  localai: "local-only",
+  jan: "local-only",
   // Cloud providers — strip by default
   openai: "stripped",
   anthropic: "stripped",
@@ -231,6 +233,9 @@ export class PrivacyRouter {
    * Set the privacy policy for a specific provider.
    */
   setPolicy(provider: string, policy: PrivacyPolicy): void {
+    if (policy === "full" && isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`privacy-router: ${provider} is disabled in the WOTANN trust layer`);
+    }
     this.policies.set(provider, policy);
   }
 
@@ -359,7 +364,7 @@ export class PrivacyRouter {
       policy.trustLevel === "full" ? "full" :
       policy.trustLevel === "anonymized" ? "local-only" :
       "stripped";
-    this.policies.set(policy.provider, mapped);
+    this.setPolicy(policy.provider, mapped);
   }
 
   // ── Private ─────────────────────────────────────────

@@ -40,14 +40,14 @@ describe("DreamServer tier-1 primitives", () => {
     expect(parseServiceManifestV1({ schemaVersion: 2 }).ok).toBe(false);
   });
 
-  it("scrubs PII for cloud providers but leaves local providers untouched", () => {
+  it("scrubs PII even when a disabled local-provider identifier is supplied", () => {
     const text = "email me at gabriel@example.com with SSN 123-45-6789";
     expect(isLocalInferenceProvider("ollama")).toBe(true);
     expect(scrubPiiForProvider(text, "ollama")).toMatchObject({
       localProvider: true,
-      redacted: false,
-      content: text,
+      redacted: true,
     });
+    expect(scrubPiiForProvider(text, "ollama").content).not.toContain("gabriel@example.com");
     const cloud = scrubPiiForProvider(text, "openai");
     expect(cloud.localProvider).toBe(false);
     expect(cloud.redacted).toBe(true);

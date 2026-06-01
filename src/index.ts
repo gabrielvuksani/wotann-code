@@ -833,7 +833,7 @@ program
 program
   .command("init")
   .description("Initialize .wotann/ workspace")
-  .option("--free", "Free-tier setup: Ollama primary + free cloud overflow")
+  .option("--free", "Legacy alias; requires a BYO remote subscription or API key")
   .option("--minimal", "Core only (agent loop + 1 provider)")
   .option("--advanced", "Full control over every step")
   .option("--reset", "Reset workspace to defaults")
@@ -953,7 +953,7 @@ program
 
 program
   .command("login [provider]")
-  .description("Authenticate with a provider (anthropic, codex, copilot, gemini, ollama, openai)")
+  .description("Authenticate with a remote provider (anthropic, codex, copilot, gemini, openai)")
   .option(
     "--mode <mode>",
     "Auth mode for Anthropic (SB-07): 'personal' (OAuth-via-Claude-Code, personal use only) or 'business' (Anthropic API key, TOS-compliant for products)",
@@ -1286,9 +1286,8 @@ program
 // ── wotann model-info (small-model amplifier introspection) ──────
 // Surfaces what the harness knows about a given model id: size tier,
 // param-count heuristic, amplifier profile, recommended AmplifierConfig.
-// Pure local lookup — no daemon round-trip. Useful before pulling a
-// model from Ollama so users know how much scaffolding the harness
-// will apply.
+// Pure local lookup — no daemon round-trip. Retained as architecture
+// introspection while local-runtime execution is removed.
 program
   .command("model-info <modelId>")
   .description("Show size tier + amplifier profile + recommended config for a model id")
@@ -1973,7 +1972,7 @@ voiceCmd
         chalk.red(`error: no TTS backend detected (${status.tts ?? "none"}).\n`),
       );
       process.stderr.write(
-        chalk.dim("  macOS: `say` is built-in. Linux: install espeak / festival.\n"),
+        chalk.dim("  Configure OPENAI_API_KEY or ELEVENLABS_API_KEY.\n"),
       );
       process.exit(1);
     }
@@ -1993,7 +1992,7 @@ voiceCmd
         chalk.red(`error: no STT backend detected (${status.stt ?? "none"}).\n`),
       );
       process.stderr.write(
-        chalk.dim("  Install whisper.cpp, faster-whisper, or set up VibeVoice/MLX.\n"),
+        chalk.dim("  Configure OPENAI_API_KEY or DEEPGRAM_API_KEY.\n"),
       );
       process.exit(1);
     }
@@ -2014,10 +2013,11 @@ voiceCmd
   .action(async (promptWords: string[], options: { duration: number }) => {
     const { getVoiceStatusReport } = await import("./cli/voice.js");
     const status = await getVoiceStatusReport();
-    if (!status.canSpeak || !status.canListen) {
+    const promptProvided = promptWords.join(" ").trim().length > 0;
+    if (!status.canSpeak || (!promptProvided && !status.canListen)) {
       process.stderr.write(
         chalk.red(
-          `error: voice ask requires both STT (${status.stt ?? "none"}) and TTS (${status.tts ?? "none"}).\n`,
+          `error: voice ask requires TTS (${status.tts ?? "none"})${promptProvided ? "" : ` and STT (${status.stt ?? "none"})`}.\n`,
         ),
       );
       process.exit(1);
@@ -2039,29 +2039,15 @@ voiceCmd
 
 // ── wotann local ────────────────────────────────────────────
 
-const localCmd = program.command("local").description("Local model and workstation utilities");
+const localCmd = program.command("local").description("Legacy local-model compatibility utilities");
 
 localCmd
   .command("status")
-  .description("Show Ollama/local model status and KV cache configuration")
+  .description("Report that local models are disabled in the trust layer")
   .action(async () => {
-    const { getLocalStatusReport } = await import("./cli/local-status.js");
-    const result = await getLocalStatusReport();
-
     console.log(chalk.bold("\nWOTANN Local Model Status\n"));
-    console.log(chalk.dim(`  Platform: ${result.platform}`));
-    console.log(chalk.dim(`  Ollama installed: ${result.ollamaInstalled ? "yes" : "no"}`));
-    console.log(chalk.dim(`  Ollama URL: ${result.ollamaUrl}`));
-    console.log(chalk.dim(`  Ollama reachable: ${result.ollamaReachable ? "yes" : "no"}`));
-    console.log(chalk.dim(`  Installed models: ${result.installedModels.length}`));
-    if (result.installedModels.length > 0) {
-      console.log(chalk.dim(`  Models: ${result.installedModels.slice(0, 5).join(", ")}`));
-    }
-    console.log(chalk.dim(`  Running models: ${result.runningModels.length}`));
-    if (result.runningModels.length > 0) {
-      console.log(chalk.dim(`  Active: ${result.runningModels.join(", ")}`));
-    }
-    console.log(chalk.dim(`  KV cache: ${result.kvCacheType}\n`));
+    console.log(chalk.dim("  Local models are disabled in the WOTANN trust layer."));
+    console.log(chalk.dim("  Configure a remote subscription or API key with `wotann login`.\n"));
   });
 
 // ── wotann run (non-interactive) ─────────────────────────────
@@ -3860,92 +3846,13 @@ void debugCmd;
 
 const memoryCmd = program.command("memory").description("Memory operations");
 
-const memoryEmbeddingsCmd = memoryCmd
+memoryCmd
   .command("embeddings")
-  .description("Offline local embedding model operations");
-
-memoryEmbeddingsCmd
-  .command("status")
-  .description("Show the bundled local embedding model configuration without downloading it")
-  .option("--model <id>", "Embedding model id")
-  .option("--cache-dir <path>", "Model cache directory")
-  .option("--offline", "Require existing local model files")
-  .action(async (options: { model?: string; cacheDir?: string; offline?: boolean }) => {
-    const { createLocalEmbeddingMetadata } = await import("./memory/local-embedding.js");
-    const metadata = createLocalEmbeddingMetadata({
-      ...(options.model ? { model: options.model } : {}),
-      ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
-      ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
-    });
-    console.log(chalk.bold("\nLocal Embeddings\n"));
-    console.log(chalk.dim(`  Model: ${metadata.model}`));
-    console.log(chalk.dim(`  Cache: ${metadata.cacheDir}`));
-    console.log(chalk.dim(`  Device: ${metadata.device}`));
-    console.log(
-      chalk.dim(
-        `  DType: ${typeof metadata.dtype === "string" ? metadata.dtype : JSON.stringify(metadata.dtype)}`,
-      ),
-    );
-    console.log(chalk.dim(`  Pooling: ${metadata.pooling}`));
-    console.log(chalk.dim(`  Normalize: ${metadata.normalize ? "yes" : "no"}`));
-    console.log(chalk.dim(`  Dimensions: ${metadata.dimensions}`));
-    console.log(chalk.dim(`  Offline-only: ${metadata.localFilesOnly ? "yes" : "no"}`));
+  .description("Report that local embedding models are disabled")
+  .action(() => {
+    console.log(chalk.bold("\nWOTANN Local Embeddings\n"));
+    console.log(chalk.dim("  Local embedding models are disabled in the WOTANN trust layer."));
   });
-
-memoryEmbeddingsCmd
-  .command("warmup")
-  .description("Download/cache the bundled local embedding model and run a real embedding pass")
-  .option("--model <id>", "Embedding model id")
-  .option("--cache-dir <path>", "Model cache directory")
-  .option("--offline", "Require existing local model files")
-  .action(async (options: { model?: string; cacheDir?: string; offline?: boolean }) => {
-    const { createLocalEmbeddingModel } = await import("./memory/local-embedding.js");
-    const model = createLocalEmbeddingModel({
-      ...(options.model ? { model: options.model } : {}),
-      ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
-      ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
-    });
-    const result = await model.warmup();
-    console.log(chalk.bold("\nLocal Embeddings Warmup\n"));
-    console.log(chalk.green(`  Ready: ${result.model}`));
-    console.log(chalk.dim(`  Cache: ${result.cacheDir}`));
-    console.log(chalk.dim(`  Dimensions: ${result.dimensions}`));
-    console.log(chalk.dim(`  Norm: ${result.norm.toFixed(4)}`));
-    console.log(chalk.dim(`  Elapsed: ${result.elapsedMs}ms`));
-  });
-
-memoryEmbeddingsCmd
-  .command("embed <text>")
-  .description("Embed text with the bundled local model")
-  .option("--model <id>", "Embedding model id")
-  .option("--cache-dir <path>", "Model cache directory")
-  .option("--offline", "Require existing local model files")
-  .option("--json", "Print the embedding vector as JSON")
-  .action(
-    async (
-      text: string,
-      options: { model?: string; cacheDir?: string; offline?: boolean; json?: boolean },
-    ) => {
-      const { createLocalEmbeddingModel } = await import("./memory/local-embedding.js");
-      const model = createLocalEmbeddingModel({
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.cacheDir ? { cacheDir: options.cacheDir } : {}),
-        ...(options.offline !== undefined ? { localFilesOnly: options.offline } : {}),
-      });
-      const vector = await model.embed(text);
-      if (options.json) {
-        console.log(
-          JSON.stringify({ model: model.metadata().model, dimensions: vector.length, vector }),
-        );
-        return;
-      }
-      const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
-      console.log(
-        chalk.green(`Embedded ${vector.length} dimensions with ${model.metadata().model}`),
-      );
-      console.log(chalk.dim(`Norm: ${norm.toFixed(4)}`));
-    },
-  );
 
 memoryCmd
   .command("search <query>")
@@ -4554,12 +4461,14 @@ costCmd
 
       const { CostOracle } = await import("./telemetry/cost-oracle.js");
       const { PROVIDER_DEFAULTS } = await import("./providers/model-defaults.js");
+      const { isForbiddenTrustLayerProvider } = await import("./providers/fallback-chain.js");
       const oracle = new CostOracle();
       const estimate = oracle.estimateAutonomousCost(taskText, cycles, {
         provider: options.provider,
         model: options.model,
       });
       const comparisons = Object.keys(PROVIDER_DEFAULTS)
+        .filter((provider) => !isForbiddenTrustLayerProvider(provider))
         .map((provider) => oracle.estimateAutonomousCost(taskText, cycles, { provider }))
         .sort((a, b) => a.estimatedCostUsd - b.estimatedCostUsd)
         .slice(0, 5);
@@ -5385,7 +5294,7 @@ mcpCmd
 // `cli-registry` (above, line ~763) walks PATH using the lighter
 // `src/providers/cli-registry.ts` registry. The newer
 // `src/cli/cli-detection.ts` adds nine entries (claude-code, codex,
-// hermes, openclaw, opencode, gemini-cli, ollama, aider, gh-cli) plus
+// hermes, openclaw, opencode, gemini-cli, aider, gh-cli) plus
 // version capture via `execFile`. This subcommand exposes that detector
 // without disturbing the existing registry command — both stay live so
 // users can pick the surface they want.
@@ -5394,7 +5303,7 @@ const cliCmd = program.command("cli").description("Local AI agent CLI detection 
 
 cliCmd
   .command("detect")
-  .description("Detect installed AI agent CLIs (claude-code, codex, ollama, …) with versions")
+  .description("Detect installed remote-capable AI agent CLIs with versions")
   .option("--timeout <ms>", "Per-binary version probe timeout in milliseconds", "5000")
   .option("--json", "Emit JSON instead of a human-readable table")
   .action(async (options: { timeout?: string; json?: boolean }) => {
@@ -6507,10 +6416,11 @@ program
                 const approved = /\bAPPROVED\b/i.test(text);
                 return { approved, feedback: text };
               } catch {
-                // Best-effort path — caller gets a safe fallback, no user-facing error.
+                // A missing reviewer is not evidence of correctness. Fail closed
+                // so the executor retries or ultimately reports an incomplete run.
                 return {
-                  approved: true,
-                  feedback: "Verification model unavailable — auto-approved",
+                  approved: false,
+                  feedback: "Verification model unavailable — approval withheld",
                 };
               }
             },
@@ -6543,55 +6453,55 @@ program
         );
         console.log();
 
-        // Independent verify-by-reproduction (opt-in: WOTANN_REPRODUCE=1).
-        // Default-off because re-running the suite in an isolated checkout
-        // roughly doubles run time. Replays the agent's claimed checks in a
-        // clean base+diff worktree (a separate trust boundary, deps symlinked)
-        // and reports a verdict the agent cannot fake. Best-effort — never
-        // breaks the run.
-        if (process.env.WOTANN_REPRODUCE === "1") {
-          try {
-            const [repro, os, path] = await Promise.all([
-              import("./verification/reproduction/index.js"),
-              import("node:os"),
-              import("node:path"),
-            ]);
-            const git = repro.buildExecGitRunner();
-            const lastCycle = result.cycles[result.cycles.length - 1];
-            const verdict = await repro.runWorkspaceReproduction(
-              {
-                cwd: process.cwd(),
-                claimed: {
-                  testsPass: lastCycle?.testsPass ?? false,
-                  typecheckPass: lastCycle?.typecheckPass ?? false,
-                  lintPass: lastCycle?.lintPass ?? false,
-                },
-                commands: { test: ["npm", "test"], typecheck: ["npm", "run", "typecheck"] },
-                worktreeDir: path.join(os.tmpdir(), `wotann-verify-${Date.now()}`),
-                linkFromRepo: ["node_modules"],
+        // Independent verify-by-reproduction is default-on. Replays the
+        // agent's claimed checks in a clean base+diff verifier worktree on the
+        // same host (deps symlinked). Container isolation is deferred hardening.
+        // There is intentionally no global disable toggle.
+        let reproductionAllowsCompletion = false;
+        try {
+          const [repro, os, path] = await Promise.all([
+            import("./verification/reproduction/index.js"),
+            import("node:os"),
+            import("node:path"),
+          ]);
+          const git = repro.buildExecGitRunner();
+          const lastCycle = result.cycles[result.cycles.length - 1];
+          const verdict = await repro.runWorkspaceReproduction(
+            {
+              cwd: process.cwd(),
+              claimed: {
+                testsPass: lastCycle?.testsPass ?? false,
+                typecheckPass: lastCycle?.typecheckPass ?? false,
+                lintPass: lastCycle?.lintPass ?? false,
               },
-              { git, replay: repro.buildExecReplayRunner() },
-            );
-            const tag =
-              verdict.enforcement.action === "block"
-                ? chalk.red(`⛔ ${verdict.result.verdict}`)
-                : verdict.enforcement.action === "allow"
-                  ? chalk.green(`✓ ${verdict.result.verdict}`)
-                  : chalk.yellow(`⚠ ${verdict.result.verdict}`);
-            console.log(chalk.bold("Independent reproduction (separate trust boundary):"));
-            console.log(`  ${tag} — ${verdict.enforcement.reason}`);
-            for (const c of verdict.result.contradictions) {
-              console.log(chalk.dim(`    • ${c}`));
-            }
-            console.log();
-          } catch (e) {
-            console.log(
-              chalk.dim(`  Reproduction skipped: ${e instanceof Error ? e.message : String(e)}`),
-            );
+              commands: { test: ["npm", "test"], typecheck: ["npm", "run", "typecheck"] },
+              worktreeDir: path.join(os.tmpdir(), `wotann-verify-${Date.now()}`),
+              linkFromRepo: ["node_modules"],
+            },
+            { git, replay: repro.buildExecReplayRunner() },
+          );
+          const tag =
+            verdict.enforcement.action === "block"
+              ? chalk.red(`⛔ ${verdict.result.verdict}`)
+              : verdict.enforcement.action === "allow"
+                ? chalk.green(`✓ ${verdict.result.verdict}`)
+                : chalk.yellow(`⚠ ${verdict.result.verdict}`);
+          console.log(chalk.bold("Independent reproduction (isolated verifier worktree):"));
+          console.log(`  ${tag} — ${verdict.enforcement.reason}`);
+          for (const c of verdict.result.contradictions) {
+            console.log(chalk.dim(`    • ${c}`));
           }
+          console.log();
+          reproductionAllowsCompletion = repro.allowsAutonomousCompletion(verdict.enforcement);
+        } catch (e) {
+          console.log(
+            chalk.red(
+              `  Reproduction failed closed: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+          );
         }
 
-        process.exit(result.success ? 0 : 1);
+        process.exit(result.success && reproductionAllowsCompletion ? 0 : 1);
       } finally {
         runtime.close();
       }
@@ -8582,13 +8492,14 @@ program
       // ── Provider health path ──
       const { runHealthCheck, dryRunReportForProvider, PROVIDER_CAPABILITY_MATRIX } =
         await import("./providers/health-check.js");
+      const { isForbiddenTrustLayerProvider } = await import("./providers/fallback-chain.js");
       const { discoverProviders } = await import("./providers/discovery.js");
       const { createProviderInfrastructure } = await import("./providers/registry.js");
       const timeoutMs = Number.parseInt(options.timeoutMs ?? "10000", 10);
 
-      const validProviders = Object.keys(
-        PROVIDER_CAPABILITY_MATRIX,
-      ) as (keyof typeof PROVIDER_CAPABILITY_MATRIX)[];
+      const validProviders = (
+        Object.keys(PROVIDER_CAPABILITY_MATRIX) as (keyof typeof PROVIDER_CAPABILITY_MATRIX)[]
+      ).filter((provider) => !isForbiddenTrustLayerProvider(provider));
       const targetProvider = providerArg as (typeof validProviders)[number] | undefined;
       if (targetProvider && !validProviders.includes(targetProvider)) {
         console.error(chalk.red(`\nUnknown provider: ${targetProvider}`));

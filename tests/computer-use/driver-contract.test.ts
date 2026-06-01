@@ -118,9 +118,12 @@ describe("computer driver contract", () => {
     expect(result.changed).toBe(false);
   });
 
-  it("classifies GUI mutation actions distinctly from read-only and external actions", () => {
+  it("classifies value-carrying GUI actions as external sinks", () => {
     expect(classifyComputerUseSink({ type: "type", text: "copied-ocr-target-42" })).toBe(
-      "gui-mutation",
+      "external-communication",
+    );
+    expect(classifyComputerUseSink({ type: "clipboard", operation: "set", text: "secret" })).toBe(
+      "external-communication",
     );
     expect(classifyComputerUseSink({ type: "click", x: 10, y: 20 })).toBe("gui-mutation");
     expect(classifyComputerUseSink({ type: "screenshot" })).toBe("read-only");

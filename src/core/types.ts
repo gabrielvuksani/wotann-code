@@ -8,12 +8,13 @@
 /**
  * Provider identifier. Any string keying into PROVIDER_DEFAULTS (or an
  * adapter the registry knows how to construct) is valid. The eight
- * first-class providers — anthropic, openai, codex, copilot, ollama,
+ * first-class remote providers — anthropic, openai, codex, copilot,
  * openrouter, gemini, huggingface — have dedicated registry cases;
  * every other entry in PROVIDER_DEFAULTS (mistral, deepseek, xai, groq,
  * cerebras, together, fireworks, perplexity, sambanova, vertex, azure,
- * bedrock, anthropic-cli, openai-compat, free) reaches an adapter
- * through the registry's openai-compat default branch.
+ * bedrock, anthropic-cli, openai-compat) reaches an adapter through
+ * the registry's openai-compat default branch. Local and anonymous
+ * compatibility identifiers are filtered before adapter construction.
  */
 export type ProviderName = string;
 
@@ -117,6 +118,16 @@ export interface AgentMessageAttachment {
 
 export interface WotannQueryOptions {
   readonly prompt: string;
+  /**
+   * Provenance classification for the primary prompt. The runtime always
+   * registers prompt ingress before dispatch. Callers that omit this field
+   * are treated conservatively as untrusted inbound messages.
+   */
+  readonly taintSource?: {
+    readonly kind: "user-input" | "inbound-message" | "tool-output";
+    readonly integrity: "trusted" | "unknown" | "untrusted";
+    readonly confidentiality?: "public" | "private";
+  };
   readonly context?: readonly AgentMessage[];
   readonly systemPrompt?: string;
   readonly model?: string;

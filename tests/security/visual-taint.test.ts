@@ -33,7 +33,9 @@ describe("registerOcrSource", () => {
     expect(summaries).toHaveLength(2);
     expect(summaries.every((summary) => summary.kind === "screenshot-ocr")).toBe(true);
     expect(summaries.every((summary) => summary.label.integrity === "untrusted")).toBe(true);
-    expect(tracker.traceArguments({ text: "visible-ocr-target-42" }).sources).toEqual([summaries[0]]);
+    expect(tracker.traceArguments({ text: "visible-ocr-target-42" }).sources).toEqual([
+      { ...summaries[0], matchKind: "exact-copy", matchedArgumentPaths: ["$.text"] },
+    ]);
   });
 
   it("blocks copied private OCR text at an external sink through the ordinary policy", () => {

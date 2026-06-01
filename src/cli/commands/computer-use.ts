@@ -54,11 +54,7 @@ import {
   type ReplaySession,
 } from "../../computer-use/action-replay.js";
 import type { ComputerAction } from "../../computer-use/driver-contract.js";
-import {
-  CuaDriverComputerDriver,
-  cuaDriverInstallHint,
-  isCuaDriverAvailable,
-} from "../../computer-use/cua-driver-backend.js";
+import type { CuaDriverComputerDriver } from "../../computer-use/cua-driver-backend.js";
 
 export type ComputerUseSubcommand =
   | "click"
@@ -242,46 +238,13 @@ export async function runComputerUseCommand(
     };
   }
 
-  const available = opts.isComputerDriverAvailable ?? isCuaDriverAvailable;
-  if (opts.makeComputerDriver === undefined && !available()) {
-    return {
-      ok: false,
-      subcommand: opts.subcommand,
-      action,
-      dryRun: false,
-      error: `cua-driver unavailable — ${cuaDriverInstallHint()}`,
-    };
-  }
-
-  // --execute path: explicit opt-in only. It uses the provider-agnostic
-  // CUA driver backend rather than Anthropic computer_use schemas; dry-run
-  // remains the default safety boundary.
-  const driver = opts.makeComputerDriver ? opts.makeComputerDriver() : new CuaDriverComputerDriver();
-  try {
-    const execution = await driver.execute(action);
-    return {
-      ok: execution.ok,
-      subcommand: opts.subcommand,
-      action,
-      dryRun: false,
-      ...(execution.ok ? {} : { error: execution.error ?? "computer-use execute failed" }),
-      execution: {
-        ok: execution.ok,
-        ...(execution.output !== undefined ? { output: execution.output } : {}),
-        ...(execution.error !== undefined ? { error: execution.error } : {}),
-      },
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      subcommand: opts.subcommand,
-      action,
-      dryRun: false,
-      error: `execute failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  } finally {
-    await driver.close();
-  }
+  return {
+    ok: false,
+    subcommand: opts.subcommand,
+    action,
+    dryRun: false,
+    error: "computer-use --execute requires daemon — run `wotann engine start`, then retry",
+  };
 }
 
 // ── Phase-2 subcommand handlers ─────────────────────────────────

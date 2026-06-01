@@ -18,6 +18,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { ProviderName } from "../core/types.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -90,6 +91,14 @@ export async function runCouncil(
   config: Partial<CouncilConfig> = {},
 ): Promise<CouncilResult> {
   const cfg = { ...DEFAULT_CONFIG, ...config };
+  for (const provider of [
+    ...providers.map((entry) => entry.provider),
+    ...(cfg.chairmanProvider ? [cfg.chairmanProvider] : []),
+  ]) {
+    if (isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`council: provider "${provider}" is disabled in the trust layer`);
+    }
+  }
   const labels = ["Response A", "Response B", "Response C", "Response D", "Response E"];
   const selected = providers.slice(0, cfg.maxMembers);
   const startTime = Date.now();
@@ -181,7 +190,7 @@ export async function runCouncil(
   // ── Stage 3: Chairman Synthesis ──
   const chairman = cfg.chairmanProvider
     ? { provider: cfg.chairmanProvider, model: cfg.chairmanModel ?? "auto" }
-    : (selected[0] ?? { provider: "ollama" as ProviderName, model: "auto" });
+    : (selected[0] ?? { provider: "codex" as ProviderName, model: "auto" });
 
   const rankingSummary = aggregateRanking
     .map(

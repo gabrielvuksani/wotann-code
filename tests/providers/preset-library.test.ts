@@ -113,11 +113,11 @@ describe("preset-library", () => {
     expect(oa!.defaultModel).toBe(PROVIDER_DEFAULTS["openai"]!.defaultModel);
   });
 
-  it("ollama preset declares 'none' auth and a localhost baseUrl", () => {
-    const o = getPreset("ollama");
-    expect(o).not.toBeNull();
-    expect(o!.authMethod).toBe("none");
-    expect(o!.baseUrl).toContain("localhost");
+  it("quarantines local and anonymous presets", () => {
+    expect(getPreset("ollama")).toBeNull();
+    expect(getPreset("public")).toBeNull();
+    expect(getPreset("public-pollinations")).toBeNull();
+    expect(listPresets().every((preset) => preset.authMethod !== "none")).toBe(true);
   });
 
   it("anthropic-cli and codex declare 'oauth' auth method", () => {
@@ -133,7 +133,6 @@ describe("preset-library", () => {
     const required = [
       "anthropic",
       "openai",
-      "ollama",
       "openrouter",
       "together",
       "groq",

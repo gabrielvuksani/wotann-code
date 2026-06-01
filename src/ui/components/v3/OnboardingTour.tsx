@@ -5,8 +5,8 @@
  *   1. TRUST DIRECTORY — confirm the user trusts the working dir as
  *      a safe place for WOTANN to read + write (mirrors the
  *      Codex / Claude Code "trust this folder?" prompt).
- *   2. AUTH PICKER — choose a provider (Anthropic / OpenAI / Ollama /
- *      Gemini / …) and surface either a key prompt or the OAuth path.
+ *   2. AUTH PICKER — choose an authenticated remote provider and
+ *      surface either a key prompt or the OAuth path.
  *   3. CAPABILITY CHECK — runtime probe of the terminal: truecolor,
  *      kitty protocol, bracketed-paste, focus events. Tells the user
  *      what'll work in their terminal.
@@ -42,6 +42,7 @@ import {
   summarizeTerminalCapabilities,
   type TerminalCapabilities,
 } from "../../terminal-capabilities.js";
+import { isForbiddenTrustLayerProvider } from "../../../providers/fallback-chain.js";
 
 // ── Public types ─────────────────────────────────────────────────────
 
@@ -63,7 +64,7 @@ export interface ThemeChoice {
 export interface OnboardingResult {
   /** Whether the user trusted the working directory. */
   readonly trustedDir: boolean;
-  /** Chosen auth provider id (e.g. `anthropic`, `openai`, `ollama`). */
+  /** Chosen auth provider id (e.g. `anthropic`, `openai`, `codex`). */
   readonly authProviderId: string | null;
   /** Capability snapshot at completion time. */
   readonly capabilities: TerminalCapabilities | null;
@@ -124,6 +125,12 @@ function initialState(): TourState {
   });
 }
 
+export function filterTrustLayerAuthChoices(
+  choices: readonly AuthChoice[],
+): readonly AuthChoice[] {
+  return choices.filter((choice) => !isForbiddenTrustLayerProvider(choice.id));
+}
+
 function advanceStep(state: TourState): TourState {
   const idx = STEP_ORDER.indexOf(state.step);
   if (idx < 0 || idx >= STEP_ORDER.length - 1) return state;
@@ -155,6 +162,10 @@ export function OnboardingTour({
     [envOverride],
   );
   const summary = useMemo(() => summarizeTerminalCapabilities(capabilities), [capabilities]);
+  const trustLayerAuthChoices = useMemo(
+    () => filterTrustLayerAuthChoices(authChoices),
+    [authChoices],
+  );
 
   // Reset cursor positions when changing steps so the previous step's
   // cursor doesn't bleed visual highlight into the next step.
@@ -208,12 +219,12 @@ export function OnboardingTour({
       if (key.downArrow) {
         setState((s) => ({
           ...s,
-          authCursor: Math.min(Math.max(0, authChoices.length - 1), s.authCursor + 1),
+          authCursor: Math.min(Math.max(0, trustLayerAuthChoices.length - 1), s.authCursor + 1),
         }));
         return;
       }
       if (key.return) {
-        const pick = authChoices[state.authCursor];
+        const pick = trustLayerAuthChoices[state.authCursor];
         if (pick !== undefined) {
           setState((s) => advanceStep({ ...s, authProviderId: pick.id }));
         }
@@ -302,7 +313,7 @@ export function OnboardingTour({
         )}
         {state.step === "auth" && (
           <AuthStep
-            choices={authChoices}
+            choices={trustLayerAuthChoices}
             cursor={state.authCursor}
             toneText={tone.text}
             toneMuted={tone.muted}

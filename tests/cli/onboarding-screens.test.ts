@@ -71,7 +71,7 @@ describe("buildAvailabilityFromEnv", () => {
     expect(avail["codex-cli"]).toBe(false);
   });
 
-  it("maps every flag field to exactly one ladder probe key", () => {
+  it("maps every remote flag field to exactly one ladder probe key", () => {
     const fields: readonly (keyof OnboardingEnvFlags)[] = [
       "claudeCliAvailable",
       "codexCliAvailable",
@@ -83,16 +83,24 @@ describe("buildAvailabilityFromEnv", () => {
       "hasCerebrasKey",
       "hasDeepseekKey",
       "hasOpenRouterKey",
-      "ollamaReachable",
-      "lmStudioReachable",
     ];
-    // 12 flags should produce 12 keys, each mapping to a ladder probe
+    // Remote flags each produce one ladder probe.
     for (const f of fields) {
       const flags = { ...emptyFlags(), [f]: true };
       const avail = buildAvailabilityFromEnv(flags);
       const trueCount = Object.values(avail).filter((v) => v === true).length;
       expect(trueCount).toBe(1);
     }
+  });
+
+  it("quarantines local availability flags", () => {
+    const avail = buildAvailabilityFromEnv({
+      ...emptyFlags(),
+      ollamaReachable: true,
+      lmStudioReachable: true,
+    });
+    expect(avail["ollama-local"]).toBe(false);
+    expect(avail["lm-studio-local"]).toBe(false);
   });
 });
 
@@ -111,8 +119,8 @@ describe("categoriesForStrategy", () => {
     expect(categoriesForStrategy("free")).toEqual(["free-tier"]);
   });
 
-  it("maps 'local' to local", () => {
-    expect(categoriesForStrategy("local")).toEqual(["local"]);
+  it("quarantines the legacy 'local' strategy", () => {
+    expect(categoriesForStrategy("local")).toEqual([]);
   });
 
   it("maps 'later' to empty list", () => {
@@ -141,10 +149,8 @@ describe("rungsForStrategy", () => {
     expect(rungs.every((r) => r.category === "subscription")).toBe(true);
   });
 
-  it("includes only local rungs for 'local'", () => {
-    const rungs = rungsForStrategy("local");
-    expect(rungs.length).toBeGreaterThan(0);
-    expect(rungs.every((r) => r.category === "local")).toBe(true);
+  it("does not return local rungs for the legacy 'local' strategy", () => {
+    expect(rungsForStrategy("local")).toEqual([]);
   });
 });
 
@@ -174,14 +180,13 @@ describe("formatHardwareSummary", () => {
 // ── STRATEGY_CHOICES ──────────────────────────────────────────────────────
 
 describe("STRATEGY_CHOICES", () => {
-  it("ships exactly 6 strategies with auto first (V9 Wave 1-F order)", () => {
-    expect(STRATEGY_CHOICES).toHaveLength(6);
+  it("ships exactly 5 remote strategies with auto first", () => {
+    expect(STRATEGY_CHOICES).toHaveLength(5);
     expect(STRATEGY_CHOICES.map((c) => c.key)).toEqual([
       "auto",
       "app",
       "byok",
       "free",
-      "local",
       "later",
     ]);
   });

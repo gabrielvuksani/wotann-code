@@ -1,7 +1,9 @@
 /**
  * Reproduction verdict — the harness's OWN judgment, produced by re-running
- * the claimed work in a separate trust boundary. NEVER the agent's self-report
- * (that is the V7 violation this whole module exists to defeat).
+ * the claimed work in an isolated verifier worktree. NEVER the agent's
+ * self-report (that is the V7 violation this whole module exists to defeat).
+ * The current exec runner is a same-host baseline; container isolation is
+ * deferred hardening.
  */
 export type ReproductionVerdict =
   | "reproduced" // claimed pass == observed pass, diff clean

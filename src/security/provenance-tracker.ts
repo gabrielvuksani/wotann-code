@@ -33,6 +33,13 @@ export interface SourceSummary {
   readonly kind: ProvenanceSourceKind;
   readonly label: ProvenanceLabel;
   readonly preview: string;
+  readonly candidateIndexSaturated?: true;
+  readonly matchKind?: "exact-copy" | "conservative-saturation";
+  readonly matchedArgumentPaths?: readonly string[];
+}
+
+export interface ProvenanceSourceRegistrar {
+  registerSource(input: RegisterSourceInput): SourceSummary;
 }
 
 export interface ProvenanceTrace {
@@ -50,6 +57,16 @@ export interface ProvenanceTrackerOptions {
 interface SourceRecord {
   readonly summary: SourceSummary;
   readonly candidates: readonly string[];
+}
+
+interface ExtractedCandidates {
+  readonly candidates: readonly string[];
+  readonly saturated: boolean;
+}
+
+interface OutgoingValue {
+  readonly path: string;
+  readonly value: string;
 }
 
 const MIN_CANDIDATE_LENGTH = 8;
@@ -78,21 +95,26 @@ export class ProvenanceTracker {
   registerSource(input: RegisterSourceInput): SourceSummary {
     const origin = `sha256:${createHash("sha256").update(input.content).digest("hex")}`;
     const scan = this.scanner.scanText(input.content, input.kind);
-    const confidentiality = scan.clean ? (input.confidentiality ?? "public") : "private";
+    const filePath = input.metadata?.["filePath"];
+    const protectedPath = typeof filePath === "string" && this.scanner.isProtectedPath(filePath);
+    const confidentiality =
+      scan.clean && !protectedPath ? (input.confidentiality ?? "public") : "private";
     const label = freezeProvenanceLabel({
       integrity: input.integrity,
       confidentiality,
       origins: [origin],
     });
+    const extracted = extractCandidates(input.content, this.candidateLimit);
     const summary: SourceSummary = Object.freeze({
       origin,
       kind: input.kind,
       label,
-      preview: this.createPreview(input.content),
+      preview: this.createPreview(input.content, confidentiality),
+      ...(extracted.saturated ? { candidateIndexSaturated: true as const } : {}),
     });
     this.sources.push({
       summary,
-      candidates: Object.freeze(extractCandidates(input.content, this.candidateLimit)),
+      candidates: Object.freeze(extracted.candidates),
     });
     return summary;
   }
@@ -103,14 +125,43 @@ export class ProvenanceTracker {
     let label: ProvenanceLabel | null = null;
 
     for (const source of this.sources) {
-      if (!hasExactCandidateMatch(outgoing, source.candidates)) continue;
-      matchingSources.set(source.summary.origin, source.summary);
+      const conservativelyMatches =
+        source.summary.candidateIndexSaturated === true && outgoing.length > 0;
+      const matchedArgumentPaths = conservativelyMatches
+        ? outgoing.map(({ path }) => path)
+        : exactCandidateMatchPaths(outgoing, source.candidates);
+      if (matchedArgumentPaths.length === 0) continue;
+      const existing = matchingSources.get(source.summary.origin);
+      const joinedLabel = existing
+        ? joinLabels(existing.label, source.summary.label)
+        : source.summary.label;
+      matchingSources.set(
+        source.summary.origin,
+        Object.freeze({
+          ...(existing ?? source.summary),
+          label: joinedLabel,
+          preview:
+            joinedLabel.confidentiality === "private"
+              ? "[redacted]"
+              : (existing?.preview ?? source.summary.preview),
+          ...(existing?.candidateIndexSaturated === true || source.summary.candidateIndexSaturated === true
+            ? { candidateIndexSaturated: true as const }
+            : {}),
+          matchKind:
+            existing?.matchKind === "conservative-saturation" || conservativelyMatches
+              ? "conservative-saturation"
+              : "exact-copy",
+          matchedArgumentPaths: Object.freeze(
+            [...new Set([...(existing?.matchedArgumentPaths ?? []), ...matchedArgumentPaths])].sort(),
+          ),
+        }),
+      );
       label = label ? joinLabels(label, source.summary.label) : source.summary.label;
     }
 
     const secretPatterns = [
       ...new Set(
-        outgoing.flatMap((value) =>
+        outgoing.flatMap(({ value }) =>
           this.scanner.scanText(value, "taint-sink").findings.map((finding) => finding.pattern),
         ),
       ),
@@ -131,17 +182,23 @@ export class ProvenanceTracker {
     });
   }
 
-  private createPreview(content: string): string {
+  private createPreview(content: string, confidentiality: ConfidentialityLabel): string {
+    if (confidentiality === "private") return "[redacted]";
     return redactSecretText(this.scanner.redactContent(content)).slice(0, this.previewLength);
   }
 }
 
-function extractCandidates(content: string, limit: number): readonly string[] {
+function extractCandidates(content: string, limit: number): ExtractedCandidates {
   const candidates = new Set<string>();
+  let saturated = false;
   const add = (value: string): void => {
-    if (candidates.size >= limit) return;
     const candidate = value.trim();
     if (candidate.length < MIN_CANDIDATE_LENGTH || candidate.length > MAX_CANDIDATE_LENGTH) return;
+    if (candidates.has(candidate)) return;
+    if (candidates.size >= limit) {
+      saturated = true;
+      return;
+    }
     candidates.add(candidate);
   };
 
@@ -159,7 +216,10 @@ function extractCandidates(content: string, limit: number): readonly string[] {
     // Plain text source.
   }
 
-  return [...candidates].sort();
+  return Object.freeze({
+    candidates: Object.freeze([...candidates].sort()),
+    saturated,
+  });
 }
 
 function collectStructuredStrings(value: unknown, add: (value: string) => void): void {
@@ -181,39 +241,41 @@ function collectStructuredStrings(value: unknown, add: (value: string) => void):
   }
 }
 
-function extractOutgoingStrings(value: unknown): readonly string[] {
-  const strings: string[] = [];
+function extractOutgoingStrings(value: unknown): readonly OutgoingValue[] {
+  const strings: OutgoingValue[] = [];
   const seen = new Set<object>();
 
-  const walk = (current: unknown): void => {
+  const walk = (current: unknown, path: string): void => {
     if (typeof current === "string") {
-      strings.push(current);
+      strings.push({ path, value: current });
       return;
     }
     if (typeof current === "number" || typeof current === "boolean") {
-      strings.push(String(current));
+      strings.push({ path, value: String(current) });
       return;
     }
     if (Array.isArray(current)) {
-      for (const item of current) walk(item);
+      for (const [index, item] of current.entries()) walk(item, `${path}[${index}]`);
       return;
     }
     if (current === null || typeof current !== "object" || seen.has(current)) return;
     seen.add(current);
     for (const key of Object.keys(current).sort()) {
-      walk((current as Record<string, unknown>)[key]);
+      walk((current as Record<string, unknown>)[key], `${path}.${key}`);
     }
   };
 
-  walk(value);
+  walk(value, "$");
   return strings;
 }
 
-function hasExactCandidateMatch(
-  outgoingValues: readonly string[],
+function exactCandidateMatchPaths(
+  outgoingValues: readonly OutgoingValue[],
   candidates: readonly string[],
-): boolean {
-  return outgoingValues.some((outgoing) =>
-    candidates.some((candidate) => outgoing === candidate || outgoing.includes(candidate)),
-  );
+): readonly string[] {
+  return outgoingValues
+    .filter(({ value }) =>
+      candidates.some((candidate) => value === candidate || value.includes(candidate)),
+    )
+    .map(({ path }) => path);
 }

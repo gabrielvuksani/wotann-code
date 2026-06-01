@@ -342,18 +342,28 @@ describe("ConfigDiscovery", () => {
       expect(result.showCostWarnings).toBe(false);
       const ids = result.hints.map((h) => h.providerId);
       expect(ids).toContain("gemini");
-      expect(ids).toContain("free");
+      expect(ids).toContain("groq");
     });
 
-    it("identifies local Ollama via OLLAMA_HOST", () => {
+    it("classifies keyed OpenRouter as a pay-per-token API provider", () => {
+      const discovery = new ConfigDiscovery();
+      const result = discovery.discoverUsageProfile({
+        OPENROUTER_API_KEY: "or-fake",
+      });
+      expect(result.hasApiKey).toBe(true);
+      expect(result.showCostWarnings).toBe(true);
+      expect(result.hints[0]?.providerId).toBe("openrouter");
+      expect(result.hints[0]?.billingModel).toBe("api");
+    });
+
+    it("ignores local Ollama hints", () => {
       const discovery = new ConfigDiscovery();
       const result = discovery.discoverUsageProfile({
         OLLAMA_HOST: "http://localhost:11434",
       });
-      expect(result.maxPowerMode).toBe(true);
+      expect(result.maxPowerMode).toBe(false);
       expect(result.showCostWarnings).toBe(false);
-      expect(result.hints[0]?.providerId).toBe("ollama");
-      expect(result.hints[0]?.source).toBe("local-binary");
+      expect(result.hints).toEqual([]);
     });
 
     it("mixes subscription + API key — maxPowerMode AND showCostWarnings both true", () => {

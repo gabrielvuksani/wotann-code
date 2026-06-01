@@ -48,13 +48,13 @@ import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.j
 import { buildAgentToolContext } from "../core/agent-tool-context.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { safeWriteFileWithinWorkspace } from "../utils/path-realpath.js";
 import { createSqliteKvStore, type SQLiteKvStore } from "../utils/sqlite-kv-store.js";
 import { clipboardCopy } from "../utils/platform.js";
 import { resolveCompanionPort } from "../daemon/port-resolver.js";
 import { WebSocketServer } from "ws";
 import { parse as yamlParse } from "yaml";
 import {
-  takeScreenshot,
   click,
   moveMouse,
   drag,
@@ -86,8 +86,15 @@ import { getProviderService } from "../providers/provider-service.js";
 import { AUTH_EXEMPT_METHODS as SHARED_AUTH_EXEMPT_METHODS } from "../daemon/auth-handshake-config.js";
 import { ecdhHkdfSaltBuffer } from "../daemon/ecdh-protocol.js";
 import { RPC_DAEMON_METHOD_SET_HASH, RPC_PROTOCOL_VERSION } from "../daemon/rpc-protocol.js";
+import type { TaintAction } from "../security/taint-receipt.js";
+import { classifyTaintSink } from "../security/taint-sink-gate.js";
+import { decodeBase64WithLimit } from "../utils/bounded-base64.js";
 
 // ── Types ───────────────────────────────────────────────
+
+const COMPANION_MAX_PHOTO_BYTES = 20 * 1024 * 1024;
+const COMPANION_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const COMPANION_MAX_WEBSOCKET_PAYLOAD_BYTES = 72 * 1024 * 1024;
 
 export interface CompanionServerConfig {
   readonly port: number;
@@ -829,6 +836,12 @@ export interface AuthTokenRotationResult {
  * exchange that establishes an encrypted channel before pairing.
  */
 export const AUTH_EXEMPT_METHODS: ReadonlySet<string> = SHARED_AUTH_EXEMPT_METHODS;
+const BRIDGE_FIRST_COMPANION_METHODS: ReadonlySet<string> = new Set([
+  "screen.stream",
+  "screen.capture",
+  "screen.input",
+  "screen.keyboard",
+]);
 
 export class AuthTokenStore {
   private readonly tokens: Map<string, AuthTokenRecord> = new Map();
@@ -1272,6 +1285,7 @@ export class CompanionServer {
       const wssOptions = {
         server: this.httpServer,
         verifyClient: verifyOrigin,
+        maxPayload: COMPANION_MAX_WEBSOCKET_PAYLOAD_BYTES,
       } as ConstructorParameters<typeof WebSocketServer>[0];
       const wss = new WebSocketServer(wssOptions);
       this.wsServer = wss;
@@ -1554,6 +1568,22 @@ export class CompanionServer {
 
   setBridgeRPCHandler(handler: BridgeRPCHandler): void {
     this.bridgeRpcHandler = handler;
+  }
+
+  private async authorizeCompanionTaintAction(
+    action: TaintAction,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+    if (!this.runtime) {
+      const sink = classifyTaintSink(action.tool, action.args);
+      if (sink === "none" || sink === "read-only") {
+        return { ok: true };
+      }
+      return { ok: false, error: "runtime taint substrate is unavailable" };
+    }
+    const authorization = await this.runtime.authorizeTaintAction(action);
+    return authorization.ok
+      ? { ok: true }
+      : { ok: false, error: `denied by taint policy: ${authorization.reason}` };
   }
 
   /**
@@ -2287,6 +2317,11 @@ export class CompanionServer {
       return;
     }
 
+    if (this.bridgeRpcHandler && BRIDGE_FIRST_COMPANION_METHODS.has(parsed.method)) {
+      await this.handleBridgeRPC(ws, raw, parsed, authRecord);
+      return;
+    }
+
     if (this.rpcHandler.has(parsed.method)) {
       const response = await this.rpcHandler.handle(parsed, { authRecord });
       this.sendRPCResponse(ws, parsed.method, this.withAuthRotationMeta(response, authRecord));
@@ -2791,7 +2826,9 @@ export class CompanionServer {
       try {
         // Decode client's base64 public key. CryptoKit may send raw X/Y
         // bytes, while Node ECDH expects X9.63 with the 0x04 prefix.
-        const clientPubRaw = normalizeP256PublicKey(Buffer.from(clientPublicKeyB64, "base64"));
+        const clientPubRaw = normalizeP256PublicKey(
+          decodeBase64WithLimit(clientPublicKeyB64, 65, "ECDH public key"),
+        );
 
         // Generate server ECDH key pair on the same P-256 curve
         const ecdh = createECDH("prime256v1");
@@ -2968,6 +3005,13 @@ export class CompanionServer {
       if (!text) {
         return { accepted: false, reason: "Empty clipboard content" };
       }
+      this.runtime?.registerInboundTaintSource?.(text);
+      const taint = await this.authorizeCompanionTaintAction({
+        tool: "computer_use",
+        args: { action: "clipboard_set", text },
+        cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+      });
+      if (!taint.ok) return { accepted: false, reason: taint.error };
       // HIGH-2 audit fix: route via clipboardCopy() so Windows (clip) and
       // Linux (xclip) work too — the prior hardcoded pbcopy was macOS-only
       // and silently ENOENT on Windows/Linux companion hosts.
@@ -3004,10 +3048,31 @@ export class CompanionServer {
       // Save photo to ~/.wotann/captures/ for context injection
       if (base64Data) {
         const capturesDir = resolveWotannHomeSubdir("captures");
-        if (!existsSync(capturesDir)) mkdirSync(capturesDir, { recursive: true });
         const filename = `continuity-${Date.now()}.${format === "png" ? "png" : "jpg"}`;
         const filepath = pathJoin(capturesDir, filename);
-        writeFileSync(filepath, Buffer.from(base64Data, "base64"));
+        const payload = decodeBase64WithLimit(
+          base64Data,
+          COMPANION_MAX_PHOTO_BYTES,
+          "continuity photo",
+        );
+        const content = payload.toString("utf8");
+        const contentSha256 = createHash("sha256").update(payload).digest("hex");
+        this.runtime?.registerInboundTaintSource?.(content);
+        const taint = await this.authorizeCompanionTaintAction({
+          tool: "file.receive",
+          args: {
+            source: "continuity.photo",
+            deviceId,
+            format,
+            sizeBytes,
+            destination: filepath,
+            content,
+            contentSha256,
+          },
+          cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+        });
+        if (!taint.ok) return { accepted: false, reason: taint.error };
+        safeWriteFileWithinWorkspace(filepath, capturesDir, payload);
         console.info(`[companion] Continuity photo saved: ${filepath} (${sizeBytes} bytes)`);
       } else {
         console.info(
@@ -3187,10 +3252,27 @@ export class CompanionServer {
 
     // ── File Sharing ─────────────────────────────────────
     this.rpcHandler.register("file", async (params) => {
+      const filename = params["filename"] as string;
+      const dataBase64 = params["dataBase64"] as string;
+      const mimeType = params["mimeType"] as string;
+      const payload = decodeBase64WithLimit(
+        dataBase64,
+        COMPANION_MAX_FILE_BYTES,
+        "companion file upload",
+      );
+      const content = payload.toString("utf8");
+      const contentSha256 = createHash("sha256").update(payload).digest("hex");
+      this.runtime?.registerInboundTaintSource?.(content);
+      const taint = await this.authorizeCompanionTaintAction({
+        tool: "file.receive",
+        args: { filename, mimeType, content, contentSha256 },
+        cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+      });
+      if (!taint.ok) return { accepted: false, reason: taint.error };
       return this.fileShare.receiveFile(
-        params["filename"] as string,
-        params["dataBase64"] as string,
-        params["mimeType"] as string,
+        filename,
+        dataBase64,
+        mimeType,
       );
     });
 
@@ -3207,7 +3289,22 @@ export class CompanionServer {
       if (!isWithinWorkspace(requested, workspaceRoot)) {
         return { error: "path_outside_workspace" };
       }
-      return this.fileShare.sendFile(requested);
+      const file = this.fileShare.sendFile(requested);
+      const payload = Buffer.from(file.dataBase64, "base64");
+      const content = payload.toString("utf8");
+      const contentSha256 = createHash("sha256").update(payload).digest("hex");
+      this.runtime?.registerTaintSource({
+        kind: "workspace-file",
+        content,
+        integrity: "untrusted",
+        metadata: { filePath: requested },
+      });
+      const taint = await this.authorizeCompanionTaintAction({
+        tool: "file.send",
+        args: { filePath: requested, content, contentSha256 },
+        cwd: workspaceRoot,
+      });
+      return taint.ok ? file : { error: taint.error };
     });
 
     // ── Push Notifications ───────────────────────────────
@@ -3374,125 +3471,20 @@ export class CompanionServer {
     });
 
     this.rpcHandler.register("screen.stream" as CompanionRPCMethod, async () => {
-      // Verify that screen capture is available before starting a stream
-      const testCapture = takeScreenshot();
-      if (!testCapture) {
-        return {
-          streamId: `stream-${Date.now()}`,
-          status: "unavailable",
-          format: "mjpeg",
-          reason: "Screen recording permission required",
-        };
-      }
-      // Clean up the test capture file
-      try {
-        unlinkSync(testCapture.path);
-      } catch {
-        /* best-effort cleanup */
-      }
-
       return {
-        streamId: `stream-${Date.now()}`,
-        status: "active",
+        status: "unavailable",
         format: "mjpeg",
-        captureAvailable: true,
+        reason:
+          "Remote screen export is disabled until the relay-blind session principal is wired.",
       };
     });
 
     this.rpcHandler.register("screen.capture" as CompanionRPCMethod, async (params) => {
-      try {
-        const result = takeScreenshot();
-        if (!result) {
-          return { error: "Screen recording permission required" };
-        }
-
-        // Quality/scale factor from iOS client (0.25 = low, 0.5 = medium, 1.0 = high)
-        const quality =
-          typeof params["quality"] === "number"
-            ? Math.max(0.1, Math.min(1.0, params["quality"] as number))
-            : 0.5;
-
-        // Get actual image dimensions via sips (macOS) or fallback
-        let width = result.width;
-        let height = result.height;
-        if ((width === 0 || height === 0) && detectPlatform() === "darwin") {
-          try {
-            const sipsOutput = execFileSync(
-              "sips",
-              ["-g", "pixelWidth", "-g", "pixelHeight", result.path],
-              { stdio: "pipe", timeout: 5000, encoding: "utf-8" },
-            );
-            const widthMatch = sipsOutput.match(/pixelWidth:\s*(\d+)/);
-            const heightMatch = sipsOutput.match(/pixelHeight:\s*(\d+)/);
-            if (widthMatch?.[1]) width = parseInt(widthMatch[1], 10);
-            if (heightMatch?.[1]) height = parseInt(heightMatch[1], 10);
-          } catch {
-            // Fall through with zero dimensions
-          }
-        }
-
-        // Convert to JPEG with quality scaling for smaller payloads over WebSocket.
-        // sips on macOS can resize and convert to JPEG in a single pass.
-        const jpegPath = result.path.replace(/\.png$/, ".jpg");
-        if (detectPlatform() === "darwin") {
-          try {
-            const jpegQuality = Math.round(quality * 70 + 20); // 0.25->38, 0.5->55, 1.0->90
-            const resizeWidth = Math.round((width || 1920) * quality);
-            execFileSync(
-              "sips",
-              [
-                "-s",
-                "format",
-                "jpeg",
-                "-s",
-                "formatOptions",
-                String(jpegQuality),
-                "--resampleWidth",
-                String(resizeWidth),
-                result.path,
-                "--out",
-                jpegPath,
-              ],
-              { stdio: "pipe", timeout: 8000 },
-            );
-
-            // Update dimensions to reflect the resized output
-            if (width > 0 && height > 0) {
-              height = Math.round(height * (resizeWidth / width));
-              width = resizeWidth;
-            }
-
-            const imageBuffer = readFileSync(jpegPath);
-            const base64String = imageBuffer.toString("base64");
-            try {
-              unlinkSync(result.path);
-            } catch {
-              /* best-effort */
-            }
-            try {
-              unlinkSync(jpegPath);
-            } catch {
-              /* best-effort */
-            }
-            return { image: base64String, width, height };
-          } catch {
-            // Fall through to uncompressed PNG if JPEG conversion fails
-          }
-        }
-
-        // Fallback: send PNG as-is
-        const imageBuffer = readFileSync(result.path);
-        const base64String = imageBuffer.toString("base64");
-        try {
-          unlinkSync(result.path);
-        } catch {
-          /* best-effort cleanup */
-        }
-        return { image: base64String, width, height };
-      } catch {
-        // Best-effort path — caller gets a safe fallback, no user-facing error.
-        return { error: "Screen recording permission required" };
-      }
+      void params;
+      return {
+        error:
+          "Remote screen export is disabled until the relay-blind session principal is wired.",
+      };
     });
 
     // ── Screen Input (mouse actions from phone) ──────────
@@ -3502,6 +3494,24 @@ export class CompanionServer {
       const y = params["y"] as number;
 
       try {
+        const taintArgs =
+          action === "drag"
+            ? { action, x, y, endX: params["endX"], endY: params["endY"] }
+            : action === "scroll"
+              ? {
+                  action,
+                  x,
+                  y,
+                  direction: (params["direction"] as string | undefined) ?? "down",
+                  amount: (params["amount"] as number | undefined) ?? 3,
+                }
+              : { action, x, y };
+        const taint = await this.authorizeCompanionTaintAction({
+          tool: "computer_use",
+          args: taintArgs,
+          cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+        });
+        if (!taint.ok) return { success: false, error: taint.error };
         switch (action) {
           case "click": {
             const success = click({ x, y, button: "left", clicks: 1 });
@@ -3550,11 +3560,24 @@ export class CompanionServer {
 
       try {
         if (text) {
+          this.runtime?.registerInboundTaintSource?.(text);
+          const taint = await this.authorizeCompanionTaintAction({
+            tool: "computer_use",
+            args: { action: "type", text },
+            cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+          });
+          if (!taint.ok) return { success: false, error: taint.error };
           const success = typeText({ text });
           return { success };
         }
 
         if (key) {
+          const taint = await this.authorizeCompanionTaintAction({
+            tool: "computer_use",
+            args: { action: "keypress", keys: key },
+            cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+          });
+          if (!taint.ok) return { success: false, error: taint.error };
           // Parse key combos like "cmd+c", "ctrl+shift+a", or plain keys like "enter"
           const parts = key.split("+");
           const mainKey = parts[parts.length - 1]!;

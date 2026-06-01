@@ -14,6 +14,7 @@
  */
 
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 export interface OnboardingAuthChoice {
   /** PROVIDER_DEFAULTS key — also the canonical provider id. */
@@ -34,6 +35,7 @@ export function buildOnboardingAuthChoices(): readonly OnboardingAuthChoice[] {
   const choices: OnboardingAuthChoice[] = [];
   const seen = new Set<string>();
   for (const [id, def] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(id)) continue;
     if (def.envKeys.length === 0) continue; // subscription / no-standard-auth
     if (seen.has(id)) continue;
     seen.add(id);

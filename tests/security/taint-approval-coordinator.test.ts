@@ -31,7 +31,11 @@ class ManualTimers {
   }
 }
 
-function buildCoordinator(options: { readonly withBroker?: boolean; readonly ttlMs?: number } = {}) {
+function buildCoordinator(options: {
+  readonly withBroker?: boolean;
+  readonly ttlMs?: number;
+  readonly persistAuditChain?: () => void;
+} = {}) {
   const clock = new FakeClock();
   const timers = new ManualTimers();
   const tracker = new ProvenanceTracker();
@@ -49,7 +53,13 @@ function buildCoordinator(options: { readonly withBroker?: boolean; readonly ttl
           setTimer: timers.setTimer,
           clearTimer: timers.clearTimer,
         });
-  const coordinator = new TaintApprovalCoordinator({ tracker, binder, auditChain, decisionBroker: broker });
+  const coordinator = new TaintApprovalCoordinator({
+    tracker,
+    binder,
+    auditChain,
+    decisionBroker: broker,
+    ...(options.persistAuditChain ? { persistAuditChain: options.persistAuditChain } : {}),
+  });
   return { auditChain, broker, clock, coordinator, queue, timers, tracker };
 }
 
@@ -71,6 +81,92 @@ describe("TaintApprovalCoordinator", () => {
       ok: true,
     });
     expect(auditChain.getEntriesByAction("taint-execution-allowed")).toHaveLength(1);
+  });
+
+  it("surfaces an in-memory warning when low-risk receipt persistence fails", async () => {
+    const { coordinator } = buildCoordinator({
+      persistAuditChain: () => {
+        throw new Error("disk unavailable");
+      },
+    });
+    const action = { tool: "Read", args: { file_path: "README.md" }, cwd: "/work" };
+
+    const result = await coordinator.authorize({
+      sessionId: "session-1",
+      action,
+    });
+
+    expect(result).toMatchObject({
+      authorized: true,
+      warning: "receipt persisted in memory only",
+    });
+    expect(coordinator.verifyExecution({ authorization: result, action })).toEqual({
+      ok: true,
+    });
+  });
+
+  it("fails mutating receipt-only authorization closed when receipt persistence fails", async () => {
+    const { coordinator } = buildCoordinator({
+      persistAuditChain: () => {
+        throw new Error("disk unavailable");
+      },
+    });
+
+    const result = await coordinator.authorize({
+      sessionId: "session-1",
+      action: { tool: "computer_use", args: { action: "click", x: 10, y: 20 }, cwd: "/work" },
+    });
+
+    expect(result).toMatchObject({
+      authorized: false,
+      reason: "receipt persistence failed closed",
+    });
+  });
+
+  it("fails consequential authorization closed when receipt persistence fails", async () => {
+    const { coordinator } = buildCoordinator({
+      persistAuditChain: () => {
+        throw new Error("disk unavailable");
+      },
+    });
+    coordinator.registerSource({
+      kind: "user-input",
+      content: "npm test -- provenance",
+      integrity: "trusted",
+    });
+
+    const result = await coordinator.authorize({
+      sessionId: "session-1",
+      action: { tool: "Bash", args: { command: "npm test -- provenance" }, cwd: "/work" },
+    });
+
+    expect(result).toMatchObject({
+      authorized: false,
+      reason: "receipt persistence failed closed",
+    });
+  });
+
+  it("fails execution closed when its audit receipt cannot persist", async () => {
+    let writes = 0;
+    const { coordinator } = buildCoordinator({
+      persistAuditChain: () => {
+        writes += 1;
+        if (writes > 1) throw new Error("disk unavailable");
+      },
+    });
+    coordinator.registerSource({
+      kind: "user-input",
+      content: "npm test -- provenance",
+      integrity: "trusted",
+    });
+
+    const action = { tool: "Bash", args: { command: "npm test -- provenance" }, cwd: "/work" };
+    const authorization = await coordinator.authorize({ sessionId: "session-1", action });
+
+    expect(coordinator.verifyExecution({ authorization, action })).toMatchObject({
+      ok: false,
+      reason: "execution receipt persistence failed closed",
+    });
   });
 
   it("allows trusted consequential actions without queueing approval", async () => {

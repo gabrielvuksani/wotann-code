@@ -101,7 +101,6 @@ const EXTERNAL = [
   // Native bindings — require platform-specific .node files.
   "better-sqlite3",
   "magika",
-  "onnxruntime-node",
   "sharp",
   // ESM-only with top-level await — can't be inlined into CJS.
   "ink",

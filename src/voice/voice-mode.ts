@@ -4,29 +4,24 @@
  * ARCHITECTURE:
  * - STT (Speech-to-Text):
  *   1. OpenAI Whisper API (best quality, requires OPENAI_API_KEY)
- *   2. Whisper CLI (local, offline, requires whisper installed)
- *   3. macOS SFSpeechRecognizer (system, offline)
- *   4. Deepgram API (streaming, requires DEEPGRAM_API_KEY)
+ *   2. Deepgram API (streaming, requires DEEPGRAM_API_KEY)
  *
  * - TTS (Text-to-Speech):
  *   1. OpenAI TTS API (best quality, requires OPENAI_API_KEY)
  *   2. ElevenLabs API (premium voices, requires ELEVENLABS_API_KEY)
- *   3. macOS `say` (system, offline, free)
- *   4. Piper TTS (offline, cross-platform, free)
  *
  * - Degrades gracefully: if no engine available, voice mode is disabled
  * - Push-to-talk: user presses key to start/stop recording
  * - Wake word: optional "Hey WOTANN" activation
  *
  * PLATFORM SUPPORT:
- * - macOS: native `say` for TTS, sox/rec for recording
- * - Linux: Piper TTS (offline), arecord for recording
- * - Both: OpenAI API, ElevenLabs API, Deepgram API (cloud)
+ * - Audio capture may use platform tools.
+ * - Inference uses OpenAI, ElevenLabs, or Deepgram credentials only.
  */
 
 import { execFileSync, execFile } from "node:child_process";
 // `execFile` retained for fire-and-forget playback callbacks inside playAudioFile.
-import { writeFileSync, readFileSync, existsSync, unlinkSync, mkdirSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir, platform } from "node:os";
 import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
@@ -65,8 +60,8 @@ export interface TTSOptions {
 
 const DEFAULT_CONFIG: VoiceConfig = {
   enabled: false,
-  sttProvider: "system",
-  ttsProvider: "system",
+  sttProvider: "openai-whisper-api",
+  ttsProvider: "openai-tts",
   pushToTalk: true,
   language: "en",
   ttsVoice: "Samantha",
@@ -117,19 +112,7 @@ export class VoiceMode {
       return "openai-whisper-api";
     }
 
-    // 2. Whisper CLI (local, offline)
-    if (isCommandAvailable("whisper")) {
-      this.detectedSTT = "whisper";
-      return "whisper";
-    }
-
-    // 3. macOS system dictation
-    if (platform() === "darwin") {
-      this.detectedSTT = "system";
-      return "system";
-    }
-
-    // 4. Deepgram API
+    // 2. Deepgram API
     if (process.env["DEEPGRAM_API_KEY"]) {
       this.detectedSTT = "deepgram";
       return "deepgram";
@@ -216,88 +199,11 @@ export class VoiceMode {
   }
 
   private async transcribeSystem(_audioPath?: string): Promise<STTResult> {
-    if (platform() !== "darwin") {
-      return { text: "", confidence: 0, language: this.config.language, duration: 0 };
-    }
-
-    const tempAudio = join(tmpdir(), `wotann-voice-${Date.now()}.wav`);
-
-    try {
-      const recorded = await this.recordAudioToPath(tempAudio);
-      if (!recorded) {
-        return {
-          text: "[No audio recorder available]",
-          confidence: 0,
-          language: this.config.language,
-          duration: 0,
-        };
-      }
-
-      // If whisper CLI is available, use it for transcription
-      if (isCommandAvailable("whisper")) {
-        return this.transcribeWhisper(tempAudio);
-      }
-
-      // If OpenAI key is available, use API
-      if (process.env["OPENAI_API_KEY"]) {
-        return this.transcribeOpenAIWhisper(tempAudio);
-      }
-
-      return {
-        text: "[Audio recorded but no transcription engine available]",
-        confidence: 0.5,
-        language: this.config.language,
-        duration: 5,
-      };
-    } catch {
-      return { text: "", confidence: 0, language: this.config.language, duration: 0 };
-    } finally {
-      try {
-        if (existsSync(tempAudio)) unlinkSync(tempAudio);
-      } catch {
-        /* ignore */
-      }
-    }
+    return { text: "", confidence: 0, language: this.config.language, duration: 0 };
   }
 
-  private async transcribeWhisper(audioPath?: string): Promise<STTResult> {
-    const input = audioPath ?? join(tmpdir(), `wotann-voice-${Date.now()}.wav`);
-    const outputDir = join(tmpdir(), "wotann-whisper");
-    if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
-
-    try {
-      execFileSync(
-        "whisper",
-        [
-          input,
-          "--model",
-          "base",
-          "--language",
-          this.config.language,
-          "--output_format",
-          "txt",
-          "--output_dir",
-          outputDir,
-        ],
-        { timeout: 30_000, stdio: "pipe" },
-      );
-
-      const baseName =
-        input
-          .split("/")
-          .pop()
-          ?.replace(/\.\w+$/, "") ?? "audio";
-      const txtPath = join(outputDir, `${baseName}.txt`);
-
-      if (existsSync(txtPath)) {
-        const text = readFileSync(txtPath, "utf-8").trim();
-        return { text, confidence: 0.9, language: this.config.language, duration: 0 };
-      }
-
-      return { text: "", confidence: 0, language: this.config.language, duration: 0 };
-    } catch {
-      return { text: "", confidence: 0, language: this.config.language, duration: 0 };
-    }
+  private async transcribeWhisper(_audioPath?: string): Promise<STTResult> {
+    return { text: "", confidence: 0, language: this.config.language, duration: 0 };
   }
 
   private async transcribeDeepgram(audioPath?: string): Promise<STTResult> {
@@ -386,18 +292,6 @@ export class VoiceMode {
     if (process.env["ELEVENLABS_API_KEY"]) {
       this.detectedTTS = "elevenlabs";
       return "elevenlabs";
-    }
-
-    // 3. macOS: native `say` command
-    if (platform() === "darwin" && isCommandAvailable("say")) {
-      this.detectedTTS = "system";
-      return "system";
-    }
-
-    // 4. Piper TTS (offline, cross-platform)
-    if (isCommandAvailable("piper")) {
-      this.detectedTTS = "piper";
-      return "piper";
     }
 
     return null;
@@ -495,59 +389,12 @@ export class VoiceMode {
     }
   }
 
-  private speakSystem(options: TTSOptions): boolean {
-    if (platform() !== "darwin") return false;
-
-    try {
-      const rawVoice = options.voice ?? this.config.ttsVoice ?? "Samantha";
-      // Reject voice names that start with `-` — `say` would interpret them
-      // as flags (e.g. `-o /tmp/pwn.aiff` writes audio to disk instead of
-      // speaking). Same class of argv-injection as shell quoting but at the
-      // execFile level. Fall back to the safe default when the caller — or
-      // more typically an LLM-controlled voice setting — supplies a
-      // flag-like string. Defensive reset rather than throwing so TTS never
-      // silently fails on a malformed config.
-      const voice = rawVoice.startsWith("-") ? "Samantha" : rawVoice;
-      const rate = Math.round((options.speed ?? this.config.ttsSpeed ?? 1.0) * 175);
-
-      execFileSync("say", ["-v", voice, "-r", String(rate), "--", options.text], {
-        timeout: 30_000,
-        stdio: "pipe",
-      });
-
-      return true;
-    } catch {
-      return false;
-    }
+  private speakSystem(_options: TTSOptions): boolean {
+    return false;
   }
 
-  private speakPiper(options: TTSOptions): boolean {
-    try {
-      const tempWav = join(tmpdir(), `wotann-tts-${Date.now()}.wav`);
-      const input = options.text;
-
-      // S2-3 — fix shell injection.
-      // Previously: execFileSync("sh", ["-c", `echo "${input.replace(/"/g, '\\"')}" | piper ...`])
-      // This is the classic unsafe pattern — escaping only `"` leaves
-      // backticks, `$(…)`, `${…}`, `$var`, and newline injection wide
-      // open. Since TTS input often comes from LLM output or relay
-      // messages, a prompt-injection payload could spawn arbitrary
-      // commands. Fix: invoke piper directly as an argv-safe binary and
-      // pipe the text via stdin — piper accepts lines on stdin when no
-      // text argument is provided, so no shell is involved at any point.
-      execFileSync("piper", ["--output_file", tempWav], {
-        input,
-        timeout: 15_000,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-
-      // Cross-platform playback — H-28.
-      playAudioFile(tempWav);
-
-      return true;
-    } catch {
-      return false;
-    }
+  private speakPiper(_options: TTSOptions): boolean {
+    return false;
   }
 
   // ── Audio Recording Helpers ─────────────────────────────

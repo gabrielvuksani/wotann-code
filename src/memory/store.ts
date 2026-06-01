@@ -141,16 +141,6 @@ import {
   isAsymmetricEmbeddingsEnabled,
   type EmbeddingProfile,
 } from "./embedding-profiles.js";
-// V9 T1.4 — ONNX cross-encoder (FATAL orphan). Session loading is
-// async (`loadMiniLmSession`) so the member field is populated post-
-// construction via `attachOnnxCrossEncoder()`. Baseline remains
-// the heuristic encoder for sync callers.
-import {
-  createOnnxCrossEncoder,
-  isMiniLmModelAvailable,
-  isOnnxRuntimeAvailable,
-  loadMiniLmSession,
-} from "./onnx-cross-encoder.js";
 import {
   createDefaultRetrievalRegistry,
   type RetrievalRegistry,
@@ -452,8 +442,8 @@ export class MemoryStore implements MemoryProvider {
 
   /**
    * V9 T1.4 — Upgrade the default cross-encoder from heuristic to
-   * ONNX-backed MiniLM rerank. Async because `loadMiniLmSession`
-   * loads the native `onnxruntime-node` session asynchronously.
+   * Historical ONNX-backed MiniLM rerank hook. Local model loading is
+   * disabled in the trust layer, so this compatibility method fails closed.
    * Safe to call at any time — `temprSearch` reads `this.defaultCrossEncoder`
    * per-call so the swap takes effect on the next invocation.
    *
@@ -461,18 +451,11 @@ export class MemoryStore implements MemoryProvider {
    * @returns true when ONNX was attached; false when runtime/model absent.
    */
   async attachOnnxCrossEncoder(modelPath?: string): Promise<boolean> {
-    if (!isOnnxRuntimeAvailable() || !isMiniLmModelAvailable(modelPath)) {
-      return false;
-    }
-    try {
-      const session = await loadMiniLmSession(modelPath);
-      if (!session) return false;
-      this.defaultCrossEncoder = createOnnxCrossEncoder({ session });
-      return true;
-    } catch {
-      // Keep the heuristic baseline on any ONNX failure.
-      return false;
-    }
+    // Local model execution is disabled in the trust layer. Keep the
+    // compatibility method until the subtraction milestone so older callers
+    // fail closed instead of silently loading MiniLM during runtime startup.
+    void modelPath;
+    return false;
   }
 
   /**
@@ -3074,7 +3057,7 @@ export class MemoryStore implements MemoryProvider {
 
   /**
    * Store a vector embedding for a memory entry.
-   * Uses trigram-based local embeddings by default (zero API calls).
+   * Uses deterministic trigram vectors by default (zero model calls).
    */
   storeEmbedding(entryId: string, embedding: Float32Array, model: string = "local-trigram"): void {
     this.db
@@ -3823,7 +3806,7 @@ export class MemoryStore implements MemoryProvider {
         verificationStatus,
       );
 
-    // Generate and store local embedding
+    // Generate and store the deterministic trigram vector.
     const embedding = this.generateLocalEmbedding(`${entry.key} ${entry.value}`);
     this.storeEmbedding(entry.id, embedding);
 

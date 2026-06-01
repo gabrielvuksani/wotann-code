@@ -181,12 +181,10 @@ describe("TrainingPipeline", () => {
   // ── Ollama Deployment ─────────────────────────────────
 
   describe("deployToOllama", () => {
-    it("generates Ollama deployment commands", () => {
-      const commands = pipeline.deployToOllama("/models/my-model", "wotann-tuned");
-
-      expect(commands).toContain("ollama create wotann-tuned");
-      expect(commands).toContain("FROM /models/my-model");
-      expect(commands).toContain("ollama list");
+    it("refuses local-model deployment", () => {
+      expect(() => pipeline.deployToOllama("/models/my-model", "wotann-tuned")).toThrow(
+        /Local model deployment is disabled/,
+      );
     });
   });
 

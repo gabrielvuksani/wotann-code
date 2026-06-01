@@ -1,17 +1,9 @@
 /**
  * Hardware capability detector — V9 Tier 6 T6.1.
  *
- * Powers the onboarding wizard's "tier" display so WOTANN can recommend
- * a provider strategy that matches what the machine can actually run:
- *   cloud-only → the device is too constrained for ANY local model
- *                → recommend subscriptions or free-tier cloud APIs.
- *   low        → small local models (≤3B params) feasible; one 7B-Q4
- *                model in RAM if no IDE is open.
- *   medium     → 7B-13B models at Q4-Q6; comfortable Q4 8B streaming.
- *   high       → 13B-27B models at Q4; 7B models streaming at high
- *                throughput.
- *   extreme    → 27B+ models at Q6 or 70B at Q4; multiple concurrent
- *                inference jobs feasible.
+ * Powers the onboarding wizard's host-profile display. Inference stays on
+ * configured remote subscriptions or API keys; the profile describes how much
+ * local sandbox and reproduction concurrency the machine can support.
  *
  * This module has ZERO external dependencies — it reads `node:os`
  * primitives (cpus, totalmem, platform) and a best-effort
@@ -108,14 +100,11 @@ export function currentEnv(): HardwareEnv {
 // ── Tier classification ───────────────────────────────────────────────────
 
 /**
- * Map (ramGb, accelerator, cpuCount) → tier. The thresholds come from
- * empirical "what can I run?" data points for Llama/Qwen/Mistral GGUF
- * ports at Q4-Q6. The extreme tier matches what a Mac Studio / 4090
- * workstation can stream comfortably.
+ * Map (ramGb, accelerator, cpuCount) → host tier.
  *
  * Rationale for "cloud-only":
- *  - <4 GB RAM total OR <2 cores → not enough headroom for OS + model
- *    concurrent. Even 1B quantized models fight the kernel for RAM.
+ *  - <4 GB RAM total OR <2 cores → not enough headroom for parallel
+ *    sandbox and reproduction work.
  */
 function classifyTier(
   ramGb: number,
@@ -125,7 +114,7 @@ function classifyTier(
   if (ramGb < 4 || cpuCount < 2) {
     return {
       tier: "cloud-only",
-      reason: `${ramGb} GB RAM and ${cpuCount} cores is too tight for any local model — cloud providers recommended.`,
+      reason: `${ramGb} GB RAM and ${cpuCount} cores: use serialized local verification with remote inference.`,
     };
   }
 
@@ -139,24 +128,24 @@ function classifyTier(
   if (effectiveGb >= 48) {
     return {
       tier: "extreme",
-      reason: `${ramGb} GB RAM + ${accelerator.label}: can run 27B+ at Q6 or 70B at Q4.`,
+      reason: `${ramGb} GB RAM + ${accelerator.label}: intensive parallel sandbox and reproduction workloads.`,
     };
   }
   if (effectiveGb >= 24) {
     return {
       tier: "high",
-      reason: `${ramGb} GB RAM + ${accelerator.label}: can run 13-27B at Q4 comfortably.`,
+      reason: `${ramGb} GB RAM + ${accelerator.label}: parallel sandbox and reproduction workloads.`,
     };
   }
   if (effectiveGb >= 12) {
     return {
       tier: "medium",
-      reason: `${ramGb} GB RAM + ${accelerator.label}: 7-13B at Q4-Q6 feasible.`,
+      reason: `${ramGb} GB RAM + ${accelerator.label}: comfortable local sandbox and verification workloads.`,
     };
   }
   return {
     tier: "low",
-    reason: `${ramGb} GB RAM + ${accelerator.label}: small models (≤3B) recommended.`,
+    reason: `${ramGb} GB RAM + ${accelerator.label}: lightweight local execution with serialized verification.`,
   };
 }
 

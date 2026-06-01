@@ -1,5 +1,6 @@
 import type { ProviderName, RoutingDecision, TaskDescriptor } from "../core/types.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 export type SmartRoutingLane = "explicit" | "cheap" | "balanced" | "strong";
 
@@ -71,6 +72,9 @@ export function resolveSmartRoute(input: SmartRoutingInput): SmartRoutingResult 
   const laneInfo = classifySmartRoutingLane(input);
   if (laneInfo.lane === "explicit") {
     const provider = input.explicitProvider ?? firstAvailable(input.availableProviders);
+    if (isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`smart-routing: provider "${provider}" is disabled in the trust layer`);
+    }
     const defaults = PROVIDER_DEFAULTS[provider];
     return {
       lane: "explicit",
@@ -104,7 +108,7 @@ export function resolveSmartRoute(input: SmartRoutingInput): SmartRoutingResult 
 function buildCandidates(input: SmartRoutingInput, lane: Exclude<SmartRoutingLane, "explicit">): readonly Candidate[] {
   const unhealthy = input.unhealthyProviders ?? new Set<ProviderName>();
   return [...input.availableProviders]
-    .filter((provider) => !unhealthy.has(provider))
+    .filter((provider) => !unhealthy.has(provider) && !isForbiddenTrustLayerProvider(provider))
     .map((provider, index): Candidate | null => {
       const defaults = PROVIDER_DEFAULTS[provider];
       if (!defaults) return null;
@@ -128,7 +132,7 @@ function buildCandidates(input: SmartRoutingInput, lane: Exclude<SmartRoutingLan
 }
 
 function firstAvailable(providers: ReadonlySet<ProviderName>): ProviderName {
-  const first = [...providers][0];
+  const first = [...providers].find((provider) => !isForbiddenTrustLayerProvider(provider));
   if (!first) throw new Error("smart-routing: explicit route requested but no provider is configured");
   return first;
 }

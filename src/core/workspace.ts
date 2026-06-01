@@ -6,7 +6,6 @@
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { stringify as yamlStringify } from "yaml";
-import { resolveOllamaHost } from "../providers/ollama-host.js";
 
 // ── Template Content ────────────────────────────────────────
 
@@ -69,13 +68,13 @@ multi-provider model access, and autonomous execution capability.
 - Provider-agnostic: the same harness intelligence works regardless of the model.
 - Intelligence amplification: planning, verification, and tool correction wrap every query.
 - Capability augmentation: tool calling, vision, and thinking can be simulated on weaker models.
-- Never-degrade fallback: a rate limit on one provider fails over to another.
-- Free-tier first-class: Ollama plus free cloud endpoints are treated as primary paths, not demos.
+- Honest fallback: a rate limit on one authenticated remote provider fails over only to another configured remote provider.
+- BYO inference: subscriptions and API keys are first-class; local models and anonymous public endpoints are excluded.
 - 8-layer memory: persists across sessions, learns from corrections, and supports proactive recall.
 - Rich runtime modes: default, plan, acceptEdits, auto, bypass, autonomous, guardrails-off.
 
 ## Capabilities
-- 11 providers: Anthropic, OpenAI, Codex, Copilot, Ollama, Gemini, HuggingFace, Free, Azure, Bedrock, Vertex
+- Remote providers: Anthropic, OpenAI, Codex, Copilot, Gemini, HuggingFace, OpenRouter, Azure, Bedrock, Vertex
 - 4-layer computer use: API, accessibility, vision, and text-mediated fallback
 - 8-layer memory: auto-capture, blocks, working, knowledge graph, archival, recall, team, proactive
 - Knowledge Fabric: graph-based RAG, context trees, cloud sync, hybrid search (FTS5 + vector + RRF)
@@ -84,10 +83,10 @@ multi-provider model access, and autonomous execution capability.
 - 11 channels: Telegram, Slack, Discord, Signal, WhatsApp, Email, WebChat, Webhook, SMS, Matrix, Teams
 - Unified dispatch: task inbox, priority triage, cross-channel routing, device pairing, route policies
 - Consensus engine: blind arena + 3-stage council deliberation (individual → peer review → synthesis)
-- Context intelligence: compaction, sharding, TurboQuant KV compression, virtual context, fresh-context waves
+- Context intelligence: compaction, sharding, virtual context, fresh-context waves
 - Self-improving: autoresearch loops, skill forge (auto-skill creation), instinct system, cross-session learning
-- Training pipeline: session extraction, RL environment, fine-tuning, Ollama deployment
-- Voice: push-to-talk, STT (Whisper/WhisperKit/Deepgram), TTS (ElevenLabs/Piper/system), VibeVoice backend
+- Training pipeline: session extraction, RL environment, and evaluation artifacts
+- Voice: push-to-talk with authenticated remote STT/TTS adapters
 - Security: guardrails-off (11 providers), rules of engagement, PII redactor, skills guard, hash-chain audit
 - Prompt enhancer: supercharge prompts with 5 styles (concise/detailed/technical/creative/structured)
 - Desktop companion server: QR pairing, WebSocket + TLS, JSON-RPC for iOS app
@@ -252,7 +251,7 @@ const AGENTS_TEMPLATE = `# Agents & Operating Rules
 
 ### Guardrails-Off Mode
 - Authorized security research only.
-- Prefer local or open providers when possible.
+- Use only the user's configured remote subscription or API-key providers.
 - Keep evidence, reasoning, and remediation in the output.
 
 ### Auto Mode
@@ -392,7 +391,6 @@ const MEMORY_TEMPLATE = `# Memory
 // ── Config Template ─────────────────────────────────────────
 
 interface ConfigTemplateOptions {
-  readonly ollamaPrimary?: boolean;
   readonly defaultProvider?: string;
   readonly defaultModel?: string;
   readonly extendedContext?: boolean;
@@ -407,23 +405,6 @@ function generateConfigTemplate(options: ConfigTemplateOptions = {}): string {
     ui: { theme: "wotann", panels: ["chat", "diff", "agents"] },
     daemon: { enabled: false, tickInterval: 15000 },
   };
-
-  if (options.ollamaPrimary) {
-    // Round 8: bake OLLAMA_HOST (if set) into the generated wotann.yaml
-    // so a user with a non-default Ollama deployment doesn't have to
-    // edit the file post-init.
-    (config as Record<string, unknown>)["providers"] = {
-      ollama: {
-        enabled: true,
-        priority: 1,
-        baseUrl: resolveOllamaHost(),
-      },
-    };
-    (config as Record<string, unknown>)["kv_cache"] = {
-      type: "q8_0",
-      note: "2x context window on same hardware",
-    };
-  }
 
   if (options.extendedContext) {
     (config as Record<string, unknown>)["context"] = {
@@ -540,7 +521,6 @@ export function ensureWorkspaceBootstrapFiles(
     const configPath = join(wotannDir, "config.yaml");
     if (!existsSync(configPath)) {
       const configContent = generateConfigTemplate({
-        ollamaPrimary: options.freeMode,
         extendedContext: options.extendedContext,
       });
       writeFileSync(configPath, configContent, "utf-8");
@@ -584,7 +564,6 @@ export function createWorkspace(options: CreateWorkspaceOptions): CreateWorkspac
 
   // Write config.yaml
   const configContent = generateConfigTemplate({
-    ollamaPrimary: options.freeMode,
     extendedContext: options.extendedContext,
   });
   writeFileSync(join(wotannDir, "config.yaml"), configContent, "utf-8");

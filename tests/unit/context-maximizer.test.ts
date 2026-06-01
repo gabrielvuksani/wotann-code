@@ -38,11 +38,10 @@ describe("Context Maximizer", () => {
       expect(result.provider).toBe("gemini");
     });
 
-    it("returns context for Ollama models", () => {
-      const result = maximizeContext("qwen3.5:27b", "ollama");
-
-      expect(result.effectiveTokens).toBeGreaterThan(0);
-      expect(result.recommendations.length).toBeGreaterThan(0);
+    it("refuses disabled local providers", () => {
+      expect(() => maximizeContext("qwen3.5:27b", "ollama")).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
     });
 
     it("includes activation headers for Anthropic", () => {
@@ -70,12 +69,10 @@ describe("Context Maximizer", () => {
       expect(result.outputTokens).toBeGreaterThan(0);
     });
 
-    it("provides recommendations", () => {
-      const result = maximizeContext("qwen3.5:27b", "ollama");
+    it("provides recommendations for supported remote providers", () => {
+      const result = maximizeContext("gemini-2.5-flash", "gemini");
 
       expect(result.recommendations.length).toBeGreaterThan(0);
-      // Ollama should recommend KV cache settings
-      expect(result.recommendations.some((r) => r.includes("KV") || r.includes("NUM_CTX"))).toBe(true);
     });
   });
 
@@ -145,13 +142,10 @@ describe("Context Maximizer", () => {
       expect(typeof body).toBe("object");
     });
 
-    it("returns num_ctx options for Ollama", () => {
-      const body = getMaxContextBody("ollama", "qwen3.5:27b");
-
-      if (body["options"]) {
-        const options = body["options"] as Record<string, unknown>;
-        expect(options["num_ctx"]).toBeGreaterThan(0);
-      }
+    it("refuses body modifications for disabled local providers", () => {
+      expect(() => getMaxContextBody("ollama", "qwen3.5:27b")).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
     });
 
     it("returns empty object for unknown providers", () => {
@@ -220,13 +214,18 @@ describe("Context Maximizer", () => {
     });
 
     it("generates report for multiple providers", () => {
-      const providers = ["anthropic", "openai", "gemini", "ollama"];
+      const providers = ["anthropic", "openai", "gemini"];
 
       for (const provider of providers) {
         const report = getProviderReport(provider);
         expect(report.provider).toBe(provider);
         expect(report.models.length).toBeGreaterThan(0);
       }
+    });
+
+    it("returns no capability report rows for disabled local providers", () => {
+      const report = getProviderReport("ollama");
+      expect(report.models).toEqual([]);
     });
   });
 });

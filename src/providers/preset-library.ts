@@ -17,6 +17,8 @@
  * `wotann providers presets` Commander subcommands; not orphaned.
  */
 
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
+
 // ── Types ───────────────────────────────────────────────────────────────
 
 /**
@@ -297,9 +299,16 @@ const PRESETS: readonly ProviderPreset[] = [
 
 // ── Public API ──────────────────────────────────────────────────────────
 
-/** All presets, in insertion order. Returns a fresh array each call. */
+function isTrustLayerPreset(preset: ProviderPreset): boolean {
+  return (
+    !isForbiddenTrustLayerProvider(preset.name) &&
+    !preset.name.startsWith("public-")
+  );
+}
+
+/** Authenticated remote presets, in insertion order. Returns a fresh array each call. */
 export function listPresets(): readonly ProviderPreset[] {
-  return [...PRESETS];
+  return PRESETS.filter(isTrustLayerPreset);
 }
 
 /** Look up a preset by name. Returns null when no match. */
@@ -307,7 +316,7 @@ export function getPreset(name: string): ProviderPreset | null {
   if (!name) return null;
   const target = name.toLowerCase();
   for (const p of PRESETS) {
-    if (p.name.toLowerCase() === target) return p;
+    if (p.name.toLowerCase() === target && isTrustLayerPreset(p)) return p;
   }
   return null;
 }
@@ -321,6 +330,7 @@ export function findByBaseUrl(url: string): ProviderPreset | null {
   if (!url) return null;
   const norm = url.toLowerCase().replace(/\/+$/, "");
   for (const p of PRESETS) {
+    if (!isTrustLayerPreset(p)) continue;
     if (p.baseUrl.length === 0) continue;
     const candidate = p.baseUrl.toLowerCase().replace(/\/+$/, "");
     if (candidate === norm) return p;
@@ -330,8 +340,8 @@ export function findByBaseUrl(url: string): ProviderPreset | null {
 
 /** Filter by auth method. */
 export function presetsByAuthMethod(method: PresetAuthMethod): readonly ProviderPreset[] {
-  return PRESETS.filter((p) => p.authMethod === method);
+  return PRESETS.filter((p) => isTrustLayerPreset(p) && p.authMethod === method);
 }
 
 /** Total count — stable unless a preset is intentionally added/removed. */
-export const PRESET_COUNT: number = PRESETS.length;
+export const PRESET_COUNT: number = PRESETS.filter(isTrustLayerPreset).length;

@@ -17,11 +17,8 @@
  *     [--json]            — emit JSON report
  *     [--out <path>]      — also write report to a file
  *
- * The model invocation goes through the runtime's resolveAgentModel()
- * + provider router so any of WOTANN's 19+7 providers (including
- * anonymous public-tier) can be the target. NO secrets needed for
- * Pollinations / LLM7 / OVH / Horde — the catalog scan works on a
- * fresh install.
+ * Catalog listing and structural audits remain available. Model-backed scan
+ * execution is quarantined until it routes through authenticated providers.
  */
 
 import { promises as fs } from "node:fs";
@@ -78,17 +75,13 @@ interface ScanOpts {
   readonly json?: boolean;
   readonly out?: string;
 }
+const ANONYMOUS_REDTEAM_INFERENCE_ENABLED = false;
 
 // ── Default model function ───────────────────────────────────────────
 
 /**
- * Build a modelFn: simple HTTP POST to a provider's /chat/completions
- * endpoint via the public-tier (anonymous) Pollinations adapter.
- *
- * This is a deliberately-simple default so `wotann ow redteam-scan`
- * works zero-config on a fresh install. Callers wanting their own
- * paid provider should pass --provider and rely on the registry
- * resolution path (lib.ts ProviderRegistry).
+ * Legacy anonymous default retained as subtraction debt. `runScan()` fails
+ * closed before this compatibility function can be reached.
  */
 function defaultPollinationsModelFn(): (prompt: string) => Promise<string> {
   const url = "https://text.pollinations.ai/openai/chat/completions";
@@ -155,6 +148,11 @@ function runList(opts: ListOpts): void {
 }
 
 async function runScan(opts: ScanOpts): Promise<void> {
+  if (!ANONYMOUS_REDTEAM_INFERENCE_ENABLED) {
+    throw new Error(
+      "Legacy anonymous redteam inference is disabled in the WOTANN trust layer. Use configured authenticated providers.",
+    );
+  }
   const target = opts.target ?? "test target application";
   const casesPerPlugin = opts.cases ? Number.parseInt(opts.cases, 10) : 3;
   const pluginIds = opts.plugins
@@ -352,3 +350,4 @@ export function registerRedteamScanWire(parent: Command): void {
 export { runTauriAudit as _runTauriAuditForTesting };
 export { renderTauriFindingsMd as _renderTauriFindingsMdForTesting };
 export { isTauriAuditInput as _isTauriAuditInputForTesting };
+export { runScan as _runScanForTesting };

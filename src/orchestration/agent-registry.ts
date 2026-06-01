@@ -9,7 +9,7 @@
  *   - balanced: Implementation (executor, test-engineer, debugger, security-reviewer, build-resolver,
  *               computer-use)
  *   - fast:     Utility (analyst, simplifier, verifier)
- *   - local:    Locally hosted models (Ollama / OpenAI-compatible)
+ *   - local:    Legacy low-cost role name, resolved onto an authenticated remote provider
  *
  * Wave 6.5-WW (H-13): renamed from "opus|sonnet|haiku|local" to provider-neutral
  * tier names. The runtime resolves a capability tier to a concrete provider+model
@@ -28,6 +28,7 @@ import {
 } from "../core/handoff.js";
 import type { RequiredReadingItem } from "../agents/required-reading.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { buildNamedIdentityAgents } from "./agent-identity-catalog.js";
 
 /**
@@ -349,7 +350,7 @@ const MODEL_TO_TIER: ReadonlyMap<AgentModel, AgentTier> = new Map<AgentModel, Ag
 
 /** Resolved model assignment for a given capability tier. */
 export interface ResolvedAgentModel {
-  /** Concrete provider name (e.g. "anthropic", "openai", "ollama"). */
+  /** Concrete remote provider name (e.g. "anthropic", "openai", "codex"). */
   readonly provider: string;
   /** Concrete model id understood by that provider's adapter. */
   readonly model: string;
@@ -377,7 +378,7 @@ const CANONICAL_FALLBACK: Readonly<Record<AgentModel, { provider: string; model:
   strong: { provider: "", model: "" },
   balanced: { provider: "", model: "" },
   fast: { provider: "", model: "" },
-  local: { provider: "ollama", model: "gemma4:e4b" },
+  local: { provider: "", model: "" },
 } as const;
 
 /**
@@ -389,6 +390,7 @@ const CANONICAL_FALLBACK: Readonly<Record<AgentModel, { provider: string; model:
  */
 function deriveCanonicalFallback(tier: AgentModel): { provider: string; model: string } | null {
   for (const [provider, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(provider)) continue;
     const model =
       tier === "strong"
         ? defaults.oracleModel
@@ -408,8 +410,8 @@ function deriveCanonicalFallback(tier: AgentModel): { provider: string; model: s
  *
  *   WOTANN_AGENT_MODEL_STRONG="openai:gpt-5"
  *   WOTANN_AGENT_MODEL_BALANCED="anthropic:claude-sonnet-4-7"
- *   WOTANN_AGENT_MODEL_FAST="ollama:llama-4-3b"
- *   WOTANN_AGENT_MODEL_LOCAL="ollama:gemma4:e4b"
+ *   WOTANN_AGENT_MODEL_FAST="codex:gpt-5.1-codex-mini"
+ *   WOTANN_AGENT_MODEL_LOCAL="gemini:gemini-3.1-flash"
  *
  * Format is `provider:model`. Invalid values fall back with a stderr warn.
  */
@@ -455,7 +457,7 @@ export function resolveAgentModel(
     if (colonAt > 0 && colonAt < overrideRaw.length - 1) {
       const provider = overrideRaw.slice(0, colonAt).trim();
       const model = overrideRaw.slice(colonAt + 1).trim();
-      if (provider && model) {
+      if (provider && model && !isForbiddenTrustLayerProvider(provider)) {
         return { provider, model, source: "env-override" };
       }
     }
@@ -466,7 +468,11 @@ export function resolveAgentModel(
   }
 
   // 2. Provider-hint-driven mapping via PROVIDER_DEFAULTS.
-  if (options?.providerHint && PROVIDER_DEFAULTS[options.providerHint]) {
+  if (
+    options?.providerHint &&
+    !isForbiddenTrustLayerProvider(options.providerHint) &&
+    PROVIDER_DEFAULTS[options.providerHint]
+  ) {
     const defaults = PROVIDER_DEFAULTS[options.providerHint]!;
     const model =
       tier === "strong"
@@ -479,11 +485,11 @@ export function resolveAgentModel(
 
   // 3. Canonical fallback — only reached when no provider context exists.
   // SB-NEW-7 fix: honor WOTANN_DEFAULT_PROVIDER for the no-hint path so users
-  // running Ollama-only (or any non-Anthropic provider) don't silently get
-  // pointed at claude-* models. When the env var matches a known provider,
+  // running a non-default remote provider don't silently get pointed at
+  // claude-* models. When the env var matches a known remote provider,
   // re-derive the tier mapping via that provider's PROVIDER_DEFAULTS.
   const envDefault = env["WOTANN_DEFAULT_PROVIDER"];
-  if (envDefault && PROVIDER_DEFAULTS[envDefault]) {
+  if (envDefault && !isForbiddenTrustLayerProvider(envDefault) && PROVIDER_DEFAULTS[envDefault]) {
     const defaults = PROVIDER_DEFAULTS[envDefault]!;
     const model =
       tier === "strong"
@@ -493,11 +499,8 @@ export function resolveAgentModel(
           : defaults.defaultModel;
     return { provider: envDefault, model, source: "provider-default" };
   }
-  // CANONICAL_FALLBACK is the no-context resort. The static table only
-  // has a value for `local` (Ollama with gemma4:e4b — that's a real
-  // free-tier default the user can stand up locally with no key). For
-  // the other tiers, derive from PROVIDER_DEFAULTS instead of the old
-  // hard-coded Anthropic table.
+  // CANONICAL_FALLBACK is the no-context resort. Every tier derives
+  // from authenticated remote provider defaults.
   const canon = CANONICAL_FALLBACK[tier];
   if (canon.provider) {
     return { provider: canon.provider, model: canon.model, source: "canonical-fallback" };

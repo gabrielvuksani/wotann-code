@@ -8,6 +8,7 @@ import { ApprovalBinder } from "../../src/security/approval-binding.js";
 import { HashAuditChain } from "../../src/security/hash-audit-chain.js";
 import { TaintApprovalCoordinator } from "../../src/security/taint-approval-coordinator.js";
 import { ProvenanceTracker } from "../../src/security/provenance-tracker.js";
+import { canonicalizePathForCheck } from "../../src/utils/path-realpath.js";
 import type { TaintAuthorizationInput } from "../../src/security/taint-approval-coordinator.js";
 import type { RegisterSourceInput } from "../../src/security/provenance-tracker.js";
 import type {
@@ -194,9 +195,33 @@ describe("TUI agent tools", () => {
     );
 
     expect(authorized[0]?.action.args).toEqual({
-      filePath: join(root, "resolved.txt"),
+      filePath: canonicalizePathForCheck(join(root, "resolved.txt")),
       content: "value",
     });
+  });
+
+  it.each(["Write", "Edit", "NotebookEdit"])("%s refuses destinations outside the workspace", async (tool) => {
+    const workingDir = join(root, "src");
+    const filePath =
+      tool === "NotebookEdit" ? join(root, "outside.ipynb") : join(root, "outside.txt");
+    const before =
+      tool === "NotebookEdit"
+        ? JSON.stringify({ cells: [{ cell_type: "code", source: ["before"] }] })
+        : "before";
+    writeFileSync(filePath, before);
+
+    const result = await executeAgentTool(
+      tool,
+      tool === "Write"
+        ? { file_path: filePath, content: "after" }
+        : tool === "Edit"
+          ? { file_path: filePath, old_string: "before", new_string: "after" }
+          : { file_path: filePath, cell_index: 0, new_source: "after" },
+      { workingDir, permissionMode: "auto-approve" },
+    );
+
+    expect(result).toMatch(/escapes workspace/i);
+    expect(readFileSync(filePath, "utf-8")).toBe(before);
   });
 
   it("withholds Bash output and reports honestly if post-execution source registration fails", async () => {
@@ -242,7 +267,14 @@ describe("TUI agent tools", () => {
       },
     );
 
-    expect(sources).toEqual([{ kind: "tool-output", content: result, integrity: "untrusted" }]);
+    expect(sources).toEqual([
+      {
+        kind: "workspace-file",
+        content: result,
+        integrity: "untrusted",
+        metadata: { filePath: join(root, "README.md") },
+      },
+    ]);
   });
 
   it("blocks private outbound messages before the messaging adapter runs", async () => {

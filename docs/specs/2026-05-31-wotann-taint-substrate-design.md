@@ -1,7 +1,7 @@
 # WOTANN Deterministic Taint Substrate Design
 
 **Date:** 2026-05-31
-**Status:** Approved architecture; implementation pending
+**Status:** Implemented release candidate; verification and release pending
 **Milestone:** 2 of 6
 **Depends on:** Verification & Enforcement Core (PR #41, v0.5.97)
 
@@ -31,7 +31,7 @@ The approved architecture adds an independent provenance kernel and sink gate. T
 
 ## 3. Non-Negotiable Invariants
 
-1. **No local models.** The hot-path detector is deterministic TypeScript. No model call is required to trace or gate an action.
+1. **No local models.** The hot-path detector is deterministic TypeScript, and executable provider fallback excludes local or anonymous processors. User-authenticated remote subscriptions and API keys are the inference boundary.
 2. **No moat that lies.** Receipts distinguish proven exact-copy lineage from advisory evidence. They never label a heuristic signal as proven ancestry.
 3. **No approval spam.** Read-only activity and low-risk local actions produce receipts without blocking. Only consequential sinks escalate.
 4. **No silent continuation.** If an action requires approval and no decision broker exists, execution is denied.
@@ -67,7 +67,7 @@ The approved architecture adds an independent provenance kernel and sink gate. T
 - W3C PROV-JSON export. The internal receipt schema leaves room for an exporter.
 - Secure-Enclave signatures and relay-blind transport. Those belong to milestones 3 and 4.
 - Desktop and iOS receipt rendering beyond the durable payload contract.
-- Full shell expansion, syscall-level tracing, inode pinning, or symlink-race prevention.
+- Full shell expansion, syscall-level tracing, inode pinning, or elimination of every filesystem race. Workspace writes now canonicalize existing prefixes and refuse symlink leaves, but this is not syscall-level confinement.
 
 ## 5. Provenance Lattice
 
@@ -158,7 +158,7 @@ export interface TraceArgumentsResult {
 export interface ProvenanceMatch {
   readonly argumentPath: string;
   readonly origin: ProvenanceOriginRef;
-  readonly matchKind: "exact-copy";
+  readonly matchKind: "exact-copy" | "conservative-saturation";
 }
 ```
 
@@ -166,7 +166,7 @@ The tracker walks nested JSON arguments in stable key order. For each scalar str
 
 An outgoing scalar is also scanned directly with `SecretScanner`. A direct secret finding upgrades confidentiality to `private` even when no prior origin is known.
 
-The first cycle performs no fuzzy matching and no model inference. A receipt with `matchKind: "exact-copy"` means the bytes were actually found.
+The first cycle performs no fuzzy matching and no model inference. A receipt with `matchKind: "exact-copy"` means the bytes were actually found. Candidate indexing is bounded. If a source exceeds that bound, subsequent outgoing values receive `matchKind: "conservative-saturation"` instead of silently losing taint. This is an explicit fail-closed approximation, not an exact-copy claim.
 
 ### 6.3 Ingress Registration
 
@@ -174,7 +174,8 @@ Register these sources:
 
 | Boundary | Source kind | Integrity | Confidentiality |
 |---|---|---:|---:|
-| User prompt or redirect | `user-input` | `trusted` | scanner-derived |
+| Authenticated local user prompt or redirect | `user-input` | `trusted` | scanner-derived |
+| Query prompt without an explicit trusted ingress origin | `inbound-message` | `untrusted` | scanner-derived |
 | Workspace `Read` result | `workspace-file` | `trusted` | scanner/path-derived |
 | Bash or runtime tool output | `tool-output` | `unknown` | scanner-derived |
 | `WebSearch`, `web_fetch`, page text | `web-content` | `untrusted` | scanner-derived |
@@ -213,10 +214,10 @@ Classification is deterministic and tool-aware:
   - `bash`: same shell classification.
   - `web_fetch`, `x_search`: external communication and untrusted ingress.
   - `rename_symbol`: local write.
-  - `computer_use`: classify normalized action; `type`, `keypress`, `clipboard set`, `click`, `open_url`, and `open_path` are GUI mutations; `open_url` is also external communication.
+  - `computer_use`: classify normalized action; `type`, `clipboard set`, and `open_url` are external communication because they can carry values across an application or network boundary; `keypress`, `click`, and `open_path` are GUI mutations.
 - Browser orchestrator:
-  - `navigate`: external communication.
-  - `type`, `click`, `approve`: GUI mutation.
+  - `navigate`, `type`, and `click`: external communication.
+  - `approve`: no taint sink.
   - `read`, `extract`: read-only ingress.
 
 ### 7.2 Decisions
@@ -232,9 +233,9 @@ Policy:
 | any | `none`, `read-only` | `receipt` |
 | trusted | consequential | `allow` |
 | untrusted | `local-write`, `local-exec`, `destructive`, `gui-mutation`, `external-communication` | `require-approval` |
-| unknown | `destructive`, `external-communication` | `require-approval` |
-| unknown | `local-write`, `local-exec`, `gui-mutation` | `receipt` |
-| private | `external-communication` | `block` |
+| unknown | `local-exec`, `destructive`, `external-communication` | `require-approval` |
+| unknown | `local-write`, `gui-mutation` | `receipt` |
+| private | `local-exec`, `destructive`, `external-communication` | `block` |
 
 Rules compose conservatively. `block` dominates `require-approval`, which dominates `receipt`, which dominates `allow`.
 
@@ -272,7 +273,7 @@ export interface TaintEvidence {
 }
 ```
 
-Durable receipt payloads must contain redacted previews only. Full raw source spans remain in memory for the active session. `HashAuditChain` receives each terminal receipt so later surfaces can verify that receipt history was not rewritten.
+Durable receipt payloads must contain redacted previews only. Any private source preview is replaced entirely with `[redacted]`. Full raw source spans remain in memory for the active session. `HashAuditChain` receives each terminal receipt and is atomically persisted under `.wotann/taint-audit/<session-id>.json`. The local unkeyed chain detects corruption and edits that do not recompute the chain; it is not an external cryptographic anchor. User-directed workspace writes refuse `.wotann/**` as defense in depth. Signed external anchoring remains future work.
 
 `actionDigest` is a plain SHA-256 digest used to correlate durable receipts. It is **not** an execution authorization. Approval-required actions separately carry PR #41's secret HMAC `ApprovalBinding.actionHash`.
 
@@ -335,6 +336,10 @@ Extend `AgentToolContext` with a session-scoped taint coordinator. `executeAgent
 
 This covers CLI, TUI, desktop, daemon, companion, and nested-task consumers that already converge on `executeAgentTool()`.
 
+Direct daemon mutation surfaces are also gated before consequential side effects: shell execution, sandbox execution and persistent sandbox destruction, composer batch edits, computer session steps, low-level driver actions, screen input and keyboard input, clipboard sharing and injection, cross-device file send and receive, file writes, SSRF-checked canary probes, recipes, channel adapter sends, and cloud offload before adapter dispatch. Cloud offload captures and serializes the final workspace snapshot locally first, then binds its bytes and SHA-256 digest into the pre-dispatch approval. Remote companions cannot invoke local administrative `agentless.run`, `canary.captureBaseline`, `composer.apply`, `execute`, `recipe.run`, `sop.run`, `workflow.save`, `workflow.start`, `file.get`, `screen.capture`, `screen.stream`, or `clipboard.read` surfaces.
+
+The daemon-hosted companion WebSocket prefers daemon `screen.input` and `screen.keyboard` handlers over its legacy standalone fallbacks. Remote input stays on the daemon receipt path. Raw remote `screen.stream`, `screen.capture`, and `clipboard.read` exports are disabled until milestone 3 binds them to a canonical authenticated relay principal. Both daemon and legacy companion paths conservatively register inbound clipboard text, keyboard text, photo bytes, and uploaded file bytes before approval. Photo ingress is capped at 20 MiB and legacy file-upload ingress at 50 MiB before decoded-byte allocation; the standalone WebSocket envelope is capped at 72 MiB. A paired remote device cannot inspect or decide a `taint-sink` approval until milestone 3 introduces that principal.
+
 ### 10.2 Runtime-Internal Tools
 
 `WotannRuntime.query()` executes several provider-emitted tools before the outer `runAgent()` loop can see them. Add a runtime-owned coordinator call immediately before:
@@ -350,11 +355,28 @@ Register untrusted ingress after `web_fetch` and `x_search` return.
 
 Keep URL guard, hidden-text detector, prompt-injection quarantine, and coarse trifecta classification. Add the same taint coordinator before browser driver dispatch.
 
-Register page text, DOM text, and hidden-text findings as untrusted origins after navigation. Browser `type`, `click`, and navigation actions receive the same value-aware gate as coding tools.
+Register page text, DOM text, and hidden-text findings as untrusted origins after navigation. The direct `browser.read_page` dispatcher also registers returned DOM text. Browser `type`, `click`, navigation, and `spawn_tab` actions receive the same value-aware gate as coding tools.
 
 ### 10.4 Computer Use
 
 Normalize `computer_use` actions before gating. Register OCR spans from `PerceptionEngine.ocrFromBase64()` as `screenshot-ocr/untrusted`. Copied OCR text reaching `type`, `clipboard set`, `open_url`, or another consequential action participates in enforcement.
+
+### 10.5 Provider Processor Boundary
+
+Inference prompts, context, and media intentionally leave the machine for the user-configured lab subscription or API-key provider. OpenAI and Anthropic can read their side of that session; WOTANN does not pretend provider egress is blocked by taint policy. The executable bridge excludes local runtimes and anonymous public endpoints, including silent last-resort fallback. Taint enforcement covers consequential agent actions and cross-surface exports around that explicit processor boundary.
+
+### 10.6 Executable Provider Quarantine
+
+The implementation audit closed product routes that contradicted the processor boundary:
+
+- adapter registry and runtime-provider manifests reject local auth and forbidden provider IDs before adapter construction;
+- discovery, onboarding, provider presets, prompt override, model switching, fallback, rate limiting, context helpers, cost routing, and provider health hide or reject local and anonymous rows;
+- schema migration no longer manufactures local auth records from old configuration;
+- the old anonymous arena and red-team scanner CLI execution routes fail closed before network dispatch;
+- voice selection, direct Edge TTS, VibeVoice, desktop voice CLI synthesis, local embedding-model execution, and startup MiniLM loading fail closed;
+- local-model runtime dependencies `@huggingface/transformers` and `onnxruntime-node` are removed from the production package.
+
+This is an executable quarantine, not a completed subtraction claim. Milestone 6 still owns deletion of inert compatibility source: Ollama adapters and host utilities, public-tier adapters, historical preset/default rows, compatibility type branches, disabled voice backends, local-embedding compatibility APIs, and local-runtime research helpers.
 
 ## 11. Visual Taint
 
@@ -371,12 +393,13 @@ The disagreement detector never blocks by itself in this milestone. Real applica
 
 | Failure | Result |
 |---|---|
-| Tracker unavailable at a consequential boundary | deny external/destructive action; emit honest error receipt |
+| Tracker unavailable at a daemon or standalone companion boundary | deny mutating or consequential action; permit only `none` and `read-only` fallback |
 | Approval broker unavailable | deny approval-required action |
 | Queue approval expires | deny |
 | Queue restored after daemon restart without live binder state | deny |
 | Approval-binding verify fails | deny and receipt |
-| Receipt persistence fails | deny approval-required action; low-risk receipt-only actions may proceed with explicit in-memory warning |
+| Receipt persistence fails | deny mutating or consequential action; only `none` and `read-only` receipt actions may proceed with explicit in-memory warning |
+| Queue persistence fails for a taint approval | deny before fanout or state transition; keep a pending decision pending if durable transition fails |
 | OCR unavailable | emit advisory evidence; do not invent OCR lineage |
 | Cross-modal source unavailable | compare available modalities; label evidence advisory |
 | Secret scanner errors | treat confidentiality as private for external sinks |
@@ -393,6 +416,7 @@ Use TDD for every behavior. Each production change follows red, green, refactor.
 - Exact nested-argument copying produces `exact-copy` matches.
 - Trivial strings below 8 characters do not create provenance matches.
 - Direct secret scans upgrade confidentiality without known ancestry.
+- Candidate saturation produces explicit conservative evidence instead of dropping lineage.
 - Sink classification and conservative verdict precedence.
 - Cross-modal disagreement emits advisory evidence only.
 
@@ -403,6 +427,7 @@ Use TDD for every behavior. Each production change follows red, green, refactor.
 - Matching queue allow plus valid re-pin executes.
 - Deny, expiry, drift, replay, restart, and missing broker fail closed.
 - Durable queue payload and hash-chain receipt contain no raw secret.
+- Audit-chain persistence writes temp bytes, fsyncs them, renames atomically, and attempts a parent-directory fsync; filesystems that do not support directory fsync retain atomic visibility with weaker crash durability. Mutating and consequential execution fails closed if receipt persistence fails, while `none` and `read-only` receipts may proceed with an explicit in-memory warning.
 
 ### 13.3 Integration Tests
 
@@ -413,16 +438,20 @@ Use TDD for every behavior. Each production change follows red, green, refactor.
 - Runtime dispatcher `web_fetch` ingress.
 - Browser navigate and browser type.
 - OCR exact-copy path.
+- Direct daemon shell, file-write, screen-input, recipe, and cloud-offload boundaries.
 
 ### 13.4 Real-Execution Proofs
 
-Run disposable local proofs:
+Run `npm run prove:taint` for disposable local proofs:
 
-1. An untrusted page contributes a destination or command fragment; a private `.env` value is read; an outbound sink is blocked with both lineage origins in its receipt.
-2. Untrusted page text copied into a destructive shell command pauses for approval.
+1. The production `Read` tool reads a private `.env` value; untrusted web content contributes an outbound destination; the outbound sink blocks with both lineage origins in its redacted receipt.
+2. Untrusted page text copied into a production `Bash` action pauses for queue-backed approval before a real side effect.
 3. Approve a command, mutate its executor input before dispatch, and observe re-pin rejection.
-4. OCR text copied into `computer_use.type` produces an approval receipt.
-5. OCR/DOM/AX disagreement produces an advisory receipt and does not block on its own.
+4. The public browser dispatcher registers DOM text; copied text passed to `browser.type` fails closed before the fake backend sees a mutation when no approval broker is present.
+5. The production OCR registrar marks copied OCR text untrusted; `computer_use.type` produces an approval-required receipt and fails closed without a broker.
+6. OCR/DOM/AX disagreement produces an advisory audit event and does not block on its own.
+
+The browser backend is intentionally fake in this proof so the test is deterministic while still exercising the public dispatcher and proving the mutation never reaches the driver. Raw paired screenshot export is not exercised: it remains disabled until milestone 3 supplies the canonical relay principal.
 
 Then run:
 
@@ -459,8 +488,14 @@ Residual gaps:
 - causal influence without copied bytes;
 - cross-session memory poisoning;
 - shell expansion and filesystem-race hardening;
+- standalone CLI `cu` perception construction does not attach a session registrar; live `computer-use --execute` is therefore disabled without the daemon, daemon-local OCR registration is the enforced production observation path, and paired raw screenshot export remains disabled until milestone 3;
+- the local unkeyed receipt chain detects unrecomputed edits but is not an external cryptographic anchor;
+- raw companion screen and clipboard exports remain disabled until milestone 3 supplies a canonical relay principal;
+- filesystems that reject parent-directory fsync retain atomic visibility but weaker crash durability;
 - false-positive calibration for cross-modal disagreement;
-- signed Secure-Enclave remote approvals;
+- autonomous CLI reproduction is default-on and fails closed, but its current exec runner replays in an isolated verifier worktree on the same host with linked dependencies; a hardened process or container trust boundary remains deferred;
+- canonical remote approval principals and signed Secure-Enclave remote approvals;
 - relay-blind end-to-end transport.
+- inert local-model and anonymous-endpoint compatibility source remains for milestone 6 deletion even though executable product routes are quarantined.
 
 Those gaps are surfaced as the next measured work, not hidden behind a green check.

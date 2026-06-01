@@ -1,7 +1,7 @@
 import { createECDH } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { WotannRuntime } from "../../src/core/runtime.js";
-import { KairosRPCHandler } from "../../src/daemon/kairos-rpc.js";
+import { KairosRPCHandler, validateBase64Image } from "../../src/daemon/kairos-rpc.js";
 
 function makeRPCRequest(
   method: string,
@@ -43,5 +43,36 @@ describe("KairosRPCHandler security.keyExchange", () => {
     const serverPublicKey = Buffer.from(result.publicKey, "base64");
     expect(serverPublicKey[0]).toBe(0x04);
     expect(() => client.computeSecret(serverPublicKey)).not.toThrow();
+  });
+
+  it("rejects oversized public keys before ECDH processing", async () => {
+    const handler = new KairosRPCHandler();
+    handler.setRuntime({ getStatus: vi.fn() } as unknown as WotannRuntime);
+
+    const response = await handler.handleMessage(
+      makeRPCRequest("security.keyExchange", {
+        publicKey: Buffer.alloc(66).toString("base64"),
+        sessionId: "oversized-key",
+      }),
+    );
+
+    expect(response).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        error: "ECDH public key exceeds 65 byte limit",
+      },
+    });
+  });
+});
+
+describe("validateBase64Image", () => {
+  it("rejects oversized encoded images before allocating decoded bytes", () => {
+    const oversized = "A".repeat(Math.ceil((20 * 1024 * 1024) / 3) * 4 + 1);
+
+    expect(validateBase64Image(oversized)).toEqual({
+      ok: false,
+      error: "Image payload failed to decode as base64",
+    });
   });
 });

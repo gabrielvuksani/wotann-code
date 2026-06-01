@@ -2,7 +2,7 @@
  * Tests for src/security/privacy-router.ts (DX1).
  *
  * Coverage strategy:
- *   - Default policies: local providers get "full", cloud get "stripped"
+ *   - Default policies: disabled local identifiers are blocked, cloud gets "stripped"
  *   - Unknown providers default to "stripped"
  *   - PII detection: email, phone, ssn (Luhn for cc), api_key, ip_address
  *   - applyPolicy convenience strips PII for cloud
@@ -23,9 +23,9 @@ describe("PrivacyRouter - default policies", () => {
     router = new PrivacyRouter();
   });
 
-  it("ollama is full-access by default", () => {
-    expect(router.getPolicy("ollama")).toBe("full");
-    expect(router.isFullAccess("ollama")).toBe(true);
+  it("blocks disabled local identifiers by default", () => {
+    expect(router.getPolicy("ollama")).toBe("local-only");
+    expect(router.isFullAccess("ollama")).toBe(false);
   });
 
   it("anthropic is stripped by default", () => {
@@ -53,12 +53,11 @@ describe("PrivacyRouter - route() with PII", () => {
     expect(r.content).toContain("[EMAIL]");
   });
 
-  it("preserves all content for a full-access local provider", () => {
+  it("blocks content for a disabled local identifier", () => {
     const r = router.route("Contact me at alice@example.com please.", "ollama");
-    expect(r.stripped).toBe(false);
-    expect(r.content).toContain("alice@example.com");
-    // PII count is still reported for audit
-    expect(r.piiCount).toBeGreaterThan(0);
+    expect(r.stripped).toBe(true);
+    expect(r.content).toMatch(/blocked by local-only policy/i);
+    expect(r.content).not.toContain("alice@example.com");
   });
 
   it("strips a valid US phone number", () => {
@@ -156,6 +155,17 @@ describe("PrivacyRouter - registerProviderPolicy mapping", () => {
       allowedFields: [],
     });
     expect(router.getPolicy("red")).toBe("stripped");
+  });
+
+  it("refuses to grant full policy to disabled local identifiers", () => {
+    expect(() =>
+      router.registerProviderPolicy({
+        provider: "ollama",
+        trustLevel: "full",
+        allowedFields: [],
+      }),
+    ).toThrow(/disabled in the WOTANN trust layer/);
+    expect(router.getPolicy("ollama")).toBe("local-only");
   });
 });
 

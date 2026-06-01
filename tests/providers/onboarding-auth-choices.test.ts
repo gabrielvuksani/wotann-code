@@ -40,6 +40,13 @@ describe("buildOnboardingAuthChoices", () => {
     expect(ids).not.toContain("codex");
   });
 
+  it("excludes disabled local and anonymous compatibility aliases", () => {
+    const ids = buildOnboardingAuthChoices().map((choice) => choice.id);
+    expect(ids).not.toContain("ollama");
+    expect(ids).not.toContain("public");
+    expect(ids).not.toContain("free");
+  });
+
   it("is derived from the registry (every choice maps to a real PROVIDER_DEFAULTS id with envKeys)", () => {
     const choices = buildOnboardingAuthChoices();
     expect(choices.length).toBeGreaterThan(0);

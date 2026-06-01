@@ -136,4 +136,26 @@ describe("ComputerAgent.executeWithGuardrails", () => {
     expect(r.status).toBe("rejected");
     expect(r.reason).toContain("no-judge-wired");
   });
+
+  it("blocks direct execution when the injected runtime taint policy denies the action", async () => {
+    let executed = false;
+    const agent = new ComputerUseAgent({
+      guardrails: NO_GUARDRAILS,
+      authorizeTaintAction: async () => ({ ok: false, reason: "approval denied" }),
+    });
+    const r = await agent.executeWithGuardrails({
+      action: { type: "click", at: { x: 50, y: 80 } },
+      confidence: 0.95,
+      executor: {
+        async execute() {
+          executed = true;
+          return { outcome: "should-not-run" };
+        },
+      },
+    });
+
+    expect(r.status).toBe("rejected");
+    expect(r.reason).toContain("taint-policy:approval denied");
+    expect(executed).toBe(false);
+  });
 });

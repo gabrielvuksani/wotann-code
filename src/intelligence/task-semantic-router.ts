@@ -17,6 +17,7 @@
  */
 
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // -- Task types --------------------------------------------------------------
 
@@ -193,16 +194,16 @@ type ModelPreferenceList = readonly string[];
 const MODEL_PREFERENCES: ReadonlyMap<TaskType, ModelPreferenceList> = new Map([
   [
     "code-generation",
-    ["claude-opus-4-7", "claude-sonnet-4-7", "gpt-5.4", "gpt-5", "gemini-3.1-pro", "gemma4:e4b"],
+    ["claude-opus-4-7", "claude-sonnet-4-7", "gpt-5.4", "gpt-5", "gemini-3.1-pro"],
   ],
   ["code-review", ["claude-opus-4-7", "claude-sonnet-4-7", "gpt-5.4", "gemini-3.1-pro"]],
   ["debugging", ["claude-opus-4-7", "claude-sonnet-4-7", "gpt-5.4", "gemini-3.1-pro"]],
   ["research", ["gemini-3.1-pro", "gpt-5.4", "claude-opus-4-7", "claude-sonnet-4-7"]],
   ["creative-writing", ["claude-sonnet-4-7", "claude-opus-4-7", "gpt-5.4", "gemini-3.1-pro"]],
   ["data-analysis", ["gpt-5.4", "claude-sonnet-4-7", "gemini-3.1-pro", "claude-opus-4-7"]],
-  ["conversation", ["claude-sonnet-4-7", "gpt-5", "gemini-2.5-flash", "gemma4:e4b"]],
+  ["conversation", ["claude-sonnet-4-7", "gpt-5", "gemini-2.5-flash"]],
   ["math-reasoning", ["claude-opus-4-7", "gpt-5.4", "claude-sonnet-4-7", "gemini-3.1-pro"]],
-  ["document-processing", ["gemini-3.1-pro", "claude-sonnet-4-7", "gpt-5", "gemma4:e4b"]],
+  ["document-processing", ["gemini-3.1-pro", "claude-sonnet-4-7", "gpt-5"]],
   ["image-understanding", ["claude-sonnet-4-7", "gpt-5", "gemini-3.1-pro"]],
 ]);
 
@@ -221,7 +222,8 @@ const MODEL_PREFERENCES: ReadonlyMap<TaskType, ModelPreferenceList> = new Map([
 const TRIVIAL_MODELS: readonly string[] = (() => {
   const seen = new Set<string>();
   const list: string[] = [];
-  for (const defaults of Object.values(PROVIDER_DEFAULTS)) {
+  for (const [provider, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(provider)) continue;
     if (!seen.has(defaults.workerModel)) {
       seen.add(defaults.workerModel);
       list.push(defaults.workerModel);
@@ -235,8 +237,7 @@ const TRIVIAL_MODELS: readonly string[] = (() => {
 //
 // Wave A2: per-model overrides for IDs with firm public pricing; everything
 // else inherits from PROVIDER_DEFAULTS (workerModel/defaultModel) with a
-// remote-default rate. Local providers map to $0 by virtue of being
-// listed in `LOCAL_PROVIDERS`. Adding a provider in model-defaults.ts
+// remote-default rate. Adding a provider in model-defaults.ts
 // automatically extends this map.
 
 const COST_OVERRIDES: ReadonlyMap<string, number> = new Map([
@@ -249,14 +250,11 @@ const COST_OVERRIDES: ReadonlyMap<string, number> = new Map([
   ["gpt-4.1", 0.002],
   ["gemini-3.1-pro", 0.002],
   ["gemini-2.5-flash", 0.00025],
-  ["gemma4:e4b", 0],
-  ["gemma4:26b", 0],
   ["anthropic.claude-sonnet-4-7", 0.003],
   ["anthropic.claude-opus-4-7", 0.015],
 ]);
 
-const COST_LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
-const COST_FREE_PROVIDERS: ReadonlySet<string> = new Set(["free"]);
+const COST_FREE_PROVIDERS: ReadonlySet<string> = new Set(["gemini", "groq", "cerebras", "huggingface"]);
 const COST_DEFAULT_REMOTE = 0.003;
 
 function isFreeModelId(id: string): boolean {
@@ -270,8 +268,8 @@ const COST_PER_1K_TOKENS: ReadonlyMap<string, number> = (() => {
   // Fold in every provider's default/worker/oracle model so PROVIDER_DEFAULTS
   // additions auto-extend pricing without losing the override precedence.
   for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
-    const isFreeProvider =
-      COST_LOCAL_PROVIDERS.has(providerName) || COST_FREE_PROVIDERS.has(providerName);
+    if (isForbiddenTrustLayerProvider(providerName)) continue;
+    const isFreeProvider = COST_FREE_PROVIDERS.has(providerName);
     for (const model of [defaults.defaultModel, defaults.workerModel, defaults.oracleModel]) {
       if (map.has(model)) continue;
       const rate = isFreeProvider || isFreeModelId(model) ? 0 : COST_DEFAULT_REMOTE;

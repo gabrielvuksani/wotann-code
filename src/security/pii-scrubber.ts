@@ -1,8 +1,9 @@
 /**
  * Privacy Shield PII scrubber.
  *
- * Local providers receive the original prompt. Cloud/unknown providers pass
- * through PIIRedactor before the call leaves the machine.
+ * Every provider identifier passes through PIIRedactor before dispatch.
+ * Local inference identifiers are disabled elsewhere in the trust layer
+ * and do not receive a privileged PII bypass here.
  */
 
 import { PIIRedactor, type PIIRedactionResult } from "./pii-redactor.js";
@@ -26,20 +27,10 @@ export function scrubPiiForProvider(
   provider: string,
   redactor = new PIIRedactor(),
 ): PrivacyShieldResult {
-  if (isLocalInferenceProvider(provider)) {
-    return {
-      provider,
-      localProvider: true,
-      content,
-      redacted: false,
-      findings: [],
-    };
-  }
-
   const result = redactor.redact(content);
   return {
     provider,
-    localProvider: false,
+    localProvider: isLocalInferenceProvider(provider),
     content: result.redactedText,
     redacted: result.totalRedacted > 0,
     findings: result.findings,
@@ -48,7 +39,7 @@ export function scrubPiiForProvider(
 
 export function assertCloudPromptScrubbed(content: string, provider: string): PrivacyShieldResult {
   const result = scrubPiiForProvider(content, provider);
-  if (!result.localProvider && result.findings.length > 0 && result.content === content) {
+  if (result.findings.length > 0 && result.content === content) {
     throw new Error(`Privacy Shield failed to redact ${result.findings.length} PII finding(s)`);
   }
   return result;

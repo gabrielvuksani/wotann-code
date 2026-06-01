@@ -18,21 +18,20 @@ describe("Provider Fallback Chain", () => {
       expect(chain[0]!.provider).toBe("openai");
     });
 
-    it("puts free providers (ollama) last", () => {
-      // Provider consolidation dropped the synthetic "free" umbrella
-      // (it aliased to Groq/Cerebras/OpenRouter under one name);
-      // OpenRouter's :free model variants now serve that role
-      // through the regular openrouter provider entry.
+    it("excludes local Ollama from the executable chain", () => {
       const chain = buildFallbackChain("anthropic", allProviders, noRateLimits);
-      const last = chain[chain.length - 1]!.provider;
-      expect(last).toBe("ollama");
+      expect(chain.some((entry) => entry.provider === "ollama")).toBe(false);
     });
 
-    it("paid providers come before free providers", () => {
+    it("keeps keyed remote providers in the executable chain", () => {
       const chain = buildFallbackChain("anthropic", allProviders, noRateLimits);
-      const paidIdx = chain.findIndex((e) => e.provider === "openai");
-      const freeIdx = chain.findIndex((e) => e.provider === "ollama");
-      expect(paidIdx).toBeLessThan(freeIdx);
+      expect(chain.map((entry) => entry.provider)).toEqual([
+        "anthropic",
+        "openai",
+        "codex",
+        "copilot",
+        "openrouter",
+      ]);
     });
 
     it("marks rate-limited providers correctly", () => {
@@ -46,17 +45,17 @@ describe("Provider Fallback Chain", () => {
       expect(openai!.rateLimited).toBe(false);
     });
 
-    it("marks free providers with isFree flag", () => {
+    it("does not expose local or anonymous providers as free fallbacks", () => {
       const chain = buildFallbackChain("anthropic", allProviders, noRateLimits);
 
       const ollama = chain.find((e) => e.provider === "ollama");
-      expect(ollama!.isFree).toBe(true);
+      expect(ollama).toBeUndefined();
 
       const anthropic = chain.find((e) => e.provider === "anthropic");
       expect(anthropic!.isFree).toBe(false);
     });
 
-    it("marks public, groq, and huggingface as free-tier providers", () => {
+    it("keeps keyed remote free tiers but excludes the anonymous public tier", () => {
       const providers = new Set<ProviderName>([
         "anthropic",
         "public",
@@ -65,7 +64,7 @@ describe("Provider Fallback Chain", () => {
       ]);
       const chain = buildFallbackChain("anthropic", providers, noRateLimits);
 
-      expect(chain.find((e) => e.provider === "public")?.isFree).toBe(true);
+      expect(chain.find((e) => e.provider === "public")).toBeUndefined();
       expect(chain.find((e) => e.provider === "groq")?.isFree).toBe(true);
       expect(chain.find((e) => e.provider === "huggingface")?.isFree).toBe(true);
     });
@@ -74,14 +73,13 @@ describe("Provider Fallback Chain", () => {
       const limited = new Set<ProviderName>(["anthropic", "ollama"]);
       const chain = buildFallbackChain("anthropic", limited, noRateLimits);
 
-      expect(chain).toHaveLength(2);
-      expect(chain.map((e) => e.provider)).toEqual(["anthropic", "ollama"]);
+      expect(chain).toHaveLength(1);
+      expect(chain.map((e) => e.provider)).toEqual(["anthropic"]);
     });
 
-    it("handles ollama as preferred (free-tier user)", () => {
+    it("refuses Ollama even when it is preferred", () => {
       const chain = buildFallbackChain("ollama", allProviders, noRateLimits);
-      expect(chain[0]!.provider).toBe("ollama");
-      // Paid providers should still be in the chain as fallback
+      expect(chain.some((entry) => entry.provider === "ollama")).toBe(false);
       expect(chain.some((e) => e.provider === "anthropic")).toBe(true);
     });
   });
@@ -100,23 +98,21 @@ describe("Provider Fallback Chain", () => {
       expect(next).toBeDefined();
     });
 
-    it("falls to free provider when all paid are rate-limited", () => {
-      const allPaidLimited = (p: ProviderName) => !["ollama"].includes(p);
+    it("returns null when all configured remote providers are rate-limited", () => {
+      const allPaidLimited = () => true;
 
       const chain = buildFallbackChain("anthropic", allProviders, allPaidLimited);
       const next = resolveNextProvider(chain);
 
-      expect(next).toBe("ollama"); // First free provider
+      expect(next).toBeNull();
     });
 
-    it("returns free provider even when rate-limited (last resort)", () => {
-      // ALL providers rate-limited — should still return a free one
+    it("does not retry a rate-limited anonymous or local last resort", () => {
       const allLimited = () => true;
       const chain = buildFallbackChain("anthropic", allProviders, allLimited);
       const next = resolveNextProvider(chain);
 
-      // Should return ollama or free as last resort
-      expect(["ollama", "free"]).toContain(next);
+      expect(next).toBeNull();
     });
 
     it("returns null only when no providers at all", () => {
@@ -134,7 +130,6 @@ describe("Provider Fallback Chain", () => {
 
       expect(desc).toContain("anthropic");
       expect(desc).toContain("available");
-      expect(desc).toContain("(free)");
       expect(desc).toContain("→");
     });
 
@@ -150,7 +145,7 @@ describe("Provider Fallback Chain", () => {
   });
 
   describe("full cascade scenario", () => {
-    it("anthropic limited → openai → codex → copilot → ollama → free", () => {
+    it("anthropic limited → openai → codex → copilot → openrouter", () => {
       const limitedSet = new Set<ProviderName>(["anthropic"]);
       const chain = buildFallbackChain(
         "anthropic",
@@ -169,12 +164,7 @@ describe("Provider Fallback Chain", () => {
       expect(["openai", "codex", "copilot"]).toContain(next);
     });
 
-    it("all paid limited → falls to ollama (never degrades model)", () => {
-      // Provider consolidation: PAID_PROVIDERS now includes openrouter
-      // and nvidia (the long-tail escape hatches), so the test must mark
-      // all paid fallbacks as limited before falling to ollama. Gemini is
-      // in FREE_PROVIDERS so it's still available when present, but this
-      // provider set only exposes ollama as the free fallback.
+    it("all remote providers limited → returns null", () => {
       const allPaid = new Set<ProviderName>([
         "anthropic", "openai", "codex", "copilot", "openrouter", "nvidia",
       ]);
@@ -183,7 +173,7 @@ describe("Provider Fallback Chain", () => {
       const chain = buildFallbackChain("anthropic", allProviders, allPaidLimited);
       const next = resolveNextProvider(chain);
 
-      expect(next).toBe("ollama");
+      expect(next).toBeNull();
     });
   });
 });

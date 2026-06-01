@@ -1,9 +1,9 @@
 /**
  * Usage Intelligence — adapts WOTANN behavior based on provider billing model.
  *
- * PRINCIPLE: Maximum power for subscription/local users. Cost-efficient for pay-as-you-go.
+ * PRINCIPLE: Maximum power for subscription users. Cost-efficient for pay-as-you-go.
  *
- * Subscription/Local (Claude Pro/Max, ChatGPT Plus, Ollama):
+ * Subscription (Claude Pro/Max, ChatGPT Plus):
  * - Use the most powerful model available
  * - Maximize thinking tokens (extended reasoning)
  * - Load full context aggressively
@@ -22,7 +22,7 @@
 
 // ── Billing Models ──────────────────────────────────────
 
-export type BillingModel = "subscription" | "local" | "api" | "free" | "unknown";
+export type BillingModel = "subscription" | "api" | "free" | "unknown";
 
 export interface UsageProfile {
   readonly billingModel: BillingModel;
@@ -43,15 +43,10 @@ const SUBSCRIPTION_PROVIDERS = new Set([
   "copilot",                 // GitHub Copilot (subscription)
 ]);
 
-const LOCAL_PROVIDERS = new Set([
-  "ollama",                  // Ollama (free, local)
-]);
-
 const FREE_PROVIDERS = new Set([
-  "free",                    // Groq/Cerebras/OpenRouter free tiers
   "gemini",                  // Google AI Studio free tier
-  "public",                  // Anonymous public endpoint (Pollinations)
   "groq",                    // Groq free tier
+  "cerebras",                // Cerebras free tier
   "huggingface",             // Hugging Face free inference tier
 ]);
 
@@ -61,6 +56,7 @@ const API_PROVIDERS = new Set([
   "azure",                   // Azure OpenAI
   "bedrock",                 // AWS Bedrock
   "vertex",                  // Google Vertex AI
+  "openrouter",              // Keyed OpenRouter API
 ]);
 
 /**
@@ -68,7 +64,6 @@ const API_PROVIDERS = new Set([
  */
 export function classifyProvider(providerId: string): BillingModel {
   if (SUBSCRIPTION_PROVIDERS.has(providerId)) return "subscription";
-  if (LOCAL_PROVIDERS.has(providerId)) return "local";
   if (FREE_PROVIDERS.has(providerId)) return "free";
   if (API_PROVIDERS.has(providerId)) return "api";
   return "unknown";
@@ -91,18 +86,6 @@ export function getUsageProfile(providerId: string): UsageProfile {
         thinkingBudget: "maximum",     // Maximize reasoning
         contextStrategy: "aggressive", // Load everything
         cacheStrategy: "always",       // Cache for speed, not cost
-        recommendCheaperAlternative: false,
-      };
-
-    case "local":
-      return {
-        billingModel: "local",
-        maxPowerMode: true,
-        showCostWarnings: false,       // Free
-        useTaskRouting: false,          // Only one model anyway
-        thinkingBudget: "maximum",     // No cost to think more
-        contextStrategy: "dynamic",    // Respect context window limits
-        cacheStrategy: "always",
         recommendCheaperAlternative: false,
       };
 

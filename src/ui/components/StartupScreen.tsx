@@ -166,7 +166,7 @@ export function StartupScreen({
                 <Text color={tone.primary} bold>
                   wotann init --free
                 </Text>
-                <Text color={tone.muted}>Free-tier setup (Ollama + free APIs)</Text>
+                <Text color={tone.muted}>Legacy alias: configure authenticated remote providers</Text>
               </Box>
               <Box gap={1}>
                 <Text color={tone.primary} bold>

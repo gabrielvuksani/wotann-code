@@ -21,9 +21,10 @@ describe("Context Window Intelligence", () => {
       expect(budget.pressureLevel).toBe("green");
     });
 
-    it("initializes with correct budget for Ollama", () => {
-      const ollama = new ContextWindowIntelligence("ollama");
-      expect(ollama.getBudget().totalTokens).toBe(131_072);
+    it("refuses disabled local providers", () => {
+      expect(() => new ContextWindowIntelligence("ollama")).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
     });
 
     it("enables Anthropic Sonnet 1M when explicitly requested", () => {
@@ -187,9 +188,10 @@ describe("Context Window Intelligence", () => {
   });
 
   describe("provider adaptation", () => {
-    it("adapts to smaller provider context", () => {
-      cwi.adaptToProvider("ollama");
-      expect(cwi.getTotalBudget()).toBe(131_072);
+    it("refuses adaptation to disabled local providers", () => {
+      expect(() => cwi.adaptToProvider("ollama")).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
     });
 
     it("adapts to copilot context", () => {

@@ -16,6 +16,7 @@
  *   1. write to `<path>.tmp.<random>`
  *   2. fsync the temp (when supported)
  *   3. rename → final path (atomic on the same filesystem)
+ *   4. fsync the parent directory so the rename is durable when supported
  *
  * Cross-device renames: when `rename` returns EXDEV the target lives on
  * a different filesystem. We fall back to a copy + unlink. The copy is
@@ -60,6 +61,19 @@ async function syncAndClose(fh: FileHandle): Promise<void> {
     // — the rename still gives us atomic visibility of the final bytes.
   } finally {
     await fh.close();
+  }
+}
+
+async function syncParentDirectoryBestEffort(path: string): Promise<void> {
+  let fh: FileHandle | null = null;
+  try {
+    fh = await open(dirname(path), "r");
+    await fh.sync();
+  } catch {
+    // Some filesystems and Windows hosts cannot fsync directories. The
+    // rename still gives atomic visibility, but crash durability is weaker.
+  } finally {
+    await fh?.close().catch(() => undefined);
   }
 }
 
@@ -114,6 +128,7 @@ async function moveOrCopy(tmpPath: string, finalPath: string): Promise<void> {
  *   1. Write to a temp sibling file.
  *   2. Fsync the temp (when enabled — default).
  *   3. Rename the temp to the final path.
+ *   4. Fsync the parent directory when supported.
  *
  * Crash safety: if the process dies between steps 1 and 3, the original
  * `path` is left untouched. Stale temp files at `<path>.tmp.*` can be
@@ -163,6 +178,7 @@ export async function atomicWriteFile(
 
   try {
     await moveOrCopy(tmpPath, path);
+    await syncParentDirectoryBestEffort(path);
   } catch (err) {
     await rm(tmpPath, { force: true }).catch(() => undefined);
     throw err;

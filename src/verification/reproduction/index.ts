@@ -28,6 +28,7 @@ export {
   type MutationRunner,
 } from "./mutation-gate.js";
 export {
+  allowsAutonomousCompletion,
   enforceReproductionVerdict,
   type EnforcementAction,
   type EnforcementDecision,

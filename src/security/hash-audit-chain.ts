@@ -1,20 +1,22 @@
 /**
  * Hash Audit Chain -- immutable hash-chain audit trail.
  *
- * Each entry is linked to the previous via SHA-256 hashing, creating a
- * tamper-evident log. If any entry is modified after the fact, the
- * chain verification will fail.
+ * Each entry is linked to the previous via SHA-256 hashing. Verification
+ * detects corruption and edits that do not recompute the chain. This is not
+ * an external anchor: a writer with filesystem access can rebuild an unkeyed
+ * chain. Signed anchoring belongs in a later trust-boundary milestone.
  *
  * Features:
  * - Append-only chain with SHA-256 integrity
- * - Full chain verification (detects tampering at any point)
+ * - Full chain verification (detects unrecomputed edits at any point)
  * - JSON export for compliance reporting
  * - File persistence (load/save)
  * - No external dependencies (uses node:crypto + node:fs)
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import { writeFileAtomic } from "../utils/atomic-io.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -177,7 +179,7 @@ export class HashAuditChain {
    * Save the chain to a file.
    */
   saveToFile(path: string): void {
-    writeFileSync(path, this.toJSON(), "utf-8");
+    writeFileAtomic(path, this.toJSON());
   }
 
   /**

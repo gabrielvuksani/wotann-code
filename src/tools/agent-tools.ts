@@ -51,6 +51,10 @@ import type { SandboxConfig, VolumeMount } from "../sandbox/docker-backend.js";
 import type { SandboxSessionLifecycle } from "../sandbox/session-lifecycle.js";
 import type { TaintApprovalCoordinator } from "../security/taint-approval-coordinator.js";
 import type { TaintAction } from "../security/taint-receipt.js";
+import {
+  resolveWritablePathWithinWorkspace,
+  safeWriteFileWithinWorkspace,
+} from "../utils/path-realpath.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -559,7 +563,7 @@ async function executeWithTaintAuthorization(
   }
   const result = await execute();
   try {
-    registerToolOutput(ctx, result);
+    registerToolOutput(ctx, result, action);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return `[Error] ${action.tool} executed but taint source registration failed; output withheld: ${detail}`;
@@ -571,8 +575,21 @@ function taintAction(tool: string, args: unknown, ctx: AgentToolContext): TaintA
   return Object.freeze({ tool, args, cwd: ctx.workingDir });
 }
 
-function registerToolOutput(ctx: AgentToolContext, content: string): void {
-  ctx.taintCoordinator?.registerSource({ kind: "tool-output", content, integrity: "untrusted" });
+function registerToolOutput(ctx: AgentToolContext, content: string, action: TaintAction): void {
+  const filePath = readSourceFilePath(action);
+  ctx.taintCoordinator?.registerSource({
+    kind: filePath ? "workspace-file" : "tool-output",
+    content,
+    integrity: "untrusted",
+    ...(filePath ? { metadata: { filePath } } : {}),
+  });
+}
+
+function readSourceFilePath(action: TaintAction): string | undefined {
+  if (action.tool !== "Read" && action.tool !== "NotebookRead") return undefined;
+  if (!action.args || typeof action.args !== "object" || Array.isArray(action.args)) return undefined;
+  const filePath = (action.args as Readonly<Record<string, unknown>>)["filePath"];
+  return typeof filePath === "string" && filePath.length > 0 ? filePath : undefined;
 }
 
 function snapshotToolInput(input: Record<string, unknown>): Record<string, unknown> {
@@ -891,7 +908,7 @@ async function execNotebookEdit(
   input: Record<string, unknown>,
   ctx: AgentToolContext,
 ): Promise<string> {
-  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  const filePath = resolveSafeWritePath(String(input["file_path"] ?? ""), ctx);
   if (!filePath) return "[Error] NotebookEdit: file_path is required";
   if (!existsSync(filePath)) return `[Error] NotebookEdit: file not found: ${filePath}`;
   const idx = Number(input["cell_index"]);
@@ -916,7 +933,7 @@ async function execNotebookEdit(
   const cell = nb.cells[idx] as Record<string, unknown>;
   cell["source"] = newSource;
   return await executeWithTaintAuthorization(ctx, taintAction("NotebookEdit", { filePath, cellIndex: idx, newSource }, ctx), async () => {
-    await fs.writeFile(filePath, `${JSON.stringify(nb, null, 1)}\n`, "utf-8");
+    safeWriteFileWithinWorkspace(filePath, ctx.workingDir, `${JSON.stringify(nb, null, 1)}\n`);
     return `Edited cell ${idx} (${String(cell["cell_type"] ?? "unknown")}) in ${filePath}`;
   });
 }
@@ -971,17 +988,17 @@ async function execTask(input: Record<string, unknown>, ctx: AgentToolContext): 
 }
 
 async function execWrite(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
-  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  const filePath = resolveSafeWritePath(String(input["file_path"] ?? ""), ctx);
   if (!filePath) return "[Error] Write: file_path is required";
   const content = String(input["content"] ?? "");
   return await executeWithTaintAuthorization(ctx, taintAction("Write", { filePath, content }, ctx), async () => {
-    await fs.writeFile(filePath, content, "utf-8");
+    safeWriteFileWithinWorkspace(filePath, ctx.workingDir, content);
     return `Wrote ${content.length} chars to ${filePath}`;
   });
 }
 
 async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): Promise<string> {
-  const filePath = resolveSafePath(String(input["file_path"] ?? ""), ctx);
+  const filePath = resolveSafeWritePath(String(input["file_path"] ?? ""), ctx);
   if (!filePath) return "[Error] Edit: file_path is required";
   const oldStr = String(input["old_string"] ?? "");
   const newStr = String(input["new_string"] ?? "");
@@ -994,7 +1011,7 @@ async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): 
     const updated = original.split(oldStr).join(newStr);
     if (updated === original) return `[Error] Edit: old_string not found in ${filePath}`;
     return await executeWithTaintAuthorization(ctx, taintAction("Edit", { filePath, oldString: oldStr, newString: newStr, replaceAll }, ctx), async () => {
-      await fs.writeFile(filePath, updated, "utf-8");
+      safeWriteFileWithinWorkspace(filePath, ctx.workingDir, updated);
       const count = (original.length - updated.length) / Math.max(1, oldStr.length - newStr.length);
       return `Replaced ${Math.abs(Math.round(count))} occurrence(s) in ${filePath}`;
     });
@@ -1006,7 +1023,7 @@ async function execEdit(input: Record<string, unknown>, ctx: AgentToolContext): 
   }
   const updated = original.slice(0, idx) + newStr + original.slice(idx + oldStr.length);
   return await executeWithTaintAuthorization(ctx, taintAction("Edit", { filePath, oldString: oldStr, newString: newStr, replaceAll }, ctx), async () => {
-    await fs.writeFile(filePath, updated, "utf-8");
+    safeWriteFileWithinWorkspace(filePath, ctx.workingDir, updated);
     return `Edited ${filePath}`;
   });
 }
@@ -1071,6 +1088,11 @@ function resolveSafePath(input: string, ctx: AgentToolContext): string | null {
   // Soft-warn for paths outside the working dir but don't block —
   // models often need to read system config / dependencies.
   return resolved;
+}
+
+function resolveSafeWritePath(input: string, ctx: AgentToolContext): string | null {
+  if (!input) return null;
+  return resolveWritablePathWithinWorkspace(input, ctx.workingDir);
 }
 
 function truncateOutput(text: string, limit: number): string {

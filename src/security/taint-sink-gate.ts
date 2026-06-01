@@ -51,9 +51,21 @@ const LOCAL_WRITE_TOOLS = new Set([
   "plan_create",
   "plan_advance",
   "rename_symbol",
+  "file.receive",
 ]);
 
-const LOCAL_EXEC_TOOLS = new Set(["bash", "terminal_run", "monitor"]);
+const LOCAL_EXEC_TOOLS = new Set([
+  "bash",
+  "terminal_run",
+  "monitor",
+  "sandbox.exec",
+  "sandbox.session.exec",
+]);
+const DESTRUCTIVE_TOOLS = new Set(["sandbox.session.destroy"]);
+const EXTERNAL_SHELL_COMMAND =
+  /\b(?:curl|wget|nc|netcat|ncat|ssh|scp|sftp|rsync|ftp|telnet)\b|\bgit\s+push\b|\bnpm\s+publish\b|\b(?:open|xdg-open|start)\s+https?:\/\//i;
+const DESTRUCTIVE_SHELL_COMMAND =
+  /\brm\b|\bgit\s+(?:reset\s+--hard|clean\b)|\b(?:dropdb|shutdown|reboot|killall)\b/i;
 
 const EXTERNAL_TOOLS = new Set([
   "message",
@@ -68,16 +80,25 @@ const EXTERNAL_TOOLS = new Set([
   "browser.click",
   "browser.type",
   "browser.spawn_tab",
+  "canary.capturebaseline",
+  "file.send",
 ]);
 
 const CONNECTOR_PREFIXES = ["jira.", "linear.", "notion.", "confluence.", "drive.", "slack."];
 
 export function decideTaintVerdict(sink: TaintSinkKind, label: ProvenanceLabel): TaintVerdict {
   if (sink === "none" || sink === "read-only") return "receipt";
-  if (sink === "external-communication" && label.confidentiality === "private") return "block";
+  if (
+    label.confidentiality === "private" &&
+    (sink === "local-exec" || sink === "destructive" || sink === "external-communication")
+  ) {
+    return "block";
+  }
   if (label.integrity === "trusted") return "allow";
   if (label.integrity === "untrusted") return "require-approval";
-  if (sink === "destructive" || sink === "external-communication") return "require-approval";
+  if (sink === "local-exec" || sink === "destructive" || sink === "external-communication") {
+    return "require-approval";
+  }
   return "receipt";
 }
 
@@ -104,12 +125,30 @@ export function classifyTaintSink(tool: string, args?: unknown): TaintSinkKind {
   if (NONE_TOOLS.has(normalized)) return "none";
   if (READ_ONLY_TOOLS.has(normalized)) return "read-only";
   if (LOCAL_WRITE_TOOLS.has(normalized)) return "local-write";
-  if (LOCAL_EXEC_TOOLS.has(normalized)) return "local-exec";
+  if (DESTRUCTIVE_TOOLS.has(normalized)) return "destructive";
+  if (LOCAL_EXEC_TOOLS.has(normalized)) return classifyLocalExecSink(args);
   if (EXTERNAL_TOOLS.has(normalized)) return "external-communication";
   if (CONNECTOR_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
     return "external-communication";
   }
   return "external-communication";
+}
+
+function classifyLocalExecSink(args: unknown): TaintSinkKind {
+  const command = extractShellCommand(args);
+  if (DESTRUCTIVE_SHELL_COMMAND.test(command)) return "destructive";
+  if (EXTERNAL_SHELL_COMMAND.test(command)) return "external-communication";
+  return "local-exec";
+}
+
+function extractShellCommand(args: unknown): string {
+  if (typeof args === "string") return args;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return "";
+  const record = args as Readonly<Record<string, unknown>>;
+  for (const key of ["command", "cmd", "script", "input"]) {
+    if (typeof record[key] === "string") return record[key];
+  }
+  return "";
 }
 
 export function classifyComputerUseSink(action: ComputerAction): TaintSinkKind {
@@ -130,13 +169,14 @@ export function classifyComputerUseSink(action: ComputerAction): TaintSinkKind {
     case "drag":
     case "drag_path":
     case "scroll_at":
-    case "type":
     case "keypress":
     case "open_path":
     case "open_app":
       return "gui-mutation";
+    case "type":
+      return "external-communication";
     case "clipboard":
-      return action.operation === "get" ? "read-only" : "gui-mutation";
+      return action.operation === "get" ? "read-only" : "external-communication";
   }
 }
 
@@ -154,6 +194,8 @@ function classifyRawComputerUseSink(args: unknown): TaintSinkKind {
     case "wait":
       return "none";
     case "open_url":
+    case "type":
+    case "clipboard_set":
       return "external-communication";
     default:
       return "gui-mutation";
@@ -169,6 +211,6 @@ function reasonFor(verdict: TaintVerdict, sink: TaintSinkKind, label: Provenance
     case "require-approval":
       return `${sink} action requires approval for ${label.integrity} provenance`;
     case "block":
-      return `${sink} action blocked because private data cannot leave the machine`;
+      return `${sink} action blocked because private data cannot enter an opaque or external sink`;
   }
 }

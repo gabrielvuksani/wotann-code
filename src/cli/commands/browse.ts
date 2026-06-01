@@ -273,6 +273,7 @@ export async function runBrowseCommand(opts: BrowseCommandOptions): Promise<Brow
     hiddenTextScan: buildHiddenTextScan(),
     trifectaGuard: buildTrifectaWrapper(opts.alwaysAsk === true),
     browserDriver: createDryRunDriver(),
+    executionMode: "dry-run",
     ...(opts.maxSteps !== undefined ? { maxStepsOverride: opts.maxSteps } : {}),
     ...(cursorEmit !== undefined ? { cursorEmit } : {}),
   };

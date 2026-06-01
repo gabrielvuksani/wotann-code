@@ -68,6 +68,13 @@ describe("File Freeze", () => {
       expect(freezer.check("src/utils/helpers.ts").frozen).toBe(false);
     });
 
+    it("matches descendants of a double-star directory glob", () => {
+      freezer.freeze(".wotann/**");
+      expect(freezer.check(".wotann/taint-audit/session.json").frozen).toBe(true);
+      expect(freezer.check(".wotann/config/permissions.json").frozen).toBe(true);
+      expect(freezer.check("src/index.ts").frozen).toBe(false);
+    });
+
     it("matches glob with prefix wildcards", () => {
       freezer.freeze(".eslintrc*");
       expect(freezer.check(".eslintrc.js").frozen).toBe(true);

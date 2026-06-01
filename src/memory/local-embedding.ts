@@ -1,13 +1,7 @@
-import {
-  env as transformersEnv,
-  pipeline,
-  type AllTasks,
-  type DataType,
-  type DeviceType,
-  type Tensor,
-} from "@huggingface/transformers";
-
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
+
+type DataType = string;
+type DeviceType = string;
 
 export const DEFAULT_LOCAL_EMBEDDING_MODEL = "Xenova/bge-small-en-v1.5";
 export const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
@@ -54,8 +48,6 @@ export interface LocalEmbeddingWarmupResult extends LocalEmbeddingMetadata {
   readonly elapsedMs: number;
 }
 
-type FeatureExtractionPipeline = AllTasks["feature-extraction"];
-
 interface ResolvedLocalEmbeddingOptions {
   readonly model: string;
   readonly cacheDir: string;
@@ -67,8 +59,6 @@ interface ResolvedLocalEmbeddingOptions {
   readonly revision?: string;
   readonly progressCallback?: (progress: LocalEmbeddingProgress) => void;
 }
-
-const pipelineCache = new Map<string, Promise<FeatureExtractionPipeline>>();
 
 export function resolveLocalEmbeddingOptions(
   options: LocalEmbeddingOptions = {},
@@ -117,12 +107,7 @@ export class LocalEmbeddingModel {
   }
 
   async ready(): Promise<boolean> {
-    try {
-      await this.load();
-      return true;
-    } catch {
-      return false;
-    }
+    return false;
   }
 
   async warmup(text = "WOTANN local embeddings are available offline."): Promise<LocalEmbeddingWarmupResult> {
@@ -139,12 +124,7 @@ export class LocalEmbeddingModel {
     if (text.trim().length === 0) {
       throw new Error("Cannot embed empty text.");
     }
-    const extractor = await this.load();
-    const tensor = await extractor(text, {
-      pooling: this.options.pooling,
-      normalize: this.options.normalize,
-    });
-    return flattenEmbeddingTensor(tensor);
+    throw new Error("Local embedding models are disabled in the WOTANN trust layer.");
   }
 
   async embedBatch(texts: readonly string[]): Promise<readonly (readonly number[])[]> {
@@ -153,38 +133,7 @@ export class LocalEmbeddingModel {
     if (emptyIndex !== -1) {
       throw new Error(`Cannot embed empty text at index ${emptyIndex}.`);
     }
-    const extractor = await this.load();
-    const tensor = await extractor([...texts], {
-      pooling: this.options.pooling,
-      normalize: this.options.normalize,
-    });
-    return flattenEmbeddingBatch(tensor);
-  }
-
-  private load(): Promise<FeatureExtractionPipeline> {
-    configureTransformersCache(this.options);
-    const key = JSON.stringify({
-      model: this.options.model,
-      cacheDir: this.options.cacheDir,
-      localFilesOnly: this.options.localFilesOnly,
-      device: this.options.device,
-      dtype: this.options.dtype,
-      revision: this.options.revision ?? null,
-    });
-    const existing = pipelineCache.get(key);
-    if (existing) return existing;
-    const created = pipeline("feature-extraction", this.options.model, {
-      cache_dir: this.options.cacheDir,
-      local_files_only: this.options.localFilesOnly,
-      device: this.options.device,
-      dtype: this.options.dtype,
-      ...(this.options.revision ? { revision: this.options.revision } : {}),
-      ...(this.options.progressCallback
-        ? { progress_callback: (progress: unknown) => this.options.progressCallback?.(normalizeProgress(progress)) }
-        : {}),
-    });
-    pipelineCache.set(key, created);
-    return created;
+    throw new Error("Local embedding models are disabled in the WOTANN trust layer.");
   }
 }
 
@@ -200,70 +149,9 @@ export function createLocalEmbedder(
 }
 
 export function clearLocalEmbeddingPipelineCache(): void {
-  pipelineCache.clear();
-}
-
-function configureTransformersCache(options: ResolvedLocalEmbeddingOptions): void {
-  transformersEnv.cacheDir = options.cacheDir;
-  transformersEnv.allowLocalModels = true;
-  transformersEnv.allowRemoteModels = !options.localFilesOnly;
-  transformersEnv.useFSCache = true;
-}
-
-function flattenEmbeddingTensor(tensor: Tensor): readonly number[] {
-  const list = tensor.tolist();
-  const first = list[0];
-  if (Array.isArray(first)) {
-    if (Array.isArray(first[0])) {
-      throw new Error("Embedding tensor was not pooled; configure pooling before embedding.");
-    }
-    return toNumberVector(first);
-  }
-  return toNumberVector(list);
-}
-
-function flattenEmbeddingBatch(tensor: Tensor): readonly (readonly number[])[] {
-  const list = tensor.tolist();
-  if (!Array.isArray(list)) {
-    throw new Error("Embedding batch output was not an array.");
-  }
-  return list.map((item, index) => {
-    if (!Array.isArray(item)) {
-      throw new Error(`Embedding batch item ${index} was not an array.`);
-    }
-    if (Array.isArray(item[0])) {
-      throw new Error(`Embedding batch item ${index} was not pooled.`);
-    }
-    return toNumberVector(item);
-  });
-}
-
-function toNumberVector(values: readonly unknown[]): readonly number[] {
-  const vector = values.map((value, index) => {
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      throw new Error(`Embedding contained a non-finite value at index ${index}.`);
-    }
-    return value;
-  });
-  if (vector.length === 0) {
-    throw new Error("Embedding model returned an empty vector.");
-  }
-  return vector;
+  // Compatibility no-op until the subtraction milestone removes this module.
 }
 
 function vectorNorm(values: readonly number[]): number {
   return Math.sqrt(values.reduce((sum, value) => sum + value * value, 0));
-}
-
-function normalizeProgress(progress: unknown): LocalEmbeddingProgress {
-  if (typeof progress !== "object" || progress === null) return {};
-  const record = progress as Record<string, unknown>;
-  return {
-    ...(typeof record.status === "string" ? { status: record.status } : {}),
-    ...(typeof record.file === "string" ? { file: record.file } : {}),
-    ...(typeof record.name === "string" ? { name: record.name } : {}),
-    ...(typeof record.loaded === "number" ? { loaded: record.loaded } : {}),
-    ...(typeof record.total === "number" ? { total: record.total } : {}),
-    ...(typeof record.progress === "number" ? { progress: record.progress } : {}),
-  };
 }

@@ -53,31 +53,15 @@ describe("OnboardingWizard", () => {
     expect(onComplete).not.toHaveBeenCalled();
   });
 
-  it("Ollama path skips token step → directly to bridge step → Enter defaults to skip", async () => {
-    const { stdin, lastFrame } = render(
+  it("does not expose local model setup", () => {
+    const { lastFrame } = render(
       <OnboardingWizard
         onComplete={onComplete}
         onCancel={onCancel}
         persistPathOverride={persistPath}
       />,
     );
-    // Move down to Ollama (5th entry, index 4)
-    for (let i = 0; i < 4; i++) {
-      stdin.write("\x1b[B"); // down arrow
-      await tick(10);
-    }
-    stdin.write("\r"); // Enter → since Ollama is local-only, step jumps to "bridge"
-    await tick(30);
-    // On bridge step, Enter defaults to "skip" (matches the OFF default)
-    stdin.write("\r");
-    await tick(30);
-
-    expect(onComplete).toHaveBeenCalledTimes(1);
-    const result = onComplete.mock.calls[0]?.[0];
-    expect(result?.providerId).toBe("ollama");
-    expect(result?.bridgeOptIn).toBe(false);
-    expect(result?.completed).toBe(true);
-    expect(lastFrame()).toBeDefined();
+    expect(lastFrame()).not.toContain("Ollama");
   });
 
   it("does not log the raw token — wizard accepts paste but masks display", async () => {

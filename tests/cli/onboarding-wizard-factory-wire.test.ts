@@ -74,11 +74,11 @@ async function drainRunner(
 
 describe("resolveDefaultRunnerRung", () => {
   it("returns the first-available rung from the canonical ladder", () => {
-    // Only ollama-local available → that's the resolved rung.
-    const availability: ProviderAvailability = { "ollama-local": true };
+    // Only gemini-free available -> that's the resolved rung.
+    const availability: ProviderAvailability = { "gemini-free": true };
     const resolved = resolveDefaultRunnerRung(availability);
     expect(resolved).not.toBeNull();
-    expect(resolved?.probe).toBe("ollama-local");
+    expect(resolved?.probe).toBe("gemini-free");
   });
 
   it("respects ladder rank — claude-cli (rank 1) wins over ollama-local (rank 10)", () => {
@@ -94,13 +94,17 @@ describe("resolveDefaultRunnerRung", () => {
   it("returns null when no rung is available", () => {
     expect(resolveDefaultRunnerRung({})).toBeNull();
   });
+
+  it("returns null when only a legacy local rung is marked available", () => {
+    expect(resolveDefaultRunnerRung({ "ollama-local": true })).toBeNull();
+  });
 });
 
 // ── buildDefaultFirstRunRunner — factory wire ─────────────────────────
 
 describe("buildDefaultFirstRunRunner (factory wire)", () => {
   it("invokes the factory exactly once with the resolved rung", async () => {
-    const availability: ProviderAvailability = { "ollama-local": true };
+    const availability: ProviderAvailability = { "gemini-free": true };
     const calls: ProviderRung[] = [];
     buildDefaultFirstRunRunner({
       availability,
@@ -112,7 +116,7 @@ describe("buildDefaultFirstRunRunner (factory wire)", () => {
       },
     });
     expect(calls.length).toBe(1);
-    expect(calls[0]?.probe).toBe("ollama-local");
+    expect(calls[0]?.probe).toBe("gemini-free");
   });
 
   it("invokes the factory with the highest-rank rung when multiple are available", async () => {
@@ -163,7 +167,7 @@ describe("buildDefaultFirstRunRunner (factory wire)", () => {
   });
 
   it("forwards the prompt to the factory's runner", async () => {
-    const availability: ProviderAvailability = { "ollama-local": true };
+    const availability: ProviderAvailability = { "gemini-free": true };
     let receivedPrompt: string | null = null;
     const runner = buildDefaultFirstRunRunner({
       availability,
@@ -227,7 +231,7 @@ describe("buildDefaultFirstRunRunner (no-rung honest failure)", () => {
 
 describe("buildDefaultFirstRunRunner (real factory, override absent)", () => {
   it("returns a callable runner when a rung is available — does not throw", () => {
-    const availability: ProviderAvailability = { "ollama-local": true };
+    const availability: ProviderAvailability = { "gemini-free": true };
     const runner = buildDefaultFirstRunRunner({ availability });
     expect(typeof runner).toBe("function");
     // We don't drain the runner because it would call `createRuntime`
@@ -241,12 +245,12 @@ describe("buildDefaultFirstRunRunner (real factory, override absent)", () => {
 
 describe("buildDefaultFirstRunRunner — returns factory output verbatim", () => {
   it("hands the factory's return value through unchanged (no wrapping)", () => {
-    const rung = findRung("ollama-local");
+    const rung = findRung("gemini-free");
     const sentinel: FirstRunQueryRunner = async function* sentinelRunner() {
       yield { text: "sentinel" };
     };
     const returned = buildDefaultFirstRunRunner({
-      availability: { "ollama-local": true },
+      availability: { "gemini-free": true },
       factoryOverride: (passed) => {
         // Confirm the factory receives the canonical rung instance.
         expect(passed.id).toBe(rung.id);

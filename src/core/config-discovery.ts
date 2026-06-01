@@ -72,13 +72,13 @@ export interface UsageDiscoveryHint {
   readonly providerId: string;
   readonly billingModel: BillingModel;
   readonly profile: UsageProfile;
-  readonly source: "env-api-key" | "env-subscription" | "local-binary" | "free-tier";
+  readonly source: "env-api-key" | "env-subscription" | "free-tier";
 }
 
 /**
  * Aggregate of per-provider hints for the current environment.
  * Consumers use this to decide defaults for:
- *   - maxPowerMode — always true when any subscription/local present
+ *   - maxPowerMode — always true when any configured remote provider is present
  *   - showCostWarnings — true iff ANY pay-per-token API key is set
  */
 export interface UsageDiscoveryResult {
@@ -257,9 +257,9 @@ export class ConfigDiscovery {
 
   /**
    * Inspect process environment variables to detect which providers
-   * the user has credentials or local binaries for, then classify each
+   * the user has credentials for, then classify each
    * via `usage-intelligence`. Emits `{maxPowerMode: true}` when any
-   * subscription/local provider is present, and `{showCostWarnings: true}`
+   * configured remote provider is present, and `{showCostWarnings: true}`
    * when the user has configured a raw pay-per-token API key.
    *
    * No I/O beyond reading `env` — safe to call at startup and at
@@ -274,7 +274,7 @@ export class ConfigDiscovery {
       hints.push({ providerId, billingModel: billing, profile, source });
     };
 
-    // Subscription / managed auth — via env hints or local tokens.
+    // Subscription / managed auth — via env hints.
     if (env["CLAUDE_CODE_SUBSCRIPTION"] || env["ANTHROPIC_SUBSCRIPTION_TOKEN"]) {
       push("anthropic-cli", "env-subscription");
     }
@@ -294,21 +294,16 @@ export class ConfigDiscovery {
     }
     if (env["GOOGLE_APPLICATION_CREDENTIALS"]) push("vertex", "env-api-key");
 
-    // Free tiers / local.
+    // Keyed remote free tiers.
     if (env["GEMINI_API_KEY"] || env["GOOGLE_API_KEY"]) push("gemini", "free-tier");
-    if (env["GROQ_API_KEY"] || env["CEREBRAS_API_KEY"] || env["OPENROUTER_API_KEY"]) {
-      push("free", "free-tier");
-    }
-    if (env["OLLAMA_HOST"] || env["OLLAMA_MODELS"]) {
-      push("ollama", "local-binary");
-    }
-
+    if (env["GROQ_API_KEY"]) push("groq", "free-tier");
+    if (env["CEREBRAS_API_KEY"]) push("cerebras", "free-tier");
+    if (env["OPENROUTER_API_KEY"]) push("openrouter", "env-api-key");
     // Aggregate
     const hasSubscription = hints.some((h) => h.billingModel === "subscription");
-    const hasLocal = hints.some((h) => h.billingModel === "local");
     const hasFree = hints.some((h) => h.billingModel === "free");
     const hasApiKey = hints.some((h) => h.billingModel === "api");
-    const maxPowerMode = hasSubscription || hasLocal || hasFree || hasApiKey;
+    const maxPowerMode = hasSubscription || hasFree || hasApiKey;
     // Cost warnings only when ALL-subscription isn't the case — if a
     // user has a raw API key anywhere, warn before expensive ops.
     const showCostWarnings = hasApiKey;

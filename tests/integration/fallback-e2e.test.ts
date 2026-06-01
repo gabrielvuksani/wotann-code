@@ -2,8 +2,8 @@
  * Integration test: end-to-end provider fallback chain.
  * Verifies the complete flow: AgentBridge → RateLimiter → FallbackChain → Provider.
  *
- * INVARIANT: The model is NEVER degraded. Only the provider changes.
- * Free tier is always the ultimate fallback.
+ * INVARIANT: fallback only crosses explicitly configured remote processors.
+ * Local and anonymous providers never become hidden last resorts.
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
@@ -16,10 +16,7 @@ describe("Integration: End-to-End Provider Fallback", () => {
     vi.useRealTimers();
   });
 
-  it("cascades through providers: anthropic → openai → copilot → ollama → openrouter", () => {
-    // Provider consolidation: dropped the synthetic "free" umbrella in
-    // favour of OpenRouter's free-model variants — same UX (free
-    // fallback) without a distinct ProviderName entry.
+  it("cascades through keyed remote providers and excludes Ollama", () => {
     const allProviders = new Set<ProviderName>([
       "anthropic", "openai", "copilot", "ollama", "openrouter",
     ]);
@@ -42,33 +39,23 @@ describe("Integration: End-to-End Provider Fallback", () => {
     mgr.markRateLimited("copilot", 60_000);
     const chain3 = buildFallbackChain("anthropic", allProviders, (p) => mgr.isRateLimited(p));
     const next3 = resolveNextProvider(chain3);
-    // openrouter is preferred over ollama in PAID tier; PAID exhausted
-    // first then we fall to ollama.
     expect(next3).toBe("openrouter");
     fallbacks.push(next3!);
 
     mgr.markRateLimited("openrouter", 60_000);
     const chain4 = buildFallbackChain("anthropic", allProviders, (p) => mgr.isRateLimited(p));
     const next4 = resolveNextProvider(chain4);
-    expect(next4).toBe("ollama");
-    fallbacks.push(next4!);
+    expect(next4).toBeNull();
 
-    expect(fallbacks).toEqual(["openai", "copilot", "openrouter", "ollama"]);
+    expect(fallbacks).toEqual(["openai", "copilot", "openrouter"]);
   });
 
-  it("free-tier user: ollama → openrouter free models → (always has something)", () => {
-    // Free-tier users still have an ultimate-fallback chain via
-    // ollama (local) and OpenRouter's :free model variants.
+  it("refuses local Ollama while retaining keyed OpenRouter", () => {
     const freeOnly = new Set<ProviderName>(["ollama", "openrouter"]);
     const mgr = new RateLimitManager(["ollama", "openrouter"]);
 
     const chain = buildFallbackChain("ollama", freeOnly, (p) => mgr.isRateLimited(p));
-    expect(chain[0]!.provider).toBe("ollama");
-
-    mgr.markRateLimited("ollama", 60_000);
-    const chain2 = buildFallbackChain("ollama", freeOnly, (p) => mgr.isRateLimited(p));
-    const next = resolveNextProvider(chain2);
-    expect(next).toBe("openrouter");
+    expect(chain.map((entry) => entry.provider)).toEqual(["openrouter"]);
   });
 
   it("fallback chain routes past a rate-limited provider without scrubbing it from the chain", () => {
@@ -91,7 +78,7 @@ describe("Integration: End-to-End Provider Fallback", () => {
     const anthropicEntry = chain.find((e) => e.provider === "anthropic");
     expect(anthropicEntry?.rateLimited).toBe(true);
     expect(new Set(providerNames).size).toBe(chain.length);
-    expect(new Set(providerNames)).toEqual(allProviders);
+    expect(new Set(providerNames)).toEqual(new Set(["anthropic", "openai"]));
   });
 
   it("RateLimitManager.isAllExhausted correctly tracks total exhaustion", () => {
@@ -102,9 +89,6 @@ describe("Integration: End-to-End Provider Fallback", () => {
 
     mgr.markRateLimited("anthropic", 60_000);
     mgr.markRateLimited("openai", 60_000);
-    expect(mgr.isAllExhausted()).toBe(false);
-
-    mgr.markRateLimited("ollama", 60_000);
     expect(mgr.isAllExhausted()).toBe(true);
 
     // After one resumes, no longer fully exhausted

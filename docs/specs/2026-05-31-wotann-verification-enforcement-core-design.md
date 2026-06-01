@@ -35,6 +35,10 @@ A green check is a **claim, not proof** — and the verifier gets gamed by the v
 
 The job is **curation + connective tissue (~600 LOC), not a rewrite** (STRATEGY F1): the primitives exist; they are not yet linked into a closed, enforcing loop.
 
+### 1.1 Implementation status caveat (2026-06-01 audit)
+
+The target architecture below remains correct, but the current production runner is an honest intermediate baseline: it replays in an isolated clean verifier worktree on the same host with linked dependencies. It is **not** yet a separate process, VM, or container trust boundary. The autonomous CLI trigger is default-on and fails closed; hardened isolation, async receipt scheduling, and proof-bundle persistence remain follow-up work.
+
 ---
 
 ## 2. Current state (to be re-verified in Phase 0)

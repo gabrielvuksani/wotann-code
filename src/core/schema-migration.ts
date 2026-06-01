@@ -15,6 +15,7 @@
 
 import { readFileSync, writeFileSync, existsSync, copyFileSync } from "node:fs";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -154,12 +155,14 @@ const MIGRATIONS: readonly MigrationStep[] = [
       const updated: Record<string, Record<string, unknown>> = {};
 
       for (const [name, providerConfig] of Object.entries(providers)) {
+        if (isForbiddenTrustLayerProvider(name)) continue;
         const { apiKey, ...rest } = providerConfig;
+        const auth = apiKey ? { method: "api-key", token: apiKey } : providerConfig["auth"];
+        if (!auth || typeof auth !== "object" || Array.isArray(auth)) continue;
+        if ((auth as Record<string, unknown>)["method"] === "local") continue;
         updated[name] = {
           ...rest,
-          auth: apiKey
-            ? { method: "api-key", token: apiKey }
-            : (providerConfig["auth"] ?? { method: "local" }),
+          auth,
         };
       }
 

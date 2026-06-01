@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ConversationSyncHandler,
+  MAX_MOBILE_VOICE_BYTES,
   MobileVoiceHandler,
   TaskMonitorHandler,
   QuickActionHandler,
@@ -160,6 +161,15 @@ describe("MobileVoiceHandler", () => {
     expect(result.confidence).toBeGreaterThan(0);
     expect(result.language).toBe("en");
     expect(result.durationMs).toBeGreaterThan(0);
+  });
+
+  it("rejects oversized voice recordings before decoding", () => {
+    const handler = new MobileVoiceHandler();
+    const oversized = "A".repeat(Math.ceil(MAX_MOBILE_VOICE_BYTES / 3) * 4 + 1);
+
+    expect(() => handler.processVoiceRecording(oversized, "aac")).toThrow(
+      `mobile voice recording exceeds ${MAX_MOBILE_VOICE_BYTES} byte limit`,
+    );
   });
 
   it("should stream TTS response", () => {

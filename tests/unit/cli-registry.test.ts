@@ -24,8 +24,8 @@ function mkFakeBinaryDir(binaries: readonly string[]): string {
 }
 
 describe("KNOWN_AGENT_CLIS seed list", () => {
-  it("has at least 20 entries", () => {
-    expect(KNOWN_AGENT_CLIS.length).toBeGreaterThanOrEqual(20);
+  it("has at least 15 remote-capable entries", () => {
+    expect(KNOWN_AGENT_CLIS.length).toBeGreaterThanOrEqual(15);
   });
 
   it("all entries have a binary, label, category, and homepage", () => {
@@ -63,7 +63,7 @@ describe("detectInstalledAgentCLIs", () => {
     const binaries = detected.map((d) => d.binary);
     expect(binaries).toContain("claude");
     expect(binaries).toContain("aider");
-    expect(binaries).toContain("ollama");
+    expect(binaries).not.toContain("ollama");
   });
 
   it("returns resolved absolute paths", () => {
@@ -94,7 +94,7 @@ describe("groupByCategory", () => {
     const grouped = groupByCategory(detected);
     expect(grouped.agent.find((c) => c.binary === "claude")).toBeDefined();
     expect(grouped["ide-cli"].find((c) => c.binary === "cursor")).toBeDefined();
-    expect(grouped.runtime.find((c) => c.binary === "ollama")).toBeDefined();
+    expect(grouped.runtime).toEqual([]);
     expect(grouped.assist.find((c) => c.binary === "tabby")).toBeDefined();
   });
 });
@@ -110,7 +110,7 @@ describe("renderCLIRegistry", () => {
     const rendered = renderCLIRegistry(detected);
     expect(rendered).toMatch(/## Agents/);
     expect(rendered).toMatch(/## IDE CLIs/);
-    expect(rendered).toMatch(/## Runtimes/);
+    expect(rendered).not.toMatch(/## Runtimes/);
     expect(rendered).toMatch(/claude/);
   });
 });

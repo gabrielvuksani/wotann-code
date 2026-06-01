@@ -17,6 +17,7 @@ import {
   createOnnxCrossEncoder,
   isOnnxRuntimeAvailable,
   isMiniLmModelAvailable,
+  loadMiniLmSession,
   tokenizePair,
   type OnnxSession,
 } from "../../src/memory/onnx-cross-encoder.js";
@@ -164,5 +165,11 @@ describe("isMiniLmModelAvailable", () => {
 
   it("returns false for undefined path", () => {
     expect(isMiniLmModelAvailable()).toBe(false);
+  });
+});
+
+describe("loadMiniLmSession", () => {
+  it("fails closed because local ONNX model execution is disabled", async () => {
+    await expect(loadMiniLmSession("/tmp/local-minilm.onnx")).resolves.toBeUndefined();
   });
 });

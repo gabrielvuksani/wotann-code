@@ -67,9 +67,9 @@ describe("#18 siblings: no silent CLAUDE_CODE_OAUTH_TOKEN → anthropic", () => 
       expect(detectEnvProviderNamesForContext().has("anthropic")).toBe(true);
     });
 
-    it("still detects ollama from OLLAMA_URL (base-URL surface unaffected)", () => {
+    it("does not treat OLLAMA_URL as an active context provider", () => {
       vi.stubEnv("OLLAMA_URL", "http://localhost:11434");
-      expect(detectEnvProviderNamesForContext().has("ollama")).toBe(true);
+      expect(detectEnvProviderNamesForContext().has("ollama")).toBe(false);
     });
 
     it("returns a fresh set each call (no shared mutable state)", () => {

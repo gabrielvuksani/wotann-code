@@ -8,22 +8,23 @@ import {
 } from "../../src/security/private-mode.js";
 
 describe("private-mode", () => {
-  it("known cloud and local sets are non-empty and disjoint", () => {
+  it("has cloud providers but no local-inference allowlist", () => {
     expect(KNOWN_CLOUD_PROVIDERS.length).toBeGreaterThan(0);
-    expect(KNOWN_LOCAL_PROVIDERS.length).toBeGreaterThan(0);
+    expect(KNOWN_LOCAL_PROVIDERS).toEqual([]);
     for (const c of KNOWN_CLOUD_PROVIDERS) {
       expect(KNOWN_LOCAL_PROVIDERS).not.toContain(c);
     }
   });
 
-  it("validatePrivateMode accepts an all-local provider list", () => {
+  it("validatePrivateMode rejects disabled local providers", () => {
     const result = validatePrivateMode({
       mode: defaultPrivateMode(),
       activeProviders: ["ollama:llama3.1", "lmstudio:phi"],
       cloudProviders: [...KNOWN_CLOUD_PROVIDERS],
     });
-    expect(result.ok).toBe(true);
-    expect(result.violations.length).toBe(0);
+    expect(result.ok).toBe(false);
+    expect(result.violations).toHaveLength(2);
+    expect(result.violations[0]).toContain("disabled in the WOTANN trust layer");
   });
 
   it("validatePrivateMode flags a cloud provider as a violation", () => {
@@ -47,24 +48,24 @@ describe("private-mode", () => {
     expect(result.violations[0]).toContain("openai:gpt-4o-mini");
   });
 
-  it("assertNoOutbound=false skips the strict allowlist check", () => {
+  it("assertNoOutbound=false still rejects disabled local providers", () => {
     const result = validatePrivateMode({
       mode: { localOnlyProviders: [], assertNoOutbound: false },
       activeProviders: ["ollama:llama3.1"],
       cloudProviders: [...KNOWN_CLOUD_PROVIDERS],
     });
-    // Not in the cloud list and assertNoOutbound is off — no violations.
-    expect(result.ok).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.violations[0]).toContain("disabled in the WOTANN trust layer");
   });
 
-  it("assertNoOutbound=true rejects providers not on the allowlist", () => {
+  it("disabled local providers cannot be re-allowed by a custom policy", () => {
     const result = validatePrivateMode({
       mode: { localOnlyProviders: ["ollama"], assertNoOutbound: true },
       activeProviders: ["lmstudio:phi"],
       cloudProviders: [...KNOWN_CLOUD_PROVIDERS],
     });
     expect(result.ok).toBe(false);
-    expect(result.violations[0]).toContain("not in localOnlyProviders");
+    expect(result.violations[0]).toContain("disabled in the WOTANN trust layer");
   });
 
   it("returns frozen results so callers can't mutate violations", () => {

@@ -139,8 +139,8 @@ describe("Runtime live intelligence wiring", () => {
         bridge: {
           getAvailableProviders: () => readonly string[];
           query: (options: { provider?: string; systemPrompt?: string }) => AsyncGenerator<
-            { type: "text"; content: string; provider: "ollama" } |
-            { type: "done"; content: string; provider: "ollama" }
+            { type: "text"; content: string; provider: "openai" } |
+            { type: "done"; content: string; provider: "openai" }
           >;
         };
       };
@@ -150,8 +150,8 @@ describe("Runtime live intelligence wiring", () => {
         async *query(options: { provider?: string; systemPrompt?: string }) {
           capturedProvider = options.provider ?? "";
           capturedSystemPrompt = options.systemPrompt ?? "";
-          yield { type: "text", content: "done", provider: "ollama" as const };
-          yield { type: "done", content: "", provider: "ollama" as const };
+          yield { type: "text", content: "done", provider: "openai" as const };
+          yield { type: "done", content: "", provider: "openai" as const };
         },
       },
     };
@@ -160,8 +160,8 @@ describe("Runtime live intelligence wiring", () => {
       // drain
     }
 
-    expect(capturedProvider).toBe("ollama");
+    expect(capturedProvider).toBe("openai");
     expect(capturedSystemPrompt).toContain("Authorized Security Research Context");
-    expect(capturedSystemPrompt).toContain("security research assistant");
+    expect(capturedSystemPrompt).toContain("senior security researcher");
   });
 });

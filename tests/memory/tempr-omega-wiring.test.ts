@@ -122,4 +122,8 @@ describe("temprSearch: vectorBackend wiring", () => {
     expect(result.rerankerApplied).toBe(true);
     expect(result.hits.length).toBeGreaterThan(0);
   });
+
+  it("does not attach a local ONNX reranker through the runtime-facing store hook", async () => {
+    await expect(store.attachOnnxCrossEncoder("/tmp/local-minilm.onnx")).resolves.toBe(false);
+  });
 });

@@ -158,6 +158,49 @@ describe("Channel Gateway", () => {
       expect(telegram.sentMessages.length).toBe(1);
       expect(slack.sentMessages.length).toBe(1);
     });
+
+    it("fails closed when runtime-owned channel authorization is required but unavailable", async () => {
+      const strictGateway = new ChannelGateway({
+        requirePairing: false,
+        requireOutboundAuthorization: true,
+      });
+      const adapter = createMockAdapter("telegram");
+      strictGateway.registerAdapter(adapter);
+      await strictGateway.connectAll();
+
+      const sent = await strictGateway.sendToChannel("telegram", "chat123", "private output");
+
+      expect(sent).toBe(false);
+      expect(adapter.sentMessages).toEqual([]);
+    });
+
+    it("binds destination and content before an authorized send", async () => {
+      const strictGateway = new ChannelGateway({
+        requirePairing: false,
+        requireOutboundAuthorization: true,
+      });
+      const payloads: unknown[] = [];
+      strictGateway.setOutboundAuthorizer(async (payload) => {
+        payloads.push(payload);
+        return { ok: true };
+      });
+      const adapter = createMockAdapter("telegram");
+      strictGateway.registerAdapter(adapter);
+      await strictGateway.connectAll();
+
+      const sent = await strictGateway.sendToChannel("telegram", "chat123", "bound output", "m1");
+
+      expect(sent).toBe(true);
+      expect(payloads).toEqual([
+        {
+          channelType: "telegram",
+          channelId: "chat123",
+          content: "bound output",
+          replyTo: "m1",
+          purpose: "send",
+        },
+      ]);
+    });
   });
 
   describe("message queue", () => {

@@ -34,9 +34,8 @@
  *   - QB #13 (env guard): we read NODE_ENV / WOTANN_FIRST_RUN_DRY_RUN
  *     ONLY through a single helper at module top so tests can override
  *     deterministically.
- *   - Per user directive: NO LM Studio adapter. Local rungs are
- *     handled via the generic OpenAI-compatible path (Ollama by
- *     default; users self-install per docs).
+ *   - Trust-layer rule: local rows are compatibility debt only. The
+ *     onboarding ladder never selects them.
  */
 
 import type { FirstRunQueryRunner, QueryStreamChunk } from "./first-run-success.js";
@@ -143,6 +142,9 @@ export interface BuildFirstRunRunnerArgs {
  *     can wrap it in `roundtrip-failed`.
  */
 export function buildFirstRunRunner(args: BuildFirstRunRunnerArgs): FirstRunQueryRunner {
+  if (args.rung.fullyLocal) {
+    throw new Error("Local model providers are disabled in the WOTANN trust layer.");
+  }
   const perMillionRate = parsePerMillionRate(args.rung.costNote);
 
   return async function* runner(prompt: string): AsyncGenerator<QueryStreamChunk, void, unknown> {

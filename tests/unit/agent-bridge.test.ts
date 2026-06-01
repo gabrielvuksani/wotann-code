@@ -6,6 +6,26 @@ import { AccountPool } from "../../src/providers/account-pool.js";
 import type { ProviderAdapter, StreamChunk } from "../../src/providers/types.js";
 
 describe("AgentBridge", () => {
+  it("refuses explicitly selected local providers", async () => {
+    const bridge = new AgentBridge({
+      adapters: new Map(),
+      router: new ModelRouter({ availableProviders: new Set(), ollamaModels: [] }),
+      rateLimiter: new RateLimitManager([]),
+    });
+
+    const chunks: StreamChunk[] = [];
+    for await (const chunk of bridge.query({
+      prompt: "do not run locally",
+      provider: "ollama",
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.type).toBe("error");
+    expect(chunks[0]?.content).toContain('Provider "ollama" is disabled');
+  });
+
   it("rotates to the next account on rate limit before leaving the provider", async () => {
     const accountPool = new AccountPool();
     accountPool.addAccount({
@@ -336,14 +356,14 @@ describe("AgentBridge", () => {
   });
 
   it("does not leak synthetic limit text when every fallback provider is exhausted", async () => {
-    const limited = (provider: "ollama" | "anthropic"): ProviderAdapter => ({
+    const limited = (provider: "openai" | "anthropic"): ProviderAdapter => ({
       id: provider,
       name: provider,
-      transport: provider === "ollama" ? "chat_completions" : "anthropic",
+      transport: provider === "openai" ? "chat_completions" : "anthropic",
       capabilities: {
         supportsComputerUse: false,
         supportsToolCalling: true,
-        supportsVision: provider === "anthropic",
+        supportsVision: true,
         supportsStreaming: true,
         supportsThinking: provider === "anthropic",
         maxContextWindow: provider === "anthropic" ? 200_000 : 128_000,
@@ -353,11 +373,11 @@ describe("AgentBridge", () => {
           type: "text",
           content: "You've hit your limit · resets May 7 at 11am",
           provider,
-          model: provider === "anthropic" ? "<synthetic>" : "gemma4:latest",
+          model: provider === "anthropic" ? "<synthetic>" : "gpt-5.4",
         };
       },
       async listModels() {
-        return provider === "anthropic" ? ["claude-sonnet-4-7"] : ["gemma4:latest"];
+        return provider === "anthropic" ? ["claude-sonnet-4-7"] : ["gpt-5.4"];
       },
       async isAvailable() {
         return true;
@@ -366,21 +386,21 @@ describe("AgentBridge", () => {
 
     const bridge = new AgentBridge({
       adapters: new Map([
-        ["ollama", limited("ollama")],
+        ["openai", limited("openai")],
         ["anthropic", limited("anthropic")],
       ]),
       router: new ModelRouter({
-        availableProviders: new Set(["ollama", "anthropic"]),
-        ollamaModels: ["gemma4:latest"],
+        availableProviders: new Set(["openai", "anthropic"]),
+        ollamaModels: [],
       }),
-      rateLimiter: new RateLimitManager(["ollama", "anthropic"]),
+      rateLimiter: new RateLimitManager(["openai", "anthropic"]),
     });
 
     const chunks: StreamChunk[] = [];
     for await (const chunk of bridge.query({
       prompt: "answer",
-      provider: "ollama",
-      model: "gemma4:latest",
+      provider: "anthropic",
+      model: "claude-sonnet-4-7",
     })) {
       chunks.push(chunk);
     }
@@ -415,9 +435,9 @@ describe("AgentBridge", () => {
         return true;
       },
     };
-    const ollamaAdapter: ProviderAdapter = {
-      id: "ollama",
-      name: "ollama",
+    const openaiAdapter: ProviderAdapter = {
+      id: "openai",
+      name: "openai",
       transport: "chat_completions",
       capabilities: {
         supportsComputerUse: false,
@@ -431,13 +451,13 @@ describe("AgentBridge", () => {
         seenModels.push(options.model);
         yield {
           type: "text",
-          content: "local answer",
-          provider: "ollama",
-          model: "gemma4:latest",
+          content: "openai answer",
+          provider: "openai",
+          model: "gpt-5.4",
         };
       },
       async listModels() {
-        return ["gemma4:latest"];
+        return ["gpt-5.4"];
       },
       async isAvailable() {
         return true;
@@ -447,18 +467,18 @@ describe("AgentBridge", () => {
     const bridge = new AgentBridge({
       adapters: new Map([
         ["anthropic", anthropicAdapter],
-        ["ollama", ollamaAdapter],
+        ["openai", openaiAdapter],
       ]),
       router: new ModelRouter({
-        availableProviders: new Set(["anthropic", "ollama"]),
-        ollamaModels: ["gemma4:latest"],
+        availableProviders: new Set(["anthropic", "openai"]),
+        ollamaModels: [],
       }),
-      rateLimiter: new RateLimitManager(["anthropic", "ollama"]),
+      rateLimiter: new RateLimitManager(["anthropic", "openai"]),
     });
 
     for await (const _ of bridge.query({
       prompt: "Implement the smallest possible function",
-      provider: "ollama",
+      provider: "openai",
     })) {
       // Drain stream.
     }
@@ -468,10 +488,10 @@ describe("AgentBridge", () => {
 
   it("falls back from an explicitly selected provider when it times out", async () => {
     let anthropicCalls = 0;
-    const ollamaAdapter: ProviderAdapter = {
-      id: "ollama",
-      name: "ollama",
-      transport: "chat_completions",
+    const codexAdapter: ProviderAdapter = {
+      id: "codex",
+      name: "codex",
+      transport: "codex_responses",
       capabilities: {
         supportsComputerUse: false,
         supportsToolCalling: true,
@@ -483,13 +503,13 @@ describe("AgentBridge", () => {
       async *query() {
         yield {
           type: "error",
-          content: "Ollama error: request timeout after 30000ms",
-          provider: "ollama",
-          model: "gemma4:latest",
+          content: "Codex error: request timeout after 30000ms",
+          provider: "codex",
+          model: "gpt-5.5",
         };
       },
       async listModels() {
-        return ["gemma4:latest"];
+        return ["gpt-5.5"];
       },
       async isAvailable() {
         return true;
@@ -526,21 +546,21 @@ describe("AgentBridge", () => {
 
     const bridge = new AgentBridge({
       adapters: new Map([
-        ["ollama", ollamaAdapter],
+        ["codex", codexAdapter],
         ["anthropic", anthropicAdapter],
       ]),
       router: new ModelRouter({
-        availableProviders: new Set(["ollama", "anthropic"]),
-        ollamaModels: ["gemma4:latest"],
+        availableProviders: new Set(["codex", "anthropic"]),
+        ollamaModels: [],
       }),
-      rateLimiter: new RateLimitManager(["ollama", "anthropic"]),
+      rateLimiter: new RateLimitManager(["codex", "anthropic"]),
     });
 
     const chunks: StreamChunk[] = [];
     for await (const chunk of bridge.query({
       prompt: "use selected provider unless it is unavailable",
-      provider: "ollama",
-      model: "gemma4:latest",
+      provider: "codex",
+      model: "gpt-5.5",
     })) {
       chunks.push(chunk);
     }

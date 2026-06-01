@@ -38,10 +38,9 @@ describe("Integration: Config → Provider Pipeline", () => {
     vi.stubEnv("OLLAMA_URL", "http://localhost:99999");
 
     const providers = await discoverProviders({ checkClaudeCli: () => false });
-    // Might find Ollama if running locally, or zero
     const statuses = formatFullStatus(providers);
-    // Provider consolidation: 9 first-class providers + 1 public free tier.
-    expect(statuses.length).toBe(10);
+    expect(providers).toEqual([]);
+    expect(statuses.length).toBe(8);
   });
 
   it("creates infrastructure from discovered providers", async () => {

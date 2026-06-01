@@ -22,6 +22,7 @@
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   realpathSync,
   openSync,
   closeSync,
@@ -29,7 +30,7 @@ import {
   constants as fsConstants,
   type WriteFileOptions,
 } from "node:fs";
-import { dirname, resolve as resolvePath } from "node:path";
+import { dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 
 // ── canonicalizePathForCheck ────────────────────────────────
 
@@ -233,4 +234,48 @@ export function safeWriteFileCompat(
     if (typeof m === "number") mode = m;
   }
   safeWriteFile(path, content, mode !== undefined ? { mode } : {});
+}
+
+/**
+ * Resolve a prospective write target and refuse any path whose canonical
+ * existing prefix escapes `workspaceRoot`. This catches both lexical `..`
+ * escapes and symlinked parent/leaf escapes before bytes are written.
+ */
+export function resolveWritablePathWithinWorkspace(
+  path: string,
+  workspaceRoot: string,
+): string {
+  if (path.length === 0) throw new Error("write path is required");
+  if (path.includes("\0")) throw new Error("write path contains NUL byte");
+  if (workspaceRoot.length === 0) throw new Error("workspace root is required");
+
+  const canonicalRoot = canonicalizePathForCheck(workspaceRoot);
+  const lexicalTarget = isAbsolute(path) ? resolvePath(path) : resolvePath(workspaceRoot, path);
+  const canonicalTarget = canonicalizePathForCheck(lexicalTarget);
+  const rel = relative(canonicalRoot, canonicalTarget);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`write path escapes workspace: ${path}`);
+  }
+  if (rel === ".wotann" || rel.startsWith(`.wotann${sep}`)) {
+    throw new Error(`write path enters workspace control subtree: ${path}`);
+  }
+  return canonicalTarget;
+}
+
+/**
+ * Create contained parents and write bytes without following a leaf symlink.
+ * Re-resolve after mkdir so a materialized parent cannot bypass the initial
+ * existing-prefix check.
+ */
+export function safeWriteFileWithinWorkspace(
+  path: string,
+  workspaceRoot: string,
+  content: string | Buffer,
+  options: SafeWriteOptions = {},
+): string {
+  const target = resolveWritablePathWithinWorkspace(path, workspaceRoot);
+  mkdirSync(dirname(target), { recursive: true });
+  const recheckedTarget = resolveWritablePathWithinWorkspace(target, workspaceRoot);
+  safeWriteFile(recheckedTarget, content, options);
+  return recheckedTarget;
 }

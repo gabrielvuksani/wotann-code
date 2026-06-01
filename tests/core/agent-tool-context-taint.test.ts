@@ -54,7 +54,13 @@ describe("buildAgentToolContext taint inheritance", () => {
       expect(authorized).toHaveLength(1);
       expect(authorized[0]?.sessionId).toBe("session-nested");
       expect(authorized[0]?.action.tool).toBe("Read");
-      expect(sources).toMatchObject([{ kind: "tool-output", integrity: "untrusted" }]);
+      expect(sources).toMatchObject([
+        {
+          kind: "workspace-file",
+          integrity: "untrusted",
+          metadata: { filePath: path },
+        },
+      ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -5,9 +5,9 @@
 
 ## What This Is
 
-WOTANN is a unified, vendor-agnostic AI agent harness. Named after the Germanic All-Father — god of wisdom, war, poetry, magic, and the runes. The harness amplifies any model to behave as a strong autonomous agent: memory, tools, sandbox, hooks, skills, computer-use, multi-surface coordination.
+WOTANN is a unified, vendor-agnostic AI agent harness. Named after the Germanic All-Father — god of wisdom, war, poetry, magic, and the runes. The harness amplifies user-configured remote subscription and API-key models with memory, tools, sandbox, hooks, skills, computer-use, and multi-surface coordination.
 
-A local Gemma gets the same scaffolding as Claude Opus.
+Local models are legacy subtraction debt and must not be reintroduced into executable product paths.
 
 ## Companion Files
 
@@ -71,14 +71,14 @@ npm run dev           # tsx src/index.ts (live reload)
 - TypeScript strict mode, no `any` types
 - **Provider-agnostic by design**: nothing in src/core/ may depend on a specific provider name. Use `PROVIDER_DEFAULTS` and the adapter contract.
 - **Maximum Model Power**: harness amplifies, NEVER degrades model capability
-- **Automagical by Default**: every feature works without user configuration
+- **Operationally Honest by Default**: features work automatically when their required user-owned credentials exist; otherwise surface the missing prerequisite
 - **Universal Capability**: every feature works with every provider (native or emulated)
 - Middleware pattern: every cross-cutting concern is a composable layer
 - Progressive disclosure: skills load on demand, zero cost until invoked
 - **Guards are guarantees**: every behavioral rule is a guard, not a prompt
 - Immutable value types; encapsulated mutable services (return new objects for data; services own their internal state)
 - 200-400 lines per file, 800 max
-- **No stubs/scaffolds/placeholders.** Every module must be wired into a runtime path or deleted.
+- **Quarantine, then subtract legacy debt.** Executable product paths fail closed now; milestone 6 deletes inert compatibility modules.
 
 ## Cross-Surface Parity
 
@@ -122,7 +122,7 @@ When you add a memory or context module, **wire it into one of the entrypoints a
 ```
 src/
   core/           — runtime composition root, session, config, types
-  providers/      — 22 adapters in registry, router, rate limiter, capability augmenter
+  providers/      — authenticated remote adapters, router, rate limiter, capability augmenter
   middleware/     — 37-layer PIPELINE (in pipeline.ts) including TTSR, sandwich, cache
   intelligence/   — 60+ files: accuracy boost, native overrides, context relevance
   orchestration/  — coordinator, waves, PWR, Ralph, graph DSL, self-healing, council
@@ -141,7 +141,7 @@ src/
   learning/       — autoDream, correction capture, instincts
   identity/       — Persona system
   verifier/       — Secondary-model critic loop
-  security/       — Prompt injection quarantine, secret scanning, file freeze, sandbox guards
+  security/       — Provenance taint gate, prompt-injection quarantine, secret scanning, sandbox guards
   telemetry/      — Cost tracking, audit trail
   marketplace/    — MCP registry, skill marketplace
   ui/             — Ink TUI, themes, keybindings, HUD

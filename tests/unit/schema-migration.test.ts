@@ -129,6 +129,28 @@ describe("Schema Auto-Migration", () => {
       expect(result.stepsApplied.length).toBeGreaterThan(0);
     });
 
+    it("drops credentialless and disabled local providers during auth migration", () => {
+      const config = {
+        version: "0.4.0",
+        providers: {
+          anthropic: { enabled: true },
+          ollama: { enabled: true, auth: { method: "local" } },
+          openai: { enabled: true, apiKey: "sk-openai-test" },
+        },
+      };
+
+      const result = executeMigration(config, planMigration("0.4.0", "0.5.0"));
+      const providers = result.config["providers"] as Record<string, Record<string, unknown>>;
+
+      expect(result.success).toBe(true);
+      expect(providers["anthropic"]).toBeUndefined();
+      expect(providers["ollama"]).toBeUndefined();
+      expect(providers["openai"]?.["auth"]).toEqual({
+        method: "api-key",
+        token: "sk-openai-test",
+      });
+    });
+
     it("preserves unknown fields during migration", () => {
       const config = {
         version: "0.1.0",

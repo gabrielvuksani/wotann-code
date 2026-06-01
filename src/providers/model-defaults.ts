@@ -4,6 +4,7 @@
 // per-provider entries below; see ModelContextConfigData below + the
 // modelContextConfigs field on ProviderDefault.
 import type { ContextActivationMode } from "../context/limits.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 /**
  * Single source of truth for provider defaults (S1-16/17/18 follow-up).
@@ -852,7 +853,7 @@ export const PROVIDER_DEFAULTS: Readonly<Record<string, ProviderDefault>> = {
  */
 export function getProviderDefaults(provider: string | null | undefined): ProviderDefault {
   const fallback = PROVIDER_DEFAULTS[firstProviderKey()]!;
-  if (!provider) return fallback;
+  if (!provider || isForbiddenTrustLayerProvider(provider)) return fallback;
   return PROVIDER_DEFAULTS[provider] ?? fallback;
 }
 
@@ -893,6 +894,7 @@ export function detectProviderFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): { provider: string; model: string } | null {
   for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(name)) continue;
     for (const key of defaults.envKeys) {
       if (env[key]) {
         return { provider: name, model: defaults.defaultModel };

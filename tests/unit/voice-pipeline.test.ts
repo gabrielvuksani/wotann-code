@@ -3,12 +3,23 @@ import { VoicePipeline } from "../../src/voice/voice-pipeline.js";
 
 describe("Voice Pipeline", () => {
   let pipeline: VoicePipeline;
+  const originalOpenAiKey = process.env["OPENAI_API_KEY"];
+  const originalDeepgramKey = process.env["DEEPGRAM_API_KEY"];
+  const originalElevenLabsKey = process.env["ELEVENLABS_API_KEY"];
 
   // Suppress actual audio output during tests
   beforeAll(() => { process.env["WOTANN_TEST_MODE"] = "1"; });
-  afterAll(() => { delete process.env["WOTANN_TEST_MODE"]; });
+  afterAll(() => {
+    delete process.env["WOTANN_TEST_MODE"];
+    if (originalOpenAiKey) process.env["OPENAI_API_KEY"] = originalOpenAiKey;
+    if (originalDeepgramKey) process.env["DEEPGRAM_API_KEY"] = originalDeepgramKey;
+    if (originalElevenLabsKey) process.env["ELEVENLABS_API_KEY"] = originalElevenLabsKey;
+  });
 
   beforeEach(() => {
+    delete process.env["OPENAI_API_KEY"];
+    delete process.env["DEEPGRAM_API_KEY"];
+    delete process.env["ELEVENLABS_API_KEY"];
     pipeline = new VoicePipeline({
       sttBackend: "whisper-local",
       ttsBackend: "piper",
@@ -20,10 +31,7 @@ describe("Voice Pipeline", () => {
   describe("initialization", () => {
     it("initializes with default config", async () => {
       const result = await pipeline.initialize();
-      // STT/TTS availability depends on system CLI tools (whisper, piper)
-      // In CI/test environments they may not be installed
-      expect(typeof result.stt).toBe("boolean");
-      expect(typeof result.tts).toBe("boolean");
+      expect(result).toEqual({ stt: false, tts: false });
     });
 
     it("starts in idle state", () => {
@@ -35,15 +43,7 @@ describe("Voice Pipeline", () => {
     it("transcribes audio files", async () => {
       await pipeline.initialize();
       const result = await pipeline.transcribe("/tmp/test.wav");
-      // When whisper CLI isn't installed, transcribe returns null or an error message
-      // When it IS installed, it returns actual transcription
-      if (result) {
-        expect(typeof result.text).toBe("string");
-        expect(result.language).toBe("en");
-      } else {
-        // STT not available — null is valid
-        expect(result).toBeNull();
-      }
+      expect(result).toBeNull();
     });
 
     it("returns to idle state after transcription", async () => {
@@ -57,7 +57,7 @@ describe("Voice Pipeline", () => {
     it("speaks text responses", async () => {
       await pipeline.initialize();
       const result = await pipeline.speak("Hello world");
-      expect(result).toBe(true);
+      expect(result).toBe(false);
     });
 
     it("returns to idle after speaking", async () => {
@@ -87,7 +87,7 @@ describe("Voice Pipeline", () => {
       await pipeline.speak("Second");
 
       const stats = pipeline.getStats();
-      expect(stats.totalSpoken).toBe(2);
+      expect(stats.totalSpoken).toBe(0);
       expect(stats.ttsBackend).toBe("piper");
     });
   });
@@ -95,10 +95,24 @@ describe("Voice Pipeline", () => {
   describe("backend detection", () => {
     it("detects available backends", () => {
       const available = VoicePipeline.detectAvailableBackends();
-      expect(available.stt.length).toBeGreaterThan(0);
-      expect(available.tts.length).toBeGreaterThan(0);
+      expect(available.stt).toEqual([]);
+      expect(available.tts).toEqual(["none"]);
       expect(available.tts).toContain("none");
-      expect(available.tts).toContain("system");
+    });
+
+    it("reports configured remote voice processors only", () => {
+      process.env["OPENAI_API_KEY"] = "sk-test";
+      const available = VoicePipeline.detectAvailableBackends();
+      expect(available.stt).toContain("whisper-cloud");
+      expect(available.tts).toContain("openai-tts");
+      expect(available.stt).not.toContain("whisper-local");
+      expect(available.tts).not.toContain("piper");
+    });
+
+    it("uses a configured remote TTS processor in test mode without emitting audio", async () => {
+      process.env["OPENAI_API_KEY"] = "sk-test";
+      const remote = new VoicePipeline({ speakResponses: true });
+      await expect(remote.speak("Hello")).resolves.toBe(true);
     });
   });
 

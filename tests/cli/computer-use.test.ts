@@ -6,7 +6,7 @@
  * fire host input by default).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   runComputerUseCommand,
   formatComputerUseResult,
@@ -102,7 +102,7 @@ describe("runComputerUseCommand — safety contract", () => {
     expect(r.dryRun).toBe(true);
   });
 
-  it("--execute returns an honest cua-driver unavailable error when no backend is installed", async () => {
+  it("--execute returns an honest daemon-required error instead of using a host driver", async () => {
     const r = await runComputerUseCommand({
       subcommand: "click",
       args: ["10", "10"],
@@ -111,33 +111,26 @@ describe("runComputerUseCommand — safety contract", () => {
     });
     expect(r.ok).toBe(false);
     expect(r.dryRun).toBe(false);
-    expect(r.error).toContain("cua-driver unavailable");
+    expect(r.error).toContain("requires daemon");
   });
 
-  it("--execute dispatches through the CUA computer driver when available", async () => {
-    let closed = false;
+  it("--execute never dispatches through an injected standalone host driver", async () => {
+    const execute = vi.fn();
+    const close = vi.fn();
     const r = await runComputerUseCommand({
       subcommand: "click",
       args: ["10", "10"],
       execute: true,
       isComputerDriverAvailable: () => true,
       makeComputerDriver: () => ({
-        execute: async (action) => ({
-          ok: true,
-          action,
-          route: null,
-          output: "clicked through cua-driver",
-          durationMs: 1,
-          changed: true,
-        }),
-        close: async () => {
-          closed = true;
-        },
+        execute,
+        close,
       }),
     });
-    expect(r.ok).toBe(true);
-    expect(r.execution?.output).toBe("clicked through cua-driver");
-    expect(closed).toBe(true);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("requires daemon");
+    expect(execute).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
   });
 });
 

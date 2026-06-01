@@ -9,6 +9,7 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { ProviderName, ProviderStatus } from "../../core/types.js";
+import { isForbiddenTrustLayerProvider } from "../../providers/fallback-chain.js";
 import { glyph } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar } from "./primitives/index.js";
@@ -39,8 +40,6 @@ function providerHint(provider: ProviderStatus): string {
       return "Paste OpenRouter API key (sk-or-...)";
     case "copilot":
       return "Paste a GitHub token with Copilot access; saved as the Copilot OAuth credential";
-    case "ollama":
-      return "No key needed. Start Ollama locally, then refresh models.";
     default:
       return provider.authMethod === "subscription-direct"
         ? `Paste ${provider.label} subscription token`
@@ -51,7 +50,7 @@ function providerHint(provider: ProviderStatus): string {
 }
 
 function providerNeedsToken(provider: ProviderStatus): boolean {
-  return provider.provider !== "ollama" && provider.authMethod !== "local";
+  return provider.authMethod !== "local";
 }
 
 export function ProviderSetupOverlay({
@@ -69,7 +68,7 @@ export function ProviderSetupOverlay({
 
   const sortedProviders = useMemo(
     () =>
-      [...providers].sort((a, b) => {
+      providers.filter((provider) => !isForbiddenTrustLayerProvider(provider.provider)).sort((a, b) => {
         if (a.available !== b.available) return a.available ? 1 : -1;
         return a.label.localeCompare(b.label);
       }),

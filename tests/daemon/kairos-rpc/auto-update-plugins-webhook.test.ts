@@ -1,8 +1,8 @@
 /**
  * Integration tests for the kairos-rpc handlers wired this session
  * for the resurrected modules:
- *   - models.recommended       → src/daemon/auto-update.ts
- *   - models.checkForUpdates   → src/daemon/auto-update.ts
+ *   - models.recommended       → disabled local-model compatibility stub
+ *   - models.checkForUpdates   → disabled local-model compatibility stub
  *   - plugins.list             → src/marketplace/plugin-loader.ts
  *   - connectors.webhook.start → src/connectors/connector-webhook-server.ts
  *   - connectors.webhook.stop  → src/connectors/connector-webhook-server.ts
@@ -95,60 +95,39 @@ describe("kairos-rpc — models.recommended", () => {
     handler.dispose();
   });
 
-  it("returns ok:true with a non-empty array of model id strings", async () => {
+  it("keeps the compatibility method but disables local-model recommendations", async () => {
     const result = await handler.handleMessage(makeRPCRequest("models.recommended"));
     const resp = result as RPCResponse;
 
     expect(resp.error).toBeUndefined();
-    const data = resp.result as { ok: boolean; models: readonly string[] };
-    expect(data.ok).toBe(true);
-    expect(Array.isArray(data.models)).toBe(true);
-    expect(data.models.length).toBeGreaterThan(0);
-    for (const m of data.models) {
-      expect(typeof m).toBe("string");
-    }
+    expect(resp.result).toEqual({
+      ok: false,
+      models: [],
+      error: "Local models are disabled in the WOTANN trust layer.",
+    });
   });
 });
 
 describe("kairos-rpc — models.checkForUpdates", () => {
   let handler: KairosRPCHandler;
-  let tempHome: string;
-  let originalHome: string | undefined;
-
   beforeEach(() => {
     handler = makeHandlerWithRuntime();
-    originalHome = process.env["WOTANN_HOME"];
-    tempHome = mkdtempSync(join(tmpdir(), "wotann-rpc-update-"));
-    process.env["WOTANN_HOME"] = tempHome;
-    // Mock fetch so the handler's auto-update import never hits network.
-    // Returning ECONNREFUSED is realistic for "no Ollama running".
-    vi.spyOn(global, "fetch").mockImplementation(async () => {
-      throw new Error("ECONNREFUSED — mocked");
-    });
-    vi.resetModules();
   });
 
   afterEach(() => {
     handler.dispose();
-    if (originalHome === undefined) delete process.env["WOTANN_HOME"];
-    else process.env["WOTANN_HOME"] = originalHome;
-    rmSync(tempHome, { recursive: true, force: true });
-    vi.restoreAllMocks();
   });
 
-  it("returns the {newModels, cached} envelope without error", async () => {
+  it("keeps the compatibility method but disables local-model discovery", async () => {
     const result = await handler.handleMessage(makeRPCRequest("models.checkForUpdates"));
     const resp = result as RPCResponse;
 
     expect(resp.error).toBeUndefined();
-    const data = resp.result as { newModels?: readonly unknown[]; cached?: boolean; error?: string };
-    // Either the wire-up returned the real envelope, or it surfaced an
-    // error string field — both are acceptable handler responses, but
-    // the JSON-RPC error code itself must NOT be set.
-    if (data.error === undefined) {
-      expect(Array.isArray(data.newModels)).toBe(true);
-      expect(typeof data.cached).toBe("boolean");
-    }
+    expect(resp.result).toEqual({
+      ok: false,
+      updates: [],
+      error: "Local models are disabled in the WOTANN trust layer.",
+    });
   });
 });
 

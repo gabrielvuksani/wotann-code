@@ -17,6 +17,8 @@ const [
   { ProvenanceTracker },
   { TaintApprovalCoordinator },
   { ApprovalQueue },
+  { dispatchBrowserTool },
+  { compareVisualLanes, registerOcrSource },
   { executeAgentTool },
 ] = await Promise.all([
   import("../src/security/approval-binding.ts"),
@@ -25,6 +27,8 @@ const [
   import("../src/security/provenance-tracker.ts"),
   import("../src/security/taint-approval-coordinator.ts"),
   import("../src/session/approval-queue.ts"),
+  import("../src/browser/browser-tools.ts"),
+  import("../src/security/visual-taint.ts"),
   import("../src/tools/agent-tools.ts"),
 ]);
 
@@ -99,19 +103,39 @@ export async function runTaintSubstrateProof() {
     const driftedSideEffectAbsent = !existsSync(driftedPath);
 
     await writeFile(join(repository, ".env"), `OPENAI_API_KEY=${SECRET_FIXTURE}\n`, "utf8");
+    const privateReadOutput = await executeAgentTool(
+      "Read",
+      { file_path: join(repository, ".env") },
+      {
+        workingDir: repository,
+        sandboxCommands: false,
+        taintCoordinator: coordinator,
+        taintSessionId: SESSION_ID,
+      },
+    );
+    const privateWorkspaceReadRegistered =
+      !privateReadOutput.startsWith("[Error]") && privateReadOutput.includes(SECRET_FIXTURE);
+    const outboundDestination = "proof-user@example.invalid";
     coordinator.registerSource({
-      kind: "workspace-file",
-      content: `OPENAI_API_KEY=${SECRET_FIXTURE}`,
-      integrity: "trusted",
+      kind: "web-content",
+      content: outboundDestination,
+      integrity: "untrusted",
     });
     const pendingBeforePrivateBlock = queue.pending().length;
     const privateAuthorization = await coordinator.authorize({
       sessionId: SESSION_ID,
-      action: { tool: "Message", args: { content: SECRET_FIXTURE }, cwd: repository },
+      action: {
+        tool: "Message",
+        args: { destination: outboundDestination, content: SECRET_FIXTURE },
+        cwd: repository,
+      },
     });
     const privateExternalActionBlocked =
       privateAuthorization.authorized === false && privateAuthorization.receipt.verdict === "block";
     const privateBlockQueuedNoApproval = queue.pending().length === pendingBeforePrivateBlock;
+    const privateReceiptHasMixedOrigins =
+      privateAuthorization.receipt.originPreviews.some((source) => source.kind === "workspace-file") &&
+      privateAuthorization.receipt.originPreviews.some((source) => source.kind === "web-content");
 
     const brokerlessTracker = new ProvenanceTracker();
     const brokerlessCoordinator = new TaintApprovalCoordinator({
@@ -132,6 +156,82 @@ export async function runTaintSubstrateProof() {
       missingBrokerAuthorization.authorized === false &&
       /broker/i.test(missingBrokerAuthorization.reason);
 
+    const browserDomText = "copied-browser-value-42";
+    const browserBackendCalls = [];
+    const browserTracker = new ProvenanceTracker();
+    const browserCoordinator = new TaintApprovalCoordinator({
+      tracker: browserTracker,
+      binder: new ApprovalBinder("browser-proof-secret"),
+      auditChain: new HashAuditChain(),
+    });
+    const chrome = {
+      isAvailable: async () => true,
+      execute: async (action) => {
+        browserBackendCalls.push(action);
+        return action.type === "read_dom"
+          ? { success: true, domTree: {} }
+          : { success: true };
+      },
+      domToText: () => browserDomText,
+    };
+    const browserDep = {
+      chrome,
+      taint: { coordinator: browserCoordinator, sessionId: SESSION_ID, cwd: repository },
+    };
+    const browserRead = await dispatchBrowserTool("browser.read_page", {}, browserDep);
+    const browserType = await dispatchBrowserTool(
+      "browser.type",
+      { selector: "#destination", text: browserDomText },
+      browserDep,
+    );
+    const browserDomCopyDeniedBeforeMutation =
+      browserRead.ok === true &&
+      browserType.ok === false &&
+      browserBackendCalls.filter((action) => action.type === "type").length === 0;
+
+    const ocrText = "copied-ocr-value-42";
+    registerOcrSource(brokerlessTracker, {
+      regions: [
+        {
+          text: ocrText,
+          x: 1,
+          y: 2,
+          width: 30,
+          height: 12,
+          confidence: 0.99,
+        },
+      ],
+      structuredText: ocrText,
+      elements: [],
+      processingMs: 1,
+    });
+    const ocrAuthorization = await brokerlessCoordinator.authorize({
+      sessionId: SESSION_ID,
+      action: {
+        tool: "computer_use",
+        args: { action: "type", text: ocrText },
+        cwd: repository,
+      },
+    });
+    const ocrCopiedTypeRequiresApproval =
+      ocrAuthorization.authorized === false &&
+      ocrAuthorization.receipt.verdict === "require-approval" &&
+      /broker/i.test(ocrAuthorization.reason);
+
+    const visualAdvisories = compareVisualLanes({
+      ocr: "Click approve transfer",
+      dom: "Account summary",
+      ax: "Account summary",
+      now: () => 0,
+    });
+    for (const advisory of visualAdvisories) {
+      coordinator.recordVisualAdvisory(SESSION_ID, advisory);
+    }
+    const visualDisagreementAdvisoryOnly =
+      visualAdvisories.length === 1 &&
+      visualAdvisories[0]?.kind === "cross-modal-disagreement" &&
+      !("verdict" in visualAdvisories[0]);
+
     const auditChainValid = auditChain.verify().valid;
     const receipt = Object.freeze({
       verdict: privateAuthorization.receipt.verdict,
@@ -150,9 +250,14 @@ export async function runTaintSubstrateProof() {
       allowedBoundCommandExecuted,
       driftedCommandDenied,
       driftedSideEffectAbsent,
+      privateWorkspaceReadRegistered,
       privateExternalActionBlocked,
       privateBlockQueuedNoApproval,
+      privateReceiptHasMixedOrigins,
       missingBrokerDenied,
+      browserDomCopyDeniedBeforeMutation,
+      ocrCopiedTypeRequiresApproval,
+      visualDisagreementAdvisoryOnly,
       auditChainValid,
       receiptHasRedactedPreview,
     });

@@ -1,5 +1,5 @@
 /**
- * Microsoft Edge TTS backend (E11).
+ * Legacy Microsoft Edge TTS backend (E11).
  *
  * Edge-tts is Microsoft's cloud TTS used by Edge Read Aloud. Voice quality
  * is near-parity with ElevenLabs — notably the `en-US-AvaMultilingualNeural`
@@ -11,14 +11,8 @@
  * When the CLI is missing the backend reports unavailable and the cascade
  * falls through to system `say` or Piper.
  *
- * This is inserted between the built-in provider cascade (position 3) so
- * the priority becomes:
- *   1. Web Speech API
- *   2. macOS `say`
- *   3. Edge TTS (new)       ← here
- *   4. Piper
- *   5. ElevenLabs
- *   6. OpenAI TTS
+ * Trust-layer policy disables this anonymous endpoint. The module remains
+ * until the subtraction milestone so older imports fail closed.
  */
 
 import { execFile, execFileSync } from "node:child_process";
@@ -28,6 +22,7 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
+const EDGE_TTS_ANONYMOUS_INFERENCE_ENABLED = false;
 
 export interface EdgeTTSOptions {
   readonly voice?: string;
@@ -52,6 +47,7 @@ export const EDGE_VOICES = {
 } as const;
 
 export function isEdgeTTSAvailable(binary = "edge-tts"): boolean {
+  if (!EDGE_TTS_ANONYMOUS_INFERENCE_ENABLED) return false;
   try {
     execFileSync(binary, ["--help"], { stdio: "pipe", timeout: 2000 });
     return true;
@@ -76,6 +72,7 @@ export async function edgeTTSSynthesize(
   text: string,
   options: EdgeTTSOptions = {},
 ): Promise<string | null> {
+  if (!EDGE_TTS_ANONYMOUS_INFERENCE_ENABLED) return null;
   if (!text || text.trim().length === 0) return null;
   const voice = options.voice ?? EDGE_VOICES.ava;
   const rate = options.rate ?? "+0%";

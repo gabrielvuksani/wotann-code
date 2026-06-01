@@ -6,7 +6,6 @@
  * modules shipped in T6.1/T6.3/T6.4/T6.5/T6.6:
  *
  *   T6.1 `hardware-detect.ts`   — tier classification shown on screen 1
- *   T6.3 `lm-studio-adapter.ts` — async probe folded into availability
  *   T6.4 `provider-ladder.ts`   — 12-rung ladder driving screen 3
  *   T6.5 `config-migration.ts`  — legacy-config notice on screen 4
  *   T6.6 `first-run-success.ts` — live streaming on screen 5
@@ -46,8 +45,13 @@ import type {
   ProviderRung,
   ProviderRungCategory,
 } from "../providers/provider-ladder.js";
-import { PROVIDER_LADDER, selectFirstAvailable } from "../providers/provider-ladder.js";
+import {
+  PROVIDER_LADDER,
+  filterLadder,
+  selectFirstAvailable,
+} from "../providers/provider-ladder.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import type { FirstRunQueryRunner } from "./first-run-success.js";
 import type { MigrationPlan } from "../core/config-migration.js";
 import { FirstRunScreen } from "./onboarding-screens/first-run-screen.js";
@@ -75,7 +79,6 @@ import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
  *   "app"     — subscriptions via detected CLIs (Claude Code / Codex)
  *   "byok"    — paste an API key they already have
  *   "free"    — sign up for a 30-second free tier
- *   "local"   — run on-device (Ollama / LM Studio)
  *   "later"   — skip setup; record the demo-mode flag and exit
  *
  * The mapping lives in `categoriesForStrategy()` so screen 3 can just
@@ -140,8 +143,8 @@ export function buildAvailabilityFromEnv(flags: OnboardingEnvFlags): ProviderAva
     "deepseek-free": flags.hasDeepseekKey,
     "anthropic-byok": flags.hasAnthropicKey,
     "openai-byok": flags.hasOpenAiKey,
-    "ollama-local": flags.ollamaReachable,
-    "lm-studio-local": flags.lmStudioReachable,
+    "ollama-local": false,
+    "lm-studio-local": false,
     "openrouter-free": flags.hasOpenRouterKey,
   };
   // Wave A2: fold in the long-tail provider snapshot so consumers that
@@ -169,6 +172,7 @@ export function detectExtraProvidersFromEnv(
 ): Readonly<Record<string, boolean>> {
   const out: Record<string, boolean> = {};
   for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(providerName)) continue;
     if (defaults.envKeys.length === 0) continue;
     const present = defaults.envKeys.some((key) => Boolean(env[key]));
     out[providerName] = present;
@@ -189,7 +193,7 @@ export function categoriesForStrategy(
       // Wave 1-F: when auto-resolution fails the wizard drops the user
       // on the pick screen with strategy=auto. Show the full ladder
       // (every non-empty category) so they can hand-pick anything.
-      return ["subscription", "free-tier", "free-aggregator", "byok", "local", "advanced"];
+      return ["subscription", "free-tier", "free-aggregator", "byok", "advanced"];
     case "app":
       return ["subscription"];
     case "byok":
@@ -197,7 +201,7 @@ export function categoriesForStrategy(
     case "free":
       return ["free-tier"];
     case "local":
-      return ["local"];
+      return [];
     case "later":
       return [];
   }
@@ -210,7 +214,7 @@ export function categoriesForStrategy(
 export function rungsForStrategy(strategy: OnboardingStrategy): readonly ProviderRung[] {
   const cats = categoriesForStrategy(strategy);
   if (cats.length === 0) return [];
-  return PROVIDER_LADDER.filter((r) => cats.includes(r.category));
+  return filterLadder({ categories: cats });
 }
 
 /**
@@ -226,7 +230,7 @@ export function rungsForStrategy(strategy: OnboardingStrategy): readonly Provide
  *
  * Every other path skips the screen entirely — non-Anthropic subscriptions
  * (Codex, Copilot) don't run through the Claude SDK bridge, and BYOK /
- * free / local strategies never spawn the claude binary.
+ * free strategies never spawn the claude binary.
  *
  * Pure helper, exported so tests can lock the gating policy without
  * mounting the wizard.
@@ -241,19 +245,18 @@ export function shouldShowBridgeOptIn(
 }
 
 /**
- * Short label that describes the user's detected hardware tier in one
- * sentence the welcome screen renders under the ASCII banner. The
- * phrasing mirrors the V9 T6.2 mock-up ("Local-model tier: HIGH...").
+ * Short label that describes the user's detected host profile in one
+ * sentence the welcome screen renders under the ASCII banner.
  */
 export function formatHardwareSummary(profile: HardwareProfile): string {
   const tierBlurb: Record<HardwareTier, string> = {
-    "cloud-only": "cloud-only recommended",
-    low: "small local models OK (≤3B)",
-    medium: "7B-13B at Q4-Q6 feasible",
-    high: "13-27B models feasible",
-    extreme: "27B+ or 70B at Q4 feasible",
+    "cloud-only": "remote inference ready",
+    low: "remote inference ready",
+    medium: "remote inference ready",
+    high: "remote inference ready",
+    extreme: "remote inference ready",
   };
-  return `Local-model tier: ${profile.tier.toUpperCase()} (${tierBlurb[profile.tier]})`;
+  return `Host profile: ${profile.tier.toUpperCase()} (${tierBlurb[profile.tier]})`;
 }
 
 /**
@@ -261,7 +264,7 @@ export function formatHardwareSummary(profile: HardwareProfile): string {
  *
  * Wave 1-F (GA-03 closure): the "auto" choice is now first so the
  * fast-path keyboard muscle-memory is "Enter, Enter" — pick auto,
- * confirm whatever the ladder resolved. The remaining 5 strategies
+ * confirm whatever the ladder resolved. The remaining strategies
  * preserve their previous V9 ordering for users who want explicit
  * control.
  */
@@ -269,7 +272,7 @@ export const STRATEGY_CHOICES: readonly StrategyChoice[] = [
   {
     key: "auto",
     label: "Auto-pick the best available provider",
-    hint: "Walks the canonical ladder (subscription -> free -> BYOK -> local) and picks the first that works",
+    hint: "Walks the canonical ladder (subscription -> free -> BYOK) and picks the first that works",
   },
   {
     key: "app",
@@ -285,11 +288,6 @@ export const STRATEGY_CHOICES: readonly StrategyChoice[] = [
     key: "free",
     label: "Sign up for a free tier in 30 seconds",
     hint: "Groq, Gemini, Cerebras, DeepSeek — no credit card",
-  },
-  {
-    key: "local",
-    label: "Run a local model (fully private)",
-    hint: "Ollama or any OpenAI-compatible local server — on-device, no data leaves machine",
   },
   {
     key: "later",
@@ -388,7 +386,7 @@ export function reduceWizard(state: WizardStep, action: WizardAction): WizardSte
       // resolved rung (no provider available) falls through to the
       // manual pick screen so the user can install something.
       if (action.strategy === "auto" && action.autoResolvedRung !== undefined) {
-        if (action.autoResolvedRung !== null) {
+        if (action.autoResolvedRung !== null && !action.autoResolvedRung.fullyLocal) {
           return {
             kind: "confirm",
             strategy: "auto",
@@ -400,6 +398,7 @@ export function reduceWizard(state: WizardStep, action: WizardAction): WizardSte
       return { kind: "pick", strategy: action.strategy };
     case "pick-rung":
       if (state.kind !== "pick") return state;
+      if (action.rung?.fullyLocal) return state;
       return { kind: "confirm", strategy: state.strategy, rung: action.rung };
     case "confirm":
       if (state.kind !== "confirm") return state;
@@ -465,9 +464,8 @@ interface WelcomeScreenProps {
   readonly hardware: HardwareProfile;
   /**
    * Whether any real provider key (Anthropic/OpenAI/Groq/etc.) was
-   * detected. When false the welcome screen shows a small banner
-   * pointing the user at the always-on public free tier so they know
-   * they can chat immediately even before configuring anything.
+   * detected. When false the welcome screen points the user at an
+   * authenticated subscription or BYO-key setup path.
    */
   readonly hasRealProvider: boolean;
   readonly onNext: () => void;
@@ -517,10 +515,10 @@ function WelcomeScreen({
         <Text>WOTANN will walk you through picking a provider in &lt;90 seconds.</Text>
         {!hasRealProvider && (
           <Box marginTop={1} flexDirection="column">
-            <Text color="green">
-              No API keys detected — using free public tier (rate-limited, no signup needed).
+            <Text color="yellow">No remote provider configured yet.</Text>
+            <Text dimColor>
+              Connect a ChatGPT/Codex or Claude subscription, or add an API key, to run agents.
             </Text>
-            <Text dimColor>Sign up for Anthropic / Groq / etc. later for higher limits.</Text>
           </Box>
         )}
         <Box gap={1} marginTop={1}>
@@ -620,7 +618,7 @@ function StrategyScreen({ availability, onPick, onBack }: StrategyScreenProps): 
         })}
       </Box>
       <Box marginTop={1}>
-        <Text dimColor>↑/↓ to move · Enter to select · 1-6 to jump · Esc to go back</Text>
+        <Text dimColor>↑/↓ to move · Enter to select · 1-5 to jump · Esc to go back</Text>
       </Box>
     </Box>
   );
@@ -829,14 +827,12 @@ export function OnboardingApp(props: OnboardingAppProps): React.ReactElement {
   const [step, setStep] = React.useState<WizardStep>({ kind: "welcome" });
   const app = useApp();
 
-  // Detect whether the user has at least one *real* provider rung
-  // available. The always-on public free tier (Pollinations.ai
-  // anonymous) lives outside the curated 12-rung ladder, so we look
-  // at the ladder probes directly. When nothing on the ladder
-  // resolves, the welcome screen surfaces a banner about the public
-  // tier so first-run users know they can chat immediately. Computed
-  // inline (no state) — every render reflects the current snapshot.
-  const hasRealProvider = PROVIDER_LADDER.some((rung) => props.availability[rung.probe] === true);
+  // Detect whether the user has at least one authenticated remote
+  // provider rung available. Computed inline so each render reflects
+  // the current snapshot.
+  const hasRealProvider = PROVIDER_LADDER.some(
+    (rung) => !rung.fullyLocal && props.availability[rung.probe] === true,
+  );
 
   const dispatch = React.useCallback(
     (action: WizardAction) => {

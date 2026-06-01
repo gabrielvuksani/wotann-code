@@ -291,8 +291,10 @@ export interface ApprovalQueueOptions {
    * for tests + lightweight callers), the queue stays purely in-memory
    * and matches pre-Wave-6-KK behavior. QB #6: if better-sqlite3 fails
    * to load at this path, the store warns and falls back to in-memory.
-   */
+  */
   readonly persistPath?: string;
+  /** Injected store for tests and embedded callers. Implies durable taint approvals. */
+  readonly persistence?: SQLiteKvStore;
 }
 
 // ── Queue ─────────────────────────────────────────────────
@@ -313,6 +315,7 @@ export class ApprovalQueue {
   // OR when the SQLite handle failed to open (helper logs once + falls
   // through to in-memory only per QB #6).
   private readonly persistence: SQLiteKvStore | null;
+  private readonly requireDurableTaintApprovals: boolean;
 
   constructor(options: ApprovalQueueOptions = {}) {
     this.config = {
@@ -321,18 +324,36 @@ export class ApprovalQueue {
     };
     this.clock = options.now ?? (() => Date.now());
     this.broadcast = options.broadcast ?? null;
+    this.requireDurableTaintApprovals =
+      typeof options.persistPath === "string" || options.persistence !== undefined;
     // H-24 fix: open SQLite kv store + rehydrate. The kv-store helper
     // is honest about failures — when better-sqlite3 fails to load (e.g.
     // a missing native binary on a fresh CI image), `usable` reads false
     // and every kv method becomes a no-op, leaving us in pure-in-memory
     // mode with a one-time console.warn.
-    if (options.persistPath) {
-      const store = createSqliteKvStore(options.persistPath, "approvals");
+    if (options.persistence || options.persistPath) {
+      const store = options.persistence ?? createSqliteKvStore(options.persistPath!, "approvals");
       this.persistence = store.usable ? store : null;
       if (this.persistence) {
         for (const { value } of this.persistence.loadAll<ApprovalRecord>()) {
           if (value && typeof value === "object" && typeof value.approvalId === "string") {
-            this.records.set(value.approvalId, value);
+            // A pending approval is bound to execution state owned by the
+            // prior process (waiter, coordinator, and HMAC binder). Until a
+            // resumable execution object exists, restoring it as actionable
+            // would let a stale phone tap authorize nothing or the wrong run.
+            const restored: ApprovalRecord =
+              value.state === "pending"
+                ? {
+                    ...value,
+                    state: "expired",
+                    decision: "deny",
+                    decidedAt: this.clock(),
+                  }
+                : value;
+            this.records.set(restored.approvalId, restored);
+            if (restored !== value) {
+              this.persistence.put(restored.approvalId, restored);
+            }
           }
         }
       }
@@ -393,8 +414,8 @@ export class ApprovalQueue {
       deciderDeviceId: null,
       decidedAt: null,
     };
+    this.persistOrRejectTaintApproval(record);
     this.records.set(record.approvalId, record);
-    this.persistence?.put(record.approvalId, record);
     const event: ApprovalEvent = {
       type: "enqueued",
       approvalId: record.approvalId,
@@ -455,8 +476,8 @@ export class ApprovalQueue {
       deciderDeviceId: params.deciderDeviceId,
       decidedAt: now,
     };
+    this.persistOrRejectTaintApproval(decided);
     this.records.set(params.approvalId, decided);
-    this.persistence?.put(decided.approvalId, decided);
     const event: ApprovalEvent = {
       type: "decided",
       approvalId: decided.approvalId,
@@ -498,8 +519,8 @@ export class ApprovalQueue {
         decision: "deny",
         decidedAt: now,
       };
+      if (!this.persistTaintApproval(next)) continue;
       this.records.set(id, next);
-      this.persistence?.put(id, next);
       expired.push(next);
       const event: ApprovalEvent = {
         type: "expired",
@@ -518,6 +539,16 @@ export class ApprovalQueue {
       });
     }
     return expired;
+  }
+
+  private persistOrRejectTaintApproval(record: ApprovalRecord): void {
+    if (this.persistTaintApproval(record)) return;
+    throw new Error("taint approval persistence failed closed");
+  }
+
+  private persistTaintApproval(record: ApprovalRecord): boolean {
+    const persisted = this.persistence?.put(record.approvalId, record) === true;
+    return !this.requireDurableTaintApprovals || record.payload.kind !== "taint-sink" || persisted;
   }
 
   /**

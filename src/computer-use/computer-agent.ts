@@ -43,6 +43,7 @@ import {
   humanizeTyping,
   type Point,
 } from "../browser/humanize-input.js";
+import type { ProvenanceSourceRegistrar } from "../security/provenance-tracker.js";
 import {
   CamoufoxBrowser,
   isAvailable as isCamoufoxAvailable,
@@ -280,6 +281,14 @@ export class ComputerUseAgent {
   private readonly safetyClassifier: ParallelSafetyClassifier | null;
   private readonly safetyFailurePolicy: "fail-open" | "fail-closed";
   private readonly blockSuspiciousActions: boolean;
+  private readonly authorizeTaintAction:
+    | ((action: {
+        readonly tool: string;
+        readonly args: Readonly<Record<string, unknown>>;
+        readonly cwd: string;
+      }) => Promise<{ readonly ok: boolean; readonly reason?: string }>)
+    | null;
+  private readonly taintCwd: string;
   /**
    * Threshold (in recorded steps) above which `dispatch()` folds older
    * action-history entries into a summary instead of passing them
@@ -299,6 +308,7 @@ export class ComputerUseAgent {
 
   constructor(options?: {
     perception?: PerceptionEngine;
+    provenanceRegistrar?: ProvenanceSourceRegistrar;
     perceptionAdapter?: PerceptionAdapter;
     apiRoutes?: readonly APIRoute[];
     guardrails?: Partial<CUGuardrails>;
@@ -342,8 +352,15 @@ export class ComputerUseAgent {
     safetyClassifier?: ParallelSafetyClassifier | null;
     safetyFailurePolicy?: "fail-open" | "fail-closed";
     blockSuspiciousActions?: boolean;
+    authorizeTaintAction?: (action: {
+      readonly tool: string;
+      readonly args: Readonly<Record<string, unknown>>;
+      readonly cwd: string;
+    }) => Promise<{ readonly ok: boolean; readonly reason?: string }>;
+    taintCwd?: string;
   }) {
-    this.perception = options?.perception ?? new PerceptionEngine();
+    this.perception =
+      options?.perception ?? new PerceptionEngine(undefined, undefined, {}, options?.provenanceRegistrar);
     this.perceptionAdapter = options?.perceptionAdapter ?? new PerceptionAdapter();
     this.apiRoutes = options?.apiRoutes ?? DEFAULT_API_ROUTES;
     this.guardrails = { ...DEFAULT_GUARDRAILS, ...options?.guardrails };
@@ -356,6 +373,8 @@ export class ComputerUseAgent {
     this.safetyClassifier = options?.safetyClassifier ?? new ParallelSafetyClassifier({ judge: null });
     this.safetyFailurePolicy = options?.safetyFailurePolicy ?? "fail-open";
     this.blockSuspiciousActions = options?.blockSuspiciousActions === true;
+    this.authorizeTaintAction = options?.authorizeTaintAction ?? null;
+    this.taintCwd = options?.taintCwd?.trim() || process.cwd();
     this.anchoredIndex = options?.anchoredIndex ?? emptyIndex();
     // QB#5 — honest defaults. Non-finite or negative thresholds fall
     // back to the module default so a caller passing 0 / -1 can't
@@ -698,8 +717,6 @@ export class ComputerUseAgent {
       };
     }
 
-    this.recordAction();
-
     // Agentic path — dynamic import keeps the stealth path free of
     // the orchestrator's large dep graph and avoids a circular import.
     //
@@ -733,6 +750,32 @@ export class ComputerUseAgent {
         },
       };
     }
+
+    if (!this.authorizeTaintAction) {
+      return {
+        page: { url, title: "", success: false, error: "runtime taint substrate is unavailable" },
+        text: null,
+        stealth: false,
+      };
+    }
+    const taint = await this.authorizeTaintAction({
+      tool: "browser.navigate",
+      args: { url },
+      cwd: this.taintCwd,
+    });
+    if (!taint.ok) {
+      return {
+        page: {
+          url,
+          title: "",
+          success: false,
+          error: `browser navigation denied by taint policy: ${taint.reason ?? "denied"}`,
+        },
+        text: null,
+        stealth: false,
+      };
+    }
+    this.recordAction();
 
     const useStealth = isCamoufoxAvailable();
     const browser = new CamoufoxBrowser({ headless: true, humanize: useStealth });
@@ -1288,8 +1331,37 @@ export class ComputerUseAgent {
       session,
     });
     if (safetyRejection !== null) return safetyRejection;
+    const taintRejection = await this.maybeRejectTaintedAction({
+      action: request.action,
+      session,
+    });
+    if (taintRejection !== null) return taintRejection;
     const executor = this.wrapExecutorWithHumanization(request.executor);
     return safeExecute({ ...request, executor, session });
+  }
+
+  private async maybeRejectTaintedAction(args: {
+    readonly action: unknown;
+    readonly session: ReplaySession;
+  }): Promise<SafeExecuteOutcome | null> {
+    if (!this.authorizeTaintAction) return null;
+    const validated = validateAction(args.action);
+    if (!validated.ok) return null;
+    const authorization = await this.authorizeTaintAction({
+      tool: "computer_use",
+      args: {
+        action: validated.action.type,
+        payload: structuredClone(validated.action),
+      },
+      cwd: this.taintCwd,
+    });
+    return authorization.ok
+      ? null
+      : {
+          status: "rejected",
+          reason: `taint-policy:${authorization.reason ?? "denied"}`,
+          session: args.session,
+        };
   }
 
   private async maybeRejectUnsafeAction(args: {

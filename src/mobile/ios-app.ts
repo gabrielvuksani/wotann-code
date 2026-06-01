@@ -14,6 +14,11 @@ import { tmpdir } from "node:os";
 import type { IOSConversation, IOSMessage, IOSAttachment, LiveActivityState } from "./ios-types.js";
 import { VoicePipeline } from "../voice/voice-pipeline.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import { safeWriteFileWithinWorkspace } from "../utils/path-realpath.js";
+import { decodeBase64WithLimit } from "../utils/bounded-base64.js";
+
+const MAX_FILE_SHARE_BYTES = 50 * 1024 * 1024;
+export const MAX_MOBILE_VOICE_BYTES = 20 * 1024 * 1024;
 
 // ── Sync Types ─────────────────────────────────────────
 
@@ -445,7 +450,7 @@ export class MobileVoiceHandler {
   /**
    * Process a voice recording via the VoicePipeline STT backend.
    * Decodes base64 audio to a temp file and passes it to the pipeline
-   * for real transcription (Whisper local/cloud, or WhisperKit on macOS).
+   * for real transcription through an authenticated remote STT adapter.
    */
   processVoiceRecording(audioBase64: string, format: string): MobileTranscriptionResult {
     // Decode base64 audio to a temporary file for the STT backend
@@ -453,8 +458,13 @@ export class MobileVoiceHandler {
     if (!existsSync(voiceTmpDir)) {
       mkdirSync(voiceTmpDir, { recursive: true });
     }
-    const audioPath = join(voiceTmpDir, `recording-${Date.now()}.${format}`);
-    const audioBuffer = Buffer.from(audioBase64, "base64");
+    const safeFormat = /^[A-Za-z0-9_-]{1,12}$/.test(format) ? format : "audio";
+    const audioPath = join(voiceTmpDir, `recording-${Date.now()}.${safeFormat}`);
+    const audioBuffer = decodeBase64WithLimit(
+      audioBase64,
+      MAX_MOBILE_VOICE_BYTES,
+      "mobile voice recording",
+    );
     writeFileSync(audioPath, audioBuffer);
 
     // Route through VoicePipeline for real STT processing
@@ -492,7 +502,7 @@ export class MobileVoiceHandler {
 
   /**
    * Stream TTS response via the VoicePipeline TTS backend.
-   * Uses VoicePipeline.speak() for real audio synthesis (Piper, ElevenLabs, or macOS say).
+   * Uses VoicePipeline.speak() for real audio synthesis through an authenticated remote adapter.
    * The resulting audio file is read and base64-encoded for streaming to the iOS client.
    */
   streamTTSResponse(text: string, voiceId?: string): TTSStream {
@@ -804,8 +814,8 @@ export class FileShareHandler {
   receiveFile(filename: string, dataBase64: string, _mimeType: string): FileReceiveResult {
     const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
     const filePath = join(this.workspaceDir, safeName);
-    const data = Buffer.from(dataBase64, "base64");
-    writeFileSync(filePath, data);
+    const data = decodeBase64WithLimit(dataBase64, MAX_FILE_SHARE_BYTES, "companion file upload");
+    safeWriteFileWithinWorkspace(filePath, this.workspaceDir, data);
     return {
       fileId: `file-${Date.now()}`,
       path: filePath,

@@ -151,7 +151,7 @@ export function buildR09Commands(deps: R09CommandDeps): readonly Command[] {
             "  • Ctrl+O opens the provider/model picker.",
             "  • Ctrl+T cycles themes.",
             "  • Ctrl+P opens this command palette.",
-            "  • Run Provider Setup from this palette to configure NVIDIA, Copilot, Hugging Face, and local providers.",
+            "  • Run Provider Setup from this palette to configure NVIDIA, Copilot, Hugging Face, and API-key providers.",
             "Press Ctrl+O here to pick any discovered provider/model for the active session.",
           ].join("\n"),
         );
@@ -160,8 +160,8 @@ export function buildR09Commands(deps: R09CommandDeps): readonly Command[] {
     {
       id: "r09.provider-setup",
       label: "Provider Setup",
-      description: "Configure NVIDIA, Copilot, Hugging Face, Ollama, and API-key providers",
-      keywords: ["provider", "providers", "nvidia", "huggingface", "copilot", "ollama", "api key"],
+      description: "Configure NVIDIA, Copilot, Hugging Face, and API-key providers",
+      keywords: ["provider", "providers", "nvidia", "huggingface", "copilot", "api key"],
       handler: () => {
         deps.onOpenProviderSetup?.();
       },

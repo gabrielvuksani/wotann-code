@@ -58,6 +58,7 @@ import { randomUUID } from "node:crypto";
 import type { ProvenanceSourceKind } from "../security/provenance-tracker.js";
 import type { TaintApprovalCoordinator } from "../security/taint-approval-coordinator.js";
 import type { TaintAction } from "../security/taint-receipt.js";
+import { compareVisualLanes, type VisualTaintAdvisory } from "../security/visual-taint.js";
 
 // ═══ Types ════════════════════════════════════════════════════════════════
 
@@ -126,6 +127,8 @@ export interface BrowseTurnRecord {
   readonly hiddenTextReport?: unknown;
   /** From src/middleware/trifecta-guard.ts */
   readonly trifectaVerdict?: unknown;
+  /** Advisory-only cross-modal DOM/AX disagreement evidence. */
+  readonly visualTaintAdvisories?: readonly VisualTaintAdvisory[];
   readonly approved?: boolean;
   readonly timestamp: number;
   readonly haltReason?: string;
@@ -262,6 +265,9 @@ export interface BrowseOrchestratorOptions {
 
   /** Working directory recorded in taint receipts. Defaults to ".". */
   readonly taintCwd?: string;
+
+  /** Explicit simulation mode. Live execution is the fail-closed default. */
+  readonly executionMode?: "live" | "dry-run";
 }
 
 // ═══ Internal helpers ════════════════════════════════════════════════════
@@ -295,7 +301,11 @@ async function authorizeBrowserAction(
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ): Promise<BrowserTaintGateResult> {
-  if (!options.taintCoordinator) return { authorized: true };
+  if (!options.taintCoordinator) {
+    return options.executionMode === "dry-run"
+      ? { authorized: true }
+      : { authorized: false, reason: "runtime taint substrate is unavailable" };
+  }
   const sessionId = options.taintSessionId?.trim();
   if (!sessionId) return { authorized: false, reason: "taint policy session is unavailable" };
 
@@ -585,6 +595,19 @@ async function executeNavigate(
       halted: true,
     };
   }
+  const visualTaintAdvisories = compareVisualLanes({
+    dom: visibleText,
+    ...(driverResult.accessibilityText !== undefined
+      ? { ax: driverResult.accessibilityText }
+      : {}),
+    now,
+  });
+  const taintSessionId = options.taintSessionId?.trim();
+  if (options.taintCoordinator && taintSessionId) {
+    for (const advisory of visualTaintAdvisories) {
+      options.taintCoordinator.recordVisualAdvisory(taintSessionId, advisory);
+    }
+  }
 
   // Gate D — prompt-injection quarantine on the VISIBLE page text.
   const injectionVerdict = await options.contentQuarantine(visibleText);
@@ -597,6 +620,7 @@ async function executeNavigate(
         urlVerdict,
         hiddenTextReport,
         injectionVerdict,
+        visualTaintAdvisories,
         pageContentPreview: buildPageContentPreview(
           visibleText,
           options.pageContentPreviewMax ?? DEFAULT_PREVIEW_MAX,
@@ -627,6 +651,7 @@ async function executeNavigate(
         hiddenTextReport,
         injectionVerdict,
         trifectaVerdict,
+        visualTaintAdvisories,
         pageContentPreview: buildPageContentPreview(
           visibleText,
           options.pageContentPreviewMax ?? DEFAULT_PREVIEW_MAX,
@@ -648,6 +673,7 @@ async function executeNavigate(
           hiddenTextReport,
           injectionVerdict,
           trifectaVerdict,
+          visualTaintAdvisories,
           approved: false,
           pageContentPreview: buildPageContentPreview(
             visibleText,
@@ -670,6 +696,7 @@ async function executeNavigate(
       hiddenTextReport,
       injectionVerdict,
       trifectaVerdict,
+      visualTaintAdvisories,
       approved: trifectaVerdict.verdict === "REQUIRE_APPROVAL" ? true : undefined,
       pageContentPreview: buildPageContentPreview(
         visibleText,

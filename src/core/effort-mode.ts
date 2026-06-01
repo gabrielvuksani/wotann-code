@@ -21,7 +21,8 @@
  * to pick the highest-tier available worker/oracle for each mode.
  */
 
-import { PROVIDER_DEFAULTS, firstProviderKey } from "../providers/model-defaults.js";
+import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -49,10 +50,18 @@ export interface EffortConfig {
 // ── Provider-derived default model helpers ────────────────
 
 /**
- * Local-first ordering: providers that can run a model on the user's
- * machine come first. Used by `eco` mode to keep cost at zero.
+ * Cost-aware remote ordering for eco mode. Local and anonymous
+ * providers are not executable trust-layer routes.
  */
-const LOCAL_PROVIDER_ORDER: readonly string[] = ["ollama", "openai-compat"];
+const ECO_PROVIDER_ORDER: readonly string[] = [
+  "codex",
+  "copilot",
+  "gemini",
+  "groq",
+  "huggingface",
+  "anthropic",
+  "openai",
+];
 
 /**
  * Cloud ordering used by `power` (capable, cost-aware) and `turbo`
@@ -82,7 +91,9 @@ const CLOUD_TURBO_ORDER: readonly string[] = [
  *  Lazily evaluated via `firstProviderKey()` so we never carry a
  *  vendor-biased literal (`?? "anthropic"`) in source. The helper
  *  asserts PROVIDER_DEFAULTS non-empty at runtime. */
-const FALLBACK_PROVIDER_KEY: string = firstProviderKey();
+const FALLBACK_PROVIDER_KEY: string =
+  Object.keys(PROVIDER_DEFAULTS).find((provider) => !isForbiddenTrustLayerProvider(provider)) ??
+  "codex";
 
 function pickProviderModel(
   preferenceOrder: readonly string[],
@@ -90,6 +101,7 @@ function pickProviderModel(
   available: ReadonlySet<string> | null,
 ): string {
   for (const key of preferenceOrder) {
+    if (isForbiddenTrustLayerProvider(key)) continue;
     if (available && !available.has(key)) continue;
     const def = PROVIDER_DEFAULTS[key];
     if (def !== undefined) return `${key}:${def[field]}`;
@@ -111,7 +123,7 @@ function pickProviderModel(
 function deriveBundledModel(mode: EffortMode): string {
   switch (mode) {
     case "eco":
-      return pickProviderModel(LOCAL_PROVIDER_ORDER, "workerModel", null);
+      return pickProviderModel(ECO_PROVIDER_ORDER, "workerModel", null);
     case "power":
       return pickProviderModel(CLOUD_POWER_ORDER, "defaultModel", null);
     case "turbo":
@@ -122,7 +134,7 @@ function deriveBundledModel(mode: EffortMode): string {
 /**
  * The bundled defaults — frozen so consumers can't mutate them. Tier
  * shape is honest about tradeoffs:
- *   - eco:    cheapest local-first model, low parallelism, tight budget
+ *   - eco:    cheapest authenticated remote model, low parallelism, tight budget
  *   - power:  capable cloud model, moderate parallelism, normal budget
  *   - turbo:  flagship model, max parallelism, generous budget
  *
@@ -172,13 +184,18 @@ export function resolveEffortMode(
   availableProviders: readonly string[],
 ): EffortConfig {
   const preset = DEFAULTS[mode];
-  if (availableProviders.length === 0) return preset;
-  if (availableProviders.includes(preset.model)) return preset;
+  const eligibleProviders = availableProviders.filter((providerModel) => {
+    const colonAt = providerModel.indexOf(":");
+    const provider = colonAt === -1 ? providerModel : providerModel.slice(0, colonAt);
+    return !isForbiddenTrustLayerProvider(provider);
+  });
+  if (eligibleProviders.length === 0) return preset;
+  if (eligibleProviders.includes(preset.model)) return preset;
 
   // Match by provider prefix (the substring before ':').
   const colonAt = preset.model.indexOf(":");
   const prefix = colonAt === -1 ? preset.model : preset.model.slice(0, colonAt);
-  const familyMatch = availableProviders.find((p) => p.startsWith(`${prefix}:`));
+  const familyMatch = eligibleProviders.find((p) => p.startsWith(`${prefix}:`));
   if (familyMatch !== undefined) {
     return Object.freeze({ ...preset, model: familyMatch });
   }
@@ -186,7 +203,7 @@ export function resolveEffortMode(
   // Last resort: return the first available provider with the preset's
   // other knobs intact. This is safer than throwing — the caller can
   // still proceed and decide what to do if a model is missing.
-  const fallback = availableProviders[0];
+  const fallback = eligibleProviders[0];
   if (fallback === undefined) return preset;
   return Object.freeze({ ...preset, model: fallback });
 }
@@ -195,10 +212,9 @@ export function resolveEffortMode(
 
 /**
  * A snapshot of which providers the runtime currently has credentials
- * (or local availability) for. Used by `resolveEffortConfig` to pick
+ * for. Used by `resolveEffortConfig` to pick
  * the highest-tier model the user can actually run. The runtime
- * builds this snapshot from `discoverEnvKeys` + the local-detection
- * helpers in `model-defaults.ts`.
+ * builds this snapshot from configured remote provider discovery.
  */
 export interface EffortProviderSnapshot {
   readonly availableProviders: ReadonlySet<string>;
@@ -210,8 +226,8 @@ export interface EffortProviderSnapshot {
  * no provider in the preferred list is available, tries every other
  * PROVIDER_DEFAULTS entry before giving up to the first declared.
  *
- * - eco:   first available local provider (ollama, openai-compat) →
- *          worker model. Free / cheap by definition.
+ * - eco:   first available low-cost authenticated remote provider →
+ *          worker model.
  * - power: first available cloud provider in CLOUD_POWER_ORDER →
  *          defaultModel.
  * - turbo: first available cloud provider in CLOUD_TURBO_ORDER →
@@ -227,7 +243,7 @@ export function resolveEffortConfig(
   let resolvedModel: string;
   switch (mode) {
     case "eco":
-      resolvedModel = pickProviderModel(LOCAL_PROVIDER_ORDER, "workerModel", available);
+      resolvedModel = pickProviderModel(ECO_PROVIDER_ORDER, "workerModel", available);
       break;
     case "power":
       resolvedModel = pickProviderModel(CLOUD_POWER_ORDER, "defaultModel", available);

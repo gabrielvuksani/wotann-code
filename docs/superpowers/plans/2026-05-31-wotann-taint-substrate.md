@@ -123,6 +123,7 @@ Cover:
 - exact nested object and array values are traced deterministically
 - exact line copy inherits source label
 - candidates shorter than 8 characters do not taint outgoing values
+- bounded candidate saturation conservatively taints outgoing values instead of dropping lineage
 - unrelated outgoing values stay `unknown/public`
 - secret scanner upgrades outgoing confidentiality to `private`
 - multiple origins join to the strictest label
@@ -216,9 +217,9 @@ Cover every required cell:
 - `none` and `read-only` always emit receipt-only
 - trusted consequential value allows
 - untrusted `local-write`, `local-exec`, `destructive`, `external-communication`, and `gui-mutation` require approval
-- unknown `destructive` and `external-communication` require approval
-- unknown `local-write`, `local-exec`, and `gui-mutation` emit receipt-only
-- private `external-communication` blocks
+- unknown `local-exec`, `destructive`, and `external-communication` require approval
+- unknown `local-write` and `gui-mutation` emit receipt-only
+- private `local-exec`, `destructive`, and `external-communication` block
 - private local operations do not become externally exfiltrating by classification error
 - action digests are stable across object key order and change when executor bytes or cwd change
 
@@ -286,6 +287,7 @@ git diff --check -- src/security/taint-receipt.ts src/security/taint-sink-gate.t
 
 Audit:
 - private-to-external is fail-closed
+- private-to-opaque-shell and private-to-destructive paths are fail-closed
 - classifier defaults cannot silently downgrade an unfamiliar consequential tool
 - digest covers exact tool, serialized args, and cwd
 - receipt previews are already redacted
@@ -425,6 +427,9 @@ Audit:
 - broker absence fails closed
 - approval does not bypass pre-existing enforcement
 - queue payloads carry receipts, not raw source spans
+- taint queue transitions fail closed before fanout when durable persistence fails
+- audit-chain writes use atomic fsync-and-rename persistence
+- failed audit persistence permits degraded execution only for `none` and `read-only` receipts
 
 ## Task 5: Wire Standard Tools and Nested Tasks
 
@@ -763,10 +768,18 @@ npx vitest run \
   tests/core/runtime-agent-loop.test.ts \
   tests/core/runtime-taint.test.ts \
   tests/daemon/kairos-rpc-taint.test.ts \
+  tests/daemon/kairos-rpc.test.ts \
+  tests/daemon/sandbox-rpc.test.ts \
   tests/browser/agentic-browser.test.ts \
   tests/browser/agentic-browser-taint.test.ts \
+  tests/browser/browser-tools-taint.test.ts \
+  tests/desktop/companion-server.test.ts \
+  tests/computer-use/computer-agent-browse-taint.test.ts \
   tests/computer-use/perception-cluster-wire.test.ts \
-  tests/computer-use/driver-contract.test.ts
+  tests/computer-use/driver-contract.test.ts \
+  tests/unit/path-realpath.test.ts \
+  tests/utils/atomic-write.test.ts \
+  tests/utils/atomic-write-integration.test.ts
 ```
 
 ### Step 3: Run typecheck, scoped lint, and full test suite
@@ -788,8 +801,16 @@ npx eslint \
   src/tools/agent-tools.ts \
   src/core/runtime.ts \
   src/daemon/kairos-rpc.ts \
+  src/daemon/rpc-handlers/sandbox-rpc.ts \
+  src/desktop/companion-server.ts \
   src/browser/agentic-browser.ts \
+  src/browser/browser-tools.ts \
+  src/computer-use/computer-agent.ts \
   src/computer-use/perception-engine.ts \
+  src/mobile/ios-app.ts \
+  src/utils/atomic-io.ts \
+  src/utils/atomic-write.ts \
+  src/utils/path-realpath.ts \
   tests/security/provenance-label.test.ts \
   tests/security/provenance-tracker.test.ts \
   tests/security/taint-sink-gate.test.ts \
@@ -799,7 +820,12 @@ npx eslint \
   tests/core/agent-tool-context-taint.test.ts \
   tests/core/runtime-taint.test.ts \
   tests/daemon/kairos-rpc-taint.test.ts \
-  tests/browser/agentic-browser-taint.test.ts
+  tests/daemon/sandbox-rpc.test.ts \
+  tests/desktop/companion-server.test.ts \
+  tests/browser/agentic-browser-taint.test.ts \
+  tests/browser/browser-tools-taint.test.ts \
+  tests/computer-use/computer-agent-browse-taint.test.ts \
+  tests/unit/path-realpath.test.ts
 npm test
 npm run prove:taint
 ```
@@ -841,6 +867,12 @@ Security review checklist:
 - child tasks inherit the session coordinator
 - internal runtime dispatches cannot bypass the standard-tool hook
 - browser mutations gate immediately before driver call
+- direct browser DOM reads register enforceable untrusted provenance
+- daemon and standalone companion byte ingress bind content SHA-256 before persistence
+- companion photo/file ingress is bounded before decoded-byte allocation
+- sandbox execution, persistent sandbox destruction, and standalone computer-use execution cannot bypass runtime taint enforcement
+- workspace writes refuse lexical, parent-symlink, and leaf-symlink escapes
+- atomic writes attempt parent-directory fsync after rename
 - OCR exact-copy enforcement is real; cross-modal disagreement remains advisory
 - existing verification reproduction behavior still passes
 - unrelated dirty geomaster and raw research files remain untouched and unstaged

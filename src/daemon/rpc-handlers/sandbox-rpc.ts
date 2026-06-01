@@ -97,6 +97,11 @@ export interface SandboxSessionExecResult {
 
 export interface RegisterSandboxHandlersOptions {
   readonly lifecycle?: SandboxSessionLifecycle;
+  readonly authorizeAction?: (action: {
+    readonly tool: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly cwd: string;
+  }) => Promise<{ readonly ok: boolean; readonly error?: string }>;
 }
 
 // ── Helpers ──────────────────────────────────────────────
@@ -175,6 +180,21 @@ function buildSessionConfig(params: Record<string, unknown>): SandboxConfig {
   };
 }
 
+async function authorizeSandboxExecution(
+  options: RegisterSandboxHandlersOptions,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+  cwd: string,
+): Promise<void> {
+  if (!options.authorizeAction) {
+    throw new Error(`${tool}: runtime taint substrate is unavailable`);
+  }
+  const result = await options.authorizeAction({ tool, args, cwd });
+  if (!result.ok) {
+    throw new Error(`${tool} denied by taint policy: ${result.error ?? "denied"}`);
+  }
+}
+
 // ── Handlers ─────────────────────────────────────────────
 
 const handleSandboxList: Handler = async () => {
@@ -183,47 +203,64 @@ const handleSandboxList: Handler = async () => {
   return result;
 };
 
-const handleSandboxExec: Handler = async (params) => {
-  const command = asString(params["command"]);
-  if (!command) {
-    throw Object.assign(new Error("sandbox.exec: 'command' is required"), {
-      code: -32602,
-    });
-  }
+function makeSandboxExec(options: RegisterSandboxHandlersOptions): Handler {
+  return async (params) => {
+    const command = asString(params["command"]);
+    if (!command) {
+      throw Object.assign(new Error("sandbox.exec: 'command' is required"), {
+        code: -32602,
+      });
+    }
 
-  const { chain, invalid } = parseChain(asString(params["backend"]));
-  if (invalid.length > 0) {
-    throw Object.assign(
-      new Error(
-        `sandbox.exec: unknown backend(s): ${invalid.join(", ")}. ` +
-          `Valid: ${[...VALID_BACKEND_TYPES].join(", ")}`,
-      ),
-      { code: -32602 },
+    const backend = asString(params["backend"]);
+    const { chain, invalid } = parseChain(backend);
+    if (invalid.length > 0) {
+      throw Object.assign(
+        new Error(
+          `sandbox.exec: unknown backend(s): ${invalid.join(", ")}. ` +
+            `Valid: ${[...VALID_BACKEND_TYPES].join(", ")}`,
+        ),
+        { code: -32602 },
+      );
+    }
+
+    const runOpts: { cwd?: string; timeoutMs?: number } = {};
+    const cwd = asString(params["workingDir"]);
+    if (cwd) runOpts.cwd = cwd;
+    const timeoutMs = asPositiveNumber(params["timeoutMs"]);
+    if (timeoutMs !== undefined) runOpts.timeoutMs = timeoutMs;
+    await authorizeSandboxExecution(
+      options,
+      "sandbox.exec",
+      {
+        command,
+        ...(backend !== undefined ? { backend } : {}),
+        ...(cwd !== undefined ? { workingDir: cwd } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      },
+      cwd ?? process.cwd(),
     );
-  }
 
-  const composite = createBackendChain(chain, {});
-  await composite.connect();
+    const composite = createBackendChain(chain, {});
+    await composite.connect();
 
-  const runOpts: { cwd?: string; timeoutMs?: number } = {};
-  const cwd = asString(params["workingDir"]);
-  if (cwd) runOpts.cwd = cwd;
-  const timeoutMs = asPositiveNumber(params["timeoutMs"]);
-  if (timeoutMs !== undefined) runOpts.timeoutMs = timeoutMs;
-
-  const result = await composite.execute(command, runOpts);
-  const envelope: SandboxExecResult = {
-    stdout: result.stdout,
-    stderr: result.stderr,
-    exitCode: result.exitCode,
-    durationMs: result.durationMs,
-    routedTo: composite.currentChildName(),
-    chain: chain as readonly string[],
+    const result = await composite.execute(command, runOpts);
+    const envelope: SandboxExecResult = {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      exitCode: result.exitCode,
+      durationMs: result.durationMs,
+      routedTo: composite.currentChildName(),
+      chain: chain as readonly string[],
+    };
+    return envelope;
   };
-  return envelope;
-};
+}
 
-function makeSandboxSessionExec(lifecycle: SandboxSessionLifecycle): Handler {
+function makeSandboxSessionExec(
+  lifecycle: SandboxSessionLifecycle,
+  options: RegisterSandboxHandlersOptions,
+): Handler {
   return async (params) => {
     const sessionId = asString(params["sessionId"]);
     if (!sessionId) {
@@ -238,11 +275,23 @@ function makeSandboxSessionExec(lifecycle: SandboxSessionLifecycle): Handler {
       });
     }
     const config = buildSessionConfig(params);
+    const cwd = asString(params["workingDir"]);
+    await authorizeSandboxExecution(
+      options,
+      "sandbox.session.exec",
+      {
+        sessionId,
+        command,
+        config,
+        ...(cwd !== undefined ? { workingDir: cwd } : {}),
+      },
+      cwd ?? process.cwd(),
+    );
     const run = await lifecycle.execute(
       sessionId,
       config,
       command,
-      asString(params["workingDir"]),
+      cwd,
     );
     const envelope: SandboxSessionExecResult = {
       stdout: run.result.stdout,
@@ -263,7 +312,10 @@ function makeSandboxSessionList(lifecycle: SandboxSessionLifecycle): Handler {
   return async () => ({ sessions: lifecycle.list() });
 }
 
-function makeSandboxSessionDestroy(lifecycle: SandboxSessionLifecycle): Handler {
+function makeSandboxSessionDestroy(
+  lifecycle: SandboxSessionLifecycle,
+  options: RegisterSandboxHandlersOptions,
+): Handler {
   return async (params) => {
     const sessionId = asString(params["sessionId"]);
     if (!sessionId) {
@@ -271,6 +323,12 @@ function makeSandboxSessionDestroy(lifecycle: SandboxSessionLifecycle): Handler 
         code: -32602,
       });
     }
+    await authorizeSandboxExecution(
+      options,
+      "sandbox.session.destroy",
+      { sessionId },
+      process.cwd(),
+    );
     return { destroyed: await lifecycle.destroy(sessionId) };
   };
 }
@@ -292,17 +350,17 @@ export function registerSandboxHandlers(
   const lifecycle =
     options.lifecycle ?? new SandboxSessionLifecycle({ provider: new DockerSandbox() });
   handlers.set("sandbox.list", handleSandboxList);
-  handlers.set("sandbox.exec", handleSandboxExec);
-  handlers.set("sandbox.session.exec", makeSandboxSessionExec(lifecycle));
+  handlers.set("sandbox.exec", makeSandboxExec(options));
+  handlers.set("sandbox.session.exec", makeSandboxSessionExec(lifecycle, options));
   handlers.set("sandbox.session.list", makeSandboxSessionList(lifecycle));
-  handlers.set("sandbox.session.destroy", makeSandboxSessionDestroy(lifecycle));
+  handlers.set("sandbox.session.destroy", makeSandboxSessionDestroy(lifecycle, options));
 }
 
 // ── Test-only handle exports ─────────────────────────────
 
 export const _testOnly = {
   handleSandboxList,
-  handleSandboxExec,
+  makeSandboxExec,
   makeSandboxSessionExec,
   makeSandboxSessionList,
   makeSandboxSessionDestroy,

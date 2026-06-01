@@ -29,6 +29,8 @@ describe("WotannRuntime Bash desktop execution", () => {
     });
 
     const runtime = new WotannRuntime({ workingDir: tempDir });
+    const requestDecision = vi.fn(async () => "allow" as const);
+    runtime.setTaintDecisionBroker({ requestDecision });
     (runtime as unknown as {
       infra: {
         bridge: {
@@ -75,6 +77,7 @@ describe("WotannRuntime Bash desktop execution", () => {
       action: "open-path",
       params: { path: "~/Downloads" },
     });
+    expect(requestDecision).toHaveBeenCalledOnce();
     expect(text.join("")).toContain("[Bash] Opened /Users/test/Downloads");
   });
 

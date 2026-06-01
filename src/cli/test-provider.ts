@@ -32,7 +32,6 @@ async function main(): Promise<void> {
     console.log(chalk.dim("  Anthropic: ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN"));
     console.log(chalk.dim("  OpenAI: OPENAI_API_KEY"));
     console.log(chalk.dim("  Codex: npx @openai/codex (auto-creates ~/.codex/auth.json)"));
-    console.log(chalk.dim("  Ollama: ollama serve && ollama pull qwen3.5"));
     process.exit(1);
   }
 
@@ -53,9 +52,7 @@ async function main(): Promise<void> {
         ? "anthropic"
         : infra.adapters.has("openai")
           ? "openai"
-          : infra.adapters.has("ollama")
-            ? "ollama"
-            : [...infra.adapters.keys()][0]);
+          : [...infra.adapters.keys()][0]);
 
   if (!providerToTest) {
     console.log(chalk.red("No testable provider found."));

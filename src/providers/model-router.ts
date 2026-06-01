@@ -15,7 +15,6 @@ import type { ProviderName, RoutingDecision, TaskDescriptor, ModelTier } from ".
 import type { ProviderHealthScore } from "./types.js";
 import type { RepoModelOutcome, RepoModelPerformanceRecord } from "./model-performance.js";
 import { PROVIDER_DEFAULTS } from "./model-defaults.js";
-import { pickOllamaDefaultsByName } from "./ollama-adapter.js";
 import {
   decideModel,
   buildTierMap,
@@ -23,6 +22,7 @@ import {
   type DowngradeDecision,
 } from "./budget-downgrader.js";
 import { resolveSmartRoute, type SmartRoutingResult } from "./smart-routing.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 // ── Per-provider default lookups (single source: PROVIDER_DEFAULTS) ──────
 // `oracleModel` is the heavyweight (e.g. Anthropic Opus, OpenAI gpt-5.4).
@@ -50,13 +50,9 @@ const HUGGINGFACE_DEFAULTS = PROVIDER_DEFAULTS["huggingface"]!;
 const COPILOT_CLAUDE_SONNET_ALIAS = "claude-sonnet-4-copilot";
 const COPILOT_GPT_ALIAS = "gpt-5-copilot";
 
-// SB-NEW-2 fix: no qwen3-coder-next / qwen3.5 hardcodes. Ollama defaults
-// are derived from the user's actual installed model list via
-// pickOllamaDefaultsByName. The router refuses to suggest Ollama when the
-// user has no installed models (the candidate is omitted from findBestAvailable).
-
 interface RouterConfig {
   readonly availableProviders: ReadonlySet<ProviderName>;
+  /** Legacy input retained for compatibility. Local inference is disabled. */
   readonly ollamaModels: readonly string[];
 }
 
@@ -75,7 +71,14 @@ export class ModelRouter {
   private costBudget = Infinity;
 
   constructor(config: RouterConfig) {
-    this.config = config;
+    this.config = {
+      availableProviders: new Set(
+        [...config.availableProviders].filter(
+          (provider) => !isForbiddenTrustLayerProvider(provider),
+        ),
+      ),
+      ollamaModels: [],
+    };
   }
 
   /**
@@ -173,7 +176,7 @@ export class ModelRouter {
     const lower = prompt.toLowerCase();
     const estimatedTokens = Math.ceil(prompt.length / 4);
 
-    // Utility tasks → free/local models (saves 40-60% on API costs)
+    // Utility tasks → keyed remote free-tier models (saves 40-60% on API costs)
     if (/^(format|convert|count|list|sort|parse|extract|base64|json|csv)\b/i.test(lower)) {
       return {
         category: "utility",
@@ -184,7 +187,7 @@ export class ModelRouter {
       };
     }
 
-    // Classification tasks → fast/local
+    // Classification tasks → fast keyed remote models
     if (/^(classify|categorize|label|tag|detect|which|is this)\b/i.test(lower)) {
       return {
         category: "classify",
@@ -287,37 +290,19 @@ export class ModelRouter {
     // BUDGET ENFORCEMENT: if budget exceeded, force free providers only
     if (this.isBudgetExceeded()) {
       return this.findBestAvailable(
-        this.withOllamaCandidate(
-          [
-            { provider: "gemini", model: GEMINI_DEFAULTS.workerModel, tier: 1 },
-            // Free-tier escape hatch: route to OpenRouter's free model
-            // family when budget is exhausted. Replaces the prior
-            // `provider: "free"` umbrella that aliased to Groq/Cerebras.
-            {
-              provider: "openrouter",
-              model: "meta-llama/llama-3.3-70b-instruct:free",
-              tier: 1,
-            },
-          ],
-          "coding",
-        ),
+        [
+          { provider: "gemini", model: GEMINI_DEFAULTS.workerModel, tier: 1 },
+          {
+            provider: "openrouter",
+            model: "meta-llama/llama-3.3-70b-instruct:free",
+            tier: 1,
+          },
+        ],
       );
     }
 
     // Tier 0: WASM bypass (handled externally — router doesn't handle this)
     // Router starts at Tier 1+
-
-    // Tier 1: Local model via Ollama (free, private)
-    if (
-      (task.category === "utility" || task.category === "classify") &&
-      this.config.availableProviders.has("ollama") &&
-      this.config.ollamaModels.length > 0
-    ) {
-      const model = this.selectOllamaModel(task);
-      if (model) {
-        return { tier: 1, provider: "ollama", model, cost: 0 };
-      }
-    }
 
     // Computer use → Anthropic default (Claude has the most-mature native CU
     // surface — `computer-use-preview` tools + `screenshot/click/type/scroll`
@@ -340,16 +325,13 @@ export class ModelRouter {
     // health-degraded. Phase 4 Sprint B2 item 16: vision-model routing.
     if (task.requiresVision) {
       return this.findBestAvailable(
-        this.withOllamaCandidate(
-          [
-            { provider: "gemini", model: GEMINI_DEFAULTS.defaultModel, tier: 1 },
-            // vertex was dropped from the first-class set; gemini above
-            // covers the same Google model family.
-            { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
-            { provider: "openai", model: OPENAI_DEFAULTS.oracleModel, tier: 2 },
-          ],
-          "vision",
-        ),
+        [
+          { provider: "gemini", model: GEMINI_DEFAULTS.defaultModel, tier: 1 },
+          // vertex was dropped from the first-class set; gemini above
+          // covers the same Google model family.
+          { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
+          { provider: "openai", model: OPENAI_DEFAULTS.oracleModel, tier: 2 },
+        ],
       );
     }
 
@@ -368,19 +350,16 @@ export class ModelRouter {
     // Tier 2: Fast frontier for coding/execution
     if (task.priority === "latency" || task.category === "code") {
       return this.findBestAvailable(
-        this.withOllamaCandidate(
-          [
-            { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
-            { provider: "copilot", model: COPILOT_CLAUDE_SONNET_ALIAS, tier: 2 },
-            { provider: "openai", model: OPENAI_DEFAULTS.workerModel, tier: 2 },
-            // Bug 3 (model-router tiers): openrouter free tier as last-tier
-            // safety net for users with only OpenRouter authenticated.
-            { provider: "openrouter", model: OPENROUTER_DEFAULTS.defaultModel, tier: 2 },
-            // Bug 3: huggingface default for users with only HF authenticated.
-            { provider: "huggingface", model: HUGGINGFACE_DEFAULTS.defaultModel, tier: 2 },
-          ],
-          "coding",
-        ),
+        [
+          { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
+          { provider: "copilot", model: COPILOT_CLAUDE_SONNET_ALIAS, tier: 2 },
+          { provider: "openai", model: OPENAI_DEFAULTS.workerModel, tier: 2 },
+          // Bug 3 (model-router tiers): openrouter free tier as last-tier
+          // safety net for users with only OpenRouter authenticated.
+          { provider: "openrouter", model: OPENROUTER_DEFAULTS.defaultModel, tier: 2 },
+          // Bug 3: huggingface default for users with only HF authenticated.
+          { provider: "huggingface", model: HUGGINGFACE_DEFAULTS.defaultModel, tier: 2 },
+        ],
       );
     }
 
@@ -408,20 +387,17 @@ export class ModelRouter {
 
     // Default: balanced selection
     return this.findBestAvailable(
-      this.withOllamaCandidate(
-        [
-          { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
-          { provider: "openai", model: OPENAI_DEFAULTS.workerModel, tier: 2 },
-          { provider: "copilot", model: COPILOT_CLAUDE_SONNET_ALIAS, tier: 2 },
-          { provider: "gemini", model: GEMINI_DEFAULTS.workerModel, tier: 2 },
-          // Bug 3 (model-router tiers): OpenRouter + HF defaults so users
-          // authenticated only with these providers don't fall through to
-          // findBestAvailable's firstAvailable path with model="auto".
-          { provider: "openrouter", model: OPENROUTER_DEFAULTS.defaultModel, tier: 2 },
-          { provider: "huggingface", model: HUGGINGFACE_DEFAULTS.defaultModel, tier: 2 },
-        ],
-        "general",
-      ),
+      [
+        { provider: "anthropic", model: ANTHROPIC_DEFAULTS.defaultModel, tier: 2 },
+        { provider: "openai", model: OPENAI_DEFAULTS.workerModel, tier: 2 },
+        { provider: "copilot", model: COPILOT_CLAUDE_SONNET_ALIAS, tier: 2 },
+        { provider: "gemini", model: GEMINI_DEFAULTS.workerModel, tier: 2 },
+        // Bug 3 (model-router tiers): OpenRouter + HF defaults so users
+        // authenticated only with these providers don't fall through to
+        // findBestAvailable's firstAvailable path with model="auto".
+        { provider: "openrouter", model: OPENROUTER_DEFAULTS.defaultModel, tier: 2 },
+        { provider: "huggingface", model: HUGGINGFACE_DEFAULTS.defaultModel, tier: 2 },
+      ],
     );
   }
 
@@ -507,7 +483,12 @@ export class ModelRouter {
 
   recommendForGoal(goal: "latency" | "balanced" | "coding" | "cost"): RoutingDecision | null {
     const scored = [...this.healthScores.entries()]
-      .filter(([_, s]) => s.healthy)
+      .filter(
+        ([provider, score]) =>
+          score.healthy &&
+          this.config.availableProviders.has(provider) &&
+          !isForbiddenTrustLayerProvider(provider),
+      )
       .map(([provider, score]) => {
         const latencyScore = score.avgLatencyMs / 1000;
         const costScore = score.costPer1kTokens * 100;
@@ -563,7 +544,7 @@ export class ModelRouter {
     const firstAvailable = [...this.config.availableProviders][0];
     if (!firstAvailable) {
       throw new Error(
-        "model-router: no providers available — configure at least one provider (ANTHROPIC_API_KEY / OPENAI_API_KEY / Ollama running / etc.)",
+        "model-router: no providers available — configure an authenticated remote subscription or API key",
       );
     }
     return {
@@ -572,49 +553,6 @@ export class ModelRouter {
       model: "auto",
       cost: 0,
     };
-  }
-
-  private selectOllamaModel(task: TaskDescriptor): string | null {
-    const models = this.config.ollamaModels;
-    if (models.length === 0) return null;
-
-    // Match by task category
-    if (task.category === "code") {
-      return models.find((m) => m.includes("coder") || m.includes("qwen")) ?? models[0] ?? null;
-    }
-    if (task.category === "classify" || task.category === "utility") {
-      return models.find((m) => m.includes("nemotron") || m.includes("haiku")) ?? models[0] ?? null;
-    }
-
-    return models[0] ?? null;
-  }
-
-  /**
-   * SB-NEW-2 fix: build a tier-1 Ollama candidate ONLY when the user has
-   * installed models. Picks the best fit for the role from the installed
-   * list (no qwen3-coder-next / qwen3.5 hardcodes). Returns null when no
-   * Ollama models are installed so the candidate is omitted from the
-   * findBestAvailable race rather than failing later with "model not found".
-   */
-  private ollamaCandidate(role: "coding" | "vision" | "general"): ModelCandidate | null {
-    if (this.config.ollamaModels.length === 0) return null;
-    const defaults = pickOllamaDefaultsByName(this.config.ollamaModels);
-    const model =
-      role === "coding"
-        ? (defaults.coding ?? defaults.fallback)
-        : role === "vision"
-          ? (defaults.reasoning ?? defaults.fallback) // qwen3.5 family covers vision
-          : defaults.fallback;
-    if (!model) return null;
-    return { provider: "ollama", model, tier: 1 };
-  }
-
-  private withOllamaCandidate(
-    base: readonly ModelCandidate[],
-    role: "coding" | "vision" | "general",
-  ): ModelCandidate[] {
-    const c = this.ollamaCandidate(role);
-    return c ? [...base, c] : [...base];
   }
 
   private scoreCandidate(candidate: ModelCandidate, index: number): number {

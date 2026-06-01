@@ -67,7 +67,7 @@ afterEach(() => {
 // ── parsePerMillionRate ──────────────────────────────────────────────
 
 describe("parsePerMillionRate", () => {
-  it("returns 0 for free local rungs", () => {
+  it("returns 0 for legacy free local cost notes", () => {
     expect(parsePerMillionRate("free, runs on your machine")).toBe(0);
   });
 
@@ -142,8 +142,8 @@ describe("buildFirstRunRunner (test override path)", () => {
     expect(chunks[2]?.tokensUsed).toBe(50);
   });
 
-  it("does not emit a final cost chunk for free local rungs", async () => {
-    const rung = findRung("ollama-local"); // free → perMillionRate = 0
+  it("does not emit a final cost chunk for remote free-tier rungs", async () => {
+    const rung = findRung("gemini-free"); // free -> perMillionRate = 0
     const runner = buildFirstRunRunner({
       rung,
       streamOverride: async function* () {
@@ -218,7 +218,7 @@ describe("runNonInteractiveAutoPick (CI/non-TTY auto-route)", () => {
   });
 
   it("creates the .wotann directory if missing", async () => {
-    const availability: ProviderAvailability = { "ollama-local": true };
+    const availability: ProviderAvailability = { "gemini-free": true };
     const wotannDir = join(tmpDir, ".wotann");
     expect(existsSync(wotannDir)).toBe(false); // not yet created
     await runNonInteractiveAutoPick({
@@ -259,13 +259,13 @@ describe("runNonInteractiveAutoPick (CI/non-TTY auto-route)", () => {
 
 describe("reduceWizard — GA-03 'auto' strategy", () => {
   it("includes 'auto' as the first strategy choice", () => {
-    expect(STRATEGY_CHOICES.length).toBe(6);
+    expect(STRATEGY_CHOICES.length).toBe(5);
     expect(STRATEGY_CHOICES[0]?.key).toBe("auto");
   });
 
   it("auto-resolved rung short-circuits to confirm step", () => {
     const initial: WizardStep = { kind: "strategy" };
-    const rung = findRung("ollama-local");
+    const rung = findRung("gemini-free");
     const next = reduceWizard(initial, {
       type: "pick-strategy",
       strategy: "auto",
@@ -274,7 +274,7 @@ describe("reduceWizard — GA-03 'auto' strategy", () => {
     expect(next.kind).toBe("confirm");
     if (next.kind === "confirm") {
       expect(next.strategy).toBe("auto");
-      expect(next.rung?.probe).toBe("ollama-local");
+      expect(next.rung?.probe).toBe("gemini-free");
     }
   });
 
@@ -292,13 +292,39 @@ describe("reduceWizard — GA-03 'auto' strategy", () => {
   });
 });
 
-// ── Local-tier presentation (per user directive — no LM Studio) ─────
+// ── Local-tier quarantine ────────────────────────────────────────────
 
-describe("local-tier presentation (NO LM-Studio specific code)", () => {
-  it("local strategy hint references generic OpenAI-compatible servers", () => {
+describe("local-tier quarantine", () => {
+  it("does not expose a local inference strategy", () => {
     const localChoice = STRATEGY_CHOICES.find((c) => c.key === "local");
-    expect(localChoice).toBeDefined();
-    expect(localChoice?.hint.toLowerCase()).toContain("ollama");
-    expect(localChoice?.hint.toLowerCase()).toContain("openai-compatible");
+    expect(localChoice).toBeUndefined();
+  });
+
+  it("ignores a forged local auto-resolved rung", () => {
+    const next = reduceWizard(
+      { kind: "strategy" },
+      {
+        type: "pick-strategy",
+        strategy: "auto",
+        autoResolvedRung: findRung("ollama-local"),
+      },
+    );
+    expect(next).toEqual({ kind: "pick", strategy: "auto" });
+  });
+
+  it("rejects a forged local rung pick", () => {
+    const state: WizardStep = { kind: "pick", strategy: "auto" };
+    expect(
+      reduceWizard(state, {
+        type: "pick-rung",
+        rung: findRung("ollama-local"),
+      }),
+    ).toEqual(state);
+  });
+
+  it("rejects direct local first-run factory construction", () => {
+    expect(() => buildFirstRunRunner({ rung: findRung("ollama-local") })).toThrow(
+      "Local model providers are disabled",
+    );
   });
 });

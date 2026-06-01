@@ -17,6 +17,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
 import { detectProviderFromEnv, PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 
 export interface DefaultProvider {
@@ -45,7 +46,7 @@ function readYamlDefault(
       typeof cfg["defaultProvider"] === "string" ? (cfg["defaultProvider"] as string) : null;
     const explicitModel =
       typeof cfg["defaultModel"] === "string" ? (cfg["defaultModel"] as string) : null;
-    if (explicitProvider) {
+    if (explicitProvider && !isForbiddenTrustLayerProvider(explicitProvider)) {
       // If the user specified a provider but not a model, fall through to the
       // canonical default for that provider rather than leaving it null —
       // that's what they'd want "defaultProvider: anthropic" to mean.
@@ -57,6 +58,7 @@ function readYamlDefault(
     const providers = cfg["providers"];
     if (providers && typeof providers === "object" && !Array.isArray(providers)) {
       for (const [name, entryUnknown] of Object.entries(providers)) {
+        if (isForbiddenTrustLayerProvider(name)) continue;
         if (!entryUnknown || typeof entryUnknown !== "object") continue;
         const entry = entryUnknown as Record<string, unknown>;
         if (entry["enabled"] === false) continue;
@@ -87,7 +89,7 @@ export function resolveDefaultProvider(options?: {
   //    WOTANN_DEFAULT_MODEL to override.
   const envProvider = env["WOTANN_DEFAULT_PROVIDER"];
   const envModel = env["WOTANN_DEFAULT_MODEL"];
-  if (envProvider) {
+  if (envProvider && !isForbiddenTrustLayerProvider(envProvider)) {
     const canonicalModel = PROVIDER_DEFAULTS[envProvider]?.defaultModel ?? null;
     return { provider: envProvider, model: envModel ?? canonicalModel };
   }
@@ -98,7 +100,7 @@ export function resolveDefaultProvider(options?: {
 
   // 3. First provider-specific env key present (delegated to model-defaults).
   const fromEnv = detectProviderFromEnv(env);
-  if (fromEnv) return fromEnv;
+  if (fromEnv && !isForbiddenTrustLayerProvider(fromEnv.provider)) return fromEnv;
 
   // 4. Nothing configured
   return null;

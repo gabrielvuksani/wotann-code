@@ -2,13 +2,17 @@
  * Rate limit manager with full provider-chain fallback.
  *
  * DESIGN: When a provider is rate-limited, walk through ALL authenticated
- * providers in priority order. Free tier (Ollama + community) is the
- * ultimate final fallback. Never degrade the model — only change the provider.
+ * providers in priority order. Keyed remote free tiers are the ultimate final
+ * fallback. Never degrade the model — only change the provider.
  */
 
 import type { ProviderName } from "../core/types.js";
 import type { RateLimitState } from "./types.js";
-import { buildFallbackChain, resolveNextProvider } from "./fallback-chain.js";
+import {
+  buildFallbackChain,
+  isForbiddenTrustLayerProvider,
+  resolveNextProvider,
+} from "./fallback-chain.js";
 
 type RateLimitListener = (event: RateLimitEvent) => void;
 
@@ -27,7 +31,9 @@ export class RateLimitManager {
   private readonly providerPriority: readonly ProviderName[];
 
   constructor(providerPriority: readonly ProviderName[]) {
-    this.providerPriority = providerPriority;
+    this.providerPriority = providerPriority.filter(
+      (provider) => !isForbiddenTrustLayerProvider(provider),
+    );
   }
 
   onEvent(listener: RateLimitListener): () => void {
@@ -42,6 +48,7 @@ export class RateLimitManager {
   }
 
   markRateLimited(provider: ProviderName, retryAfterMs: number): void {
+    assertRemoteProvider(provider);
     const resetAt = new Date(Date.now() + retryAfterMs);
     this.limits.set(provider, {
       limited: true,
@@ -83,13 +90,14 @@ export class RateLimitManager {
   /**
    * Find the next available provider using the full fallback chain.
    *
-   * Chain order: current provider's priority position → remaining paid → free.
-   * Free providers (ollama, free) are ALWAYS last in the chain.
+   * Chain order: current provider's priority position → remaining paid →
+   * keyed remote free tiers.
    */
   findFallback(
     currentProvider: ProviderName,
     availableProviders?: ReadonlySet<ProviderName>,
   ): ProviderName | null {
+    assertRemoteProvider(currentProvider);
     const available = availableProviders ?? new Set(this.providerPriority);
     const chain = buildFallbackChain(
       currentProvider,
@@ -123,9 +131,10 @@ export class RateLimitManager {
   /**
    * Resolve a provider, falling through the chain if rate-limited.
    * Returns the first available provider. If ALL paid providers are exhausted,
-   * returns a free provider. Only waits as a last resort when even free is down.
+   * returns a keyed remote free-tier provider. Only waits as a last resort.
    */
   async waitOrFallback(provider: ProviderName): Promise<ProviderName> {
+    assertRemoteProvider(provider);
     if (!this.isRateLimited(provider)) return provider;
 
     // Walk the full fallback chain
@@ -177,6 +186,15 @@ export class RateLimitManager {
    * Check if ALL providers are rate-limited.
    */
   isAllExhausted(): boolean {
-    return this.getRateLimitedCount() === this.providerPriority.length;
+    return (
+      this.providerPriority.length > 0 &&
+      this.getRateLimitedCount() === this.providerPriority.length
+    );
+  }
+}
+
+function assertRemoteProvider(provider: ProviderName): void {
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`rate-limiter: ${provider} is disabled in the WOTANN trust layer`);
   }
 }

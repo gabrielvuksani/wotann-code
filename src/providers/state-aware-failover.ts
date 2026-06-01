@@ -1,5 +1,6 @@
 import type { ProviderName } from "../core/types.js";
 import type { FallbackEntry } from "./fallback-chain.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 export type LaneState = "active" | "rate_limited" | "exhausted" | "recovering";
 
@@ -79,6 +80,10 @@ export function resolveStateAwareFailover(
   const skipped: ProviderName[] = [];
 
   for (const entry of chain) {
+    if (isForbiddenTrustLayerProvider(entry.provider)) {
+      skipped.push(entry.provider);
+      continue;
+    }
     const lane = byProvider.get(entry.provider);
     if (!entry.available || entry.rateLimited) {
       skipped.push(entry.provider);
@@ -94,7 +99,10 @@ export function resolveStateAwareFailover(
     skipped.push(entry.provider);
   }
 
-  const freeLastResort = chain.find((entry) => entry.available && entry.isFree);
+  const freeLastResort = chain.find(
+    (entry) =>
+      entry.available && entry.isFree && !isForbiddenTrustLayerProvider(entry.provider),
+  );
   if (freeLastResort) {
     return { provider: freeLastResort.provider, reason: "free-last-resort", skipped };
   }

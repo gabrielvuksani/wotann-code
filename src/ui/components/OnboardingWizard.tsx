@@ -3,8 +3,8 @@
  *
  * Mounts as an overlay when the App detects no configured providers and
  * the user hasn't already declined onboarding. Three steps:
- *   1. Provider pick (anthropic / openai / gemini / ollama / openrouter)
- *   2. Token entry (skipped for ollama — local-only)
+ *   1. Provider pick (anthropic / openai / gemini / openrouter)
+ *   2. Token entry
  *   3. Claude bridge opt-in (only relevant if anthropic was picked)
  *
  * The standalone `src/cli/onboarding-screens.tsx` wizard runs at
@@ -51,12 +51,11 @@ const PROVIDER_OPTIONS: readonly {
     needsToken: true,
     envKey: "OPENROUTER_API_KEY",
   },
-  { id: "ollama", label: "Ollama (local)", needsToken: false, envKey: "" },
 ];
 
 export interface WizardResult {
   readonly providerId: string;
-  /** Token captured by the wizard. Undefined when provider is local-only or skipped. */
+  /** Token captured by the wizard. Undefined when token entry is skipped. */
   readonly token?: string;
   /** Environment key the token belongs under (e.g. `ANTHROPIC_API_KEY`). */
   readonly envKey?: string;
@@ -145,14 +144,7 @@ export function OnboardingWizard({
         return;
       }
       if (key.return) {
-        // Local-only providers skip the token step entirely.
-        setStep(
-          activeProvider.needsToken
-            ? "token"
-            : activeProvider.id === "anthropic"
-              ? "bridge"
-              : "bridge",
-        );
+        setStep(activeProvider.needsToken ? "token" : "bridge");
         return;
       }
       return;
@@ -224,7 +216,7 @@ export function OnboardingWizard({
                     {p.label.padEnd(32)}
                   </Text>
                   <Text color={tone.muted} dimColor>
-                    {p.needsToken ? `(needs ${p.envKey})` : "(local — no token)"}
+                    {p.needsToken ? `(needs ${p.envKey})` : "(no token required)"}
                   </Text>
                 </Box>
               );

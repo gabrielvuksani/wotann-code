@@ -87,29 +87,26 @@ describe("introspect — providers", () => {
     expect(r.providers.configured).not.toContain("anthropic");
   });
 
-  it("detects public-tier providers from filesystem", async () => {
+  it("does not advertise quarantined anonymous adapters from filesystem", async () => {
     const fs = makeFs({
       [`${ROOT}/src/providers/public-tier/pollinations.ts`]: "x",
       [`${ROOT}/src/providers/public-tier/llm7.ts`]: "x",
       [`${ROOT}/src/providers/public-tier/horde.ts`]: "x",
     });
     const r = await introspect({ workspaceRoot: ROOT, fs, env: {} });
-    expect(r.providers.publicTier).toContain("pollinations");
-    expect(r.providers.publicTier).toContain("llm7");
-    expect(r.providers.publicTier).toContain("horde");
+    expect(r.providers.publicTier).toEqual([]);
   });
 });
 
 describe("introspect — freeTier", () => {
-  it("reports zero-config when public-tier providers exist", async () => {
+  it("does not advertise zero-config anonymous inference", async () => {
     const fs = makeFs({
       [`${ROOT}/src/providers/public-tier/pollinations.ts`]: "x",
       [`${ROOT}/src/providers/public-tier/llm7.ts`]: "x",
     });
     const r = await introspect({ workspaceRoot: ROOT, fs, env: {} });
-    expect(r.freeTier.zeroConfigReady).toContain("pollinations");
-    expect(r.freeTier.zeroConfigReady).toContain("llm7");
-    expect(r.freeTier.estimatedFreeReqPerMonth).toBeGreaterThan(0);
+    expect(r.freeTier.zeroConfigReady).toEqual([]);
+    expect(r.freeTier.estimatedFreeReqPerMonth).toBe(0);
   });
 
   it("reports single-key-ready providers", async () => {

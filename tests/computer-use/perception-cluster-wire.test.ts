@@ -14,7 +14,10 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { ComputerUseAgent } from "../../src/computer-use/computer-agent.js";
-import { PerceptionEngine } from "../../src/computer-use/perception-engine.js";
+import {
+  MAX_OCR_SCREENSHOT_BYTES,
+  PerceptionEngine,
+} from "../../src/computer-use/perception-engine.js";
 import { PerceptionAdapter } from "../../src/computer-use/perception-adapter.js";
 import type {
   ActiveWindow,
@@ -358,6 +361,19 @@ describe("perception-cluster-wire — anchored-memory via computer-agent", () =>
 // ── screenshot OCR provenance wire (perception-engine) ──────────────
 
 describe("perception-cluster-wire — OCR provenance via perception-engine", () => {
+  it("rejects oversized screenshots before invoking OCR", async () => {
+    const perception = new PerceptionEngine("linux");
+    const extract = vi.spyOn(
+      perception as unknown as { extractTextRegions: (path: string) => Promise<unknown> },
+      "extractTextRegions",
+    );
+
+    await expect(
+      perception.ocrFromBase64("A".repeat(Math.ceil(MAX_OCR_SCREENSHOT_BYTES / 3) * 4 + 1)),
+    ).rejects.toThrow(`OCR screenshot exceeds ${MAX_OCR_SCREENSHOT_BYTES} byte limit`);
+    expect(extract).not.toHaveBeenCalled();
+  });
+
   it("registers extracted OCR spans when a provenance tracker is wired", async () => {
     const tracker = new ProvenanceTracker();
     const perception = new PerceptionEngine("linux", { rows: 1, cols: 1 }, {}, tracker);

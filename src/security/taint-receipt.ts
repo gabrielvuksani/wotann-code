@@ -111,6 +111,14 @@ function snapshotSource(source: SourceSummary, scanner: SecretScanner): SourceSu
     origin: source.origin,
     kind: source.kind,
     label: freezeProvenanceLabel(source.label),
-    preview: redactSecretText(scanner.redactContent(source.preview)).slice(0, RECEIPT_PREVIEW_LIMIT),
+    preview:
+      source.label.confidentiality === "private"
+        ? "[redacted]"
+        : redactSecretText(scanner.redactContent(source.preview)).slice(0, RECEIPT_PREVIEW_LIMIT),
+    ...(source.candidateIndexSaturated === true ? { candidateIndexSaturated: true as const } : {}),
+    ...(source.matchKind ? { matchKind: source.matchKind } : {}),
+    ...(source.matchedArgumentPaths
+      ? { matchedArgumentPaths: Object.freeze([...source.matchedArgumentPaths]) }
+      : {}),
   });
 }
