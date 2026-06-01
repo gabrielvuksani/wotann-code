@@ -37,6 +37,7 @@ vi.mock("../../src/computer-use/platform-bindings.js", () => ({
 import { KairosRPCHandler, type RPCResponse } from "../../src/daemon/kairos-rpc.js";
 import { executeDesktopAction } from "../../src/computer-use/platform-bindings.js";
 import type { ReplaySession } from "../../src/computer-use/action-replay.js";
+import type { WotannRuntime } from "../../src/core/runtime.js";
 
 // ── Helpers ────────────────────────────────────────────────
 
@@ -82,6 +83,10 @@ describe("kairos-rpc computer.session.safeStep (V9 safe-execute wire)", () => {
 
   beforeEach(() => {
     handler = new KairosRPCHandler();
+    handler.setRuntime({
+      authorizeTaintAction: async () => ({ ok: true }),
+      getWorkingDir: () => process.cwd(),
+    } as unknown as WotannRuntime);
     nextId = 1;
     mockedExecute.mockReset();
     // Default: every dispatched action succeeds. Tests override (e.g.

@@ -4,7 +4,7 @@
 
 **The All-Father of AI agent harnesses.**
 
-One install. Every model. Every channel. Full autonomy.
+One install. Your providers. Every channel. Full autonomy.
 
 <p>
   <a href="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml"><img src="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -25,7 +25,7 @@ One install. Every model. Every channel. Full autonomy.
 <td align="center">
 <strong>WOTANN treats the LLM as just the inference call.</strong><br/>
 Memory, tools, sandbox, orchestration, learning — all come from the harness.<br/>
-A local Gemma gets the same intelligence scaffolding as Claude Opus.
+Inference comes from a remote subscription or API-key provider you configure.
 </td>
 </tr>
 </table>
@@ -38,13 +38,13 @@ A local Gemma gets the same intelligence scaffolding as Claude Opus.
 
 ## Why WOTANN
 
-Most agent frameworks lock you to a vendor, degrade quietly when a model can't tool-call, and hand you a single UI. WOTANN inverts that. It lives at the layer above inference so your choice of model is always a drop-in. Switch from Claude → Gemini → Gemma mid-session and you keep the same memory, the same tools, the same capabilities.
+Most agent frameworks lock you to a vendor, degrade quietly when a model can't tool-call, and hand you a single UI. WOTANN inverts that. It lives at the layer above inference so your configured lab subscription or API-key provider remains replaceable without moving agent execution off your machine.
 
 |   | Most agents | **WOTANN** |
 |---|---|---|
 | **Provider** | Locked to one vendor | **25 providers** via openai-compat router; Anthropic + OpenAI subscriptions OR API keys |
-| **Capabilities** | Tool-calling, vision, thinking gated by model support | **Capability augmentation injects all three** for any model — even a 3B local Gemma |
-| **Free tier** | An afterthought | **First-class**: Ollama + Groq + Gemini 2.5 Flash free tier give the full experience |
+| **Capabilities** | Tool-calling, vision, thinking gated by model support | **Capability augmentation** normalizes provider capabilities |
+| **Inference economics** | Resold tokens or bundled inference | **BYO subscription or API key**: the user pays the lab |
 | **Memory** | Short-lived prompt context | **8-layer persistent**: SQLite + FTS5 + vector + graph-RAG + episodic + temporal + provenance |
 | **Surfaces** | One UI | **CLI + TUI + Desktop + iOS + Watch + CarPlay + 25 messaging channels** |
 | **Autonomy** | Vibes | **Proof bundles** (tests + typecheck + diff + screenshots) on every completion |
@@ -94,7 +94,7 @@ npx wotann@latest
 
 Node.js prerequisite on Windows: `winget install OpenJS.NodeJS.LTS` (Node 22.13+ required). The PowerShell installer enforces this; the npm path surfaces a friendly preflight error on older Node.
 
-That's the whole setup. WOTANN runs **entirely locally by default** (Ollama + free tiers). Drop an API key to upgrade selectively — no lock-in, no telemetry unless you opt in.
+Agent execution and trust enforcement run on your machine. Inference uses a provider subscription or API key that you configure; WOTANN does not run local models or silently route prompts to anonymous public endpoints.
 
 ```bash
 # Use frontier models when you want them
@@ -102,31 +102,11 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export OPENAI_API_KEY=sk-...
 export GEMINI_API_KEY=AIza...
 
-# Or stay free
-ollama pull qwen2.5-coder:7b
-wotann                              # auto-detects Ollama
+# ChatGPT/Codex and Claude subscription paths are supported too
+wotann onboard
 ```
 
-### Zero-config public tier (no signup, no key)
-
-If you have no API keys and no local Ollama, WOTANN still works out of the box. The runtime auto-falls through to an anonymous public-tier chain — no account, no credit card, no environment variable required.
-
-```bash
-# Cold-start with nothing configured. The TUI mounts and the first
-# message routes through the public tier automatically.
-npx wotann@latest
-```
-
-The chain is ordered by latency + rate-limit headroom (you can introspect with `wotann providers list`):
-
-| Order | Provider | Model surface | Why |
-|---|---|---|---|
-| 1 | Pollinations.ai anonymous | `openai-fast` (GPT-OSS 20B reasoning, OVH backend) | Fast, ~1 req queued/IP |
-| 2 | LLM7.io anonymous | GLM-4.6V (vision) + Codestral (code) | 30 RPM, vision-capable |
-| 3 | OVHcloud anonymous | Llama 3.3 70B, GPT-OSS 120B, Qwen2.5-VL 72B | 2 RPM/IP, vision-capable |
-| 4 | AI Horde | Community-pooled models | Uncensored fallback; queue-dependent |
-
-Rate-limit errors fall through to the next adapter without surfacing to the user. When all four are saturated WOTANN reports honestly — no silent retries, no fake success. Disable the public tier entirely with `WOTANN_DISABLE_PUBLIC=1` for sandboxed/offline runs.
+There is no anonymous zero-config inference tier. If no authenticated remote processor is configured, WOTANN reports that honestly.
 
 ---
 
@@ -160,21 +140,21 @@ $ wotann link
 
 ### Provider freedom (the moat)
 
-25 providers via one router with automatic fallback chaining: `preferred → other paid → Gemini → Ollama → free`. **The model is never silently degraded** — if your chosen Opus is rate-limited, WOTANN tries Opus via another provider first; only when all paid paths exhaust does it fall back to Gemini/local.
+Remote providers share one router with authenticated fallback chaining: `preferred → other configured remote processors`. Local runtimes and anonymous endpoints are excluded from executable fallback. If configured processors exhaust, WOTANN reports that honestly.
 
 Runtime providers can be added without editing source: drop a strict `provider.json` under `.wotann/providers/<name>/` with an OpenAI-compatible `baseUrl`, model list, capabilities, and an `auth.envKey`. WOTANN validates the manifest, refuses token-bearing manifests, and routes it through the same provider registry as built-ins.
 
 ```
 Anthropic API    Anthropic Subscription   OpenAI    Codex (ChatGPT OAuth)
-GitHub Copilot   Ollama                   Gemini    HuggingFace
+GitHub Copilot   OpenRouter               Gemini    HuggingFace
 Azure            Bedrock                  Vertex    Mistral
 DeepSeek         Perplexity               xAI       Together
 Fireworks        SambaNova                Groq      Cerebras
 ```
 
-### The harness amplifies — even on a 3B local model
+### The harness amplifies provider capabilities
 
-`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking ("step by step" prompts) into providers that lack native support. Combined with hash-anchored editing, line-bucketed loop detection, and 41 forced-verification middleware layers in the PIPELINE, a **Qwen2.5-Coder:7B running locally gets the same forced verification, frustration detection, doom-loop guards, and memory system as Claude Opus**.
+`capability-augmenter` injects tool-calling, vision (via OCR + a11y tree), and extended thinking prompts into configured providers that lack native support. The trust layer stays independent of any one model family.
 
 ### Multi-surface, one agent, one memory
 
@@ -204,7 +184,7 @@ Runs **Ralph mode** (verify-fix loop) + **self-healing** (provider fallback) + *
 - **Guardian** post-response LLM-as-judge review (`WOTANN_GUARDIAN=1`)
 - **Self-consistency voting** — N parallel samples with confidence score
 - **Council deliberation** — 3-stage multi-provider peer review + chairman synthesis
-- **Unified knowledge fabric** — single search API across memory / context-tree / graph-RAG / vector / FTS5, with `wotann memory embeddings warmup` for local BGE embeddings that keep semantic memory usable offline after the model is cached
+- **Unified knowledge fabric** — single search API across memory / context-tree / graph-RAG / vector / FTS5, with deterministic retrieval fallbacks when no authenticated remote embedding processor is configured
 - **Context replay** — priority-weighted reassembly under an explicit token budget
 - **Dream pipeline** — nightly consolidation 02:00-04:00, extracts skills from successful runs
 
@@ -272,12 +252,12 @@ src/
 ├── intelligence/     85 modules that meaningfully affect model behavior
 ├── orchestration/    79 modules — coordinator · waves · PWR · Ralph · council · squads · canary · ...
 ├── memory/           80 modules · SQLite + FTS5 · 8 layers · vector · graph-RAG · episodic
-├── context/          5 compaction strategies · Ollama KV cache compression
+├── context/          5 compaction strategies · legacy local-runtime code slated for subtraction
 ├── prompt/           Engine · 18 prompt modules · instruction provenance
 ├── hooks/            31 events (28 producer-wired · 3 advisory) · 23 guards · DoomLoop
 ├── computer-use/     4-layer perception + action stack (text-mediated for any model)
 ├── channels/         25+ adapters + DM pairing + node registry
-├── voice/            Push-to-talk · STT/TTS · WhisperKit · Edge TTS · faster-whisper
+├── voice/            Push-to-talk · authenticated remote STT/TTS adapters
 ├── learning/         autoDream · instincts · skill-forge · pattern-crystallizer
 ├── identity/         Persona system · soul/identity loading · Norse mythology
 ├── security/         Anti-distillation · PII redaction · sandbox · guardrails · SSRF guard
@@ -332,13 +312,13 @@ Run `wotann --help` for the full 78+ command surface.
 
 - **Node ≥ 22.13** (current LTS; install via `winget install OpenJS.NodeJS.LTS` on Windows or `brew install node@22` on macOS)
 - **macOS 13+ / Linux / Windows 11**
-- **Optional**: Ollama (local models), Python 3.11+ (for camoufox stealth browser backend), Xcode 16 (iOS builds)
+- **Optional**: Python 3.11+ (for camoufox stealth browser backend), Xcode 16 (iOS builds)
 
 ---
 
 ## Privacy
 
-Runs entirely locally by default. Telemetry is opt-out and triple-gated — industry-standard `DO_NOT_TRACK=1` is honored, plus WOTANN-specific `WOTANN_NO_TELEMETRY=1`, plus a sentinel file at `~/.wotann/no-telemetry`.
+Agent execution and trust enforcement run locally. Inference payloads go only to the configured lab provider. Telemetry is opt-out and triple-gated — industry-standard `DO_NOT_TRACK=1` is honored, plus WOTANN-specific `WOTANN_NO_TELEMETRY=1`, plus a sentinel file at `~/.wotann/no-telemetry`.
 
 ```bash
 export WOTANN_NO_TELEMETRY=1

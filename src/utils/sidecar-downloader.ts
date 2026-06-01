@@ -2,7 +2,7 @@
  * Sidecar binary downloader.
  *
  * The desktop bundle ships with placeholder shim files for large native
- * binaries (Ollama, whisper.cpp). On first run we verify whether the real
+ * binaries (currently whisper.cpp only). On first run we verify whether the real
  * binary is already present; if not, we download it from a pinned GitHub
  * release URL, verify its SHA-256 checksum, and make it executable.
  *
@@ -17,7 +17,7 @@ import { dirname, join } from "node:path";
 import { resolveWotannHomeSubdir } from "./wotann-home.js";
 import { pipeline } from "node:stream/promises";
 
-export type SidecarName = "ollama" | "whisper";
+export type SidecarName = "whisper";
 
 export interface SidecarSpec {
   /** Logical name. */
@@ -58,24 +58,6 @@ export function detectTargetTriple(): string {
  * each desktop release pipeline. Keep SHA-256 in lowercase hex.
  */
 export const SIDECAR_REGISTRY: Readonly<Record<string, SidecarSpec>> = Object.freeze({
-  "ollama-aarch64-apple-darwin": {
-    name: "ollama",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/ollama-aarch64-apple-darwin",
-    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-    minSize: 1_000_000,
-  },
-  "ollama-x86_64-apple-darwin": {
-    name: "ollama",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/ollama-x86_64-apple-darwin",
-    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-    minSize: 1_000_000,
-  },
-  "ollama-x86_64-unknown-linux-gnu": {
-    name: "ollama",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/ollama-x86_64-unknown-linux-gnu",
-    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
-    minSize: 1_000_000,
-  },
   "whisper-aarch64-apple-darwin": {
     name: "whisper",
     url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/whisper-aarch64-apple-darwin",
@@ -196,7 +178,7 @@ export async function ensureSidecar(
  */
 export async function ensureAllSidecars(): Promise<readonly DownloadResult[]> {
   const triple = detectTargetTriple();
-  const targets: SidecarName[] = ["ollama", "whisper"];
+  const targets: SidecarName[] = ["whisper"];
   const results: DownloadResult[] = [];
   for (const name of targets) {
     try {

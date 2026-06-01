@@ -97,6 +97,7 @@ function makeOptions(
       click: vi.fn(async () => undefined),
       type: vi.fn(async () => undefined),
     },
+    executionMode: "dry-run",
     now: () => 1_700_000_000_000,
   };
 

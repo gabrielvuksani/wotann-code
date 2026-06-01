@@ -64,6 +64,22 @@ describe("runRuntimeQuery", () => {
     expect(textSink).toHaveBeenCalledTimes(2);
   });
 
+  it("registers CLI prompts as trusted local user input before querying", async () => {
+    const registerUserTaintSource = vi.fn();
+    const runtime = {
+      getStatus: vi.fn(() => createStatus()),
+      registerUserTaintSource,
+      query: vi.fn(async function* () {
+        yield { type: "text", content: "ok", provider: PROVIDER, model: MODEL } satisfies StreamChunk;
+      }),
+    };
+
+    await runRuntimeQuery(runtime as never, { prompt: "local-user-prompt" });
+
+    expect(registerUserTaintSource).toHaveBeenCalledOnce();
+    expect(registerUserTaintSource).toHaveBeenCalledWith("local-user-prompt");
+  });
+
   it("captures error chunks and falls back to chunk token usage when status delta is unchanged", async () => {
     const runtime = {
       getStatus: vi.fn(() => createStatus({ totalTokens: 10, totalCost: 0.02 })),

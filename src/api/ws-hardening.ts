@@ -14,8 +14,8 @@
  *
  * Design notes:
  *   - `withInsecureWsAllowance` reads the env var ONCE per call. Centralizing
- *     this here avoids the ?? "ollama" class bug (Session 1 quality bar #1)
- *     where vendor-biased fallbacks scatter across the codebase.
+ *     this here avoids vendor-biased fallback bugs where provider
+ *     defaults scatter across the codebase.
  *   - `wsBackoff` returns a number (next sleep ms), never sleeps itself.
  *     Caller composes it with their preferred timer/scheduler. This keeps
  *     the helper testable without fake timers.

@@ -56,6 +56,36 @@ describe("Provider Auth Integration", () => {
       const infra = createProviderInfrastructure(providers);
       expect(infra.adapters.size).toBeGreaterThan(0);
     });
+
+    it("excludes local and anonymous processors from executable infrastructure", () => {
+      const infra = createProviderInfrastructure([
+        {
+          provider: "ollama",
+          method: "local",
+          token: "http://127.0.0.1:11434",
+          billing: "free",
+          models: ["qwen"],
+        },
+        {
+          provider: "public",
+          method: "api-key",
+          token: "",
+          billing: "free",
+          models: ["anonymous"],
+        },
+        {
+          provider: "openai",
+          method: "api-key",
+          token: "sk-test",
+          billing: "api-key",
+          models: ["gpt-5.4"],
+        },
+      ]);
+
+      expect(infra.adapters.has("ollama")).toBe(false);
+      expect(infra.adapters.has("public")).toBe(false);
+      expect(infra.adapters.has("openai")).toBe(true);
+    });
   });
 
   describe("Context maximization", () => {

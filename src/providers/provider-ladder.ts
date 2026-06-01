@@ -8,22 +8,16 @@
  *   1. Subscription providers (zero marginal cost to user)
  *   2. Free-tier cloud APIs (no credit card)
  *   3. BYOK cloud APIs (pay-per-token)
- *   4. Local models (fully private)
+ *
+ * Historical local-model rows remain below as inert subtraction debt
+ * for older persisted state. Trust-layer selection APIs quarantine
+ * those rows: WOTANN runs user-authorized remote providers only.
  *
  * The ladder is a PURE DATA STRUCTURE — no side effects. Callers query
  * it via `selectFirstAvailable(availability)` where the availability map
  * is built by the onboarding wizard's detector passes. The detector
- * decisions live in `hardware-detect.ts` (local feasibility),
- * `claude-cli-backend.ts` (Claude CLI presence), and similar.
- *
- * NOTE (V9 Wave 6.9 / W6.9 AH): the LM Studio rung's `probe` key
- * `lm-studio-local` is a hook for a future detector. The dedicated
- * `lm-studio-adapter.ts` was deleted as a dead orphan — per the user
- * directive captured in `first-run-runner-factory.ts:37`, local rungs
- * go through the generic OpenAI-compat path (Ollama by default). If
- * an LM Studio detector ever lands, point it at the openai-compat
- * adapter with `baseUrl=http://localhost:1234/v1` and a sentinel
- * apiKey — no bespoke adapter required.
+ * decisions live in `claude-cli-backend.ts` (Claude CLI presence)
+ * and similar remote-provider detectors.
  *
  * WOTANN quality bars:
  * - QB #7 per-call state: the ladder is a `readonly` const. The
@@ -211,6 +205,10 @@ export const PROVIDER_LADDER: readonly ProviderRung[] = [
   },
 ] as const;
 
+function isTrustLayerRung(rung: ProviderRung): boolean {
+  return !rung.fullyLocal;
+}
+
 // ── Selection ─────────────────────────────────────────────────────────────
 
 /**
@@ -229,6 +227,7 @@ export type ProviderAvailability = Readonly<Record<string, boolean>>;
  */
 export function selectFirstAvailable(availability: ProviderAvailability): ProviderRung | null {
   for (const rung of PROVIDER_LADDER) {
+    if (!isTrustLayerRung(rung)) continue;
     if (availability[rung.probe] === true) return rung;
   }
   return null;
@@ -236,8 +235,8 @@ export function selectFirstAvailable(availability: ProviderAvailability): Provid
 
 /**
  * Filter the ladder down to rungs that satisfy the user's declared
- * constraints. Used by the wizard's "show me only free options" /
- * "show me only local options" toggles.
+ * constraints. Used by the wizard's "show me only free options"
+ * toggle. Legacy local rows are never returned.
  */
 export function filterLadder(
   filters: {
@@ -247,6 +246,7 @@ export function filterLadder(
   } = {},
 ): readonly ProviderRung[] {
   return PROVIDER_LADDER.filter((r) => {
+    if (!isTrustLayerRung(r)) return false;
     if (filters.noCreditCardOnly && !r.noCreditCard) return false;
     if (filters.fullyLocalOnly && !r.fullyLocal) return false;
     if (filters.categories && !filters.categories.includes(r.category)) return false;
@@ -256,8 +256,8 @@ export function filterLadder(
 
 /**
  * Group the ladder by category — the wizard displays rungs under
- * headings ("Subscriptions", "Free cloud", "BYOK", "Local",
- * "Advanced"). Preserves rank order within each category.
+ * headings ("Subscriptions", "Free cloud", "BYOK", "Advanced").
+ * Preserves rank order within each category.
  */
 export function groupByCategory(): Readonly<Record<ProviderRungCategory, readonly ProviderRung[]>> {
   const groups: Record<ProviderRungCategory, ProviderRung[]> = {
@@ -269,6 +269,7 @@ export function groupByCategory(): Readonly<Record<ProviderRungCategory, readonl
     advanced: [],
   };
   for (const r of PROVIDER_LADDER) {
+    if (!isTrustLayerRung(r)) continue;
     groups[r.category].push(r);
   }
   return groups;

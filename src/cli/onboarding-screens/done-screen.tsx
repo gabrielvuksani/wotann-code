@@ -65,7 +65,7 @@ export function DoneScreen({ step, onExit }: DoneScreenProps): React.ReactElemen
             Run <Text bold>wotann init</Text> again any time to finish setup.
           </Text>
           <Text dimColor>
-            In the meantime you have 10 free demo queries via WOTANN's hosted backend.
+            Configure your own subscription or API key before running an agent.
           </Text>
         </Box>
       ) : (

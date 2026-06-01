@@ -23,8 +23,12 @@ import {
   redactPerceptionForModel,
   type ScreenshotRedactionOptions,
 } from "./screenshot-redactor.js";
+import type { ProvenanceSourceRegistrar } from "../security/provenance-tracker.js";
+import { registerOcrSource } from "../security/visual-taint.js";
+import { decodeBase64WithLimit } from "../utils/bounded-base64.js";
 
 const execFileAsync = promisify(execFile);
+export const MAX_OCR_SCREENSHOT_BYTES = 20 * 1024 * 1024;
 
 export type PlatformType = "darwin" | "linux" | "win32" | "unknown";
 
@@ -108,16 +112,19 @@ export class PerceptionEngine {
   private readonly gridRows: number;
   private readonly gridCols: number;
   private readonly redactionOptions: ScreenshotRedactionOptions;
+  private readonly provenanceRegistrar: ProvenanceSourceRegistrar | undefined;
 
   constructor(
     platformOverride?: PlatformType,
     gridSize?: { rows: number; cols: number },
     redactionOptions: ScreenshotRedactionOptions = {},
+    provenanceRegistrar?: ProvenanceSourceRegistrar,
   ) {
     this.platform = platformOverride ?? detectPlatform();
     this.gridRows = gridSize?.rows ?? 10;
     this.gridCols = gridSize?.cols ?? 10;
     this.redactionOptions = Object.freeze({ ...redactionOptions });
+    this.provenanceRegistrar = provenanceRegistrar;
   }
 
   async perceive(): Promise<Perception> {
@@ -421,7 +428,11 @@ export class PerceptionEngine {
     const tmpPath = join(getTmpDir(), `wotann-ocr-${Date.now()}.png`);
 
     try {
-      const imageBuffer = Buffer.from(screenshotBase64, "base64");
+      const imageBuffer = decodeBase64WithLimit(
+        screenshotBase64,
+        MAX_OCR_SCREENSHOT_BYTES,
+        "OCR screenshot",
+      );
       await writeFile(tmpPath, imageBuffer);
 
       // 2. Extract text regions via OCR
@@ -439,13 +450,15 @@ export class PerceptionEngine {
       // 6. Generate structured text
       const structuredText = redactComputerUseText(this.buildStructuredText(elements, grid, dimensions));
 
-      return {
+      const result: OCRResult = {
         regions,
         grid,
         structuredText,
         elementCount: elements.length,
         processingMs: Date.now() - startTime,
       };
+      if (this.provenanceRegistrar) registerOcrSource(this.provenanceRegistrar, result);
+      return result;
     } finally {
       await unlink(tmpPath).catch(() => {});
     }

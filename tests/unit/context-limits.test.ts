@@ -56,6 +56,12 @@ describe("Context Limits Registry", () => {
       const config = getModelContextConfig("gpt-4.1", "copilot");
       expect(config.maxContextTokens).toBeGreaterThan(0);
     });
+
+    it("refuses disabled local providers", () => {
+      expect(() => getModelContextConfig("qwen3-coder-next", "ollama")).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
+    });
   });
 
   describe("getMaxAvailableContext", () => {
@@ -86,16 +92,10 @@ describe("Context Limits Registry", () => {
   });
 
   describe("getOllamaKVCacheConfig", () => {
-    it("returns q8_0 cache type", () => {
-      const config = getOllamaKVCacheConfig(131_072);
-      expect(config.OLLAMA_KV_CACHE_TYPE).toBe("q8_0");
-      expect(config.numCtx).toBe(131_072);
-    });
-
-    it("includes descriptive text", () => {
-      const config = getOllamaKVCacheConfig(256_000);
-      expect(config.description).toContain("q8_0");
-      expect(config.description).toContain("256K");
+    it("refuses local-model KV-cache configuration", () => {
+      expect(() => getOllamaKVCacheConfig(131_072)).toThrow(
+        /Local model KV-cache configuration is disabled/,
+      );
     });
   });
 
@@ -114,14 +114,10 @@ describe("Context Limits Registry", () => {
       expect(result.maxTokens).toBe(1_000_000);
     });
 
-    it("returns true when only Ollama is available (llama4-maverick has 1M context)", () => {
-      // Round 64 (2026-05-16): is1MContextAvailable (alias:
-      // isOpus1MAvailable) is now vendor-neutral. The Ollama
-      // registry includes llama4-maverick with documented 1M
-      // context, so an Ollama-only environment qualifies.
+    it("ignores disabled local providers", () => {
       const result = isOpus1MAvailable(new Set(["ollama"]));
-      expect(result.available).toBe(true);
-      expect(result.provider).toBe("ollama");
+      expect(result.available).toBe(false);
+      expect(result.provider).toBeNull();
     });
 
     it("returns false when no providers available", () => {

@@ -132,12 +132,11 @@ describe("public-tier fallback chain", () => {
     for await (const c of chain.query({ prompt: "hi" })) collected.push(c);
     expect(collected.length).toBe(1);
     expect(collected[0]?.type).toBe("error");
-    // Legacy-compat error format: keeps the `Free public tier rate-limit`
-    // prefix and the ANTHROPIC_API_KEY/Ollama guidance that user-facing
-    // surfaces (wotann doctor, CLI errors) parse for.
+    // The quarantined direct-call adapter still reports the supported
+    // authenticated remote setup path honestly.
     expect(String(collected[0]?.content)).toContain("Free public tier rate-limit");
-    expect(String(collected[0]?.content)).toContain("ANTHROPIC_API_KEY");
-    expect(String(collected[0]?.content)).toContain("Ollama");
+    expect(String(collected[0]?.content)).toContain("authenticated remote");
+    expect(String(collected[0]?.content)).not.toContain("Ollama");
     expect(String(collected[0]?.content)).toContain("a, b"); // both adapters listed as tried
   });
 

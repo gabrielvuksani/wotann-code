@@ -5,24 +5,21 @@
  * Cross-encoders score (query, doc) PAIRS for relevance and are the
  * rerank standard after dense+sparse retrieval. OMEGA uses
  * `cross-encoder/ms-marco-MiniLM-L-6-v2` (Apache-2.0, ~90MB) via
- * onnxruntime-node. This module is the WOTANN port.
+ * a caller-injected session. Product runtime loading is disabled because
+ * WOTANN does not execute local models.
  *
  * Design notes:
  *
  *   1. ONNX runtime + model are OPTIONAL. The module surfaces two
  *      probe functions:
- *        - isOnnxRuntimeAvailable(): boolean — is the native runtime
- *          importable?
+ *        - isOnnxRuntimeAvailable(): boolean — always false while local
+ *          model execution is disabled.
  *        - isMiniLmModelAvailable(path?): boolean — is the specific
  *          model file on disk?
  *      Callers (store.ts, temprSearch) use these to decide whether
  *      to wire the ONNX session or stay on M4's heuristic encoder.
  *
- *   2. Model files are LARGE (~90MB) and NEVER committed. A dedicated
- *      `scripts/download-minilm.mjs` (like the LongMemEval script)
- *      handles opt-in download into `.wotann/models/`. The companion
- *      `vocab.txt` (~226KB BERT WordPiece vocab) is downloaded by the
- *      same script and lives next to the model file.
+ *   2. Historical model-file probes remain for compatibility tests only.
  *
  *   3. Honest fallback: if the session throws during rerank, we fall
  *      back to the M4 heuristic encoder per-batch. The caller gets
@@ -44,14 +41,12 @@
  *      that auto-falls-back to byte-level when vocab.txt is missing.
  *
  *   5. Injection: the `session` config accepts any object conforming
- *      to the OnnxSession interface. Tests use a mock; production
- *      uses onnxruntime-node's `InferenceSession`. The interface is
- *      intentionally NARROW so other runtimes (WebGL, ORT WebAssembly)
- *      can be swapped without touching callers.
+ *      to the OnnxSession interface. Tests use a mock; product runtime
+ *      intentionally NARROW so tests can exercise deterministic injection
+ *      without shipping a native local-model runtime.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import {
   createHeuristicCrossEncoder,
   type CrossEncoder,
@@ -59,12 +54,10 @@ import {
   type CrossEncoderHit,
 } from "./cross-encoder.js";
 
-const require = createRequire(import.meta.url);
-
 // ── Types ──────────────────────────────────────────────
 
 /**
- * Narrow interface over onnxruntime-node's InferenceSession. We only
+ * Narrow interface over the historical ONNX session shape. We only
  * need `run(feeds)` returning output tensors keyed by output name.
  * This lets tests mock the session without dragging in the native
  * runtime.
@@ -98,7 +91,7 @@ export interface OnnxCrossEncoderConfig {
   /**
    * ONNX inference session. When undefined, rerank() ALWAYS falls back
    * to the M4 heuristic encoder. Pass a real session (from
-   * onnxruntime-node's InferenceSession.create()) for production.
+   * a caller-injected compatible object) for deterministic tests.
    */
   readonly session?: OnnxSession;
   /** Override the input tokenizer. Default: tokenizePair. */
@@ -111,22 +104,11 @@ export interface OnnxCrossEncoderConfig {
 
 // ── Availability probes ───────────────────────────────
 
-let ortProbeCache: boolean | null = null;
-
 /**
- * Is onnxruntime-node loadable in this process? Cached. Does NOT
- * require a model file — only that the native runtime binary is
- * available. Callers still need to verify the model file separately.
+ * Local ONNX runtime loading is disabled in the WOTANN trust layer.
  */
 export function isOnnxRuntimeAvailable(): boolean {
-  if (ortProbeCache !== null) return ortProbeCache;
-  try {
-    require("onnxruntime-node");
-    ortProbeCache = true;
-  } catch {
-    ortProbeCache = false;
-  }
-  return ortProbeCache;
+  return false;
 }
 
 /**
@@ -151,8 +133,7 @@ function defaultModelPath(): string {
 
 /**
  * Default vocab path. Lives next to the model file so a single
- * `download-minilm.mjs` call provisions both. ~226KB plain text,
- * one token per line (BERT vocab.txt format).
+ * model assets. ~226KB plain text, one token per line (BERT vocab.txt format).
  */
 function defaultVocabPath(): string {
   return `${process.cwd()}/.wotann/models/ms-marco-MiniLM-L-6-v2.vocab.txt`;
@@ -685,29 +666,17 @@ export function createOnnxCrossEncoder(config: OnnxCrossEncoderConfig): CrossEnc
 // ── Loader for real MiniLM session ────────────────────
 
 /**
- * Load the ms-marco-MiniLM-L-6-v2 ONNX model into an
- * onnxruntime-node session. Returns undefined if the runtime or the
- * model file is missing. Callers SHOULD handle undefined by calling
- * `createOnnxCrossEncoder({})` (no session → heuristic fallback).
+ * Historical MiniLM loader compatibility surface. Returns undefined because
+ * local model execution is disabled. Callers use `createOnnxCrossEncoder({})`
+ * for the deterministic heuristic fallback.
  *
- * This is an async loader — the caller awaits once at startup and
- * reuses the session across queries.
+ * Local model execution is disabled in the WOTANN trust layer. The loader
+ * remains as a compatibility surface until the subtraction milestone and
+ * fails closed before touching the native runtime or model file.
  */
 export async function loadMiniLmSession(modelPath?: string): Promise<OnnxSession | undefined> {
-  if (!isOnnxRuntimeAvailable()) return undefined;
-  const p = modelPath ?? defaultModelPath();
-  if (!isMiniLmModelAvailable(p)) return undefined;
-  try {
-    const ort = require("onnxruntime-node") as {
-      InferenceSession: {
-        create: (path: string) => Promise<OnnxSession>;
-      };
-    };
-    const session = await ort.InferenceSession.create(p);
-    return session;
-  } catch {
-    return undefined;
-  }
+  void modelPath;
+  return undefined;
 }
 
 // ── Helpers ───────────────────────────────────────────

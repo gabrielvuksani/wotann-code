@@ -68,7 +68,7 @@ export function createVerifierEngine(args: {
     //
     // Small-model amplifier: when the artifact carries an active modelId
     // we resolve the size tier and use the LARGER of (config rate,
-    // profile rate). A 4B local model with config.samplingRate=0.3 gets
+    // profile rate). A known 4B model with config.samplingRate=0.3 gets
     // bumped to 1.0 (tiny tier verifierSamplingRate); a claude-opus
     // turn keeps the config rate because large-tier profile is 0.3 and
     // the max stays at the user's higher choice. Never DOWNGRADES the

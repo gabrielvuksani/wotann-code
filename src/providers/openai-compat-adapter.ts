@@ -335,7 +335,7 @@ export function createOpenAICompatAdapter(config: OpenAICompatConfig): ProviderA
           }
           const message =
             config.provider === "public"
-              ? "Free public tier rate-limit hit (429). Set ANTHROPIC_API_KEY, GROQ_API_KEY, or install Ollama for higher limits — see `wotann doctor`."
+              ? "Legacy public tier rate-limit hit (429). Configure an authenticated remote subscription or API key — see `wotann doctor`."
               : `${config.provider} rate limit (429): ${upstreamBody.slice(0, 200)}`;
           yield {
             type: "error",

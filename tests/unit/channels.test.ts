@@ -247,7 +247,7 @@ describe("Multi-Channel Messaging (Phase 13)", () => {
       expect(adapter.sent).toEqual([{ channelId: "C1", content: "Follow-up", replyTo: "m1" }]);
     });
 
-    it("receives and responds to a webchat message end-to-end", async () => {
+    it("fails closed when the daemon webchat runtime authorizer is unavailable", async () => {
       cleanupDir = mkdtempSync(join(tmpdir(), "wotann-channels-"));
       const daemon = new KairosDaemon(join(cleanupDir, "logs"));
       const gateway = await daemon.startChannelGateway(
@@ -277,7 +277,7 @@ describe("Multi-Channel Messaging (Phase 13)", () => {
         const payload = await response.json() as { response: string };
 
         expect(response.ok).toBe(true);
-        expect(payload.response).toBe("Echo: Hello gateway");
+        expect(payload.response).toBe("denied: outbound_authorization_required");
       } finally {
         await gateway.disconnectAll();
       }

@@ -29,12 +29,11 @@ const NVIDIA_MODELS: readonly string[] = [
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { homedir, totalmem } from "node:os";
+import { homedir } from "node:os";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { discoverCodexModelsSync } from "./codex-models.js";
 import { discoverModelsForProviderSync } from "./model-discovery.js";
 import { claudeBinary } from "../utils/platform.js";
-import { resolveOllamaHost } from "./ollama-host.js";
 import type { ProviderAuth, ProviderName, ProviderStatus } from "../core/types.js";
 
 /**
@@ -138,160 +137,6 @@ function readCodexAuthPayload(
     return result;
   } catch {
     return null;
-  }
-}
-
-// ── Ollama Discovery ────────────────────────────────────────
-
-interface OllamaModel {
-  readonly name: string;
-  readonly size: number;
-  readonly modified_at: string;
-}
-
-interface OllamaListResponse {
-  readonly models: readonly OllamaModel[];
-}
-
-/**
- * Gemma 4 capability profile — used when Ollama reports a gemma4 model.
- * HumanEval 94.1%, Apache 2.0, native tool calling + vision + audio.
- */
-export const GEMMA4_CAPABILITIES = {
-  toolCalling: "native" as const,
-  vision: true,
-  audio: true,
-  contextWindow: 128_000,
-  codingTier: 1, // Tier 1 = best for coding
-  reasoningTier: 1,
-  multimodal: true,
-  license: "Apache-2.0",
-  variants: {
-    gemma4: { activeParams: "4.5B", ramQ4: "5GB", bestFor: "8GB+ Macs" },
-    "gemma4:e2b": { activeParams: "2.3B", ramQ4: "1.5GB", bestFor: "mobile/iPhone" },
-    "gemma4:26b": { activeParams: "3.8B (MoE)", ramQ4: "18GB", bestFor: "32GB+ Macs" },
-    "gemma4:31b": { activeParams: "31B", ramQ4: "20GB", bestFor: "64GB+ Macs" },
-  },
-} as const;
-
-/** Check if a model name is a Gemma 4 variant */
-export function isGemma4(modelName: string): boolean {
-  return modelName.startsWith("gemma4") || modelName.startsWith("gemma-4");
-}
-
-/**
- * Auto-select the best local model based on available system RAM.
- * Returns the recommended model identifier, variant, and a human-readable reason.
- */
-export function autoSelectLocalModel(): { model: string; variant: string; reason: string } {
-  const totalRAM = totalmem() / 1024 ** 3; // Convert bytes to GB
-  const rounded = Math.round(totalRAM);
-
-  if (totalRAM >= 32) {
-    return {
-      model: "gemma4:26b",
-      variant: "26b",
-      reason: `${rounded}GB RAM detected — using full 26B model`,
-    };
-  }
-  if (totalRAM >= 16) {
-    return {
-      model: "gemma4:e4b",
-      variant: "e4b",
-      reason: `${rounded}GB RAM — using efficient 4B model`,
-    };
-  }
-  if (totalRAM >= 8) {
-    return {
-      model: "gemma4:e4b",
-      variant: "e4b",
-      reason: `${rounded}GB RAM — using efficient 4B model (may be slow)`,
-    };
-  }
-  return {
-    model: "gemma3:2b",
-    variant: "2b",
-    reason: `${rounded}GB RAM — using smallest available model`,
-  };
-}
-
-export async function discoverOllamaModels(baseUrl?: string): Promise<readonly string[]> {
-  const resolvedBase = baseUrl ?? resolveOllamaHost();
-  return discoverOllamaModelsFromUrl(resolvedBase);
-}
-
-async function discoverOllamaModelsFromUrl(baseUrl: string): Promise<readonly string[]> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-
-    const response = await fetch(`${baseUrl}/api/tags`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-
-    if (!response.ok) return [];
-
-    const data = (await response.json()) as OllamaListResponse;
-    return data.models.map((m) => m.name);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Check whether Ollama is reachable at the given base URL.
- * Returns true when the /api/version endpoint responds.
- *
- * Round 9: callers omitting `baseUrl` get the env-resolved host so
- * setting OLLAMA_HOST=http://nas.local:11434 actually changes which
- * box the reachability check pings.
- */
-export async function isOllamaReachable(baseUrl?: string): Promise<boolean> {
-  const target = baseUrl ?? resolveOllamaHost();
-  return isOllamaReachableInner(target);
-}
-
-async function isOllamaReachableInner(baseUrl: string): Promise<boolean> {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
-    const res = await fetch(`${baseUrl}/api/version`, { signal: controller.signal });
-    clearTimeout(timeout);
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Auto-pull the default local model when Ollama is reachable but has no models
- * installed (S0-12). Non-blocking: returns immediately once the pull is
- * *initiated* so callers don't stall discovery. The chosen variant adapts to
- * available system RAM via `autoSelectLocalModel()`.
- *
- * Side effect: kicks off a streaming POST to /api/pull.
- */
-export async function autoPullDefaultLocalModel(
-  baseUrl: string = resolveOllamaHost(),
-): Promise<{ initiated: boolean; model: string; reason: string }> {
-  const { model, reason } = autoSelectLocalModel();
-  try {
-    // Fire the pull request; don't await the full stream — Ollama will continue
-    // downloading in the background.
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2000);
-    const res = await fetch(`${baseUrl}/api/pull`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: model, stream: false }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    return { initiated: res.ok || res.status === 202, model, reason };
-  } catch {
-    // AbortError is expected — the pull takes minutes, we just wanted to start it.
-    return { initiated: true, model, reason };
   }
 }
 
@@ -473,41 +318,6 @@ export async function discoverProviders(
     });
   }
 
-  // OLLAMA: Local (free) — Round 9: route through the single resolveOllamaHost().
-  const ollamaUrl = resolveOllamaHost();
-  const ollamaModels = await discoverOllamaModels(ollamaUrl);
-  if (ollamaModels.length > 0) {
-    providers.push({
-      provider: "ollama",
-      method: "local",
-      token: ollamaUrl,
-      billing: "free",
-      label: "Ollama Local",
-      transport: "chat_completions",
-      models: ollamaModels,
-    });
-  } else if (
-    process.env["WOTANN_AUTO_PULL_GEMMA"] !== "0" &&
-    (await isOllamaReachable(ollamaUrl))
-  ) {
-    // S0-12: Ollama is running but has no models installed. Kick off a
-    // background pull of the recommended default (sized to host RAM) so the
-    // user's first query doesn't fail with "no models available". Opt out via
-    // WOTANN_AUTO_PULL_GEMMA=0 when running in restricted environments.
-    const pulled = await autoPullDefaultLocalModel(ollamaUrl);
-    if (pulled.initiated) {
-      providers.push({
-        provider: "ollama",
-        method: "local",
-        token: ollamaUrl,
-        billing: "free",
-        label: `Ollama Local (pulling ${pulled.model}…)`,
-        transport: "chat_completions",
-        models: [pulled.model],
-      });
-    }
-  }
-
   // GOOGLE GEMINI: AI Studio API (generous free tier: 1.5M tokens/day for Flash)
   const geminiKey = process.env["GEMINI_API_KEY"] ?? process.env["GOOGLE_AI_API_KEY"];
   if (geminiKey) {
@@ -569,44 +379,6 @@ export async function discoverProviders(
   // through OpenRouter (`<vendor>/<model>` slugs) — see the
   // OpenRouter block below.
 
-  // PUBLIC FREE TIER (Pollinations.ai anonymous endpoint).
-  //
-  // Always appended last so users with no API keys still have a
-  // working chat path on first run. Pollinations.ai's
-  // text.pollinations.ai/openai endpoint serves OpenAI-compatible
-  // requests anonymously — verified 2026-05-01 against
-  // https://text.pollinations.ai/models which lists `openai-fast`
-  // (GPT-OSS 20B Reasoning LLM, OVH) under tier:"anonymous". The
-  // service explicitly states "Anonymous requests to
-  // text.pollinations.ai are NOT affected" by the legacy-API
-  // deprecation. No signup, no env var, no credit card.
-  //
-  // Rate limits: ~1 request/IP queued at a time on the legacy
-  // endpoint. 429s surface to the user via the openai-compat
-  // adapter's standard error path. When that happens we point them
-  // at Anthropic / Groq / Ollama for higher ceilings.
-  //
-  // Skip via WOTANN_DISABLE_PUBLIC=1 for offline / sandbox / test
-  // environments where the public endpoint is undesired.
-  if (process.env["WOTANN_DISABLE_PUBLIC"] !== "1") {
-    providers.push({
-      provider: "public",
-      method: "local",
-      // No bearer token. The openai-compat adapter detects an empty
-      // string and skips the Authorization header entirely.
-      token: "",
-      billing: "free",
-      label: "Public free tier (no signup)",
-      transport: "chat_completions",
-      // The "openai" model alias resolves to openai-fast on OVH at the
-      // anonymous tier. Other listed models (claude, mistral, gemini)
-      // require an API key, so we surface only the anonymous-eligible
-      // identifier here. Users override per-call via --model if they
-      // bring an enter.pollinations.ai key.
-      models: ["openai"],
-    });
-  }
-
   return providers;
 }
 
@@ -625,22 +397,17 @@ export function formatProviderStatus(
   }));
 }
 
-// ALL_PROVIDERS = the nine first-class entries (mirrors the
-// ProviderName union in src/core/types.ts). The picker, install
-// detection, and `wotann doctor` enumerate this list. The "public"
-// entry is the always-available Pollinations.ai anonymous tier so a
-// fresh install with no keys still reports a working chat path.
+// Picker-visible trust-layer processors. Legacy local-runtime and anonymous
+// public entries remain in subtraction-debt modules but are not advertised.
 const ALL_PROVIDERS: readonly ProviderName[] = [
   "anthropic",
   "openai",
   "codex",
   "copilot",
-  "ollama",
   "gemini",
   "huggingface",
   "nvidia",
   "openrouter",
-  "public",
 ];
 
 export function formatFullStatus(detected: readonly ProviderAuth[]): readonly ProviderStatus[] {

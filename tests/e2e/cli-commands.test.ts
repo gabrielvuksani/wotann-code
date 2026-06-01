@@ -107,15 +107,15 @@ describe("E2E: CLI Commands", { timeout: 90_000 }, () => {
       expect(existsSync(join(tempDir, ".wotann", "personas"))).toBe(true);
     });
 
-    it("wotann init --free configures Ollama-first", () => {
+    it("wotann init --free refuses local and anonymous model configuration", () => {
       const output = runCLI(["init", "--free"], tempDir);
 
-      expect(output).toContain("Free-tier setup");
-      expect(output).toContain("Ollama");
+      expect(output).toContain("BYO provider required");
+      expect(output).toContain("--free no longer configures local or anonymous model runtimes");
 
       const config = readFileSync(join(tempDir, ".wotann", "config.yaml"), "utf-8");
-      expect(config).toContain("ollama");
-      expect(config).toContain("q8_0");
+      expect(config).not.toContain("ollama");
+      expect(config).not.toContain("q8_0");
     });
 
     it("refuses to overwrite existing workspace", () => {
@@ -132,15 +132,16 @@ describe("E2E: CLI Commands", { timeout: 90_000 }, () => {
 
       expect(output).toContain("Provider Status");
       // Consolidation: 21 → 8 providers (anthropic, openai, codex,
-      // copilot, ollama, gemini, openrouter, huggingface). Long-tail
+      // copilot, gemini, nvidia, openrouter, huggingface). Long-tail
       // backends (mistral/deepseek/xai/groq/etc.) reachable through
       // OpenRouter's `<vendor>/<model>` slugs.
       expect(output).toContain("anthropic");
       expect(output).toContain("openai");
       expect(output).toContain("codex");
       expect(output).toContain("copilot");
-      expect(output).toContain("ollama");
+      expect(output).not.toContain("ollama");
       expect(output).toContain("gemini");
+      expect(output).toContain("nvidia");
       expect(output).toContain("openrouter");
       expect(output).toContain("huggingface");
     });
@@ -407,11 +408,10 @@ describe("E2E: CLI Commands", { timeout: 90_000 }, () => {
   });
 
   describe("wotann.local status", () => {
-    it("shows local model status and KV cache configuration", () => {
+    it("reports that local models are disabled", () => {
       const output = runCLI(["local", "status"], tempDir);
       expect(output).toContain("Local Model Status");
-      expect(output).toContain("KV cache");
-      expect(output).toContain("Ollama");
+      expect(output).toContain("Local models are disabled");
     });
   });
 

@@ -13,7 +13,10 @@
  *   - Default chain falls back to "docker,local" when no backend is given.
  */
 
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import {
   registerSandboxHandlers,
   type Handler,
@@ -65,6 +68,8 @@ function makeHandlers(): Map<string, Handler> {
   return handlers;
 }
 
+const allowSandboxAction = async () => ({ ok: true as const });
+
 describe("sandbox-rpc — registration", () => {
   it("registers both sandbox.list and sandbox.exec", () => {
     const handlers = makeHandlers();
@@ -88,7 +93,7 @@ describe("sandbox-rpc — registration", () => {
       const provider = new FakeProvider();
       const lifecycle = new SandboxSessionLifecycle({ provider, now: () => 100 });
       const handlers = new Map<string, Handler>();
-      registerSandboxHandlers(handlers, { lifecycle });
+      registerSandboxHandlers(handlers, { lifecycle, authorizeAction: allowSandboxAction });
       const exec = handlers.get("sandbox.session.exec")!;
 
       const first = (await exec({ sessionId: "s1", command: "echo one" })) as {
@@ -114,7 +119,7 @@ describe("sandbox-rpc — registration", () => {
       const provider = new FakeProvider();
       const lifecycle = new SandboxSessionLifecycle({ provider });
       const handlers = new Map<string, Handler>();
-      registerSandboxHandlers(handlers, { lifecycle });
+      registerSandboxHandlers(handlers, { lifecycle, authorizeAction: allowSandboxAction });
 
       await handlers.get("sandbox.session.exec")!({ sessionId: "s1", command: "echo one" });
       const changed = (await handlers.get("sandbox.session.exec")!({
@@ -144,6 +149,60 @@ describe("sandbox-rpc — registration", () => {
       await expect(
         handlers.get("sandbox.session.exec")!({ sessionId: "s", command: "echo", volumes: "bad" }),
       ).rejects.toMatchObject({ code: -32602 });
+    });
+
+    it("fails closed before persistent container execution when authorization is denied", async () => {
+      const provider = new FakeProvider();
+      const lifecycle = new SandboxSessionLifecycle({ provider });
+      const handlers = new Map<string, Handler>();
+      const authorizeAction = vi.fn(async () => ({ ok: false as const, error: "blocked-test" }));
+      registerSandboxHandlers(handlers, { lifecycle, authorizeAction });
+
+      await expect(
+        handlers.get("sandbox.session.exec")!({ sessionId: "s1", command: "echo blocked" }),
+      ).rejects.toThrow("blocked-test");
+      expect(provider.created).toBe(0);
+      expect(authorizeAction).toHaveBeenCalledWith({
+        tool: "sandbox.session.exec",
+        args: {
+          sessionId: "s1",
+          command: "echo blocked",
+          config: {
+            tier: "docker",
+            image: "node:20-slim",
+            memoryMb: 512,
+            cpuLimit: 1,
+            timeoutMs: 30_000,
+            networkPolicy: "none",
+            volumes: [],
+          },
+        },
+        cwd: process.cwd(),
+      });
+    });
+
+    it("fails closed before persistent container destruction when authorization is denied", async () => {
+      const provider = new FakeProvider();
+      const lifecycle = new SandboxSessionLifecycle({ provider });
+      const handlers = new Map<string, Handler>();
+      const authorizeAction = vi.fn(async (action: { readonly tool: string }) =>
+        action.tool === "sandbox.session.destroy"
+          ? { ok: false as const, error: "blocked-destroy" }
+          : { ok: true as const },
+      );
+      registerSandboxHandlers(handlers, { lifecycle, authorizeAction });
+      await handlers.get("sandbox.session.exec")!({ sessionId: "s1", command: "echo one" });
+
+      await expect(
+        handlers.get("sandbox.session.destroy")!({ sessionId: "s1" }),
+      ).rejects.toThrow("blocked-destroy");
+      expect(provider.destroyed).toEqual([]);
+      expect(lifecycle.list()).toHaveLength(1);
+      expect(authorizeAction).toHaveBeenLastCalledWith({
+        tool: "sandbox.session.destroy",
+        args: { sessionId: "s1" },
+        cwd: process.cwd(),
+      });
     });
   });
 });
@@ -228,7 +287,8 @@ describe("sandbox.exec — local backend execution (smoke)", () => {
   // a trivial command produces the expected envelope shape — not the
   // exact stdout, since output formatting depends on the host shell.
   it("runs a trivial echo command via the local backend", async () => {
-    const handlers = makeHandlers();
+    const handlers = new Map<string, Handler>();
+    registerSandboxHandlers(handlers, { authorizeAction: allowSandboxAction });
     const handler = handlers.get("sandbox.exec")!;
     const raw = await handler({ command: "echo hi", backend: "local" });
     const envelope = raw as {
@@ -247,4 +307,44 @@ describe("sandbox.exec — local backend execution (smoke)", () => {
     // local is always available so the composite must route to it.
     expect(envelope.routedTo === null || typeof envelope.routedTo === "string").toBe(true);
   }, 30_000);
+
+  it("fails closed before local execution when no taint authorizer is wired", async () => {
+    const root = mkdtempSync(join(tmpdir(), "wotann-sandbox-rpc-"));
+    const marker = join(root, "executed.txt");
+    try {
+      const handlers = makeHandlers();
+      await expect(
+        handlers.get("sandbox.exec")!({
+          command: `printf executed > "${marker}"`,
+          backend: "local",
+        }),
+      ).rejects.toThrow(/taint substrate is unavailable/i);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("binds authorization to the exact one-shot sandbox command", async () => {
+    const authorizeAction = vi.fn(async () => ({ ok: false as const, error: "blocked-test" }));
+    const handlers = new Map<string, Handler>();
+    registerSandboxHandlers(handlers, { authorizeAction });
+
+    await expect(
+      handlers.get("sandbox.exec")!({
+        command: "printf blocked",
+        backend: "local",
+        workingDir: "/tmp",
+      }),
+    ).rejects.toThrow("blocked-test");
+    expect(authorizeAction).toHaveBeenCalledWith({
+      tool: "sandbox.exec",
+      args: {
+        command: "printf blocked",
+        backend: "local",
+        workingDir: "/tmp",
+      },
+      cwd: "/tmp",
+    });
+  });
 });

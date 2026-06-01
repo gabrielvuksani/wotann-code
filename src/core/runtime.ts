@@ -225,6 +225,7 @@ import {
   createProviderInfrastructure,
   type ProviderInfrastructure,
 } from "../providers/registry.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { HookEngine } from "../hooks/engine.js";
 import { registerBuiltinHooks, clearReadTrackingForSession } from "../hooks/built-in.js";
 import { ActiveMemoryEngine } from "../memory/active-memory.js";
@@ -335,6 +336,19 @@ import {
 import type { ContextCapabilityProfile } from "../context/window-intelligence.js";
 import { FileFreezer } from "../security/file-freeze.js";
 import { SecretScanner } from "../security/secret-scanner.js";
+import { ApprovalBinder } from "../security/approval-binding.js";
+import type { TaintDecisionBroker } from "../security/approval-queue-decision-broker.js";
+import { HashAuditChain } from "../security/hash-audit-chain.js";
+import {
+  ProvenanceTracker,
+  type RegisterSourceInput,
+  type SourceSummary,
+} from "../security/provenance-tracker.js";
+import {
+  TaintApprovalCoordinator,
+  type TaintAuthorizationResult,
+} from "../security/taint-approval-coordinator.js";
+import type { TaintAction } from "../security/taint-receipt.js";
 import { ProactiveMemoryEngine } from "../memory/proactive-memory.js";
 import { ConversationBranchManager } from "./conversation-branching.js";
 import { CrossSessionLearner } from "../learning/cross-session.js";
@@ -420,6 +434,7 @@ import {
 } from "../autopilot/completion-oracle.js";
 import type { CompletionCriterion, VerificationEvidence } from "../autopilot/types.js";
 import { TaskDelegationManager } from "../orchestration/task-delegation.js";
+import { randomBytes } from "node:crypto";
 
 // Phase E: Auto-features
 import { AutoClassifier } from "../security/auto-classifier.js";
@@ -534,7 +549,6 @@ import {
   type ReplayBudget,
   type ReplayResult,
 } from "../context/context-replay.js";
-import { TurboQuantEngine } from "../context/ollama-kv-compression.js";
 import { VirtualContextManager } from "../context/virtual-context.js";
 
 // Intelligence
@@ -680,8 +694,8 @@ export interface RuntimeConfig {
   /**
    * Provider to use when discovery hasn't run yet and the user hasn't
    * picked one. Historically hardcoded to "anthropic" throughout the
-   * codebase; S1-16/17/18 make this configurable so free-tier users (who
-   * may only have Gemini or a local Ollama model) don't get error
+   * codebase; S1-16/17/18 make this configurable so users with a keyed
+   * remote free tier such as Gemini don't get error
    * chunks attributed to a provider they haven't configured.
    */
   readonly defaultProvider?: ProviderName;
@@ -972,6 +986,17 @@ function scalarParam(value: unknown): string | undefined {
   return undefined;
 }
 
+function snapshotRuntimeToolInput<T>(input: T): T {
+  return freezeRuntimeToolSnapshot(structuredClone(input));
+}
+
+function freezeRuntimeToolSnapshot<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const nested of Object.values(value)) freezeRuntimeToolSnapshot(nested, seen);
+  return Object.freeze(value);
+}
+
 function executeComputerUseAction(input: Record<string, unknown>): SafeBashDesktopResult {
   const action = typeof input["action"] === "string" ? input["action"] : "";
   const normalized = action.replace(/_/g, "-");
@@ -1182,6 +1207,11 @@ export class WotannRuntime {
   // ── Previously wired subsystems ──
   private fileFreezer: FileFreezer;
   private secretScanner: SecretScanner;
+  private taintTracker!: ProvenanceTracker;
+  private taintBinder!: ApprovalBinder;
+  private taintAuditChain!: HashAuditChain;
+  private taintCoordinator!: TaintApprovalCoordinator;
+  private taintDecisionBroker: TaintDecisionBroker | undefined;
   private proactiveMemory: ProactiveMemoryEngine;
   private activeMemory: ActiveMemoryEngine;
   /**
@@ -1233,7 +1263,6 @@ export class WotannRuntime {
   private autonomousContextManager: AutonomousContextManager;
   // Context
   private contextShardManager: ContextShardManager;
-  private turboQuantEngine: TurboQuantEngine;
   private virtualContextManager: VirtualContextManager;
   // Core (conversation tree + command history)
   private conversationTree: ConversationTree;
@@ -1596,14 +1625,14 @@ export class WotannRuntime {
     // S1-16: resolve the default provider honestly — explicit config wins,
     // then env/YAML discovery, then `null` meaning "no provider configured
     // yet". ContextWindowIntelligence needs a concrete provider for its
-    // budget tables, so when nothing is known we use "ollama" as the safest
-    // fallback (local, free, conservative default context window). The
+    // budget tables, so when nothing is known we use "codex" as a remote
+    // subscription-shaped bootstrap profile. The
     // adaptToProvider() call at query time replaces this with the real
     // provider once discovery resolves.
     const bootstrapProvider: ProviderName =
       config.defaultProvider ??
       (resolveDefaultProvider()?.provider as ProviderName | undefined) ??
-      "ollama";
+      "codex";
     this.contextIntelligence = new ContextWindowIntelligence(bootstrapProvider);
 
     // Initialize per-file edit tracker (benchmark engineering: warn at 4, block at 8)
@@ -1631,6 +1660,7 @@ export class WotannRuntime {
     // provider is resolved per-query by the router — but it flows into
     // telemetry and UI attribution, so honour the resolved default.
     this.session = createSession(bootstrapProvider, config.defaultModel ?? "auto");
+    this.resetTaintSubstrate();
 
     // Initialize memory store (if enabled)
     if (isMemoryEnabled(config)) {
@@ -1836,7 +1866,15 @@ export class WotannRuntime {
     this.symbolOperations = new SymbolOperations({ workspaceRoot: config.workingDir });
 
     // Unified dispatch plane: single entry point for all channel communication
-    this.dispatchPlane = new UnifiedDispatchPlane();
+    this.dispatchPlane = new UnifiedDispatchPlane({ requireOutboundAuthorization: true });
+    this.dispatchPlane.setOutboundAuthorizer(async (payload) => {
+      const result = await this.authorizeTaintAction({
+        tool: "Message",
+        args: payload,
+        cwd: this.config.workingDir,
+      });
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+    });
 
     // Arena leaderboard: tracks blind model comparison wins/losses
     this.arenaLeaderboard = new ArenaLeaderboard();
@@ -1872,8 +1910,6 @@ export class WotannRuntime {
     // Context sharding: topic-based conversation partitioning
     this.contextShardManager = new ContextShardManager();
 
-    // TurboQuant: KV cache compression for local models (Ollama)
-    this.turboQuantEngine = new TurboQuantEngine();
 
     // Virtual context: make small windows feel larger via archiving
     this.virtualContextManager = new VirtualContextManager();
@@ -2615,12 +2651,13 @@ export class WotannRuntime {
       // SB-NEW-3 fix: prefer user-specified bootstrap provider (config.defaultProvider
       // or WOTANN_DEFAULT_PROVIDER env, captured in this.session.provider during the
       // constructor) over the arbitrary first-discovered provider. Without this guard
-      // `WOTANN_DEFAULT_PROVIDER=ollama` got silently overridden to whichever provider
+      // a configured remote provider got silently overridden to whichever provider
       // discovery returned first (typically "anthropic" by priority).
       const userPreferred = providers.find((p) => p.provider === this.session.provider);
       const chosen = userPreferred ?? providers[0];
       if (chosen) {
         this.session = createSession(chosen.provider, chosen.models[0] ?? "auto");
+        this.resetTaintSubstrate();
         this.contextIntelligence.adaptToProvider(this.session.provider, this.session.model);
       }
     }
@@ -2807,6 +2844,7 @@ export class WotannRuntime {
 
     // Wire the dispatch plane to route messages through the runtime query pipeline
     this.dispatchPlane.setMessageHandler(async (msg) => {
+      this.registerInboundTaintSource(msg.content);
       let response = "";
       for await (const chunk of this.query({
         prompt: msg.content,
@@ -2871,6 +2909,17 @@ export class WotannRuntime {
    * 11. Cost tracking + session update
    */
   async *query(options: WotannQueryOptions): AsyncGenerator<StreamChunk> {
+    const taintSource = options.taintSource ?? {
+      kind: "inbound-message",
+      integrity: "untrusted",
+    };
+    this.registerTaintSource({
+      kind: taintSource.kind,
+      content: options.prompt,
+      integrity: taintSource.integrity,
+      ...(taintSource.confidentiality ? { confidentiality: taintSource.confidentiality } : {}),
+    });
+
     // S1-16: attribute errors to the actual targeted provider, falling back
     // through config → discovered default → session provider (honest:
     // whatever the runtime bootstrapped with). Never hardcoded to Anthropic.
@@ -3239,26 +3288,6 @@ export class WotannRuntime {
         };
       }
 
-      // ── Step 4.6: TurboQuant — KV cache compression for local Ollama models ──
-      const activeProvider = options.provider ?? this.session.provider;
-      let turboQuantOllamaParams: {
-        numCtx: number;
-        kvCacheType: string;
-        flashAttention: boolean;
-      } | null = null;
-      if (activeProvider === "ollama") {
-        try {
-          const ollamaParams = this.turboQuantEngine.generateOllamaParams(
-            options.model ?? this.session.model,
-          );
-          if (ollamaParams.numCtx > 0) {
-            turboQuantOllamaParams = ollamaParams;
-          }
-        } catch {
-          /* TurboQuant failed — continue without compression */
-        }
-      }
-
       // ── Step 5: Intelligence amplification ──
       // Small-model wire: rebuild the amplifier per-turn against the
       // ACTIVE model so a 4B Gemma gets mandatoryRetrieval + 1.5x
@@ -3414,6 +3443,7 @@ export class WotannRuntime {
       try {
         const queued: readonly PendingMessage[] = this.messageQueue.drain();
         if (queued.length > 0) {
+          for (const message of queued) this.registerUserTaintSource(message.content);
           const queuedAsMessages: AgentMessage[] = queued.map((m) => ({
             role: "user" as const,
             content: m.content,
@@ -3928,7 +3958,6 @@ export class WotannRuntime {
         systemPrompt: privacySystemPrompt.content,
         tools: effectiveTools,
         reasoningEffort: reasoningEffortHint,
-        ...(turboQuantOllamaParams ? { ollamaParams: turboQuantOllamaParams } : {}),
         // Round 64 — pass merged media (raw `images` already ingested
         // above into VisionInput[]). Conditional spread so absent media
         // doesn't surface as a noisy `media: undefined`. The raw
@@ -4034,6 +4063,18 @@ export class WotannRuntime {
         };
 
         for await (const chunk of this.infra.bridge.query(attemptQueryOptions)) {
+          if (chunk.provider && isForbiddenTrustLayerProvider(chunk.provider)) {
+            yield {
+              type: "error" as const,
+              content:
+                `Provider "${chunk.provider}" is disabled in the WOTANN trust layer. ` +
+                "The runtime rejected a forbidden processor response.",
+              provider: chunk.provider,
+              model: chunk.model,
+              stopReason: "error" as const,
+            };
+            return;
+          }
           const previousResponseProvider = responseProvider;
           if (chunk.provider) responseProvider = chunk.provider;
           if (chunk.model && this.isModelUsableForProvider(responseProvider, chunk.model)) {
@@ -4366,11 +4407,31 @@ export class WotannRuntime {
             // streaming event format, or features the extracted
             // dispatcher doesn't yet support).
             if (toolName === "bash" && chunk.toolInput) {
-              const input = chunk.toolInput as Record<string, unknown>;
+              const gate = await this.authorizeRuntimeToolAction("bash", chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("Bash", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
+              const input = gate.action.args as Record<string, unknown>;
               const command =
                 typeof input["command"] === "string" ? (input["command"] as string) : "";
               const result = executeSafeBashDesktopCommand(command);
-              const sanitised = await this.fireToolResultReceivedHook("Bash", result.content);
+              const content = this.registerRuntimeToolOutput("bash", result.content);
+              const sanitised = await this.fireToolResultReceivedHook("Bash", content);
               yield {
                 type: "text" as const,
                 content: sanitised.content,
@@ -4389,10 +4450,30 @@ export class WotannRuntime {
             }
 
             if (toolName === "computer_use" && chunk.toolInput) {
-              const result = executeComputerUseAction(chunk.toolInput as Record<string, unknown>);
+              const gate = await this.authorizeRuntimeToolAction("computer_use", chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("computer_use", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
+              const result = executeComputerUseAction(gate.action.args as Record<string, unknown>);
+              const content = this.registerRuntimeToolOutput("computer_use", result.content);
               const sanitised = await this.fireToolResultReceivedHook(
                 "computer_use",
-                result.content,
+                content,
               );
               yield {
                 type: "text" as const,
@@ -4496,6 +4577,23 @@ export class WotannRuntime {
                 typeof input["maxDurationMs"] === "number"
                   ? Math.min(input["maxDurationMs"] as number, MONITOR_MAX_DURATION_MS)
                   : MONITOR_MAX_DURATION_MS;
+              const gate = await this.authorizeRuntimeToolAction("monitor", {
+                command,
+                args,
+                cwd,
+                maxDurationMs,
+              });
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook("monitor", gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
               let resultContent: string;
               if (!command) {
                 resultContent = `\n[monitor] Error: command is required\n`;
@@ -4536,6 +4634,7 @@ export class WotannRuntime {
                   resultContent = `\n[monitor] Error: ${msg}\n`;
                 }
               }
+              resultContent = this.registerRuntimeToolOutput("monitor", resultContent);
               const sanitised = await this.fireToolResultReceivedHook("monitor", resultContent);
               yield {
                 type: "text" as const,
@@ -4550,12 +4649,31 @@ export class WotannRuntime {
                 ? this.externalMcpTools.find((tool) => tool.name === toolName)
                 : undefined;
             if (externalMcpTool && chunk.toolInput) {
+              const gate = await this.authorizeRuntimeToolAction(toolName, chunk.toolInput);
+              if (!gate.ok) {
+                const sanitised = await this.fireToolResultReceivedHook(toolName, gate.content);
+                yield {
+                  type: "text" as const,
+                  content: sanitised.content,
+                  provider: chunk.provider ?? responseProvider,
+                  model: chunk.model ?? responseModel,
+                };
+                attemptContentParts.push(sanitised.content);
+                streamCheckpointStore.appendText(
+                  streamCheckpoint.id,
+                  sanitised.content,
+                  chunk.provider ?? responseProvider,
+                  chunk.model ?? responseModel,
+                );
+                recordToolTiming(false, sanitised.content);
+                continue;
+              }
               let resultContent: string;
               let success = true;
               try {
                 const mcpResult = await callMcpRuntimeTool(
                   externalMcpTool,
-                  chunk.toolInput as Record<string, unknown>,
+                  gate.action.args as Record<string, unknown>,
                 );
                 success = mcpResult.isError !== true;
                 const text = mcpResult.content
@@ -4568,6 +4686,7 @@ export class WotannRuntime {
                   err instanceof Error ? err.message : String(err)
                 }\n`;
               }
+              resultContent = this.registerRuntimeToolOutput(toolName, resultContent);
               const sanitised = await this.fireToolResultReceivedHook(toolName, resultContent);
               yield {
                 type: "text" as const,
@@ -4595,17 +4714,32 @@ export class WotannRuntime {
             // to the legacy 3-tool path when the bundle is unavailable.
             if (this.lspAgentTools && toolName && chunk.toolInput) {
               if (AGENT_LSP_TOOL_NAMES.includes(toolName)) {
+                const gate = await this.authorizeRuntimeToolAction(toolName, chunk.toolInput);
+                if (!gate.ok) {
+                  const sanitised = await this.fireToolResultReceivedHook(toolName, gate.content);
+                  yield {
+                    type: "text" as const,
+                    content: sanitised.content,
+                    provider: chunk.provider ?? responseProvider,
+                    model: chunk.model ?? responseModel,
+                  };
+                  continue;
+                }
                 try {
                   const result = await this.lspAgentTools.dispatch(
                     toolName,
-                    chunk.toolInput as Record<string, unknown>,
+                    gate.action.args as Record<string, unknown>,
                   );
                   const body = result.success
                     ? JSON.stringify(result.data)
                     : `Error: ${result.error ?? "unknown"}`;
-                  const sanitised = await this.fireToolResultReceivedHook(
+                  const content = this.registerRuntimeToolOutput(
                     toolName,
                     `\n[${toolName}] ${body}\n`,
+                  );
+                  const sanitised = await this.fireToolResultReceivedHook(
+                    toolName,
+                    content,
                   );
                   yield {
                     type: "text" as const,
@@ -5728,6 +5862,9 @@ export class WotannRuntime {
    * UI status bar) see the switch immediately.
    */
   setActiveProvider(provider: ProviderName, model: string): void {
+    if (isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`Provider "${provider}" is disabled in the WOTANN trust layer.`);
+    }
     const resolvedModel = this.isModelUsableForProvider(provider, model)
       ? model
       : (this.firstDiscoveredModelForProvider(provider) ?? "auto");
@@ -6616,6 +6753,7 @@ export class WotannRuntime {
       startedAt: new Date(session.startedAt),
       messages: [...session.messages],
     };
+    this.resetTaintSubstrate();
     this.syncMessageIndex();
     this.contextIntelligence.adaptToProvider(session.provider, session.model);
   }
@@ -6673,6 +6811,62 @@ export class WotannRuntime {
   }
   getSecretScanner(): SecretScanner {
     return this.secretScanner;
+  }
+
+  private resetTaintSubstrate(): void {
+    this.taintTracker = new ProvenanceTracker();
+    this.taintBinder = new ApprovalBinder(randomBytes(32));
+    this.taintAuditChain = new HashAuditChain();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(this.session.id)) {
+      throw new Error(`invalid taint audit session id: ${this.session.id}`);
+    }
+    const taintAuditDir = join(this.config.workingDir, ".wotann", "taint-audit");
+    const taintAuditPath = join(taintAuditDir, `${this.session.id}.json`);
+    if (existsSync(taintAuditPath)) {
+      const loaded = this.taintAuditChain.loadFromFile(taintAuditPath);
+      if (!loaded || this.taintAuditChain.getLength() === 0) {
+        throw new Error(`taint audit chain integrity check failed for session ${this.session.id}`);
+      }
+    }
+    this.taintCoordinator = new TaintApprovalCoordinator({
+      tracker: this.taintTracker,
+      binder: this.taintBinder,
+      auditChain: this.taintAuditChain,
+      persistAuditChain: () => {
+        mkdirSync(taintAuditDir, { recursive: true });
+        this.taintAuditChain.saveToFile(taintAuditPath);
+      },
+      ...(this.taintDecisionBroker ? { decisionBroker: this.taintDecisionBroker } : {}),
+    });
+  }
+
+  getTaintApprovalCoordinator(): TaintApprovalCoordinator {
+    return this.taintCoordinator;
+  }
+
+  getTaintAuditChain(): HashAuditChain {
+    return this.taintAuditChain;
+  }
+
+  getTaintSessionId(): string {
+    return this.session.id;
+  }
+
+  setTaintDecisionBroker(decisionBroker: TaintDecisionBroker | undefined): void {
+    this.taintDecisionBroker = decisionBroker;
+    this.taintCoordinator.setDecisionBroker(decisionBroker);
+  }
+
+  registerTaintSource(input: RegisterSourceInput): SourceSummary {
+    return this.taintCoordinator.registerSource(input);
+  }
+
+  registerUserTaintSource(content: string): SourceSummary {
+    return this.registerTaintSource({ kind: "user-input", content, integrity: "trusted" });
+  }
+
+  registerInboundTaintSource(content: string): SourceSummary {
+    return this.registerTaintSource({ kind: "inbound-message", content, integrity: "untrusted" });
   }
   getProactiveMemory(): ProactiveMemoryEngine {
     return this.proactiveMemory;
@@ -6787,15 +6981,89 @@ export class WotannRuntime {
    * the caller can fall through to its remaining inline branches
    * (bash / computer_use / monitor / LSP-agent-tools / etc.).
    */
+  private async authorizeRuntimeToolAction(
+    tool: string,
+    args: unknown,
+  ): Promise<
+    | {
+        readonly ok: true;
+        readonly action: TaintAction;
+        readonly authorization: TaintAuthorizationResult;
+      }
+    | { readonly ok: false; readonly content: string }
+  > {
+    const result = await this.authorizeTaintAction({
+      tool,
+      args,
+      cwd: this.config.workingDir,
+    });
+    if (!result.ok) {
+      return {
+        ok: false,
+        content: `\n[${tool}] Error: denied by taint policy: ${result.reason}\n`,
+      };
+    }
+    return result;
+  }
+
+  async authorizeTaintAction(input: TaintAction): Promise<
+    | {
+        readonly ok: true;
+        readonly action: TaintAction;
+        readonly authorization: TaintAuthorizationResult;
+      }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    const action = Object.freeze({
+      tool: input.tool,
+      args: snapshotRuntimeToolInput(input.args),
+      cwd: input.cwd,
+    });
+    const authorization = await this.taintCoordinator.authorize({
+      sessionId: this.session.id,
+      action,
+    });
+    if (!authorization.authorized) {
+      return {
+        ok: false,
+        reason: authorization.reason,
+      };
+    }
+    const verification = this.taintCoordinator.verifyExecution({ authorization, action });
+    if (!verification.ok) {
+      return {
+        ok: false,
+        reason: `execution verification failed: ${verification.reason}`,
+      };
+    }
+    return { ok: true, action, authorization };
+  }
+
+  private registerRuntimeToolOutput(
+    tool: string,
+    content: string,
+    kind: RegisterSourceInput["kind"] = "tool-output",
+  ): string {
+    try {
+      this.registerTaintSource({ kind, content, integrity: "untrusted" });
+      return content;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return `\n[${tool}] Error: tool executed but taint source registration failed; output withheld: ${detail}\n`;
+    }
+  }
+
   private async dispatchAndSanitizeRuntimeTool(
     toolName: string,
     toolInput: Record<string, unknown>,
     ctx: ToolDispatchContext,
     hookLabel: string,
   ): Promise<{ readonly content: string; readonly blocked: boolean } | null> {
+    const gate = await this.authorizeRuntimeToolAction(toolName, toolInput);
+    if (!gate.ok) return this.fireToolResultReceivedHook(hookLabel, gate.content);
     const dispatchResult = await dispatchRuntimeTool(
       toolName,
-      toolInput,
+      gate.action.args as Record<string, unknown>,
       {
         webFetch: this.webFetchTool,
         planStore: this.planStore,
@@ -6804,7 +7072,12 @@ export class WotannRuntime {
       ctx,
     );
     if (!dispatchResult) return null;
-    return this.fireToolResultReceivedHook(hookLabel, dispatchResult.content);
+    const content = this.registerRuntimeToolOutput(
+      toolName,
+      dispatchResult.content,
+      toolName === "web_fetch" || toolName === "x_search" ? "web-content" : "tool-output",
+    );
+    return this.fireToolResultReceivedHook(hookLabel, content);
   }
   getCanvasEditor(): CanvasEditor {
     return this.canvasEditor;
@@ -6910,9 +7183,6 @@ export class WotannRuntime {
   // Context
   getContextShardManager(): ContextShardManager {
     return this.contextShardManager;
-  }
-  getTurboQuantEngine(): TurboQuantEngine {
-    return this.turboQuantEngine;
   }
   getVirtualContextManager(): VirtualContextManager {
     return this.virtualContextManager;
@@ -8556,7 +8826,6 @@ export class WotannRuntime {
 
     const available = new Set(this.infra.bridge.getAvailableProviders());
     const preferredOrder: readonly ProviderName[] = [
-      "ollama",
       "huggingface",
       "openrouter",
       "openai",

@@ -148,4 +148,49 @@ describe("runtime provider adapter registry", () => {
     expect(result.loaded).toHaveLength(0);
     expect(result.skipped[0]?.reason).toContain("override");
   });
+
+  it("rejects anonymous and local runtime provider manifests", () => {
+    const root = makeRoot();
+    const capabilities = {
+      supportsToolCalling: true,
+      supportsVision: false,
+      supportsStreaming: true,
+      supportsThinking: false,
+      supportsComputerUse: false,
+      maxContextWindow: 8192,
+    };
+    writeManifest(root, "anonymousai", {
+      provider: "anonymousai",
+      label: "Anonymous AI",
+      baseUrl: "https://anonymous.invalid/v1",
+      auth: { type: "none" },
+      defaultModel: "anonymous/model",
+      models: ["anonymous/model"],
+      capabilities,
+    });
+    writeManifest(root, "ollama", {
+      provider: "ollama",
+      label: "Ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      auth: { type: "env", envKey: "OLLAMA_TOKEN" },
+      defaultModel: "qwen",
+      models: ["qwen"],
+      capabilities,
+    });
+
+    const result = loadRuntimeProviderDefaults({
+      root,
+      env: { OLLAMA_TOKEN: "forged" },
+    });
+
+    expect(result.loaded).toHaveLength(0);
+    expect(result.skipped).toContainEqual({
+      name: "anonymousai",
+      reason: "unauthenticated provider endpoints are disabled",
+    });
+    expect(result.skipped).toContainEqual({
+      name: "ollama",
+      reason: "provider is disabled in the WOTANN trust layer",
+    });
+  });
 });

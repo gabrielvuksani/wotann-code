@@ -49,18 +49,16 @@ describe("CostOracle", () => {
       expect(estimate.confidencePercent).toBe(0);
     });
 
-    it("returns zero cost for free-tier", () => {
-      const estimate = oracle.estimateTaskCost(
-        "classify this text",
-        "free",
-        "free-tier",
-      );
-
-      expect(estimate.estimatedCostUsd).toBe(0);
+    it("refuses disabled anonymous and local provider identifiers", () => {
+      for (const provider of ["free", "public", "ollama"]) {
+        expect(() => oracle.estimateTaskCost("classify this text", provider, "free-tier")).toThrow(
+          /disabled in the WOTANN trust layer/,
+        );
+      }
     });
 
-    it("returns zero cost for public, groq, and huggingface free tiers", () => {
-      for (const provider of ["public", "groq", "huggingface"] as const) {
+    it("returns zero cost for keyed remote free tiers", () => {
+      for (const provider of ["gemini", "groq", "cerebras", "huggingface"] as const) {
         const estimate = oracle.estimateTaskCost(
           "classify this text",
           provider,

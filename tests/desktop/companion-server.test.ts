@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,6 +13,22 @@ import {
 } from "../../src/desktop/companion-server.js";
 import { KairosRPCHandler } from "../../src/daemon/kairos-rpc.js";
 import { resetProviderService } from "../../src/providers/provider-service.js";
+
+describe("Companion screen export containment", () => {
+  it("keeps standalone remote screen capture disabled until milestone 3 binds a relay principal", async () => {
+    const server = new CompanionServer();
+
+    const result = await server.getRPCHandler().handle({
+      method: "screen.capture",
+      params: {},
+      id: "screen-export-disabled",
+    });
+
+    expect(result.result).toEqual({
+      error: "Remote screen export is disabled until the relay-blind session principal is wired.",
+    });
+  });
+});
 
 describe("PairingManager", () => {
   it("should generate pairing requests", () => {
@@ -377,6 +394,43 @@ describe("CompanionServer", () => {
         expect.objectContaining({ result: { content: "bridge response" } }),
       ]),
     );
+  });
+
+  it("routes remote desktop screen actions through the daemon bridge when available", async () => {
+    const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
+    const authToken = server.getAuthTokens().issue("session-screen", "ios-screen-device");
+    const bridgedMethods: string[] = [];
+    server.setBridgeRPCHandler({
+      handleMessage: async (raw: string) => {
+        const request = JSON.parse(raw) as { method: string; id: string };
+        bridgedMethods.push(request.method);
+        return {
+          jsonrpc: "2.0" as const,
+          id: request.id,
+          result: { success: false, error: "daemon-screen-sentinel" },
+        };
+      },
+    });
+    const sent: string[] = [];
+
+    await (
+      server as unknown as {
+        handleWebSocketMessage(ws: { send(payload: string): void }, raw: string): Promise<void>;
+      }
+    ).handleWebSocketMessage(
+      { send: (payload: string) => sent.push(payload) },
+      JSON.stringify({
+        jsonrpc: "2.0",
+        method: "screen.input",
+        id: "screen-bridge-1",
+        params: { authToken, action: "unknown-action", x: 1, y: 2 },
+      }),
+    );
+
+    expect(bridgedMethods).toEqual(["screen.input"]);
+    expect(JSON.parse(sent.at(-1) ?? "{}")).toMatchObject({
+      result: { success: false, error: "daemon-screen-sentinel" },
+    });
   });
 
   it("rejects bridged daemon RPC when a companion token impersonates another deviceId", async () => {
@@ -1125,6 +1179,7 @@ describe("CompanionServer", () => {
     const server = new CompanionServer({ host: "127.0.0.1", port: 3888 });
     const authToken = server.getAuthTokens().issue("session-ios", "ios-device");
     const sent: string[] = [];
+    const registerInboundTaintSource = vi.fn();
     const session = {
       id: "runtime-session",
       startedAt: new Date(),
@@ -1139,6 +1194,7 @@ describe("CompanionServer", () => {
 
     server.setRuntime({
       getSession: () => session,
+      registerInboundTaintSource,
       query: async function* () {
         session.totalTokens = 42;
         session.totalCost = 0.01;
@@ -1173,6 +1229,7 @@ describe("CompanionServer", () => {
         expect.objectContaining({ result: { content: "desktop reply", conversationId: "conversation-1" } }),
       ]),
     );
+    expect(registerInboundTaintSource).toHaveBeenCalledWith("hello daemon");
 
     const batch = await server.getRPCHandler().handle({
       method: "sync.messages",
@@ -1270,6 +1327,253 @@ describe("CompanionServer", () => {
       id: "test-1",
     });
     expect(pingResult.result).toHaveProperty("status", "ok");
+  });
+
+  it("gates legacy companion screen input before direct platform dispatch", async () => {
+    const server = new CompanionServer();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    server.setRuntime({
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "screen.input",
+      params: { action: "unknown-action", x: 1, y: 2 },
+      id: "screen-input-taint",
+    });
+
+    expect(result.result).toEqual({ success: false, error: "denied by taint policy: blocked-test" });
+    expect(authorizeTaintAction).toHaveBeenCalledWith({
+      tool: "computer_use",
+      args: { action: "unknown-action", x: 1, y: 2 },
+      cwd: process.cwd(),
+    });
+  });
+
+  it("binds legacy companion drag destination coordinates into taint authorization", async () => {
+    const server = new CompanionServer();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    server.setRuntime({
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "screen.input",
+      params: { action: "drag", x: 1, y: 2, endX: 30, endY: 40 },
+      id: "screen-input-drag-taint",
+    });
+
+    expect(result.result).toEqual({ success: false, error: "denied by taint policy: blocked-test" });
+    expect(authorizeTaintAction).toHaveBeenCalledWith({
+      tool: "computer_use",
+      args: { action: "drag", x: 1, y: 2, endX: 30, endY: 40 },
+      cwd: process.cwd(),
+    });
+  });
+
+  it("fails legacy companion screen input closed when the taint runtime is unavailable", async () => {
+    const server = new CompanionServer();
+
+    const result = await server.getRPCHandler().handle({
+      method: "screen.input",
+      params: { action: "click", x: 1, y: 2 },
+      id: "screen-input-no-runtime",
+    });
+
+    expect(result.result).toEqual({
+      success: false,
+      error: "runtime taint substrate is unavailable",
+    });
+  });
+
+  it("registers legacy companion clipboard text as inbound before denial", async () => {
+    const registerInboundTaintSource = vi.fn();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    const server = new CompanionServer();
+    server.setRuntime({
+      registerInboundTaintSource,
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "clipboard.inject",
+      params: { text: "remote clipboard text" },
+      id: "clipboard-inbound-taint",
+    });
+
+    expect(result.result).toEqual({ accepted: false, reason: "denied by taint policy: blocked-test" });
+    expect(registerInboundTaintSource).toHaveBeenCalledWith("remote clipboard text");
+  });
+
+  it("registers legacy companion keyboard text as inbound before denial", async () => {
+    const registerInboundTaintSource = vi.fn();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    const server = new CompanionServer();
+    server.setRuntime({
+      registerInboundTaintSource,
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "screen.keyboard",
+      params: { text: "remote keyboard text" },
+      id: "keyboard-inbound-taint",
+    });
+
+    expect(result.result).toEqual({ success: false, error: "denied by taint policy: blocked-test" });
+    expect(registerInboundTaintSource).toHaveBeenCalledWith("remote keyboard text");
+  });
+
+  it("denies legacy companion photos after registering inbound bytes but before writing", async () => {
+    const previousHome = process.env["WOTANN_HOME"];
+    const wotannHome = mkdtempSync(join(tmpdir(), "wotann-companion-home-"));
+    const payload = Buffer.from("private camera bytes");
+    const content = payload.toString("utf8");
+    const contentSha256 = createHash("sha256").update(payload).digest("hex");
+    const registerInboundTaintSource = vi.fn();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    process.env["WOTANN_HOME"] = wotannHome;
+    const server = new CompanionServer();
+    server.setRuntime({
+      registerInboundTaintSource,
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    try {
+      const result = await server.getRPCHandler().handle({
+        method: "continuity.photo",
+        params: {
+          data: payload.toString("base64"),
+          deviceId: "phone-owner",
+          format: "jpeg",
+          sizeBytes: payload.length,
+        },
+        id: "photo-inbound-taint",
+      });
+
+      expect(result.result).toEqual({ accepted: false, reason: "denied by taint policy: blocked-test" });
+      expect(existsSync(join(wotannHome, "captures"))).toBe(false);
+      expect(registerInboundTaintSource).toHaveBeenCalledWith(content);
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "file.receive",
+        args: {
+          source: "continuity.photo",
+          deviceId: "phone-owner",
+          format: "jpeg",
+          sizeBytes: payload.length,
+          destination: expect.stringMatching(/captures\/continuity-.*\.jpg$/),
+          content,
+          contentSha256,
+        },
+        cwd: process.cwd(),
+      });
+    } finally {
+      if (previousHome === undefined) delete process.env["WOTANN_HOME"];
+      else process.env["WOTANN_HOME"] = previousHome;
+      rmSync(wotannHome, { recursive: true, force: true });
+    }
+  });
+
+  it("denies legacy companion file uploads after registering inbound bytes but before writing", async () => {
+    const filename = `taint-denied-${Date.now()}.txt`;
+    const targetPath = join(tmpdir(), "wotann-shared", filename);
+    const payload = Buffer.from("private uploaded bytes");
+    const content = payload.toString("utf8");
+    const contentSha256 = createHash("sha256").update(payload).digest("hex");
+    const registerInboundTaintSource = vi.fn();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "blocked-test",
+    }));
+    rmSync(targetPath, { force: true });
+    const server = new CompanionServer();
+    server.setRuntime({
+      registerInboundTaintSource,
+      authorizeTaintAction,
+      getWorkingDir: () => process.cwd(),
+    } as any);
+
+    const result = await server.getRPCHandler().handle({
+      method: "file",
+      params: {
+        filename,
+        dataBase64: payload.toString("base64"),
+        mimeType: "text/plain",
+      },
+      id: "file-upload-inbound-taint",
+    });
+
+    expect(result.result).toEqual({ accepted: false, reason: "denied by taint policy: blocked-test" });
+    expect(existsSync(targetPath)).toBe(false);
+    expect(registerInboundTaintSource).toHaveBeenCalledWith(content);
+    expect(authorizeTaintAction).toHaveBeenCalledWith({
+      tool: "file.receive",
+      args: { filename, mimeType: "text/plain", content, contentSha256 },
+      cwd: process.cwd(),
+    });
+  });
+
+  it("denies legacy companion file.get before returning protected workspace bytes", async () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), "wotann-companion-workspace-"));
+    const secretPath = join(workspaceDir, ".env");
+    const secret = "OPENAI_API_KEY=sk-legacy-companion-secret-1234567890";
+    const contentSha256 = createHash("sha256").update(secret).digest("hex");
+    writeFileSync(secretPath, secret, "utf8");
+    const registerTaintSource = vi.fn();
+    const authorizeTaintAction = vi.fn(async () => ({
+      ok: false as const,
+      reason: "private external blocked",
+    }));
+    const server = new CompanionServer();
+    server.setRuntime({
+      registerTaintSource,
+      authorizeTaintAction,
+      getWorkingDir: () => workspaceDir,
+    } as any);
+
+    try {
+      const result = await server.getRPCHandler().handle({
+        method: "file.get",
+        params: { path: secretPath },
+        id: "file-get-secret",
+      });
+
+      expect(result.result).toEqual({ error: "denied by taint policy: private external blocked" });
+      expect(JSON.stringify(result)).not.toContain(secret);
+      expect(registerTaintSource).toHaveBeenCalledWith({
+        kind: "workspace-file",
+        content: secret,
+        integrity: "untrusted",
+        metadata: { filePath: secretPath },
+      });
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "file.send",
+        args: { filePath: secretPath, content: secret, contentSha256 },
+        cwd: workspaceDir,
+      });
+    } finally {
+      rmSync(workspaceDir, { recursive: true, force: true });
+    }
   });
 
   it("returns honest provider metadata from the legacy providers RPC", async () => {

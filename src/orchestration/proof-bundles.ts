@@ -55,9 +55,10 @@ export interface AutonomousProofBundle {
       /**
        * Provenance of these checks. "self-reported" = copied from the agent's
        * own cycle result — a CLAIM, not an independently reproduced result. A
-       * green check is a claim, not proof (verify-by-reproduction, V7); a future
-       * verdict re-runs these in a separate trust boundary and reports a
-       * "reproduced" source instead.
+       * green check is a claim, not proof (verify-by-reproduction, V7). The
+       * autonomous CLI subsequently re-runs checks in an isolated verifier
+       * worktree; persisting that verdict here and adding a hardened container
+       * boundary remain follow-up work.
        */
       readonly source: "self-reported";
       readonly testsPass: boolean;

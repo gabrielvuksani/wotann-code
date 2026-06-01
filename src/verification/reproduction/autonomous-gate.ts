@@ -36,10 +36,11 @@ export interface AutonomousReproduceOutput {
 }
 
 /**
- * Full production composition: prepare an isolated checkout (the separate trust
- * boundary), reproduce the claimed result inside it, decide enforcement, and
- * ALWAYS clean up the worktree. A failed checkout => infra-error (never an
- * auto-pass — we couldn't verify, so we don't silently allow).
+ * Full production composition: prepare an isolated verifier worktree, reproduce
+ * the claimed result inside it, decide enforcement, and ALWAYS clean up the
+ * worktree. The current exec runner replays on the same host; container
+ * isolation remains deferred hardening. A failed checkout => infra-error (never
+ * an auto-pass — we couldn't verify, so we don't silently allow).
  */
 export async function reproduceAutonomousRun(
   input: AutonomousReproduceInput,

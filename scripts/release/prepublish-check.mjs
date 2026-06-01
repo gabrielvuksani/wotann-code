@@ -8,11 +8,11 @@
  *   2. dist/index.js exists, is > 0 bytes, and has '#!/usr/bin/env node' shebang
  *   3. dist/index.js is NOT a shim — it must contain actual bundled code
  *      (heuristic: > 10 KB, references 'wotann' or 'WOTANN' at least once)
- *   4. All 19 provider adapters export their factory/entry types from dist/providers
+ *   4. All trust-layer provider adapters are represented in dist/providers
  *   5. No .env or credentials.json in the tarball contents
  *   6. The version isn't already published (npm view returns 404 or older)
  *   7. README + LICENSE files are present
- *   8. Version in dist/index.js VERSION const matches package.json version
+ *   8. dist/index.js either pins VERSION or retains the package.json resolver
  *
  * Exit codes:
  *   0 — all gates pass
@@ -29,8 +29,7 @@ const ROOT = resolve(process.cwd());
 const errors = [];
 const warnings = [];
 
-// The set of provider adapters expected in dist/providers. Matches the 19
-// `case "<provider>":` branches in src/providers/registry.ts. These are the
+// The set of trust-layer provider adapters expected in dist/providers. These are the
 // registry-level providers — each must have at least one adapter file in
 // the built dist/providers directory.
 // Providers actually compiled into dist/providers/registry.js. The gate
@@ -44,10 +43,10 @@ const EXPECTED_PROVIDERS = [
   "openai",
   "codex",
   "copilot",
-  "ollama",
-  "free",
   "gemini",
   "huggingface",
+  "openrouter",
+  "nvidia",
   "mistral",
   "deepseek",
   "perplexity",
@@ -135,7 +134,7 @@ async function main() {
     }
   }
 
-  // ── Gate 4: All 19 provider adapters present in dist ─────────────
+  // ── Gate 4: Trust-layer provider adapters present in dist ─────────
   // The registry module (dist/providers/registry.js) holds the canonical
   // switch-case branch for every provider. We verify every expected
   // provider name appears as a quoted string in that bundle — the
@@ -269,9 +268,10 @@ async function main() {
     });
   }
 
-  // ── Gate 8: VERSION const in dist/index.js matches package.json ──
+  // ── Gate 8: VERSION contract in dist/index.js matches package.json ─
   if (distContent.length > 0) {
-    // Look for `const VERSION = "<x.y.z>"` pattern that we ship in src/index.ts.
+    // SEA bundling can replace VERSION with a literal. The regular TypeScript
+    // build intentionally keeps an IIFE that reads package.json at runtime.
     const versionMatch = distContent.match(/const\s+VERSION\s*=\s*["']([^"']+)["']/);
     if (versionMatch) {
       const distVersion = versionMatch[1];
@@ -281,10 +281,14 @@ async function main() {
           message: `dist/index.js VERSION const (${distVersion}) does not match package.json version (${pkg.version}) — rebuild required`,
         });
       }
-    } else {
+    } else if (
+      !/const\s+VERSION\s*=\s*\(\(\)\s*=>\s*\{/.test(distContent) ||
+      !/pkg\.version/.test(distContent)
+    ) {
       warnings.push({
         gate: "version-in-sync",
-        message: "could not locate VERSION const in dist/index.js — bundle may be transformed in unexpected ways",
+        message:
+          "could not locate a literal VERSION or the package.json VERSION resolver in dist/index.js — bundle may be transformed in unexpected ways",
       });
     }
   }

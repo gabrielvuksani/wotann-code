@@ -21,7 +21,7 @@
  *     from a static config — so the picker shows models the user
  *     actually has access to (the OpenClaw bug #28254 lesson).
  *   - Each entry renders as `<provider>/<model>` for OpenRouter-style
- *     disambiguation; selecting "ollama/gemma4:latest" produces both
+ *     disambiguation; selecting "openrouter/anthropic/claude-sonnet" produces both
  *     the provider switch and the model id.
  *   - Search box filters via fuzzy substring matching identical to
  *     HistoryPicker so the search semantics are uniform.
@@ -45,6 +45,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import type { ProviderName } from "../../core/types.js";
 import type { ProviderStatus } from "../../core/types.js";
+import { isForbiddenTrustLayerProvider } from "../../providers/fallback-chain.js";
 import { glyph } from "../theme/tokens.js";
 import { useThemeTone } from "../theme/context.js";
 import { Card, KeyHintBar } from "./primitives/index.js";
@@ -133,7 +134,7 @@ function fuzzyScore(candidate: string, query: string): number {
  *   1. Unavailable providers contribute zero rows (no auth = no
  *      models — can't pick what we can't reach).
  *   2. Non-first-class providers contribute zero rows (per the
- *      consolidation: anthropic/openai/codex/ollama/openrouter/
+ *      consolidation: anthropic/openai/codex/openrouter/
  *      gemini/copilot/huggingface only — see FIRST_CLASS_PROVIDERS
  *      in src/core/types.ts). Power users with niche keys (Mistral,
  *      Cerebras, etc.) still have those backends reachable through
@@ -151,6 +152,7 @@ function buildEntries(providers: readonly ProviderStatus[]): readonly ModelEntry
   const entries: ModelEntry[] = [];
   for (const provider of providers) {
     if (!provider.available) continue;
+    if (isForbiddenTrustLayerProvider(provider.provider)) continue;
     for (const model of provider.models) {
       entries.push({
         provider: provider.provider,

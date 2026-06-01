@@ -13,6 +13,7 @@ import type { FallbackEntry } from "../../src/providers/fallback-chain.js";
 const chain: readonly FallbackEntry[] = [
   { provider: "anthropic", available: true, rateLimited: false, isFree: false },
   { provider: "openai", available: true, rateLimited: false, isFree: false },
+  { provider: "gemini", available: true, rateLimited: false, isFree: true },
   { provider: "ollama", available: true, rateLimited: false, isFree: true },
 ];
 
@@ -74,10 +75,11 @@ describe("state-aware provider failover", () => {
     const decision = resolveStateAwareFailover(chain, [
       lane("anthropic", "exhausted"),
       lane("openai", "exhausted"),
-      lane("ollama", "exhausted"),
+      lane("gemini", "exhausted"),
+      lane("ollama", "active"),
     ]);
 
-    expect(decision.provider).toBe("ollama");
+    expect(decision.provider).toBe("gemini");
     expect(decision.reason).toBe("free-last-resort");
   });
 

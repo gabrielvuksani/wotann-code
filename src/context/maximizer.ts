@@ -18,7 +18,6 @@
  * - Codex    (codexplan):              400K tokens (subscription)
  * - Copilot  (gpt-4.1 / sonnet-4.7):   varies by upstream model
  * - Gemini   (2.5 Pro / 3.1 Pro):      1M tokens  (default)
- * - Ollama   (any installed model):    VRAM-dependent, model-dependent
  * - OpenRouter (200+ third-party models): discovered dynamically — see
  *     dynamic-discovery.ts for the live model list. Long-tail providers
  *     (deepseek, mistral, xai, etc.) reach WOTANN through this provider.
@@ -39,6 +38,7 @@ import {
   type TruncateResult,
 } from "./tool-arg-truncator.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "../providers/header-injection.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -67,8 +67,7 @@ export interface ProviderProbeConfig {
 
 // ── Provider Probe Configurations ────────────────────────
 
-// Probe configs for the 8 first-class providers in src/core/types.ts
-// (anthropic, openai, codex, copilot, ollama, openrouter, gemini, huggingface).
+// Probe configs for first-class remote providers in src/core/types.ts.
 // Long-tail providers reach WOTANN through openrouter and don't need direct
 // probe entries here.
 const PROVIDER_PROBES: readonly ProviderProbeConfig[] = [
@@ -104,11 +103,6 @@ const PROVIDER_PROBES: readonly ProviderProbeConfig[] = [
     maxTokensField: "max_tokens",
   },
   {
-    provider: "ollama",
-    headerOverrides: {},
-    maxTokensField: "num_ctx",
-  },
-  {
     provider: "openrouter",
     probeEndpoint: "https://openrouter.ai/api/v1/chat/completions",
     headerOverrides: {},
@@ -129,6 +123,7 @@ const PROVIDER_PROBES: readonly ProviderProbeConfig[] = [
  * This is the primary function — it returns the MOST the model can handle.
  */
 export function maximizeContext(model: string, provider: string): MaximizedContext {
+  assertRemoteProvider(provider);
   // Always request extended context
   const config = getModelContextConfig(model, provider, { enableExtendedContext: true });
   const probeConfig = PROVIDER_PROBES.find((p) => p.provider === provider);
@@ -162,12 +157,6 @@ export function maximizeContext(model: string, provider: string): MaximizedConte
     if (config.supportsPromptCaching) {
       recommendations.push("Enable context caching for 75% cost reduction on repeated prompts");
     }
-  }
-
-  // Ollama: depends on VRAM
-  if (provider === "ollama") {
-    recommendations.push("Set OLLAMA_KV_CACHE_TYPE=q8_0 for 2x context with same VRAM");
-    recommendations.push(`Use OLLAMA_NUM_CTX=${effectiveMax} to set context length`);
   }
 
   // Probe result confidence
@@ -208,19 +197,17 @@ export function maximizeAllProviders(
   //
   // openrouter and huggingface are intentionally absent from this static
   // map: their model lists are discovered dynamically at runtime via
-  // src/providers/dynamic-discovery.ts. ollama models are also installed
-  // locally per user, but a small probe set is kept here for headers/test
-  // hygiene; the live router calls /api/tags for the real list.
+  // src/providers/dynamic-discovery.ts.
   const providerModels: Record<string, readonly string[]> = {
     anthropic: ["claude-opus-4-7", "claude-sonnet-4-7", "claude-haiku-4-5"],
     openai: ["gpt-5.4", "gpt-5.3-codex", "gpt-4.1"],
     codex: ["codexplan", "codexspark", "codexmini"],
     gemini: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.1-pro-preview"],
-    ollama: ["qwen3-coder-next", "qwen3-coder:30b", "devstral:24b"],
     copilot: ["gpt-4.1", "claude-sonnet-4-7", "gpt-5"],
   };
 
   for (const provider of providers) {
+    if (isForbiddenTrustLayerProvider(provider)) continue;
     const models = providerModels[provider] ?? [];
     for (const model of models) {
       const key = `${provider}:${model}`;
@@ -280,13 +267,15 @@ export function getMaxContextBody(provider: string, model: string): Record<strin
         budget_tokens: Math.min(result.outputTokens, 128_000),
       };
     }
-  } else if (provider === "ollama") {
-    body["options"] = {
-      num_ctx: result.effectiveTokens,
-    };
   }
 
   return body;
+}
+
+function assertRemoteProvider(provider: string): void {
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`context-maximizer: ${provider} is disabled in the WOTANN trust layer`);
+  }
 }
 
 // ── Context Budget Planning ──────────────────────────────

@@ -102,22 +102,6 @@ export {
   type MemorySourceType,
 } from "./memory/store.js";
 export {
-  LocalEmbeddingModel,
-  createLocalEmbeddingModel,
-  createLocalEmbedder,
-  createLocalEmbeddingMetadata,
-  resolveLocalEmbeddingOptions,
-  clearLocalEmbeddingPipelineCache,
-  DEFAULT_LOCAL_EMBEDDING_MODEL,
-  DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
-  DEFAULT_LOCAL_EMBEDDING_CACHE_DIR,
-  DEFAULT_LOCAL_EMBEDDING_DEVICE,
-  type LocalEmbeddingMetadata,
-  type LocalEmbeddingOptions,
-  type LocalEmbeddingProgress,
-  type LocalEmbeddingWarmupResult,
-} from "./memory/local-embedding.js";
-export {
   chunkClaudeContextAst,
   indexClaudeContextAst,
   type ClaudeContextAstChunk,
@@ -925,7 +909,6 @@ export { InstinctSystem } from "./learning/instinct-system.js";
 export type { Instinct, DreamInstinct } from "./learning/types.js";
 
 // ── Infinite Context ────────────────────────────────────
-export { TurboQuantEngine, type TurboQuantConfig } from "./context/ollama-kv-compression.js";
 export {
   VirtualContextManager,
   type ActiveContext,
@@ -2670,38 +2653,6 @@ export {
   type PreviewValidationResult,
 } from "./intelligence/preview-loop.js";
 
-// ── Round 63 turn-23 — public-tier anonymous adapters ─────────────────
-//
-// Surface the round-63 free-tier adapters as a public API so external
-// consumers (extensions, plugins, the CLI's `wotann providers presets`
-// command) can discover them without spelunking the public-tier folder.
-// The chain is auto-built by registry.ts; this barrel is for direct use.
-export {
-  createPollinationsAdapter,
-  POLLINATIONS_BASE_URL,
-  POLLINATIONS_BUNDLED_ANONYMOUS_MODELS,
-  POLLINATIONS_CAPABILITIES,
-  type PublicTierAdapter,
-} from "./providers/public-tier/pollinations.js";
-export {
-  createLlm7Adapter,
-  LLM7_BASE_URL,
-  LLM7_BUNDLED_MODELS,
-  LLM7_DEFAULT_MODEL,
-  LLM7_CAPABILITIES,
-} from "./providers/public-tier/llm7.js";
-export {
-  createOvhCloudAdapter,
-  OVHCLOUD_BASE_URL,
-  OVHCLOUD_BUNDLED_MODELS,
-  OVHCLOUD_DEFAULT_MODEL,
-  OVHCLOUD_CAPABILITIES,
-} from "./providers/public-tier/ovhcloud.js";
-export { createHordeAdapter, HORDE_BASE_URL } from "./providers/public-tier/horde.js";
-export {
-  buildDefaultPublicTierChain,
-  createPublicTierFallbackChain,
-} from "./providers/public-tier/fallback-chain.js";
 export {
   loadRuntimeProviderDefaults,
   runtimeRegistrationsToDefaults,

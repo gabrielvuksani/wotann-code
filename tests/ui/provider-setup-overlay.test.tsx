@@ -29,6 +29,14 @@ const providers: readonly ProviderStatus[] = [
     label: "NVIDIA",
   },
   {
+    provider: "openrouter",
+    available: false,
+    authMethod: "api-key",
+    billing: "api-key",
+    models: [],
+    label: "OpenRouter",
+  },
+  {
     provider: "ollama",
     available: true,
     authMethod: "local",
@@ -46,6 +54,7 @@ describe("ProviderSetupOverlay", () => {
 
     expect(lastFrame()).toContain("Provider Forge");
     expect(lastFrame()).toContain("NVIDIA");
+    expect(lastFrame()).not.toContain("Ollama");
     stdin.write("nvapi-test");
     await tick();
 
@@ -77,7 +86,7 @@ describe("ProviderSetupOverlay", () => {
     expect(onSave).toHaveBeenCalledWith("nvidia", "nvapi-test");
   });
 
-  it("moves provider selection with arrow keys", async () => {
+  it("moves provider selection between remote providers", async () => {
     const onSave = vi.fn();
     const { stdin, lastFrame } = render(
       <ProviderSetupOverlay providers={providers} onSave={onSave} onCancel={() => {}} />,
@@ -88,7 +97,9 @@ describe("ProviderSetupOverlay", () => {
     // effect is registered, leaving the selection at index 0.
     await tick(40);
     stdin.write("\u001B[B");
-    await waitForFrame(lastFrame, (frame) => /▸\s+Ollama/.test(frame));
+    await waitForFrame(lastFrame, (frame) => /▸\s+OpenRouter/.test(frame));
+    stdin.write("sk-or-test");
+    await tick(40);
     stdin.write("\r");
     // Poll for onSave call up to ~400ms (CI sched-jitter defence).
     for (let i = 0; i < 10; i++) {
@@ -96,7 +107,7 @@ describe("ProviderSetupOverlay", () => {
       await tick(40);
     }
 
-    expect(onSave).toHaveBeenCalledWith("ollama", "");
+    expect(onSave).toHaveBeenCalledWith("openrouter", "sk-or-test");
   });
 
   it("opens model picker shortcut without saving", async () => {

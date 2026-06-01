@@ -111,7 +111,7 @@ fi
 # is obvious.
 log "preflight: ensuring $CJS_OUT runs under plain Node before SEA injection"
 if ! PREFLIGHT_OUT=$(node "$CJS_OUT" --version 2>&1); then
-  fail "BLOCKED-NATIVE-BINDINGS: '$CJS_OUT --version' failed under plain Node. Output: $PREFLIGHT_OUT. Likely cause: an external native binding (better-sqlite3, magika, onnxruntime-node) is missing or incompatible. Recommended fallback: ship via install.sh (npm install + postinstall) instead of SEA, or rebuild native bindings for this platform." 2
+  fail "BLOCKED-NATIVE-BINDINGS: '$CJS_OUT --version' failed under plain Node. Output: $PREFLIGHT_OUT. Likely cause: an external native binding (better-sqlite3 or magika) is missing or incompatible. Recommended fallback: ship via install.sh (npm install + postinstall) instead of SEA, or rebuild native bindings for this platform." 2
 fi
 if ! echo "$PREFLIGHT_OUT" | grep -qF "$VERSION"; then
   fail "preflight: '$CJS_OUT --version' did not print expected version $VERSION (got: $PREFLIGHT_OUT)" 2
@@ -281,7 +281,7 @@ else
   if ! bash "$SCRIPT_DIR_SEA/verify-binary.sh" "$ART" "$VERSION"; then
     # Clean up so no broken binary remains on disk to be tarred/uploaded.
     rm -f "$ART"
-    fail "BLOCKED-NATIVE-BINDINGS: binary failed smoke test. Preflight under plain Node passed, so the native bindings (better-sqlite3, magika, onnxruntime-node, sharp) likely cannot resolve from the SEA binary's working directory — or the injection didn't actually embed the blob. Recommended fallback: run scripts/release/pkg-bundle.sh or ship via install.sh." 4
+    fail "BLOCKED-NATIVE-BINDINGS: binary failed smoke test. Preflight under plain Node passed, so the native bindings (better-sqlite3, magika, sharp) likely cannot resolve from the SEA binary's working directory — or the injection didn't actually embed the blob. Recommended fallback: run scripts/release/pkg-bundle.sh or ship via install.sh." 4
   fi
   log "smoke-test PASS"
 fi

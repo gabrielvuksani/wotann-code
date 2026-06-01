@@ -1,19 +1,23 @@
 /**
  * Core agent bridge: routes prompts through the provider fallback chain.
  *
- * FALLBACK ARCHITECTURE (never degrade the model):
- *   preferred provider → other authenticated providers → free tier
+ * FALLBACK ARCHITECTURE:
+ *   preferred provider → other user-authenticated remote providers
  *
  * When a provider is rate-limited, the bridge walks the entire fallback chain
- * until it finds one that works. Free models (Ollama + community APIs) are the
- * ultimate safety net — the user always gets a response.
+ * until it finds one that works. Local runtimes and anonymous public endpoints
+ * are excluded: exhaustion is reported honestly instead of hidden behind a
+ * different processor.
  */
 
 import type { ProviderName, WotannQueryOptions } from "./types.js";
 import type { ProviderAdapter, StreamChunk, UnifiedQueryOptions } from "../providers/types.js";
 import { ModelRouter } from "../providers/model-router.js";
 import { RateLimitManager } from "../providers/rate-limiter.js";
-import { buildFallbackChain } from "../providers/fallback-chain.js";
+import {
+  buildFallbackChain,
+  isForbiddenTrustLayerProvider,
+} from "../providers/fallback-chain.js";
 import { augmentQuery, parseToolCallsFromText } from "../providers/capability-augmenter.js";
 import { AccountPool } from "../providers/account-pool.js";
 import { SemanticCache, bigramEmbedding } from "../memory/semantic-cache.js";
@@ -120,8 +124,8 @@ export class AgentBridge {
     this.rateLimiter = config.rateLimiter;
     this.accountPool = config.accountPool ?? null;
     // Empty-string sentinels: when caller omits these, the router/discovery
-    // path picks based on the actually-installed providers rather than
-    // forcing an Ollama+gemma fallback the user may not have installed.
+    // path picks based on the configured remote processors rather than
+    // forcing a legacy local-runtime fallback.
     this.defaultModel = config.defaultModel ?? "";
     this.defaultProvider = config.defaultProvider ?? ("" as ProviderName);
     this.onPreflightEstimate = config.onPreflightEstimate;
@@ -136,16 +140,39 @@ export class AgentBridge {
   /**
    * Stream a query through the agent bridge with full fallback chain.
    *
-   * On rate limit or error: walks through ALL authenticated providers,
-   * then falls to free tier as ultimate safety net.
+   * On rate limit or error: walks through configured authenticated remote
+   * providers and reports honest exhaustion when none can answer.
    */
   async *query(options: WotannQueryOptions): AsyncGenerator<StreamChunk> {
     const startTime = Date.now();
+
+    if (options.provider && isForbiddenTrustLayerProvider(options.provider)) {
+      yield {
+        type: "error",
+        content:
+          `Provider "${options.provider}" is disabled in the WOTANN trust layer. ` +
+          "Configure a user-authenticated remote subscription or API-key provider.",
+        provider: options.provider,
+        stopReason: "error",
+      };
+      return;
+    }
 
     // Route to best provider for this task
     const routing = this.router.route(this.router.classifyIntent(options.prompt));
 
     const preferredProvider = options.provider ?? routing.provider;
+    if (isForbiddenTrustLayerProvider(preferredProvider)) {
+      yield {
+        type: "error",
+        content:
+          `Provider "${preferredProvider}" is disabled in the WOTANN trust layer. ` +
+          "Configure a user-authenticated remote subscription or API-key provider.",
+        provider: preferredProvider,
+        stopReason: "error",
+      };
+      return;
+    }
     const providerLocked =
       options.allowProviderFallback !== true &&
       options.provider !== undefined &&
@@ -528,7 +555,7 @@ export class AgentBridge {
 
     yield {
       type: "error",
-      content: `All providers exhausted (tried: ${triedProviders.join(" → ")}). Configure additional providers with \`wotann providers\` or install Ollama for local free models.`,
+      content: `All providers exhausted (tried: ${triedProviders.join(" → ")}). Configure an additional user-authenticated remote subscription or API-key provider with \`wotann providers\`.`,
       provider: preferredProvider,
     };
   }

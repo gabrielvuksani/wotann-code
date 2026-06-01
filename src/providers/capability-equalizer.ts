@@ -18,6 +18,9 @@
  * place the literal needs to change.
  */
 
+import type { ProviderName } from "../core/types.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
+
 // Anthropic-native and Bedrock-namespaced (Bedrock proxies Claude under the
 // same model id format on the routing layer below the `anthropic.` prefix).
 const ANTHROPIC_OPUS = "claude-opus-4-7";
@@ -180,39 +183,6 @@ const PROFILES: readonly ModelCapabilityProfile[] = [
       { capability: "seed", status: "unavailable" },
       { capability: "response_format", status: "native" },
       { capability: "parallel_tool_calls", status: "native" },
-      { capability: "mcp", status: "unavailable" },
-      { capability: "batch_api", status: "unavailable" },
-    ],
-  },
-
-  // Ollama local
-  {
-    provider: "ollama",
-    model: "qwen3-coder-next",
-    capabilities: [
-      { capability: "tool_use", status: "native" },
-      { capability: "vision", status: "unavailable" },
-      { capability: "thinking", status: "native" },
-      { capability: "extended_thinking", status: "unavailable" },
-      { capability: "extended_context", status: "degraded", maxParameter: 131_072 },
-      { capability: "json_mode", status: "emulated" },
-      { capability: "function_calling", status: "native" },
-      { capability: "streaming", status: "native" },
-      { capability: "prompt_caching", status: "unavailable" },
-      { capability: "computer_use", status: "unavailable" },
-      { capability: "file_upload", status: "unavailable" },
-      { capability: "code_execution", status: "unavailable" },
-      { capability: "image_generation", status: "unavailable" },
-      { capability: "embeddings", status: "native" },
-      { capability: "web_search", status: "unavailable" },
-      { capability: "citations", status: "unavailable" },
-      { capability: "multi_turn", status: "native" },
-      { capability: "system_prompt", status: "native" },
-      { capability: "stop_sequences", status: "native" },
-      { capability: "logprobs", status: "unavailable" },
-      { capability: "seed", status: "native" },
-      { capability: "response_format", status: "emulated" },
-      { capability: "parallel_tool_calls", status: "unavailable" },
       { capability: "mcp", status: "unavailable" },
       { capability: "batch_api", status: "unavailable" },
     ],
@@ -500,11 +470,15 @@ export class CapabilityEqualizer {
 
   /** Register a custom capability profile */
   registerProfile(profile: ModelCapabilityProfile): void {
+    if (isForbiddenTrustLayerProvider(profile.provider as ProviderName)) {
+      throw new Error(`capability-equalizer: ${profile.provider} is disabled in the WOTANN trust layer`);
+    }
     this.profiles.set(`${profile.provider}:${profile.model}`, profile);
   }
 
   /** Get a model's capability profile */
   getProfile(provider: string, model: string): ModelCapabilityProfile | null {
+    if (isForbiddenTrustLayerProvider(provider as ProviderName)) return null;
     return this.profiles.get(`${provider}:${model}`) ?? null;
   }
 

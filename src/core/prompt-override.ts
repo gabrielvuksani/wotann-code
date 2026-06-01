@@ -15,6 +15,8 @@
  * turn. No session-state mutation — the next turn reverts to defaults.
  */
 
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
+
 export type ThinkingLevel = "off" | "low" | "medium" | "high";
 export type EffortLevel = "low" | "medium" | "high";
 
@@ -88,7 +90,6 @@ const KNOWN_PROVIDERS = new Set([
   "openai",
   "codex",
   "copilot",
-  "ollama",
   "openrouter",
   "gemini",
   "huggingface",
@@ -116,12 +117,21 @@ function splitPrimary(
       problems.push(`malformed provider:model tag: ${primary}`);
       return {};
     }
+    if (isForbiddenTrustLayerProvider(provider)) {
+      problems.push(`provider "${provider}" is disabled in the WOTANN trust layer`);
+      return {};
+    }
     return { provider, model };
   }
   // Disambiguation heuristic: if the token exactly matches a known
   // provider, treat it as provider-only; otherwise treat as model name.
-  if (KNOWN_PROVIDERS.has(primary.toLowerCase())) {
-    return { provider: primary.toLowerCase() };
+  const normalizedPrimary = primary.toLowerCase();
+  if (isForbiddenTrustLayerProvider(normalizedPrimary)) {
+    problems.push(`provider "${normalizedPrimary}" is disabled in the WOTANN trust layer`);
+    return {};
+  }
+  if (KNOWN_PROVIDERS.has(normalizedPrimary)) {
+    return { provider: normalizedPrimary };
   }
   return { model: primary };
 }
@@ -210,8 +220,12 @@ export function applyOverride(
   defaults: TurnDispatchConfig,
   override: PromptOverride,
 ): TurnDispatchConfig {
+  const provider = override.provider ?? defaults.provider;
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`prompt-override: ${provider} is disabled in the WOTANN trust layer`);
+  }
   return {
-    provider: override.provider ?? defaults.provider,
+    provider,
     model: override.model ?? defaults.model,
     effort: override.effort ?? defaults.effort,
     thinking: override.thinking ?? defaults.thinking,

@@ -5,6 +5,7 @@
  */
 
 import type { ProviderName } from "../core/types.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 // ── Types ────────────────────────────────────────────────
 
@@ -230,6 +231,7 @@ export class ProviderBrain {
 
     for (const provider of ordered) {
       if (!available.includes(provider)) continue;
+      if (isForbiddenTrustLayerProvider(provider)) continue;
 
       const health = this.healthMap.get(provider);
       if (health?.rateLimited) continue;
@@ -249,6 +251,7 @@ export class ProviderBrain {
 
     // Add any remaining available providers
     for (const provider of available) {
+      if (isForbiddenTrustLayerProvider(provider)) continue;
       if (!results.some((r) => r.provider === provider)) {
         results.push({
           provider,
@@ -273,8 +276,6 @@ export class ProviderBrain {
       anthropic: 15,
       openai: 10,
       gemini: 7,
-      ollama: 0,
-      free: 0,
       azure: 12,
       bedrock: 15,
       vertex: 7,

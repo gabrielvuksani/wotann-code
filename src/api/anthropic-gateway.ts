@@ -8,14 +8,13 @@
  * Messages protocol natively. Today they hit api.anthropic.com
  * directly, paying per-token to Anthropic. With this gateway, they
  * can hit `http://localhost:8420/v1/messages` and WOTANN routes the
- * call to whichever provider is cheapest/free (Ollama, OpenRouter
- * free tier, Groq, Gemini free tier, etc.) while still returning
- * the response in Anthropic's expected format.
+ * call to a configured authenticated remote provider while still
+ * returning the response in Anthropic's expected format.
  *
  * The harness's middleware (memory injection, hooks, sandbox guards,
  * cost tracking) runs every call regardless of which provider serves
- * the response. Free-tier first-class becomes consumable by every
- * tool in the ecosystem.
+ * the response. Authenticated remote provider routing becomes
+ * consumable by every tool in the ecosystem.
  *
  * SUPPORTED
  *

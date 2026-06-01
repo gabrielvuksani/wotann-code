@@ -55,6 +55,10 @@
  */
 
 import { randomUUID } from "node:crypto";
+import type { ProvenanceSourceKind } from "../security/provenance-tracker.js";
+import type { TaintApprovalCoordinator } from "../security/taint-approval-coordinator.js";
+import type { TaintAction } from "../security/taint-receipt.js";
+import { compareVisualLanes, type VisualTaintAdvisory } from "../security/visual-taint.js";
 
 // ═══ Types ════════════════════════════════════════════════════════════════
 
@@ -123,6 +127,8 @@ export interface BrowseTurnRecord {
   readonly hiddenTextReport?: unknown;
   /** From src/middleware/trifecta-guard.ts */
   readonly trifectaVerdict?: unknown;
+  /** Advisory-only cross-modal DOM/AX disagreement evidence. */
+  readonly visualTaintAdvisories?: readonly VisualTaintAdvisory[];
   readonly approved?: boolean;
   readonly timestamp: number;
   readonly haltReason?: string;
@@ -166,6 +172,8 @@ export interface BrowserDriverNavigateResult {
   readonly pageText: string;
   readonly elements: readonly BrowseElement[];
   readonly finalUrl?: string;
+  /** Optional accessibility-tree text when the driver extracts it separately. */
+  readonly accessibilityText?: string;
 }
 
 export interface BrowserDriver {
@@ -248,11 +256,87 @@ export interface BrowseOrchestratorOptions {
    * ship a coordinate via a screenshot pipeline.
    */
   readonly defaultCursorXY?: { readonly x: number; readonly y: number };
+
+  /** Optional session-scoped deterministic provenance gate. */
+  readonly taintCoordinator?: TaintApprovalCoordinator;
+
+  /** Required whenever `taintCoordinator` is installed. */
+  readonly taintSessionId?: string;
+
+  /** Working directory recorded in taint receipts. Defaults to ".". */
+  readonly taintCwd?: string;
+
+  /** Explicit simulation mode. Live execution is the fail-closed default. */
+  readonly executionMode?: "live" | "dry-run";
 }
 
 // ═══ Internal helpers ════════════════════════════════════════════════════
 
 const DEFAULT_PREVIEW_MAX = 2048;
+
+interface BrowserTaintGateAllowed {
+  readonly authorized: true;
+}
+
+interface BrowserTaintGateDenied {
+  readonly authorized: false;
+  readonly reason: string;
+}
+
+type BrowserTaintGateResult = BrowserTaintGateAllowed | BrowserTaintGateDenied;
+
+function snapshotBrowserActionArgs<T>(args: T): T {
+  return freezeBrowserSnapshot(structuredClone(args));
+}
+
+function freezeBrowserSnapshot<T>(value: T, seen = new Set<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  for (const nested of Object.values(value)) freezeBrowserSnapshot(nested, seen);
+  return Object.freeze(value);
+}
+
+async function authorizeBrowserAction(
+  options: BrowseOrchestratorOptions,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+): Promise<BrowserTaintGateResult> {
+  if (!options.taintCoordinator) {
+    return options.executionMode === "dry-run"
+      ? { authorized: true }
+      : { authorized: false, reason: "runtime taint substrate is unavailable" };
+  }
+  const sessionId = options.taintSessionId?.trim();
+  if (!sessionId) return { authorized: false, reason: "taint policy session is unavailable" };
+
+  const action: TaintAction = Object.freeze({
+    tool,
+    args: snapshotBrowserActionArgs(args),
+    cwd: options.taintCwd?.trim() || ".",
+  });
+  const authorization = await options.taintCoordinator.authorize({ sessionId, action });
+  if (!authorization.authorized) {
+    return { authorized: false, reason: authorization.reason };
+  }
+  const verification = options.taintCoordinator.verifyExecution({ authorization, action });
+  return verification.ok
+    ? { authorized: true }
+    : { authorized: false, reason: `execution re-pin failed: ${verification.reason}` };
+}
+
+function registerBrowserSource(
+  options: BrowseOrchestratorOptions,
+  kind: Extract<ProvenanceSourceKind, "browser-dom" | "browser-ax">,
+  content: string,
+): string | null {
+  if (!options.taintCoordinator || content.length === 0) return null;
+  try {
+    options.taintCoordinator.registerSource({ kind, content, integrity: "untrusted" });
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 /**
  * Pull `hiddenText` off the hidden-text report shape without coupling
@@ -439,8 +523,22 @@ async function executeNavigate(
     };
   }
 
-  // Emit a cursor frame for the overlay BEFORE we navigate so the UI
-  // animation starts in sync with the agent's action.
+  const taintGate = await authorizeBrowserAction(options, "browser.navigate", { url });
+  if (!taintGate.authorized) {
+    return {
+      record: {
+        step,
+        url,
+        urlVerdict,
+        timestamp: now(),
+        haltReason: `taint-policy:${taintGate.reason}`,
+      },
+      halted: true,
+    };
+  }
+
+  // Emit a cursor frame for the overlay immediately before navigation
+  // so a denied taint gate never animates an action that did not happen.
   if (options.cursorEmit) {
     const xy = options.defaultCursorXY ?? { x: 0, y: 0 };
     options.cursorEmit({
@@ -477,6 +575,39 @@ async function executeNavigate(
   const hiddenTextReport = await options.hiddenTextScan(driverResult.elements);
   const hiddenText = extractHiddenText(hiddenTextReport);
   const visibleText = subtractHiddenText(driverResult.pageText, hiddenText);
+  const sourceRegistrationError =
+    registerBrowserSource(options, "browser-dom", visibleText) ??
+    registerBrowserSource(options, "browser-dom", hiddenText) ??
+    (driverResult.accessibilityText !== undefined
+      ? registerBrowserSource(options, "browser-ax", driverResult.accessibilityText)
+      : null);
+  if (sourceRegistrationError) {
+    return {
+      record: {
+        step,
+        url: driverResult.finalUrl ?? url,
+        urlVerdict,
+        hiddenTextReport,
+        timestamp: now(),
+        haltReason: `taint-source-registration-failed:${sourceRegistrationError.slice(0, 200)}`,
+        error: sourceRegistrationError,
+      },
+      halted: true,
+    };
+  }
+  const visualTaintAdvisories = compareVisualLanes({
+    dom: visibleText,
+    ...(driverResult.accessibilityText !== undefined
+      ? { ax: driverResult.accessibilityText }
+      : {}),
+    now,
+  });
+  const taintSessionId = options.taintSessionId?.trim();
+  if (options.taintCoordinator && taintSessionId) {
+    for (const advisory of visualTaintAdvisories) {
+      options.taintCoordinator.recordVisualAdvisory(taintSessionId, advisory);
+    }
+  }
 
   // Gate D — prompt-injection quarantine on the VISIBLE page text.
   const injectionVerdict = await options.contentQuarantine(visibleText);
@@ -489,6 +620,7 @@ async function executeNavigate(
         urlVerdict,
         hiddenTextReport,
         injectionVerdict,
+        visualTaintAdvisories,
         pageContentPreview: buildPageContentPreview(
           visibleText,
           options.pageContentPreviewMax ?? DEFAULT_PREVIEW_MAX,
@@ -519,6 +651,7 @@ async function executeNavigate(
         hiddenTextReport,
         injectionVerdict,
         trifectaVerdict,
+        visualTaintAdvisories,
         pageContentPreview: buildPageContentPreview(
           visibleText,
           options.pageContentPreviewMax ?? DEFAULT_PREVIEW_MAX,
@@ -540,6 +673,7 @@ async function executeNavigate(
           hiddenTextReport,
           injectionVerdict,
           trifectaVerdict,
+          visualTaintAdvisories,
           approved: false,
           pageContentPreview: buildPageContentPreview(
             visibleText,
@@ -562,6 +696,7 @@ async function executeNavigate(
       hiddenTextReport,
       injectionVerdict,
       trifectaVerdict,
+      visualTaintAdvisories,
       approved: trifectaVerdict.verdict === "REQUIRE_APPROVAL" ? true : undefined,
       pageContentPreview: buildPageContentPreview(
         visibleText,
@@ -646,6 +781,10 @@ async function executeInteraction(
           halted: true,
         };
       }
+      const taintGate = await authorizeBrowserAction(options, "browser.click", {
+        selector: step.target,
+      });
+      if (!taintGate.authorized) return taintPolicyHalt(step, trifectaVerdict, taintGate.reason, now);
       await options.browserDriver.click(step.target);
     } else if (step.kind === "type") {
       if (typeof step.target !== "string" || step.target.length === 0) {
@@ -662,6 +801,11 @@ async function executeInteraction(
       }
       const textRaw = step.args?.["text"];
       const text = typeof textRaw === "string" ? textRaw : "";
+      const taintGate = await authorizeBrowserAction(options, "browser.type", {
+        selector: step.target,
+        text,
+      });
+      if (!taintGate.authorized) return taintPolicyHalt(step, trifectaVerdict, taintGate.reason, now);
       await options.browserDriver.type(step.target, text);
     } else if (step.kind === "extract" && options.browserDriver.extract) {
       if (typeof step.target !== "string" || step.target.length === 0) {
@@ -676,7 +820,32 @@ async function executeInteraction(
           halted: true,
         };
       }
-      await options.browserDriver.extract(step.target);
+      const taintGate = await authorizeBrowserAction(options, "browser.read_page", {
+        selector: step.target,
+      });
+      if (!taintGate.authorized) return taintPolicyHalt(step, trifectaVerdict, taintGate.reason, now);
+      const extracted = await options.browserDriver.extract(step.target);
+      const sourceRegistrationError = registerBrowserSource(options, "browser-dom", extracted);
+      if (sourceRegistrationError) {
+        return {
+          record: {
+            step,
+            trifectaVerdict,
+            timestamp: now(),
+            haltReason: `taint-source-registration-failed:${sourceRegistrationError.slice(0, 200)}`,
+            error: sourceRegistrationError,
+          },
+          halted: true,
+        };
+      }
+    } else if (step.kind === "read") {
+      const taintGate = await authorizeBrowserAction(options, "browser.read_page", {});
+      if (!taintGate.authorized) return taintPolicyHalt(step, trifectaVerdict, taintGate.reason, now);
+    } else if (step.kind === "approve") {
+      const taintGate = await authorizeBrowserAction(options, "browser.approve_action", {
+        ...(step.args ?? {}),
+      });
+      if (!taintGate.authorized) return taintPolicyHalt(step, trifectaVerdict, taintGate.reason, now);
     }
     // `read` and `approve` have no driver-side side-effect; the record
     // is purely audit.
@@ -702,6 +871,23 @@ async function executeInteraction(
       timestamp: now(),
     },
     halted: false,
+  };
+}
+
+function taintPolicyHalt(
+  step: BrowsePlanStep,
+  trifectaVerdict: TrifectaInspectResult,
+  reason: string,
+  now: () => number,
+): StepOutcome {
+  return {
+    record: {
+      step,
+      trifectaVerdict,
+      timestamp: now(),
+      haltReason: `taint-policy:${reason}`,
+    },
+    halted: true,
   };
 }
 

@@ -29,18 +29,13 @@ describe("Voice Mode", () => {
     expect(voice.isListening()).toBe(false);
   });
 
-  it("detects TTS provider on macOS", async () => {
+  it("detects only authenticated remote TTS providers", async () => {
     const voice = new VoiceMode();
     const tts = await voice.detectTTSProvider();
-    // On macOS, `say` should be available; on CI/Linux, may be null.
-    // Stronger than shape-only: when non-null, the string MUST
-    // identify a real backend known to the TTS dispatcher — no empty
-    // strings or whitespace-only values allowed (would silently kill
-    // the speakTTS flow). Valid backends per voice-mode.ts:398-419.
     if (tts !== null) {
       expect(typeof tts).toBe("string");
       expect(tts.trim().length).toBeGreaterThan(0);
-      expect(["openai-tts", "elevenlabs", "system", "piper"]).toContain(tts);
+      expect(["openai-tts", "elevenlabs"]).toContain(tts);
     } else {
       expect(tts).toBeNull();
     }
@@ -49,12 +44,10 @@ describe("Voice Mode", () => {
   it("detects STT provider", async () => {
     const voice = new VoiceMode();
     const stt = await voice.detectSTTProvider();
-    // Same behavior-assertion: valid string identifying a known STT
-    // backend (voice-mode.ts:115-133) or explicit null.
     if (stt !== null) {
       expect(typeof stt).toBe("string");
       expect(stt.trim().length).toBeGreaterThan(0);
-      expect(["openai-whisper-api", "whisper", "system", "deepgram"]).toContain(stt);
+      expect(["openai-whisper-api", "deepgram"]).toContain(stt);
     } else {
       expect(stt).toBeNull();
     }
@@ -118,6 +111,24 @@ describe("Voice Mode", () => {
       } else {
         delete process.env["OPENAI_API_KEY"];
       }
+    }
+  });
+
+  it("does not select local or anonymous voice processors without credentials", async () => {
+    const openAiKey = process.env["OPENAI_API_KEY"];
+    const deepgramKey = process.env["DEEPGRAM_API_KEY"];
+    const elevenLabsKey = process.env["ELEVENLABS_API_KEY"];
+    delete process.env["OPENAI_API_KEY"];
+    delete process.env["DEEPGRAM_API_KEY"];
+    delete process.env["ELEVENLABS_API_KEY"];
+    try {
+      const voice = new VoiceMode();
+      await expect(voice.detectSTTProvider()).resolves.toBeNull();
+      await expect(voice.detectTTSProvider()).resolves.toBeNull();
+    } finally {
+      if (openAiKey) process.env["OPENAI_API_KEY"] = openAiKey;
+      if (deepgramKey) process.env["DEEPGRAM_API_KEY"] = deepgramKey;
+      if (elevenLabsKey) process.env["ELEVENLABS_API_KEY"] = elevenLabsKey;
     }
   });
 });

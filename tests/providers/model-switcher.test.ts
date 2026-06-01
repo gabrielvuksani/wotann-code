@@ -86,7 +86,7 @@ describe("ModelSwitcher", () => {
       expect(result.toolsAdjusted).toBeGreaterThan(0);
     });
 
-    it("produces warnings for capability gaps", () => {
+    it("rejects disabled local-model targets", () => {
       const session = makeSession({ provider: "anthropic", model: "claude-opus-4-7" });
       const context = {
         messages: makeMessages(2),
@@ -94,12 +94,9 @@ describe("ModelSwitcher", () => {
         systemPrompt: "",
       };
 
-      // Switch to ollama which has many gaps
-      const result = switcher.switchModel(session, "ollama" as ProviderName, "qwen3-coder-next", context);
-
-      // There should be warnings about capability differences
-      expect(result.warnings.length).toBeGreaterThanOrEqual(0);
-      expect(result.success).toBe(true);
+      expect(() =>
+        switcher.switchModel(session, "ollama" as ProviderName, "qwen3-coder-next", context),
+      ).toThrow(/disabled in the WOTANN trust layer/);
     });
 
     it("removes tools when target does not support tool use", () => {
@@ -150,7 +147,7 @@ describe("ModelSwitcher", () => {
       expect(compat.criticalGaps).toHaveLength(0);
     });
 
-    it("reports gaps between different providers", () => {
+    it("blocks disabled local providers", () => {
       const compat = switcher.canSwitch(
         "anthropic",
         "claude-opus-4-7",
@@ -158,7 +155,8 @@ describe("ModelSwitcher", () => {
         "qwen3-coder-next",
       );
 
-      expect(compat.gaps.length).toBeGreaterThan(0);
+      expect(compat.compatible).toBe(false);
+      expect(compat.recommendation).toContain("disabled in the WOTANN trust layer");
     });
 
     it("identifies critical gaps", () => {

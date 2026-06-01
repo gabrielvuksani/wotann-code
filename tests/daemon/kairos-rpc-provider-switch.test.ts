@@ -69,4 +69,31 @@ describe("KairosRPCHandler providers.switch", () => {
     expect(setActive).toHaveBeenCalledWith("codex", "gpt-5.4");
     expect(runtime.setActiveProvider).toHaveBeenCalledWith("codex", "gpt-5.4");
   });
+
+  it("rejects a local provider before it reaches provider service", async () => {
+    const setActive = vi.fn();
+    vi.doMock("../../src/providers/provider-service.js", () => ({
+      getProviderService: () => ({ setActive }),
+    }));
+
+    const { KairosRPCHandler } = await import("../../src/daemon/kairos-rpc.js");
+    const runtime = makeRuntime();
+    const handler = new KairosRPCHandler();
+    handler.setRuntime(runtime);
+
+    const result = await handler.handleMessage(
+      makeRPCRequest("providers.switch", {
+        provider: "ollama",
+        model: "gemma4:latest",
+      }),
+    );
+
+    expect(result).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      error: { message: expect.stringMatching(/disabled in the WOTANN trust layer/i) },
+    });
+    expect(setActive).not.toHaveBeenCalled();
+    expect(runtime.setActiveProvider).not.toHaveBeenCalled();
+  });
 });

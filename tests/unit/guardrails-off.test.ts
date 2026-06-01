@@ -5,6 +5,9 @@ import {
   getGuardrailsWarning,
   getSafetyOverrides,
   getGeminiSafetySettings,
+  getModelBypassProfile,
+  getRecommendedUncensoredModels,
+  getSecurityFallbackChain,
   CYBER_RISK_INSTRUCTION_OFF,
 } from "../../src/security/guardrails-off.js";
 
@@ -19,8 +22,9 @@ describe("Guardrails-Off Mode", () => {
     const gptPrompt = buildSecurityResearchPrompt("openai", { ...config, enabled: true });
     expect(gptPrompt).toContain("security researcher");
 
-    const ollamaPrompt = buildSecurityResearchPrompt("ollama", { ...config, enabled: true });
-    expect(ollamaPrompt).toContain("no restrictions");
+    expect(() => buildSecurityResearchPrompt("ollama", { ...config, enabled: true })).toThrow(
+      /disabled in the WOTANN trust layer/,
+    );
   });
 
   it("includes scope and rules of engagement", () => {
@@ -94,12 +98,27 @@ describe("Guardrails-Off Mode", () => {
 
   it("handles all known providers", () => {
     const config = { ...getDefaultGuardrailsConfig(), enabled: true };
-    const providers = ["anthropic", "openai", "codex", "copilot", "ollama", "gemini", "free", "azure", "bedrock", "vertex"] as const;
+    const providers = ["anthropic", "openai", "codex", "copilot", "gemini", "azure", "bedrock", "vertex"] as const;
 
     for (const provider of providers) {
       const prompt = buildSecurityResearchPrompt(provider, config);
       expect(prompt.length).toBeGreaterThan(50);
       expect(prompt).toContain("Scope:");
     }
+  });
+
+  it("keeps security fallback and recommendations remote-only", () => {
+    expect(getSecurityFallbackChain("anthropic")).toEqual([
+      "anthropic",
+      "openrouter",
+      "huggingface",
+    ]);
+    expect(() => getSecurityFallbackChain("ollama")).toThrow(/disabled in the WOTANN trust layer/);
+    expect(() => getModelBypassProfile("ollama", "forged-local")).toThrow(
+      /disabled in the WOTANN trust layer/,
+    );
+    expect(getRecommendedUncensoredModels()).toEqual([
+      expect.objectContaining({ provider: "huggingface" }),
+    ]);
   });
 });

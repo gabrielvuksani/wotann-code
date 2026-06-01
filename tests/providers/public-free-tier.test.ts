@@ -1,17 +1,15 @@
 /**
- * Free public tier (Pollinations.ai anonymous) — discovery, registry,
- * adapter, and preset coverage.
+ * Legacy public tier (Pollinations.ai anonymous) quarantine coverage.
  *
- * Verifies the always-on no-API-key path:
+ * Verifies the legacy implementation remains isolated from product paths:
  *  - PROVIDER_DEFAULTS["public"] exists with the canonical model alias
- *  - discoverProviders() always includes "public" (no env keys required)
- *  - WOTANN_DISABLE_PUBLIC=1 opts out for sandboxes / CI
- *  - registry produces an OpenAI-compat adapter for "public"
+ *  - discoverProviders() never includes "public"
+ *  - registry excludes "public"
  *  - the adapter's POST request omits the Authorization header (the
  *    Pollinations anonymous endpoint rejects malformed bearer tokens)
  *  - the adapter targets text.pollinations.ai/openai
  *  - 429 responses surface a clear, actionable error chunk
- *  - preset-library.getPreset("public") matches the source-of-truth
+ *  - preset-library.getPreset("public") is quarantined
  *
  * QB #6 honest failures: tests fail loudly on absence; no soft-skip.
  * QB #7 per-call state: each test stubs/unstubs env in beforeEach.
@@ -29,6 +27,7 @@ import {
 import { PROVIDER_DEFAULTS } from "../../src/providers/model-defaults.js";
 import { createProviderInfrastructure } from "../../src/providers/registry.js";
 import { getPreset } from "../../src/providers/preset-library.js";
+import { createPollinationsAdapter } from "../../src/providers/public-tier/pollinations.js";
 import type { ProviderAuth } from "../../src/core/types.js";
 
 const NO_CLI = { checkClaudeCli: () => false } as const;
@@ -50,7 +49,7 @@ describe("Free public tier — model-defaults entry", () => {
   });
 });
 
-describe("Free public tier — discovery", () => {
+describe("Legacy public tier — discovery quarantine", () => {
   beforeEach(() => {
     // Clear every API key so we test the bare-no-keys path.
     vi.stubEnv("ANTHROPIC_API_KEY", "");
@@ -77,47 +76,27 @@ describe("Free public tier — discovery", () => {
     vi.unstubAllEnvs();
   });
 
-  it("includes 'public' even when no API keys are configured", async () => {
-    const providers = await discoverProviders(NO_CLI);
-    const pub = providers.find((p) => p.provider === "public");
-    expect(pub).toBeDefined();
-    expect(pub!.billing).toBe("free");
-    expect(pub!.method).toBe("local");
-    // No bearer token — the empty string is the discovery-time
-    // signal that the adapter should skip the Authorization header.
-    expect(pub!.token).toBe("");
-    expect(pub!.models).toContain("openai");
-    expect(pub!.transport).toBe("chat_completions");
-  });
-
-  it("places 'public' last so real providers (when configured) come first", async () => {
-    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
-    const providers = await discoverProviders(NO_CLI);
-    const lastIdx = providers.length - 1;
-    expect(providers[lastIdx]?.provider).toBe("public");
-    // Anthropic is present *before* public.
-    const anthropicIdx = providers.findIndex((p) => p.provider === "anthropic");
-    expect(anthropicIdx).toBeGreaterThanOrEqual(0);
-    expect(anthropicIdx).toBeLessThan(lastIdx);
-  });
-
-  it("WOTANN_DISABLE_PUBLIC=1 omits the public tier (CI / sandbox opt-out)", async () => {
-    vi.stubEnv("WOTANN_DISABLE_PUBLIC", "1");
+  it("does not include 'public' when no API keys are configured", async () => {
     const providers = await discoverProviders(NO_CLI);
     const pub = providers.find((p) => p.provider === "public");
     expect(pub).toBeUndefined();
   });
 
-  it("formatFullStatus surfaces 'public' as available even on a bare install", async () => {
+  it("does not append 'public' after real providers", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
+    const providers = await discoverProviders(NO_CLI);
+    expect(providers.map((provider) => provider.provider)).toEqual(["anthropic"]);
+  });
+
+  it("formatFullStatus does not advertise 'public' on a bare install", async () => {
     const detected = await discoverProviders(NO_CLI);
     const statuses = formatFullStatus(detected);
     const pub = statuses.find((s) => s.provider === "public");
-    expect(pub).toBeDefined();
-    expect(pub!.available).toBe(true);
+    expect(pub).toBeUndefined();
   });
 });
 
-describe("Free public tier — registry adapter wiring", () => {
+describe("Legacy public tier — registry quarantine", () => {
   function publicAuth(): ProviderAuth {
     return {
       provider: "public",
@@ -129,14 +108,9 @@ describe("Free public tier — registry adapter wiring", () => {
     };
   }
 
-  it("createProviderInfrastructure produces a 'public' adapter with chat_completions transport", () => {
+  it("createProviderInfrastructure excludes the anonymous adapter", () => {
     const infra = createProviderInfrastructure([publicAuth()]);
-    const adapter = infra.adapters.get("public");
-    expect(adapter).toBeDefined();
-    expect(adapter!.name).toBe("public");
-    expect(adapter!.transport).toBe("chat_completions");
-    expect(adapter!.capabilities.supportsStreaming).toBe(true);
-    expect(adapter!.capabilities.supportsToolCalling).toBe(true);
+    expect(infra.adapters.has("public")).toBe(false);
   });
 });
 
@@ -176,8 +150,7 @@ describe("Free public tier — adapter wire format", () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () => makeStreamResponse());
-    const infra = createProviderInfrastructure([publicAuth()]);
-    const adapter = infra.adapters.get("public")!;
+    const adapter = createPollinationsAdapter();
 
     const out: string[] = [];
     for await (const chunk of adapter.query({ prompt: "hello" })) {
@@ -205,7 +178,7 @@ describe("Free public tier — adapter wire format", () => {
     expect(headers["Content-Type"]).toBe("application/json");
   });
 
-  it("surfaces 429 as a rate_limited error chunk pointing to higher-limit providers", async () => {
+  it("surfaces the legacy adapter's anonymous rate-limit error honestly", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async () =>
         new Response(
@@ -216,8 +189,7 @@ describe("Free public tier — adapter wire format", () => {
           },
         ),
     );
-    const infra = createProviderInfrastructure([publicAuth()]);
-    const adapter = infra.adapters.get("public")!;
+    const adapter = createPollinationsAdapter();
 
     const errors: string[] = [];
     let errorCode: string | undefined;
@@ -228,20 +200,13 @@ describe("Free public tier — adapter wire format", () => {
       }
     }
     expect(errors.length).toBe(1);
-    expect(errors[0]).toContain("Free public tier rate-limit");
-    expect(errors[0]).toContain("ANTHROPIC_API_KEY");
-    expect(errors[0]).toContain("Ollama");
+    expect(errors[0]).toContain("anonymous tier rate-limited");
     expect(errorCode).toBe("rate_limited");
   });
 });
 
-describe("Free public tier — preset-library entry", () => {
-  it("getPreset('public') returns a none-auth preset pointed at Pollinations", () => {
-    const preset = getPreset("public");
-    expect(preset).not.toBeNull();
-    expect(preset!.authMethod).toBe("none");
-    expect(preset!.baseUrl).toBe("https://text.pollinations.ai/openai");
-    expect(preset!.defaultModel).toBe("openai");
-    expect(preset!.envKeys).toEqual([]);
+describe("Legacy public tier — preset-library quarantine", () => {
+  it("getPreset('public') does not expose an anonymous route", () => {
+    expect(getPreset("public")).toBeNull();
   });
 });

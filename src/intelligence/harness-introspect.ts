@@ -6,7 +6,7 @@
  * "what does my WOTANN installation actually have?" and get a complete,
  * structured answer — not a marketing list, but a true audit:
  *   - Which providers are configured?
- *   - Which free-tier providers work zero-config right now?
+ *   - Which keyed remote providers are configured right now?
  *   - Which subsystems are wired vs museum-piece?
  *   - Which tests pass / how many / how long?
  *   - Which CLI commands exist? Which MCP tools? Which skills?
@@ -61,7 +61,7 @@ export interface FreeTierSection {
   readonly zeroConfigReady: readonly string[];
   /** Providers usable with one env var (key in env). */
   readonly singleKeyReady: readonly { readonly id: string; readonly envVar: string }[];
-  /** Estimated zero-config monthly capacity (req/min × 60 × 24 × 30). */
+  /** Historical compatibility field. Always zero while anonymous inference is quarantined. */
   readonly estimatedFreeReqPerMonth: number;
 }
 
@@ -177,18 +177,12 @@ const PROVIDER_ENV_KEYS: Readonly<Record<string, string>> = Object.freeze({
   sambanova: "SAMBANOVA_API_KEY",
   nvidia: "NVIDIA_API_KEY",
   bedrock: "AWS_ACCESS_KEY_ID",
-  ollama: "OLLAMA_HOST",
   copilot: "COPILOT_TOKEN",
   vertex: "GOOGLE_APPLICATION_CREDENTIALS",
 });
 
-const PUBLIC_TIER_PROVIDERS: readonly string[] = Object.freeze([
-  "pollinations",
-  "llm7",
-  "ovhcloud",
-  "horde",
-  "huggingface-free",
-]);
+// Anonymous adapter source remains subtraction debt, not a runnable capability.
+const PUBLIC_TIER_PROVIDERS: readonly string[] = Object.freeze([]);
 
 const CLOUD_OFFLOAD_BACKENDS: readonly string[] = Object.freeze([
   "anthropic-managed",
@@ -234,7 +228,7 @@ function scanFreeTier(
   providers: ProviderSection,
   env: Readonly<Record<string, string | undefined>>,
 ): FreeTierSection {
-  // Pollinations + LLM7 + OVH require ZERO env.
+  // Anonymous endpoint adapters are quarantined.
   const zeroConfig: string[] = [];
   if (providers.publicTier.includes("pollinations")) zeroConfig.push("pollinations");
   if (providers.publicTier.includes("llm7")) zeroConfig.push("llm7");
@@ -249,8 +243,7 @@ function scanFreeTier(
     }
   }
 
-  // Conservative estimate: each zero-config provider yields ~1 RPM
-  // free → 1 * 60 * 24 * 30 = 43200/month
+  // Retained for compatibility with existing report consumers.
   const estimatedFreeReqPerMonth = zeroConfig.length * 43_200;
 
   return Object.freeze({

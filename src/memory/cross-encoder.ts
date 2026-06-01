@@ -19,9 +19,9 @@
  * Phase 2 P1-M2 (OMEGA port) lands the real MiniLM path in a sibling
  * module:
  *   - `./onnx-cross-encoder.ts` — `createOnnxCrossEncoder({ session })`
- *     wraps an onnxruntime-node InferenceSession and falls back to
- *     the heuristic when the session is absent or errors. Same
- *     `CrossEncoder` interface — drop-in.
+ *     accepts a caller-injected session in deterministic tests and falls
+ *     back to the heuristic when the session is absent or errors. Product
+ *     runtime loading remains disabled. Same `CrossEncoder` interface.
  *
  * Quality bar #6 (honest-fail): if a scoring function throws, the
  * reranker returns candidates in ORIGINAL order with zero scores

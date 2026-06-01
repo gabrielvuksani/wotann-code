@@ -15,9 +15,9 @@
  *   - A planner stub (cheap heuristic — production wires to a real LLM)
  *   - A browser driver stub (production wires to chrome-bridge.ts)
  *
- * QB #6 (honest stubs): when running without --enable-driver the command
- * runs in dry-run mode against a synthetic page. Production callers wire
- * their own browser driver via `runAgenticBrowse`.
+ * QB #6 (honest stubs): the command runs in dry-run mode against a
+ * synthetic page. `--enable-driver` fails closed until this CLI owns a
+ * real driver wire. Production callers inject one via `runAgenticBrowse`.
  */
 
 import { runAgenticBrowse } from "../../browser/agentic-browser.js";
@@ -49,7 +49,7 @@ export interface BrowseCommandOptions {
   readonly startUrl?: string;
   /** When true, requires every browser action to pause for human approval. */
   readonly alwaysAsk?: boolean;
-  /** When false (default), runs in dry-run mode (no real browser nav). */
+  /** Reserved for a future real driver wire. Currently fails closed when true. */
   readonly enableDriver?: boolean;
 }
 
@@ -99,7 +99,7 @@ function deriveUrlFromTask(task: string): string {
   return `https://duckduckgo.com/html/?q=${q}`;
 }
 
-// ── Driver stub (replaced when --enable-driver passes) ──────────
+// ── Driver stub ─────────────────────────────────────────────────
 
 /**
  * Honest dry-run driver — never opens a browser. Returns a synthetic
@@ -204,7 +204,7 @@ function buildTrifectaWrapper(alwaysAsk: boolean): {
 
 export async function runBrowseCommand(opts: BrowseCommandOptions): Promise<BrowseCommandResult> {
   const task = opts.task.trim();
-  const dryRun = opts.enableDriver !== true;
+  const dryRun = true;
   const placeholderPlan: BrowsePlan = {
     id: "plan-empty",
     task: "",
@@ -226,6 +226,17 @@ export async function runBrowseCommand(opts: BrowseCommandOptions): Promise<Brow
   }
 
   const plan = buildHeuristicPlan(task, opts.startUrl);
+  if (opts.enableDriver === true) {
+    return {
+      ok: false,
+      task,
+      plan,
+      status: "failed",
+      stepsExecuted: 0,
+      dryRun,
+      error: "--enable-driver is not wired; no real browser action executed",
+    };
+  }
 
   // QB #6 honest stubs: per-session HMAC secret + cheap heuristic
   // classifier. Production callers (Claude Sub, OpenAI, etc.) wire a
@@ -262,6 +273,7 @@ export async function runBrowseCommand(opts: BrowseCommandOptions): Promise<Brow
     hiddenTextScan: buildHiddenTextScan(),
     trifectaGuard: buildTrifectaWrapper(opts.alwaysAsk === true),
     browserDriver: createDryRunDriver(),
+    executionMode: "dry-run",
     ...(opts.maxSteps !== undefined ? { maxStepsOverride: opts.maxSteps } : {}),
     ...(cursorEmit !== undefined ? { cursorEmit } : {}),
   };

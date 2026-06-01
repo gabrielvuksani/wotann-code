@@ -21,7 +21,14 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { ChannelAdapter, ChannelMessage, ChannelType, DeviceNode } from "./gateway.js";
+import type {
+  ChannelAdapter,
+  ChannelMessage,
+  ChannelOutboundAuthorizer,
+  ChannelOutboundPayload,
+  ChannelType,
+  DeviceNode,
+} from "./gateway.js";
 import type { DispatchRoutePolicy } from "./dispatch.js";
 import { RoutePolicyEngine, createDefaultPolicy } from "./route-policies.js";
 import type { ComputerSessionStore, SessionEvent } from "../session/computer-session-store.js";
@@ -84,6 +91,7 @@ export interface ChannelHealth {
 
 export interface UnifiedDispatchConfig {
   readonly requirePairing: boolean;
+  readonly requireOutboundAuthorization: boolean;
   readonly pairingCodeTTL: number;
   readonly maxQueueSize: number;
   readonly maxInboxSize: number;
@@ -96,6 +104,7 @@ export interface UnifiedDispatchConfig {
 
 const DEFAULT_CONFIG: UnifiedDispatchConfig = {
   requirePairing: true,
+  requireOutboundAuthorization: false,
   pairingCodeTTL: 5 * 60 * 1000,
   maxQueueSize: 100,
   maxInboxSize: 500,
@@ -190,6 +199,7 @@ export class UnifiedDispatchPlane {
   private readonly policies: Map<string, DispatchRoutePolicy> = new Map();
   private readonly routePolicyEngine: RoutePolicyEngine;
   private messageHandler: ((message: ChannelMessage) => Promise<string>) | null = null;
+  private outboundAuthorizer: ChannelOutboundAuthorizer | null = null;
 
   // Computer-session bridge (Phase 3 P1-F1). When wired, incoming SessionEvents
   // fan out to every listener registered via `onComputerSessionEvent`. The
@@ -239,6 +249,10 @@ export class UnifiedDispatchPlane {
 
   setMessageHandler(handler: (message: ChannelMessage) => Promise<string>): void {
     this.messageHandler = handler;
+  }
+
+  setOutboundAuthorizer(authorizer: ChannelOutboundAuthorizer): void {
+    this.outboundAuthorizer = authorizer;
   }
 
   // ── Computer-Session Bridge (Phase 3 P1-F1) ────────────
@@ -449,7 +463,7 @@ export class UnifiedDispatchPlane {
     for (const channelType of targetChannels) {
       const adapter = this.adapters.get(channelType);
       if (adapter?.connected) {
-        const ok = await adapter.send("forward", content);
+        const ok = await this.sendToChannel(channelType, "forward", content);
         if (ok) forwarded.push(channelType);
       }
     }
@@ -495,6 +509,9 @@ export class UnifiedDispatchPlane {
   ): Promise<boolean> {
     const adapter = this.adapters.get(channelType);
     if (!adapter?.connected) return false;
+    if (!(await this.authorizeOutbound({ channelType, channelId, content, replyTo, purpose: "send" }))) {
+      return false;
+    }
     const ok = await adapter.send(channelId, content, replyTo);
     if (ok) {
       this.updateHealth(channelType, {
@@ -508,12 +525,9 @@ export class UnifiedDispatchPlane {
     const sent: ChannelType[] = [];
     for (const [type, adapter] of this.adapters) {
       if (adapter.connected) {
-        const ok = await adapter.send("broadcast", content);
+        const ok = await this.sendToChannel(type, "broadcast", content);
         if (ok) {
           sent.push(type);
-          this.updateHealth(type, {
-            messagesSent: (this.channelHealth.get(type)?.messagesSent ?? 0) + 1,
-          });
         }
       }
     }
@@ -706,10 +720,7 @@ export class UnifiedDispatchPlane {
       // Respond on the original channel
       const adapter = this.adapters.get(task.message.channelType);
       if (adapter?.connected) {
-        await adapter.send(task.message.channelId, response, task.message.id);
-        this.updateHealth(task.message.channelType, {
-          messagesSent: (this.channelHealth.get(task.message.channelType)?.messagesSent ?? 0) + 1,
-        });
+        await this.sendToChannel(task.message.channelType, task.message.channelId, response, task.message.id);
       }
 
       // Cross-channel routing: also send to configured response channels
@@ -744,6 +755,15 @@ export class UnifiedDispatchPlane {
       upSince: 0,
     };
     this.channelHealth.set(type, { ...current, ...updates });
+  }
+
+  private async authorizeOutbound(payload: ChannelOutboundPayload): Promise<boolean> {
+    if (!this.outboundAuthorizer) return !this.config.requireOutboundAuthorization;
+    try {
+      return (await this.outboundAuthorizer(payload)).ok;
+    } catch {
+      return false;
+    }
   }
 
   private trimInbox(): void {

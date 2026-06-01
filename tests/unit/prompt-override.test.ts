@@ -44,6 +44,16 @@ describe("extractOverride", () => {
     expect(r.cleaned).toBe("hi");
   });
 
+  it("refuses disabled local-provider tags", () => {
+    const qualified = extractOverride("[@ollama:qwen3-coder] hi");
+    expect(qualified.override).toEqual({});
+    expect(qualified.problems).toContain('provider "ollama" is disabled in the WOTANN trust layer');
+
+    const providerOnly = extractOverride("[@ollama] hi");
+    expect(providerOnly.override).toEqual({});
+    expect(providerOnly.problems).toContain('provider "ollama" is disabled in the WOTANN trust layer');
+  });
+
   it("parses effort + thinking + temperature kv pairs", () => {
     const r = extractOverride("plan this [@opus-4-7 effort=high thinking=medium temperature=0.3]");
     expect(r.override.effort).toBe("high");
@@ -131,6 +141,12 @@ describe("applyOverride", () => {
   it("honours a numeric zero override", () => {
     const r = applyOverride(defaults, { temperature: 0 });
     expect(r.temperature).toBe(0);
+  });
+
+  it("refuses disabled local providers supplied programmatically", () => {
+    expect(() => applyOverride(defaults, { provider: "ollama", model: "qwen" })).toThrow(
+      /disabled in the WOTANN trust layer/,
+    );
   });
 
   it("falls back to defaults when override fields omitted", () => {

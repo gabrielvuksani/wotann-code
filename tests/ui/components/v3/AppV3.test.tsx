@@ -77,6 +77,7 @@ function makeRuntime(
       getMaxContextTokens: () => 200_000,
       getWorkingDir: () => process.cwd(),
       getPermissionMode: () => "smart",
+      registerUserTaintSource: vi.fn(),
     } as unknown as WotannRuntime,
     query,
   };
@@ -170,6 +171,8 @@ describe("AppV3 — fresh session (no messages)", () => {
   });
 
   it("keeps the fresh welcome frame stable", async () => {
+    const previousNoColor = process.env["NO_COLOR"];
+    delete process.env["NO_COLOR"];
     const state = makeOnboardedUiStatePath();
     try {
       const { lastFrame } = render(
@@ -212,6 +215,8 @@ describe("AppV3 — fresh session (no messages)", () => {
       `);
     } finally {
       rmSync(state.dir, { recursive: true, force: true });
+      if (previousNoColor === undefined) delete process.env["NO_COLOR"];
+      else process.env["NO_COLOR"] = previousNoColor;
     }
   });
 
@@ -695,6 +700,7 @@ describe.skipIf(Boolean(process.env["CI"]))("AppV3 — session with messages", (
       getWorkingDir: () => process.cwd(),
       getPermissionMode: () => "ask",
       getMaxContextTokens: () => 200_000,
+      registerUserTaintSource: vi.fn(),
     } as unknown as WotannRuntime;
 
     const { stdin, lastFrame } = render(

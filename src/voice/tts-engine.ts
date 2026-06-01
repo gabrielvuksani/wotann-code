@@ -1,19 +1,12 @@
 /**
- * TTS Engine — Text-to-Speech with free-tier-first design.
+ * TTS Engine — Text-to-Speech with explicit user credentials.
  *
  * Provider cascade (in priority order):
- *   1. Web Speech API `speechSynthesis` (free, built-in — primary)
- *   2. macOS `say` command (free, offline, high quality)
- *   3. Piper TTS (free, offline, cross-platform)
- *   4. ElevenLabs API (premium, requires ELEVENLABS_API_KEY — optional upgrade)
- *   5. OpenAI TTS API (premium, requires OPENAI_API_KEY — optional upgrade)
+ *   1. ElevenLabs API (requires ELEVENLABS_API_KEY)
+ *   2. OpenAI TTS API (requires OPENAI_API_KEY)
  *
- * The Web Speech API is available in the Tauri webview with zero configuration.
- * It provides a good set of voices on macOS (Siri voices), Windows (Azure voices),
- * and Linux (espeak). Works immediately, no API keys, no downloads.
- *
- * For the Node.js/CLI context (no window), the engine falls through to
- * macOS `say`, Piper, or cloud providers automatically.
+ * Historical local and anonymous backends remain as compatibility type names
+ * until the subtraction milestone, but executable selection fails closed.
  */
 
 import { execFileSync, execFile } from "node:child_process";
@@ -119,47 +112,17 @@ export class TTSEngine {
 
   /**
    * Detect the best available TTS provider.
-   * Prefers free, built-in options before paid cloud APIs.
+   * Uses only remote processors authenticated by the user.
    */
   detectProvider(): TTSProviderType | null {
     if (this.activeProvider) return this.activeProvider;
 
-    // 1. Web Speech API (free, built-in to browsers and Tauri webview)
-    if (isWebSpeechSynthesisAvailable()) {
-      this.activeProvider = "web-speech-api";
-      return "web-speech-api";
-    }
-
-    // 2. macOS system `say` command (free, offline, high quality)
-    if (platform() === "darwin" && isCommandAvailable("say")) {
-      this.activeProvider = "system";
-      return "system";
-    }
-
-    // 3. Piper TTS (free, offline, cross-platform)
-    if (isCommandAvailable("piper")) {
-      this.activeProvider = "piper";
-      return "piper";
-    }
-
-    // 4. Edge TTS — Microsoft's Edge browser voices, free, offline-after-first-use
-    //    via the `edge-tts` Python CLI. Session-6 S5-1 wiring: the backend
-    //    module src/voice/edge-tts-backend.ts was landed in session 1 but never
-    //    reached the cascade. Now checked between piper and paid backends so
-    //    users with `pip install edge-tts` get a higher-quality free voice
-    //    than Web Speech API without reaching for API keys.
-    if (isCommandAvailable("edge-tts") || isEdgeTTSViaPython()) {
-      this.activeProvider = "edge-tts";
-      return "edge-tts";
-    }
-
-    // 5. ElevenLabs (premium, optional)
+    // Remote inference only: the user pays the lab.
     if (process.env["ELEVENLABS_API_KEY"]) {
       this.activeProvider = "elevenlabs";
       return "elevenlabs";
     }
 
-    // 5. OpenAI TTS (premium, optional)
     if (process.env["OPENAI_API_KEY"]) {
       this.activeProvider = "openai-tts";
       return "openai-tts";
@@ -174,31 +137,39 @@ export class TTSEngine {
   listCapabilities(): readonly TTSCapabilities[] {
     const caps: TTSCapabilities[] = [];
 
-    const webVoices = isWebSpeechSynthesisAvailable() ? getWebSpeechVoices() : [];
     caps.push({
       provider: "web-speech-api",
-      available: isWebSpeechSynthesisAvailable(),
+      available: false,
       requiresApiKey: false,
       supportsSSML: false,
       offline: true, // Most OS voices work offline
-      voices: webVoices,
+      voices: [],
     });
 
     caps.push({
       provider: "system",
-      available: platform() === "darwin" && isCommandAvailable("say"),
+      available: false,
       requiresApiKey: false,
       supportsSSML: false,
       offline: true,
-      voices: platform() === "darwin" ? getSystemVoices() : [],
+      voices: [],
     });
 
     caps.push({
       provider: "piper",
-      available: isCommandAvailable("piper"),
+      available: false,
       requiresApiKey: false,
       supportsSSML: false,
       offline: true,
+      voices: [],
+    });
+
+    caps.push({
+      provider: "edge-tts",
+      available: false,
+      requiresApiKey: false,
+      supportsSSML: false,
+      offline: false,
       voices: [],
     });
 
@@ -230,17 +201,6 @@ export class TTSEngine {
    * Handles code block stripping, text truncation, and provider fallback.
    */
   async speak(utterance: TTSUtterance): Promise<TTSResult> {
-    // Skip actual audio output during tests to prevent sounds playing
-    if (process.env["WOTANN_TEST_MODE"] || process.env["VITEST"]) {
-      this.speaking = false;
-      return {
-        success: true,
-        provider: "system",
-        durationMs: 0,
-        textLength: utterance.text.length,
-      };
-    }
-
     const provider = this.detectProvider();
     if (!provider) {
       return {
@@ -248,7 +208,20 @@ export class TTSEngine {
         provider: "web-speech-api",
         durationMs: 0,
         textLength: utterance.text.length,
-        error: "No TTS provider available",
+        error: "No authenticated remote TTS provider available",
+      };
+    }
+
+    // Skip actual audio output during tests to prevent sounds playing.
+    // A configured remote provider is still required so tests cannot mask
+    // a zero-credential production path.
+    if (process.env["WOTANN_TEST_MODE"] || process.env["VITEST"]) {
+      this.speaking = false;
+      return {
+        success: true,
+        provider,
+        durationMs: 0,
+        textLength: utterance.text.length,
       };
     }
 
@@ -502,15 +475,12 @@ export class TTSEngine {
     }
   }
 
-  // ── Edge TTS (free, high-quality, offline after first run) ─────────
+  // ── Legacy Edge TTS compatibility implementation ───────────────────
 
   /**
-   * Session-6 S5-1: wire the existing `src/voice/edge-tts-backend.ts`
-   * synthesize path into the cascade. Edge TTS ships ~500 voices across
-   * 140+ languages via Microsoft's Edge browser infrastructure; a single
-   * `pip install edge-tts` makes it available on any platform. Quality
-   * is on par with ElevenLabs for most voices, at zero cost. Prefers
-   * the CLI when on PATH, falls back to `python -m edge_tts`.
+   * Retained until the subtraction milestone for persisted enum
+   * compatibility. `detectProvider()` never selects this anonymous service,
+   * and `edgeTTSSynthesize()` also fails closed when imported directly.
    */
   private async speakEdgeTTS(utterance: TTSUtterance): Promise<boolean> {
     try {
@@ -685,35 +655,6 @@ interface SpeechSynthesisLike {
 
 // ── Utility ─────────────────────────────────────────────
 
-function isWebSpeechSynthesisAvailable(): boolean {
-  const global = globalThis as unknown as { speechSynthesis?: unknown };
-  return !!global.speechSynthesis;
-}
-
-function getWebSpeechVoices(): readonly string[] {
-  const global = globalThis as unknown as { speechSynthesis?: SpeechSynthesisLike };
-  if (!global.speechSynthesis) return [];
-  return global.speechSynthesis.getVoices().map((v) => v.name);
-}
-
-function getSystemVoices(): readonly string[] {
-  if (platform() !== "darwin") return [];
-  try {
-    const output = execFileSync("say", ["-v", "?"], {
-      encoding: "utf-8",
-      timeout: 5000,
-      stdio: "pipe",
-    });
-    return output
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .map((line) => line.split(/\s{2,}/)[0]?.trim() ?? "")
-      .filter((name) => name.length > 0);
-  } catch {
-    return ["Samantha", "Alex", "Daniel", "Karen", "Moira", "Rishi", "Tessa"];
-  }
-}
-
 function isCommandAvailable(cmd: string): boolean {
   try {
     const which = process.platform === "win32" ? "where" : "which";
@@ -722,27 +663,6 @@ function isCommandAvailable(cmd: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Session-6 S5-1: detect edge-tts when installed as a Python module
- * rather than a CLI on PATH (`pip install edge-tts` installs the
- * `edge-tts` entry point but some environments only expose the Python
- * module). Probe `python -m edge_tts --version` as a fallback.
- */
-function isEdgeTTSViaPython(): boolean {
-  for (const python of ["python3", "python"]) {
-    try {
-      execFileSync(python, ["-m", "edge_tts", "--version"], {
-        stdio: "pipe",
-        timeout: 3000,
-      });
-      return true;
-    } catch {
-      // try next interpreter
-    }
-  }
-  return false;
 }
 
 /**

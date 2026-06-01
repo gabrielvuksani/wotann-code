@@ -2,14 +2,13 @@ import { writeFileSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * Prepare the separate-trust-boundary checkout for verify-by-reproduction
- * (spec §3.1, the missing prerequisite for a correct production trigger).
+ * Prepare the isolated verifier worktree for verify-by-reproduction.
  *
- * The verifier box MUST run a CLEAN base checkout + ONLY the agent's diff — in
- * a separate directory — so the agent's dirty workspace (runtime tampering,
- * stray files, monkeypatched runners) can never influence the result. Running
- * the replay in the agent's own `process.cwd()` would be the BenchJack V1
- * violation this defeats.
+ * The verifier worktree MUST run a CLEAN base checkout + ONLY the agent's diff
+ * in a separate directory so the agent's dirty workspace does not directly
+ * influence the result. Running replay in the agent's own `process.cwd()` would
+ * be the BenchJack V1 violation this defeats. Host process and dependency
+ * isolation remain deferred hardening.
  */
 
 export interface GitRunner {

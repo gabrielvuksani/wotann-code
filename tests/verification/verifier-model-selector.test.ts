@@ -46,11 +46,10 @@ describe("pickVerifierModel — bundled defaults (Aider editor_model pattern)", 
     expect(selection.reason).toBe(REASON_TIER_DOWNGRADE);
   });
 
-  it("public-tier (free-cloud) → nemotron-3-super-free", () => {
-    const selection = pickVerifierModel("deepseek-v4-flash-free", "public");
-    expect(selection.provider).toBe("public");
-    expect(selection.model).toBe("nemotron-3-super-free");
-    expect(selection.reason).toBe(REASON_TIER_DOWNGRADE);
+  it("rejects the anonymous public tier", () => {
+    expect(() => pickVerifierModel("deepseek-v4-flash-free", "public")).toThrow(
+      'provider "public" is disabled',
+    );
   });
 
   it("openrouter route → anthropic/claude-haiku-4-5", () => {
@@ -61,12 +60,11 @@ describe("pickVerifierModel — bundled defaults (Aider editor_model pattern)", 
   });
 });
 
-describe("pickVerifierModel — same-model-fallback for local providers", () => {
-  it("ollama: same-model regardless of bundled table", () => {
-    const selection = pickVerifierModel("qwen-2.5-coder-32b", "ollama");
-    expect(selection.provider).toBe("ollama");
-    expect(selection.model).toBe("qwen-2.5-coder-32b");
-    expect(selection.reason).toBe(REASON_SAME_MODEL);
+describe("pickVerifierModel — forbidden local providers", () => {
+  it("rejects ollama", () => {
+    expect(() => pickVerifierModel("qwen-2.5-coder-32b", "ollama")).toThrow(
+      'provider "ollama" is disabled',
+    );
   });
 
   it("openai-compat: same-model (caller-managed endpoint, no downgrade ladder)", () => {
@@ -75,16 +73,16 @@ describe("pickVerifierModel — same-model-fallback for local providers", () => 
     expect(selection.reason).toBe(REASON_SAME_MODEL);
   });
 
-  it("llama-cpp: same-model", () => {
-    const selection = pickVerifierModel("llama-3.3-70b", "llama-cpp");
-    expect(selection.model).toBe("llama-3.3-70b");
-    expect(selection.reason).toBe(REASON_SAME_MODEL);
+  it("rejects llama-cpp", () => {
+    expect(() => pickVerifierModel("llama-3.3-70b", "llama-cpp")).toThrow(
+      'provider "llama-cpp" is disabled',
+    );
   });
 
-  it("vllm: same-model", () => {
-    const selection = pickVerifierModel("mistral-large", "vllm");
-    expect(selection.model).toBe("mistral-large");
-    expect(selection.reason).toBe(REASON_SAME_MODEL);
+  it("rejects vllm", () => {
+    expect(() => pickVerifierModel("mistral-large", "vllm")).toThrow(
+      'provider "vllm" is disabled',
+    );
   });
 });
 
@@ -198,7 +196,7 @@ describe("pickVerifierModel — invariants", () => {
     const cases: Array<[string, string]> = [
       ["claude-opus-4-7", "anthropic"],
       ["gpt-5", "openai"],
-      ["qwen-2.5", "ollama"],
+      ["qwen-2.5", "openrouter"],
       ["random-model", "obscure"],
       ["custom-haiku", "obscure"],
     ];

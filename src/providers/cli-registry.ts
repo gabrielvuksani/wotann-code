@@ -110,27 +110,6 @@ export const KNOWN_AGENT_CLIS: readonly KnownCLI[] = [
     homepage: "https://cli.github.com/manual/gh_copilot",
   },
   { binary: "tabby", label: "Tabby", category: "assist", homepage: "https://tabby.tabbyml.com" },
-  // runtimes
-  {
-    binary: "ollama",
-    label: "Ollama",
-    category: "runtime",
-    homepage: "https://ollama.ai",
-    versionFlag: "--version",
-  },
-  {
-    binary: "llama-server",
-    label: "llama.cpp server",
-    category: "runtime",
-    homepage: "https://github.com/ggerganov/llama.cpp",
-  },
-  { binary: "mlc_llm", label: "MLC LLM", category: "runtime", homepage: "https://mlc.ai/mlc-llm" },
-  {
-    binary: "vllm",
-    label: "vLLM",
-    category: "runtime",
-    homepage: "https://github.com/vllm-project/vllm",
-  },
 ];
 
 // ── Detection ────────────────────────────────────────────────

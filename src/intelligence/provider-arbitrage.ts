@@ -8,9 +8,8 @@
 import type { ProviderName } from "../core/types.js";
 import {
   PROVIDER_DEFAULTS,
-  getProviderDefaults,
-  firstProviderKey,
 } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 // ── Types ─────────────────────────────────────────────────
 
@@ -134,8 +133,7 @@ const PRICE_OVERRIDES: Readonly<Record<string, PriceTuple>> = {
 
 /**
  * Conservative default for any provider entry where the chosen model isn't
- * priced explicitly above. Local providers (ollama / lm-studio) override to
- * zero-cost via the `LOCAL_PROVIDERS` set below.
+ * priced explicitly above.
  */
 const DEFAULT_REMOTE_PRICE: PriceTuple = {
   costPer1kInput: 0.003,
@@ -143,14 +141,6 @@ const DEFAULT_REMOTE_PRICE: PriceTuple = {
   capabilityTier: "medium",
   avgLatencyMs: 1500,
 };
-const DEFAULT_LOCAL_PRICE: PriceTuple = {
-  costPer1kInput: 0,
-  costPer1kOutput: 0,
-  capabilityTier: "medium",
-  avgLatencyMs: 5000,
-};
-const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
-
 /**
  * Build the capability table from PROVIDER_DEFAULTS so adding a provider in
  * model-defaults.ts automatically propagates here. Each provider contributes
@@ -160,6 +150,7 @@ const LOCAL_PROVIDERS: ReadonlySet<string> = new Set(["ollama"]);
 function buildProviderCapabilities(): readonly ProviderCapability[] {
   const out: ProviderCapability[] = [];
   for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(providerName)) continue;
     // QB#7 — same provider may be present multiple times when defaultModel
     // and oracleModel differ. Dedupe by `${provider}:${model}`.
     const seen = new Set<string>();
@@ -169,10 +160,7 @@ function buildProviderCapabilities(): readonly ProviderCapability[] {
       if (seen.has(key)) continue;
       seen.add(key);
       const override = PRICE_OVERRIDES[model];
-      const fallback = LOCAL_PROVIDERS.has(providerName)
-        ? DEFAULT_LOCAL_PRICE
-        : DEFAULT_REMOTE_PRICE;
-      const tuple = override ?? fallback;
+      const tuple = override ?? DEFAULT_REMOTE_PRICE;
       out.push({
         provider: providerName as ProviderName,
         model,
@@ -208,22 +196,17 @@ export class ProviderArbitrageEngine {
     );
 
     if (eligible.length === 0) {
-      // QB#6 honest fallback: when no provider in the capability table
-      // meets the minimum tier, fall back to whichever provider the
-      // session/runtime would pick by default — not a hardcoded vendor.
-      // `firstProviderKey()` asserts PROVIDER_DEFAULTS non-empty and
-      // returns the canonical-priority first entry; the prior
-      // `?? "ollama"` literal fallback was a dead branch that still
-      // pinned a vendor name in source. Cleaned 2026-05-17.
-      const firstProviderName = firstProviderKey();
-      const firstDefaults = getProviderDefaults(firstProviderName);
+      const firstRemote = PROVIDER_CAPABILITIES[0];
+      if (!firstRemote) {
+        throw new Error("provider-arbitrage: no remote provider capabilities are configured");
+      }
       return {
-        provider: firstProviderName as ProviderName,
-        model: firstDefaults.defaultModel,
+        provider: firstRemote.provider,
+        model: firstRemote.model,
         estimatedCostPer1kTokens: 0,
         qualityScore: 0.7,
         latencyMs: 1500,
-        reason: `No eligible providers met min tier ${minCapability}; fell back to ${firstDefaults.label}`,
+        reason: `No eligible providers met min tier ${minCapability}; fell back to ${firstRemote.provider}`,
       };
     }
 
@@ -254,6 +237,9 @@ export class ProviderArbitrageEngine {
    * Record an outcome for cost-per-quality tracking.
    */
   recordOutcome(provider: ProviderName, model: string, cost: number, quality: number): void {
+    if (isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`provider-arbitrage: ${provider} is disabled in the WOTANN trust layer`);
+    }
     this.outcomes.push({
       provider,
       model,

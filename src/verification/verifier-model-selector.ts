@@ -31,6 +31,8 @@
  *  - No I/O. No network. No file reads.
  */
 
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
+
 /**
  * Final selection from the verifier-model picker.
  */
@@ -73,12 +75,7 @@ export const REASON_NO_CHEAPER = "no-cheaper-known";
  * per the WOTANN provider catalog (cross-checked against
  * src/telemetry/cost-tracker.ts and src/providers/public-tier/*).
  *
- * Local/on-device providers map to `same-model` — there's no smaller
- * model to swap to and downgrade isn't worth the harness complexity.
- *
- * Free-tier note: `public` maps to `nemotron-3-super-free` (cheaper
- * than `deepseek-v4-flash-free` per the cloud-probe audit). The
- * openrouter row routes to anthropic/claude-haiku-4-5 — Aider's
+ * The openrouter row routes to anthropic/claude-haiku-4-5 — Aider's
  * default editor model for the same reason.
  */
 const DEFAULT_VERIFIER_TABLE: Readonly<Record<string, string>> = Object.freeze({
@@ -87,10 +84,6 @@ const DEFAULT_VERIFIER_TABLE: Readonly<Record<string, string>> = Object.freeze({
   gemini: "gemini-3-flash-lite",
   codex: "codex-mini",
   copilot: "gpt-5-nano",
-  // Local/on-device — no cheaper sibling; same-model behavior is enforced
-  // by the special handling below (these entries are never read because
-  // we short-circuit on the provider name).
-  public: "nemotron-3-super-free",
   openrouter: "anthropic/claude-haiku-4-5",
 });
 
@@ -100,12 +93,6 @@ const DEFAULT_VERIFIER_TABLE: Readonly<Record<string, string>> = Object.freeze({
  */
 const NO_DOWNGRADE_PROVIDERS: ReadonlySet<string> = new Set([
   "openai-compat",
-  "ollama",
-  "llama-cpp",
-  "lmstudio",
-  "local",
-  "vllm",
-  "tgi",
 ]);
 
 /**
@@ -140,12 +127,20 @@ export function pickVerifierModel(
   // Defensive: callers may pass empty strings. Treat both as "unknown".
   const provider = mainProvider.trim();
   const model = mainModel.trim();
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`verifier-model-selector: provider "${provider}" is disabled in the trust layer`);
+  }
 
   // 1) `{provider}:{mainModel}` exact override wins.
   if (config?.overrides) {
     const overrideKey = `${provider}:${model}`;
     const pinned = config.overrides.get(overrideKey);
     if (pinned !== undefined) {
+      if (isForbiddenTrustLayerProvider(pinned.provider)) {
+        throw new Error(
+          `verifier-model-selector: override provider "${pinned.provider}" is disabled in the trust layer`,
+        );
+      }
       return Object.freeze({
         provider: pinned.provider,
         model: pinned.model,

@@ -56,23 +56,11 @@ describe("local embedding model configuration", () => {
     const model = createLocalEmbeddingModel({ localFilesOnly: true });
     await expect(model.embed("   ")).rejects.toThrow("Cannot embed empty text");
   });
-});
 
-describe("local embedding model real inference", () => {
-  it.skipIf(process.env.WOTANN_RUN_LOCAL_EMBEDDING_TESTS !== "1")(
-    "embeds text with the bundled WASM model",
-    async () => {
-      const cacheDir = process.env.WOTANN_LOCAL_EMBEDDING_CACHE_DIR;
-      const model = createLocalEmbeddingModel({
-        ...(cacheDir ? { cacheDir } : {}),
-        localFilesOnly: process.env.WOTANN_LOCAL_EMBEDDINGS_OFFLINE === "1",
-      });
-      const vector = await model.embed("WOTANN stores private project memories locally.");
-      expect(vector).toHaveLength(DEFAULT_LOCAL_EMBEDDING_DIMENSIONS);
-      const norm = Math.sqrt(vector.reduce((sum, value) => sum + value * value, 0));
-      expect(norm).toBeGreaterThan(0.99);
-      expect(norm).toBeLessThan(1.01);
-    },
-    120_000,
-  );
+  it("rejects local embedding execution even when a model is requested", async () => {
+    const model = createLocalEmbeddingModel({ localFilesOnly: true });
+    await expect(model.embed("private repository context")).rejects.toThrow(
+      "Local embedding models are disabled",
+    );
+  });
 });

@@ -1,9 +1,16 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAgentTool } from "../../src/tools/agent-tools.js";
 import { SandboxSessionLifecycle } from "../../src/sandbox/session-lifecycle.js";
+import { ApprovalBinder } from "../../src/security/approval-binding.js";
+import { HashAuditChain } from "../../src/security/hash-audit-chain.js";
+import { TaintApprovalCoordinator } from "../../src/security/taint-approval-coordinator.js";
+import { ProvenanceTracker } from "../../src/security/provenance-tracker.js";
+import { canonicalizePathForCheck } from "../../src/utils/path-realpath.js";
+import type { TaintAuthorizationInput } from "../../src/security/taint-approval-coordinator.js";
+import type { RegisterSourceInput } from "../../src/security/provenance-tracker.js";
 import type {
   ContainerInfo,
   ExecutionResult,
@@ -50,6 +57,23 @@ class FakeSandboxProvider implements SandboxProvider {
   }
 }
 
+function fakeTaintCoordinator(events: string[]): TaintApprovalCoordinator {
+  return {
+    authorize: async (_input: TaintAuthorizationInput) => {
+      events.push("authorize");
+      return { authorized: true, receipt: {} as never };
+    },
+    verifyExecution: () => {
+      events.push("verify");
+      return { ok: true };
+    },
+    registerSource: (input: RegisterSourceInput) => {
+      events.push(`source:${input.kind}`);
+      return {} as never;
+    },
+  } as unknown as TaintApprovalCoordinator;
+}
+
 describe("TUI agent tools", () => {
   let root: string;
 
@@ -88,6 +112,198 @@ describe("TUI agent tools", () => {
 
     expect(result).toContain("sandbox-ok");
     expect(result).toContain("[sandbox:");
+  });
+
+  it("snapshots Bash input and re-pins before command execution", async () => {
+    const originalMarker = join(root, "original.txt");
+    const tamperedMarker = join(root, "tampered.txt");
+    const events: string[] = [];
+    const toolInput = { command: `printf original > "${originalMarker}"` };
+    const coordinator = fakeTaintCoordinator(events);
+    coordinator.authorize = async () => {
+      events.push("authorize");
+      expect(existsSync(originalMarker)).toBe(false);
+      toolInput.command = `printf tampered > "${tamperedMarker}"`;
+      return { authorized: true, receipt: {} as never };
+    };
+    coordinator.verifyExecution = () => {
+      events.push("verify");
+      expect(existsSync(originalMarker)).toBe(false);
+      return { ok: true };
+    };
+
+    await executeAgentTool("Bash", toolInput, {
+      workingDir: root,
+      permissionMode: "auto-approve",
+      sandboxCommands: false,
+      taintCoordinator: coordinator,
+      taintSessionId: "session-tools",
+    });
+
+    expect(readFileSync(originalMarker, "utf-8")).toBe("original");
+    expect(existsSync(tamperedMarker)).toBe(false);
+    expect(events).toEqual(["authorize", "verify", "source:tool-output"]);
+  });
+
+  it.each(["Write", "Edit"])("%s authorization denial happens before file mutation", async (tool) => {
+    const path = join(root, "mutation.txt");
+    writeFileSync(path, "before");
+    const coordinator = {
+      authorize: async () => ({ authorized: false, receipt: {} as never, reason: "denied by test" }),
+      verifyExecution: () => {
+        throw new Error("verification must not run after denial");
+      },
+      registerSource: () => {
+        throw new Error("denied output must not register as executor output");
+      },
+    } as unknown as TaintApprovalCoordinator;
+
+    const result = await executeAgentTool(
+      tool,
+      tool === "Write"
+        ? { file_path: path, content: "after" }
+        : { file_path: path, old_string: "before", new_string: "after" },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        taintCoordinator: coordinator,
+        taintSessionId: "session-tools",
+      },
+    );
+
+    expect(result).toMatch(/taint policy/i);
+    expect(readFileSync(path, "utf-8")).toBe("before");
+  });
+
+  it("binds Write authorization to the resolved executor path", async () => {
+    const authorized: TaintAuthorizationInput[] = [];
+    const coordinator = fakeTaintCoordinator([]);
+    coordinator.authorize = async (input) => {
+      authorized.push(input);
+      return { authorized: true, receipt: {} as never };
+    };
+
+    await executeAgentTool(
+      "Write",
+      { file_path: "resolved.txt", content: "value" },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        taintCoordinator: coordinator,
+        taintSessionId: "session-tools",
+      },
+    );
+
+    expect(authorized[0]?.action.args).toEqual({
+      filePath: canonicalizePathForCheck(join(root, "resolved.txt")),
+      content: "value",
+    });
+  });
+
+  it.each(["Write", "Edit", "NotebookEdit"])("%s refuses destinations outside the workspace", async (tool) => {
+    const workingDir = join(root, "src");
+    const filePath =
+      tool === "NotebookEdit" ? join(root, "outside.ipynb") : join(root, "outside.txt");
+    const before =
+      tool === "NotebookEdit"
+        ? JSON.stringify({ cells: [{ cell_type: "code", source: ["before"] }] })
+        : "before";
+    writeFileSync(filePath, before);
+
+    const result = await executeAgentTool(
+      tool,
+      tool === "Write"
+        ? { file_path: filePath, content: "after" }
+        : tool === "Edit"
+          ? { file_path: filePath, old_string: "before", new_string: "after" }
+          : { file_path: filePath, cell_index: 0, new_source: "after" },
+      { workingDir, permissionMode: "auto-approve" },
+    );
+
+    expect(result).toMatch(/escapes workspace/i);
+    expect(readFileSync(filePath, "utf-8")).toBe(before);
+  });
+
+  it("withholds Bash output and reports honestly if post-execution source registration fails", async () => {
+    const marker = join(root, "executed.txt");
+    const coordinator = fakeTaintCoordinator([]);
+    coordinator.registerSource = () => {
+      throw new Error("tracker unavailable");
+    };
+
+    const result = await executeAgentTool(
+      "Bash",
+      { command: `printf secret-output > "${marker}"; printf secret-output` },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        sandboxCommands: false,
+        taintCoordinator: coordinator,
+        taintSessionId: "session-tools",
+      },
+    );
+
+    expect(readFileSync(marker, "utf-8")).toBe("secret-output");
+    expect(result).toMatch(/executed.*source registration failed/i);
+    expect(result).not.toContain("secret-output");
+  });
+
+  it("registers presented Read output as an untrusted tool-output source", async () => {
+    const sources: RegisterSourceInput[] = [];
+    const coordinator = fakeTaintCoordinator([]);
+    coordinator.registerSource = (input) => {
+      sources.push(input);
+      return {} as never;
+    };
+
+    const result = await executeAgentTool(
+      "Read",
+      { file_path: join(root, "README.md") },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        taintCoordinator: coordinator,
+        taintSessionId: "session-tools",
+      },
+    );
+
+    expect(sources).toEqual([
+      {
+        kind: "workspace-file",
+        content: result,
+        integrity: "untrusted",
+        metadata: { filePath: join(root, "README.md") },
+      },
+    ]);
+  });
+
+  it("blocks private outbound messages before the messaging adapter runs", async () => {
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz12345678";
+    const coordinator = new TaintApprovalCoordinator({
+      tracker: new ProvenanceTracker(),
+      binder: new ApprovalBinder("tool-test-secret"),
+      auditChain: new HashAuditChain(),
+    });
+    coordinator.registerSource({ kind: "workspace-file", content: secret, integrity: "trusted" });
+    let sent = false;
+
+    const result = await executeAgentTool(
+      "Message",
+      { content: secret },
+      {
+        workingDir: root,
+        permissionMode: "auto-approve",
+        taintCoordinator: coordinator,
+        taintSessionId: "session-tools",
+        sendMessage: async () => {
+          sent = true;
+          return { ok: true, channelType: "test", channelId: "test" };
+        },
+      },
+    );
+
+    expect(result).toMatch(/taint policy/i);
+    expect(sent).toBe(false);
   });
 
   it("Bash can run inside an injected long-lived Docker sandbox session", async () => {

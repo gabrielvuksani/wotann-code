@@ -17,6 +17,8 @@ import type { ToolDefinition } from "../core/types.js";
 import { ChromeBridge } from "./chrome-bridge.js";
 import { CamoufoxBrowser } from "./camoufox-backend.js";
 import { isSafeUrl } from "../security/ssrf-guard.js";
+import type { TaintApprovalCoordinator } from "../security/taint-approval-coordinator.js";
+import type { TaintAction } from "../security/taint-receipt.js";
 import type { BrowsePlan, BrowsePlanStep } from "./agentic-browser.js";
 import type { TabRegistry, TabOwner } from "./tab-registry.js";
 
@@ -191,6 +193,11 @@ export interface BrowserDep {
   chrome?: ChromeBridge | null;
   camoufox?: CamoufoxBrowser | null;
   agentic?: BrowserAgenticDep;
+  taint?: {
+    readonly coordinator: TaintApprovalCoordinator;
+    readonly sessionId: string;
+    readonly cwd?: string;
+  };
 }
 
 async function pickBackend(dep: BrowserDep): Promise<"chrome" | "camoufox" | null> {
@@ -216,6 +223,36 @@ function errEnv(error: BrowserToolErr["error"], detail?: string): BrowserToolErr
   return { ok: false, error, ...(detail !== undefined ? { detail } : {}) };
 }
 
+function registerBrowserDomSource(dep: BrowserDep, content: string): void {
+  if (content.length === 0) return;
+  dep.taint?.coordinator.registerSource({
+    kind: "browser-dom",
+    content,
+    integrity: "untrusted",
+  });
+}
+
+async function authorizeBrowserMutation(
+  dep: BrowserDep,
+  tool: "browser.goto" | "browser.click" | "browser.type" | "browser.spawn_tab",
+  args: Readonly<Record<string, unknown>>,
+): Promise<BrowserToolErr | null> {
+  if (!dep.taint) return errEnv("not_configured", "browser mutation taint policy is unavailable");
+  const sessionId = dep.taint.sessionId.trim();
+  if (!sessionId) return errEnv("not_configured", "browser mutation taint session is unavailable");
+  const action: TaintAction = Object.freeze({
+    tool,
+    args: Object.freeze(structuredClone(args)),
+    cwd: dep.taint.cwd?.trim() || ".",
+  });
+  const authorization = await dep.taint.coordinator.authorize({ sessionId, action });
+  if (!authorization.authorized) return errEnv("upstream_error", authorization.reason);
+  const verification = dep.taint.coordinator.verifyExecution({ authorization, action });
+  return verification.ok
+    ? null
+    : errEnv("upstream_error", `browser mutation execution verification failed: ${verification.reason}`);
+}
+
 // ── Dispatcher ──────────────────────────────────────────────
 
 export async function dispatchBrowserTool(
@@ -230,7 +267,7 @@ export async function dispatchBrowserTool(
     toolName === "browser.spawn_tab" ||
     toolName === "browser.approve_action"
   ) {
-    return dispatchAgenticTool(toolName, input, dep.agentic);
+    return dispatchAgenticTool(toolName, input, dep);
   }
 
   const backend = await pickBackend(dep);
@@ -244,6 +281,8 @@ export async function dispatchBrowserTool(
       if (typeof url !== "string" || url.trim().length === 0)
         return errEnv("bad_input", "url required");
       if (!isSafeUrl(url)) return errEnv("ssrf_blocked", url);
+      const taint = await authorizeBrowserMutation(dep, toolName, { url });
+      if (taint) return taint;
       if (backend === "chrome" && dep.chrome) {
         const result = await dep.chrome.execute({ type: "navigate", url });
         return result.success
@@ -262,6 +301,8 @@ export async function dispatchBrowserTool(
       const selector = input["selector"];
       if (typeof selector !== "string" || selector.trim().length === 0)
         return errEnv("bad_input", "selector required");
+      const taint = await authorizeBrowserMutation(dep, toolName, { selector });
+      if (taint) return taint;
       if (backend === "chrome" && dep.chrome) {
         const result = await dep.chrome.execute({ type: "click", selector });
         return result.success
@@ -281,6 +322,8 @@ export async function dispatchBrowserTool(
       const text = input["text"];
       if (typeof selector !== "string" || typeof text !== "string")
         return errEnv("bad_input", "selector + text required");
+      const taint = await authorizeBrowserMutation(dep, toolName, { selector, text });
+      if (taint) return taint;
       if (backend === "chrome" && dep.chrome) {
         const result = await dep.chrome.execute({ type: "type", selector, value: text });
         return result.success
@@ -314,14 +357,19 @@ export async function dispatchBrowserTool(
       if (backend === "chrome" && dep.chrome) {
         const result = await dep.chrome.execute({ type: "read_dom" });
         if (!result.success) return errEnv("upstream_error", result.error);
-        const text = result.domTree ? dep.chrome.domToText(result.domTree) : (result.data ?? "");
+        const text = result.domTree
+          ? dep.chrome.domToText(result.domTree)
+          : typeof result.data === "string"
+            ? result.data
+            : "";
+        registerBrowserDomSource(dep, text);
         return { ok: true, data: { text, backend } };
       }
       if (backend === "camoufox" && dep.camoufox) {
         const result = await dep.camoufox.getText();
-        return result.success
-          ? { ok: true, data: { text: result.text, backend } }
-          : errEnv("upstream_error", result.error);
+        if (!result.success) return errEnv("upstream_error", result.error);
+        registerBrowserDomSource(dep, result.text);
+        return { ok: true, data: { text: result.text, backend } };
       }
       return errEnv("not_configured", "backend vanished");
     }
@@ -353,8 +401,9 @@ export type BrowserSpawnTabResult =
 async function dispatchAgenticTool(
   toolName: "browser.plan" | "browser.spawn_tab" | "browser.approve_action",
   input: Record<string, unknown>,
-  agentic: BrowserAgenticDep | undefined,
+  dep: BrowserDep,
 ): Promise<BrowserToolResult<unknown>> {
+  const agentic = dep.agentic;
   switch (toolName) {
     case "browser.plan": {
       const task = input["task"];
@@ -390,6 +439,12 @@ async function dispatchAgenticTool(
       const taskId = typeof taskIdRaw === "string" && taskIdRaw.length > 0 ? taskIdRaw : "default";
       if (!agentic || !agentic.tabRegistry)
         return errEnv("not_configured", "tab-registry not wired");
+      const taint = await authorizeBrowserMutation(dep, toolName, {
+        ownership,
+        ...(url !== undefined ? { url } : {}),
+        taskId,
+      });
+      if (taint) return taint;
       const tabId =
         agentic.spawnTabId?.(url) ?? `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const owner: TabOwner = ownership === "user" ? { kind: "user" } : { kind: "agent", taskId };

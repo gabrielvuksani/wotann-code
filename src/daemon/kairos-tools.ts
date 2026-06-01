@@ -195,14 +195,12 @@ export async function healthCheck(
 /**
  * Run health checks against all known provider endpoints.
  *
- * Round 8: the Ollama URL is now resolved through `resolveOllamaHost()`
- * so a user with `OLLAMA_HOST` set sees the health probe hit the right
- * box. Other providers' URLs are upstream constants.
+ * The trust-layer product probes remote provider APIs only. Historical
+ * local runtime health helpers remain outside this active path until
+ * the subtraction milestone removes them.
  */
 export async function runProviderHealthChecks(): Promise<readonly HealthCheckResult[]> {
-  const { ollamaUrl } = await import("../providers/ollama-host.js");
   const checks = [
-    healthCheck("Ollama", ollamaUrl("/api/tags")),
     healthCheck("Anthropic API", "https://api.anthropic.com/v1/models"),
     healthCheck("OpenAI API", "https://api.openai.com/v1/models"),
     healthCheck("Gemini API", "https://generativelanguage.googleapis.com/v1beta/models"),

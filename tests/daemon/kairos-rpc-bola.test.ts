@@ -102,7 +102,7 @@ function readsOwnerBoundParam(block: HandlerBlock): boolean {
 
 function hasCompanionOwnershipCheck(block: HandlerBlock): boolean {
   if (!/\bcontext\b/.test(block.args)) return false;
-  return /assertCompanion|getCompanionDeviceId|context\.companionAuth|SessionUnauthorizedError/.test(
+  return /assertCompanion|canCompanionAccessApproval|getCompanionDeviceId|context\.companionAuth|SessionUnauthorizedError/.test(
     block.body,
   );
 }
@@ -140,5 +140,38 @@ describe("Kairos RPC BOLA guardrail", () => {
       .map((block) => block.method);
 
     expect(unguarded).toEqual([]);
+  });
+
+  it("keeps value-carrying clipboard and keyboard fallbacks behind taint authorization", () => {
+    const daemonSource = readFileSync(
+      new URL("../../src/daemon/kairos-rpc.ts", import.meta.url),
+      "utf-8",
+    );
+    const companionSource = readFileSync(
+      new URL("../../src/desktop/companion-server.ts", import.meta.url),
+      "utf-8",
+    );
+
+    expect(daemonSource).toMatch(
+      /this\.handlers\.set\("clipboard\.inject"[\s\S]*?authorizeRpcTaintAction/,
+    );
+    expect(companionSource).toMatch(
+      /this\.rpcHandler\.register\("clipboard\.inject"[\s\S]*?authorizeCompanionTaintAction/,
+    );
+    expect(companionSource).toMatch(
+      /this\.rpcHandler\.register\("screen\.keyboard"[\s\S]*?authorizeCompanionTaintAction/,
+    );
+  });
+
+  it("keeps raw screen and clipboard exports local-only until relay principals are canonical", () => {
+    const source = readFileSync(
+      new URL("../../src/daemon/kairos-rpc.ts", import.meta.url),
+      "utf-8",
+    );
+    const policy = extractCompanionLocalOnlyPolicy(source);
+
+    expect(isCompanionLocalOnly("screen.capture", policy)).toBe(true);
+    expect(isCompanionLocalOnly("screen.stream", policy)).toBe(true);
+    expect(isCompanionLocalOnly("clipboard.read", policy)).toBe(true);
   });
 });

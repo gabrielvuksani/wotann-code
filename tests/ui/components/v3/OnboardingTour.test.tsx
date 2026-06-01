@@ -19,6 +19,7 @@ import { PALETTES } from "../../../../src/ui/themes.js";
 import { WidthAwareLayout } from "../../../../src/ui/components/v3/WidthAwareLayout.js";
 import {
   OnboardingTour,
+  filterTrustLayerAuthChoices,
   __internal as ONBOARDING_INTERNALS,
 } from "../../../../src/ui/components/v3/OnboardingTour.js";
 import { detectCapabilityProfile } from "../../../../src/ui/capability-tier.js";
@@ -93,6 +94,13 @@ describe("OnboardingTour — step 1: trust", () => {
 });
 
 describe("OnboardingTour — step 2: auth", () => {
+  it("filters legacy local auth choices", () => {
+    expect(filterTrustLayerAuthChoices(AUTH_CHOICES).map((choice) => choice.id)).toEqual([
+      "anthropic",
+      "openai",
+    ]);
+  });
+
   // We can't drive a full 4-step flow via stdin reliably under CI
   // parallel-worker load, so we use prop-driven snapshot tests for
   // the auth-step render. The internal advanceStep helper covers the

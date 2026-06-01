@@ -22,7 +22,15 @@ describe("CapabilityEqualizer", () => {
 
   it("computes gaps when switching providers", () => {
     const eq = new CapabilityEqualizer();
-    const gaps = eq.computeGaps("anthropic", "claude-opus-4-7", "ollama", "qwen3-coder-next");
+    eq.registerProfile({
+      provider: "custom",
+      model: "limited",
+      capabilities: [
+        { capability: "tool_use", status: "native" },
+        { capability: "vision", status: "unavailable" },
+      ],
+    });
+    const gaps = eq.computeGaps("anthropic", "claude-opus-4-7", "custom", "limited");
 
     expect(gaps.length).toBeGreaterThan(0);
     // Ollama doesn't have vision
@@ -33,7 +41,12 @@ describe("CapabilityEqualizer", () => {
 
   it("builds adapter prompt for high-impact gaps", () => {
     const eq = new CapabilityEqualizer();
-    const gaps = eq.computeGaps("anthropic", "claude-opus-4-7", "ollama", "qwen3-coder-next");
+    eq.registerProfile({
+      provider: "custom",
+      model: "limited",
+      capabilities: [{ capability: "tool_use", status: "unavailable" }],
+    });
+    const gaps = eq.computeGaps("anthropic", "claude-opus-4-7", "custom", "limited");
     const prompt = eq.buildAdapterPrompt(gaps);
 
     // Should have content since there are real gaps
@@ -67,6 +80,18 @@ describe("CapabilityEqualizer", () => {
   it("returns null for unknown models", () => {
     const eq = new CapabilityEqualizer();
     expect(eq.getProfile("unknown", "unknown-model")).toBeNull();
+  });
+
+  it("does not expose or register disabled local profiles", () => {
+    const eq = new CapabilityEqualizer();
+    expect(eq.getProfile("ollama", "qwen3-coder-next")).toBeNull();
+    expect(() =>
+      eq.registerProfile({
+        provider: "ollama",
+        model: "forged-local",
+        capabilities: [],
+      }),
+    ).toThrow(/disabled in the WOTANN trust layer/);
   });
 
   it("lists all tracked profiles", () => {

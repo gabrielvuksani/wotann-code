@@ -10,17 +10,24 @@
 
 import {
   readFileSync,
-  writeFileSync,
   existsSync,
   mkdirSync,
   chmodSync,
-  realpathSync,
   unlinkSync,
 } from "node:fs";
 import { join, dirname, resolve as resolvePath, sep as pathSep } from "node:path";
 import { parse as yamlParse, stringify as yamlStringify } from "yaml";
 import { resolveWotannHome, resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { writeFileAtomic } from "../utils/atomic-io.js";
+import {
+  assertBase64EncodedWithinLimit,
+  decodeBase64WithLimit,
+} from "../utils/bounded-base64.js";
+import {
+  canonicalizePathForCheck,
+  resolveWritablePathWithinWorkspace,
+  safeWriteFileWithinWorkspace,
+} from "../utils/path-realpath.js";
 import { clipboardCopy } from "../utils/platform.js";
 import { runAgent } from "../core/runtime-agent-loop.js";
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool } from "../tools/agent-tools.js";
@@ -32,8 +39,8 @@ import {
   validateRpcDaemonParams,
   type RpcDaemonMethod,
 } from "./rpc-protocol.js";
-import { resolveOllamaHost } from "../providers/ollama-host.js";
 import { getProviderDefaults, detectProviderFromEnv } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import type { WotannRuntime } from "../core/runtime.js";
 import type { Mem0Store, Mem0V3Fact } from "../memory/mem0-store.js";
 import { Mem0Retriever } from "../memory/mem0-retriever.js";
@@ -88,9 +95,12 @@ import type { BackgroundTaskConfig } from "../agents/background-agent.js";
 import type { BenchmarkType } from "../intelligence/benchmark-harness.js";
 import type { Workflow } from "../orchestration/workflow-dag.js";
 import type { WotannMode } from "../core/mode-cycling.js";
-import { createECDH, hkdfSync, randomUUID } from "node:crypto";
+import { createECDH, createHash, hkdfSync, randomUUID } from "node:crypto";
 import { ecdhHkdfSaltBuffer } from "./ecdh-protocol.js";
 import { sanitizeCommand } from "../security/command-sanitizer.js";
+import { isSafeUrl } from "../security/ssrf-guard.js";
+import { classifyTaintSink } from "../security/taint-sink-gate.js";
+import type { TaintAction } from "../security/taint-receipt.js";
 import { VoicePipeline } from "../voice/voice-pipeline.js";
 import { TaskCostTracker } from "../telemetry/task-cost-tracker.js";
 import {
@@ -159,6 +169,7 @@ import {
   type ApprovalEvent,
   type ApprovalRecord,
 } from "../session/approval-queue.js";
+import { ApprovalQueueDecisionBroker } from "../security/approval-queue-decision-broker.js";
 import {
   FileDelivery,
   ErrorDeliveryNotFound,
@@ -207,8 +218,8 @@ import { getMarkitdownCapabilities } from "../tools/markitdown-bridge.js";
 // cancel}` — session-4's commit message claimed these were wired, but
 // the live handlers still returned an honest-error envelope (see the
 // Phase-1 adversarial audit GAP-1). VoicePipeline already exposes
-// `transcribe(audioPath)` via the STTDetector fallback chain (Web Speech
-// API → system → whisper-local → whisper-cloud → deepgram), so wiring
+// `transcribe(audioPath)` via the STTDetector remote-only chain
+// (whisper-cloud → deepgram), so wiring
 // the RPC is just instantiation + delegation.
 //
 // NDJSON IPC doesn't carry subscriptions, so `voice.stream` is a
@@ -277,8 +288,6 @@ function reauthHintForProvider(provider: string): string {
     fireworks: "Refresh FIREWORKS_API_KEY at fireworks.ai/api-keys.",
     cerebras: "Refresh CEREBRAS_API_KEY at cloud.cerebras.ai.",
     sambanova: "Refresh SAMBANOVA_API_KEY at cloud.sambanova.ai/apis.",
-    public: "The anonymous public tier is rate-limited. Wait briefly and retry.",
-    ollama: "Ensure Ollama is running locally (`ollama serve`).",
   };
   return map[provider] ?? `Refresh credentials for "${provider}" and retry.`;
 }
@@ -953,6 +962,37 @@ function assertCompanionSessionIdParticipant(
   assertCompanionSessionParticipant(context, store.get(sessionId));
 }
 
+function canCompanionAccessApproval(
+  context: RPCDispatchContext | undefined,
+  store: ComputerSessionStore,
+  record: ApprovalRecord,
+): boolean {
+  const callerDeviceId = getCompanionDeviceId(context);
+  if (!callerDeviceId) return true;
+  // Runtime taint approvals are not yet bound to a canonical cross-surface
+  // session principal. Exposing them to every paired phone would let any
+  // device inspect or decide another task's approval. Milestone 3 adds the
+  // relay-blind session object; until then only local cockpit callers may
+  // access these records.
+  if (record.payload.kind === "taint-sink") return false;
+  const session = store.getOrNull(record.sessionId);
+  return session ? isCompanionSessionParticipant(session, callerDeviceId) : false;
+}
+
+function assertCompanionApprovalAccess(
+  context: RPCDispatchContext | undefined,
+  store: ComputerSessionStore,
+  record: ApprovalRecord,
+): void {
+  const callerDeviceId = getCompanionDeviceId(context);
+  if (!callerDeviceId || canCompanionAccessApproval(context, store, record)) return;
+  throw new SessionUnauthorizedError(
+    record.sessionId,
+    callerDeviceId,
+    "authenticated companion device cannot access this approval",
+  );
+}
+
 function assertCompanionSubscriptionCaller(
   context: RPCDispatchContext | undefined,
   subscriptionId: string,
@@ -994,6 +1034,7 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   // the daemon. Paired companion devices use `chat.send` instead,
   // which already has per-session auth + streaming.
   "agent.run",
+  "agentless.run",
   "agents.cancel",
   "agents.kill",
   "agents.status",
@@ -1004,8 +1045,10 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   "automations.delete",
   "automations.update",
   "build.annotate",
+  "canary.captureBaseline",
   "channels.policy.add",
   "channels.policy.remove",
+  "composer.apply",
   "config.get",
   "config.set",
   "connectors.save_config",
@@ -1015,7 +1058,9 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   "cron.setEnabled",
   "doc.parseDocx",
   "doc.parseXlsx",
+  "execute",
   "file.list",
+  "file.get",
   "file.receive",
   "file.send",
   "file.write",
@@ -1029,6 +1074,7 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   "offload.cancel",
   "offload.run",
   "plugins.list",
+  "recipe.run",
   "providers.deleteCredential",
   "providers.refresh",
   "providers.saveCredential",
@@ -1037,12 +1083,15 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   "schedule.create",
   "schedule.delete",
   "schedule.fire",
+  "screen.capture",
+  "screen.stream",
   "skill.telemetry_mark_outcome",
   "skill.telemetry_record",
   "snippet.delete",
   "snippet.import",
   "snippet.save",
   "snippet.use",
+  "sop.run",
   "task.approve",
   "task.cancel",
   "task.cost.check_cap",
@@ -1053,8 +1102,11 @@ const COMPANION_LOCAL_ONLY_METHODS: ReadonlySet<string> = new Set([
   "task.cost.set_cap",
   "task.cost.start",
   "task.reject",
+  "workflow.save",
+  "workflow.start",
   "workspace.trust",
   "workspace.untrust",
+  "clipboard.read",
 ]);
 
 const COMPANION_LOCAL_ONLY_PREFIXES: readonly string[] = [
@@ -1373,7 +1425,7 @@ export function validateBase64Image(raw: string): ImageValidationResult {
 
   let buf: Buffer;
   try {
-    buf = Buffer.from(b64, "base64");
+    buf = decodeBase64WithLimit(b64, MAX_IMAGE_BYTES, "image payload");
   } catch {
     // Best-effort path — caller gets a safe fallback, no user-facing error.
     return { ok: false, error: "Image payload failed to decode as base64" };
@@ -1382,10 +1434,6 @@ export function validateBase64Image(raw: string): ImageValidationResult {
   if (buf.length === 0) {
     return { ok: false, error: "Image payload decoded to zero bytes" };
   }
-  if (buf.length > MAX_IMAGE_BYTES) {
-    return { ok: false, error: `Image exceeds 20MB limit (${buf.length} bytes)` };
-  }
-
   // Magic byte sniffing
   const mime = detectImageMime(buf);
   if (!mime) {
@@ -1645,6 +1693,7 @@ export class KairosRPCHandler {
       ? {}
       : { persistPath: resolveWotannHomeSubdir("approvals.sqlite") },
   );
+  private taintDecisionBroker: ApprovalQueueDecisionBroker | null = null;
   private readonly approvalSubscriptions = new Map<
     string,
     {
@@ -1863,6 +1912,15 @@ export class KairosRPCHandler {
       }
       map.clear();
     }
+    this.detachTaintDecisionBroker();
+  }
+
+  private detachTaintDecisionBroker(): void {
+    this.taintDecisionBroker?.dispose();
+    this.taintDecisionBroker = null;
+    if (typeof this.runtime?.setTaintDecisionBroker === "function") {
+      this.runtime.setTaintDecisionBroker(undefined);
+    }
   }
 
   /**
@@ -1974,6 +2032,22 @@ export class KairosRPCHandler {
     return this.approvalQueue;
   }
 
+  private async authorizeRpcTaintAction(
+    action: TaintAction,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> {
+    if (!this.runtime) {
+      const sink = classifyTaintSink(action.tool, action.args);
+      if (sink === "none" || sink === "read-only") {
+        return { ok: true };
+      }
+      return { ok: false, error: "runtime taint substrate is unavailable" };
+    }
+    const authorization = await this.runtime.authorizeTaintAction(action);
+    return authorization.ok
+      ? { ok: true }
+      : { ok: false, error: `denied by taint policy: ${authorization.reason}` };
+  }
+
   /**
    * Test-visibility accessor for the F9 delivery pipeline. External
    * callers route through `delivery.notify` / `delivery.pending` /
@@ -2028,8 +2102,13 @@ export class KairosRPCHandler {
    * Attach a WotannRuntime instance to route RPC calls to.
    */
   setRuntime(runtime: WotannRuntime, ready?: Promise<void>): void {
+    this.detachTaintDecisionBroker();
     this.runtime = runtime;
     this.runtimeReady = ready ?? null;
+    this.taintDecisionBroker = new ApprovalQueueDecisionBroker(this.approvalQueue);
+    if (typeof runtime.setTaintDecisionBroker === "function") {
+      runtime.setTaintDecisionBroker(this.taintDecisionBroker);
+    }
     // Register self-improvement handlers now that runtime and daemon are available
     this.registerSelfImprovementHandlers();
     // Audit finding #8 closure — wire the 4 previously-zombie port modules
@@ -2335,6 +2414,7 @@ export class KairosRPCHandler {
     if (runtimeHasProviders) {
       for await (const chunk of this.runtime.query({
         prompt,
+        taintSource: { kind: "user-input", integrity: "trusted" },
         model: targetModel,
         provider: targetProvider as never,
       })) {
@@ -2380,10 +2460,10 @@ export class KairosRPCHandler {
       return;
     }
 
-    // Fallback: route through available providers directly (bypassing uninitialized runtime)
-    // Smart routing: detect provider from model name
-
-    const _isOllamaModel =
+    // Compatibility path for a runtime that has not discovered providers yet.
+    // Keep this remote and user-authenticated: local runtimes and anonymous
+    // public processors are subtraction debt, never hidden fallback paths.
+    const requestsLocalModel =
       [
         "gemma",
         "llama",
@@ -2396,11 +2476,24 @@ export class KairosRPCHandler {
         "devstral",
         "nemotron",
       ].some((k) => targetModel.toLowerCase().includes(k)) || targetModel.includes(":");
+    if (isForbiddenTrustLayerProvider(targetProvider) || requestsLocalModel) {
+      yield {
+        jsonrpc: "2.0",
+        method: "stream.error",
+        params: {
+          type: "error",
+          content:
+            "Local model execution is disabled in the WOTANN trust layer. Configure a user-authenticated remote subscription or API-key provider.",
+          sessionId,
+        },
+      };
+      return;
+    }
     const isCloudModel = ["gpt", "claude", "o3", "o4", "chatgpt"].some((k) =>
       targetModel.toLowerCase().includes(k),
     );
 
-    // Route cloud models through Codex CLI via stdin pipe, then Ollama as fallback.
+    // Route cloud models through the user's Codex CLI subscription via stdin.
     // Hoisted out of the try-block so the catch handler can reference it.
     const codexModel = isCloudModel ? targetModel || getProviderDefaults("codex").defaultModel : "";
     if (isCloudModel) {
@@ -2485,7 +2578,7 @@ export class KairosRPCHandler {
           return;
         }
       } catch (codexErr) {
-        // Codex failed — fall through to Ollama. Round 63 turn-27: prior
+        // Codex failed. Round 63 turn-27: prior
         // turn's notice dumped the entire Codex stderr (which can be
         // multi-page tracebacks like 'failed to connect to websocket: 401
         // Unauthorized... refresh_token_reused...') into the chat as a
@@ -2498,7 +2591,7 @@ export class KairosRPCHandler {
         //   (3) keep the full stderr in a server-side console.error for
         //       diagnostics.
         const fullErr = codexErr instanceof Error ? codexErr.message : String(codexErr);
-        console.error(`[WOTANN] Codex CLI failed: ${fullErr}. Falling back to local model.`);
+        console.error(`[WOTANN] Codex CLI failed: ${fullErr}.`);
 
         const lower = fullErr.toLowerCase();
         const isAuthExpired =
@@ -2544,106 +2637,11 @@ export class KairosRPCHandler {
             model: codexModel,
           },
         };
-        // Continue to Ollama fallback — the user sees the auth-recovery
-        // card AND any text the local model produces.
-      }
-    }
-
-    // Try Ollama (for local models, or as fallback for failed cloud models)
-    try {
-      const ollamaHost = resolveOllamaHost();
-      // Use Ollama streaming API for real-time token delivery
-      // Use reduced context window to prevent OOM on limited RAM systems
-      // TurboQuant principle: 16GB RAM - 9.6GB model = ~4GB for KV cache ≈ 8K context
-      // Ollama q8_0 KV cache + flash attention reduce memory by ~50%
-      const ollamaModel = targetModel.includes(":")
-        ? targetModel // Already fully qualified (e.g. gemma4:latest)
-        : ["gemma", "llama", "qwen", "glm", "phi", "mistral", "deepseek", "codestral"].some((k) =>
-              targetModel.toLowerCase().includes(k),
-            )
-          ? targetModel
-          : "gemma4";
-      const res = await fetch(`${ollamaHost}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: ollamaModel,
-          messages: [
-            ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-            { role: "user", content: prompt },
-          ],
-          stream: true,
-          options: {
-            num_ctx: 8192, // Reduced context to prevent OOM (TurboQuant principle)
-            num_gpu: 999, // Use all GPU layers
-            use_mmap: true, // Memory-mapped loading for efficiency
-          },
-        }),
-        signal: AbortSignal.timeout(120000),
-      });
-
-      if (res.ok && res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let done = false;
-
-        while (!done) {
-          const { value, done: readerDone } = await reader.read();
-          done = readerDone;
-          if (value) {
-            const text = decoder.decode(value, { stream: true });
-            // Ollama streams NDJSON lines
-            for (const line of text.split("\n")) {
-              if (!line.trim()) continue;
-              try {
-                const chunk = JSON.parse(line) as {
-                  message?: { content?: string };
-                  done?: boolean;
-                };
-                if (chunk.message?.content) {
-                  yield {
-                    jsonrpc: "2.0",
-                    method: "stream.text",
-                    params: {
-                      type: "text",
-                      content: chunk.message.content,
-                      sessionId,
-                      provider: "ollama",
-                      // Round 63 turn-26: report the ACTUAL Ollama model
-                      // we just spawned, not a hardcoded "gemma4". The
-                      // previous hardcode produced dishonest UX where
-                      // chunks said "gemma4" even when Ollama was running
-                      // qwen / phi / llama / etc.
-                      model: ollamaModel,
-                    },
-                  };
-                }
-                if (chunk.done) {
-                  yield {
-                    jsonrpc: "2.0",
-                    method: "stream.done",
-                    params: {
-                      type: "done",
-                      content: "",
-                      sessionId,
-                      provider: "ollama",
-                      model: ollamaModel,
-                    },
-                  };
-                }
-              } catch {
-                /* skip invalid JSON lines */
-              }
-            }
-          }
-        }
         return;
       }
-    } catch {
-      /* Ollama not available */
     }
 
-    // Try Codex CLI as second fallback
+    // With no routed cloud model, try the user's Codex CLI subscription.
     try {
       const { execFile } = await import("node:child_process");
       const { promisify } = await import("node:util");
@@ -2826,6 +2824,7 @@ export class KairosRPCHandler {
       }
 
       if (runtimeHasProviders) {
+        this.runtime.registerInboundTaintSource?.(prompt);
         for await (const chunk of this.runtime.query({
           prompt,
           model: requestedModel || undefined,
@@ -2894,7 +2893,9 @@ export class KairosRPCHandler {
     // Desktop + iOS can drive `sandbox.list` / `sandbox.exec` through
     // the daemon. CLI calls into the same handlers via
     // src/cli/commands/sandbox.ts so divergence is structurally impossible.
-    registerSandboxHandlers(this.handlers);
+    registerSandboxHandlers(this.handlers, {
+      authorizeAction: async (action) => await this.authorizeRpcTaintAction(action),
+    });
 
     // Round 33 cross-surface parity: register orchestration primitives
     // (handoffs, flow, persistence, paused, replan, spec, crew, dag).
@@ -3334,6 +3335,9 @@ export class KairosRPCHandler {
       const provider = params.provider as string;
       const model = params.model as string;
       if (!provider || !model) throw new Error("provider and model required");
+      if (isForbiddenTrustLayerProvider(provider)) {
+        throw new Error(`Provider "${provider}" is disabled in the WOTANN trust layer.`);
+      }
 
       // Validate + set the active provider on the unified service. It throws
       // a descriptive error if the provider is unconfigured or the model is
@@ -3614,27 +3618,24 @@ export class KairosRPCHandler {
 
     // agents.submit — submit a new background task for autonomous execution
     //
-    // Round 9: removed `?? "gemma4:e4b" / ?? "ollama"` vendor bias. We
-    // now resolve the user's actual configured provider via
-    // `detectProviderFromEnv()` and pull the canonical model from
-    // `getProviderDefaults(provider).defaultModel`. A user with only
-    // ANTHROPIC_API_KEY configured submitting an agent without a
-    // model now gets `claude-opus-4-7` (or whatever Anthropic's
-    // current default is) instead of being silently routed to a
-    // non-installed Ollama gemma4. The "ollama" fallback only fires
-    // when literally no provider is configured — and even then the
-    // agent will fail honestly at adapter dispatch with a clear
-    // "no provider configured" error rather than fake-succeeding.
+    // Resolve the user's actual configured remote provider and reject
+    // local-runtime or anonymous fallback instead of silently queueing it.
     this.handlers.set("agents.submit", async (params) => {
       if (!this.daemon) throw new Error("Daemon not initialized");
       const detected = detectProviderFromEnv();
-      const fallbackProvider = detected?.provider ?? "ollama";
-      const fallbackModel = getProviderDefaults(fallbackProvider).defaultModel;
+      const provider = (params.provider as string | undefined) ?? detected?.provider;
+      if (!provider) {
+        throw new Error("No remote provider configured. Configure a subscription or API key.");
+      }
+      if (isForbiddenTrustLayerProvider(provider)) {
+        throw new Error(`Provider "${provider}" is disabled in the WOTANN trust layer.`);
+      }
+      const model = (params.model as string | undefined) ?? getProviderDefaults(provider).defaultModel;
       const config: BackgroundTaskConfig = {
         description: (params.description as string) ?? (params.task as string) ?? "",
         fileScope: params.fileScope as readonly string[] | undefined,
-        model: (params.model as string) ?? fallbackModel,
-        provider: (params.provider as string) ?? fallbackProvider,
+        model,
+        provider,
         maxCost: (params.maxCost as number) ?? 1.0,
         maxTurns: (params.maxTurns as number) ?? 50,
         workingDir: (params.workingDir as string) ?? process.cwd(),
@@ -3712,6 +3713,7 @@ export class KairosRPCHandler {
         const seen = new Set<string>();
         const ordered: string[] = [];
         const pickFrom = (name: string): void => {
+          if (isForbiddenTrustLayerProvider(name)) return;
           const def = ARENA_DEFAULTS_TABLE[name];
           if (!def) return;
           if (seen.has(def.defaultModel)) return;
@@ -3726,6 +3728,7 @@ export class KairosRPCHandler {
         // Honest fallback: at least one model so the loop has work
         targetModels = ordered.length > 0 ? ordered : ["wotann-harness"];
       }
+      this.runtime.registerUserTaintSource?.(prompt);
       for (const model of targetModels) {
         const start = Date.now();
         try {
@@ -3766,6 +3769,7 @@ export class KairosRPCHandler {
       // Route through runtime query with research mode
       let result = "";
       if (this.runtime) {
+        this.runtime.registerUserTaintSource?.(topic);
         const researchPrompt = `Research the following topic thoroughly: ${topic}`;
         for await (const chunk of this.runtime.query({ prompt: researchPrompt })) {
           if (chunk.type === "text") result += chunk.content ?? "";
@@ -3832,6 +3836,7 @@ export class KairosRPCHandler {
       }> = [];
 
       for (const [providerName, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+        if (isForbiddenTrustLayerProvider(providerName)) continue;
         // Skip provider aliases that duplicate another entry (the same
         // model shouldn't appear twice in the result).
         if (providerName === "anthropic-cli" || providerName === "openai-compat") {
@@ -4496,6 +4501,7 @@ export class KairosRPCHandler {
       // instead of the prior one-shot completion. Tools execute in the
       // runtime's canonical workspace root with its permission mode.
       const rt = this.runtime;
+      rt.registerInboundTaintSource?.(prompt);
       let result = "";
       try {
         for await (const ev of runAgent({
@@ -4745,6 +4751,12 @@ export class KairosRPCHandler {
           reason: verdict.reason ?? "unsafe command",
         };
       }
+      const taint = await this.authorizeRpcTaintAction({
+        tool: "Bash",
+        args: { command: cmd },
+        cwd,
+      });
+      if (!taint.ok) return { ok: false, error: taint.error };
 
       // Execute via the platform shell (cmd.exe on Windows, /bin/sh on POSIX).
       const { spawn: spawnProc } = await import("node:child_process");
@@ -5149,6 +5161,7 @@ export class KairosRPCHandler {
         "data flow, and trade-offs.\n\n",
         prompt,
       ].join(" ");
+      this.runtime.registerUserTaintSource?.(prompt);
       let result = "";
       for await (const chunk of this.runtime.query({ prompt: architectPrompt })) {
         if (chunk.type === "text") result += chunk.content ?? "";
@@ -5580,50 +5593,17 @@ export class KairosRPCHandler {
           continue;
         }
         try {
-          // Reject edits whose resolved path escapes the workspace. A
-          // trailing separator on workspaceRoot prevents the classic
-          // `/root-prefix-extension` bypass (e.g., `/workspace` matching
-          // `/workspace-secret/…`).
-          const resolved = resolvePath(edit.path);
-          const rootWithSep = workspaceRoot.endsWith("/") ? workspaceRoot : `${workspaceRoot}/`;
-          if (resolved !== workspaceRoot && !resolved.startsWith(rootWithSep)) {
-            failures.push({
-              path: edit.path,
-              error: `path outside workspace: ${resolved}`,
-            });
+          const resolved = resolveWritablePathWithinWorkspace(edit.path, workspaceRoot);
+          const taint = await this.authorizeRpcTaintAction({
+            tool: "Write",
+            args: { filePath: resolved, content: edit.newContent },
+            cwd: workspaceRoot,
+          });
+          if (!taint.ok) {
+            failures.push({ path: edit.path, error: taint.error });
             continue;
           }
-          // Symlink-traversal defence: `path.resolve` is purely lexical, so
-          // if the attacker pre-created `$WORKSPACE/innocent.txt` as a
-          // symlink to `/etc/passwd`, writeFileSync would follow it and
-          // clobber the target. Compute realpath on the parent directory
-          // (which must already exist if we're about to write to it) and
-          // re-check that the REAL path still lives inside the workspace.
-          // The parent is what matters — writeFileSync on a symlinked file
-          // itself follows through, so checking the parent of an existing
-          // symlink and the parent of a new file both give us the real
-          // target directory.
-          const parentDir = dirname(resolved);
-          if (existsSync(parentDir)) {
-            const realParent = realpathSync(parentDir);
-            const realRootWithSep = realpathSync(workspaceRoot).endsWith("/")
-              ? realpathSync(workspaceRoot)
-              : `${realpathSync(workspaceRoot)}/`;
-            if (
-              realParent !== realpathSync(workspaceRoot) &&
-              !realParent.startsWith(realRootWithSep)
-            ) {
-              failures.push({
-                path: edit.path,
-                error: `symlinked parent escapes workspace: ${realParent}`,
-              });
-              continue;
-            }
-          }
-          if (!existsSync(parentDir)) {
-            mkdirSync(parentDir, { recursive: true });
-          }
-          writeFileSync(resolved, edit.newContent, "utf-8");
+          safeWriteFileWithinWorkspace(resolved, workspaceRoot, edit.newContent);
           applied += 1;
         } catch (err) {
           failures.push({
@@ -5771,15 +5751,12 @@ export class KairosRPCHandler {
 
     // voice.status — detect voice capabilities
     this.handlers.set("voice.status", async () => {
-      if (!this.runtime) return { available: false, capabilities: [], backend: "none" };
-      const vibeVoice = this.runtime.getVibeVoiceBackend();
-      const status = await vibeVoice.detect();
       return {
-        available: status.available,
-        version: status.version,
-        capabilities: status.capabilities,
-        modelLoaded: status.modelLoaded,
-        backend: status.backend,
+        available: false,
+        version: null,
+        capabilities: [],
+        modelLoaded: false,
+        backend: "disabled-local-inference",
       };
     });
 
@@ -6180,8 +6157,7 @@ export class KairosRPCHandler {
     // existing STT fallback chain. Session-5 replaced the honest-error
     // stub after Phase-1 GAP-1 found session-4's "wired" claim was a
     // commit-message fabrication: VoicePipeline.transcribe(audioPath)
-    // already handled the full Web Speech API → system → whisper-local
-    // → whisper-cloud → deepgram cascade, and wiring the RPC to it was
+    // handles the remote-only whisper-cloud → deepgram cascade, and wiring the RPC was
     // 3 lines. Returns `{ok: true, text, language, confidence,
     // durationMs}` on success, `{ok: false, error}` on STT failure.
     this.handlers.set("voice.transcribe", async (params) => {
@@ -6279,7 +6255,7 @@ export class KairosRPCHandler {
         })();
       } else {
         // No audio path → open a live mic stream. VoicePipeline.onTranscription
-        // registers a callback for Web Speech API interim + final events.
+        // registers a callback for remote STT interim + final events.
         (async () => {
           try {
             const vp = await getVoicePipeline();
@@ -6303,7 +6279,7 @@ export class KairosRPCHandler {
       return { ok: true, streamId };
     });
 
-    // voice.stream.append — mobile/CarPlay surfaces with local STT push
+    // voice.stream.append — mobile/CarPlay surfaces with client-owned STT push
     // partial/final transcripts into the daemon-owned stream. This keeps
     // full-duplex iOS voice in the same polling/cancel protocol as daemon
     // mic streams without shipping raw microphone audio over the bridge.
@@ -6702,10 +6678,9 @@ export class KairosRPCHandler {
     this.handlers.set("cost.predict", async (params) => {
       const prompt = (params.prompt as string) ?? "";
       const detected = detectProviderFromEnv();
-      const fallbackProvider = detected?.provider ?? "ollama";
-      const fallbackModel = getProviderDefaults(fallbackProvider).defaultModel;
-      const provider = (params.provider as string) ?? fallbackProvider;
-      const model = (params.model as string) ?? fallbackModel;
+      const provider = (params.provider as string | undefined) ?? detected?.provider;
+      if (!provider || isForbiddenTrustLayerProvider(provider)) return { predictions: [] };
+      const model = (params.model as string | undefined) ?? getProviderDefaults(provider).defaultModel;
       if (!this.daemon) return { predictions: [] };
       const oracle = this.daemon.getCostOracle();
       try {
@@ -6866,27 +6841,37 @@ export class KairosRPCHandler {
               else if (typeof v === "number" || typeof v === "boolean") params[k] = String(v);
             }
           }
-          const normalized = normalizeComputerAction({ action: rawAction, params });
-          try {
-            if (normalized.ok) {
-              computerResult = await executeComputerAction({
-                action: normalized.action,
-                executeDesktopAction,
-              });
-              execution =
-                computerResult.error === "desktop route returned no result"
-                  ? null
-                  : {
-                      success: computerResult.ok,
-                      output: computerResult.output ?? computerResult.error ?? "",
-                    };
-            } else {
-              const action: DesktopAction = { action: rawAction, params };
-              execution = executeDesktopAction(action);
-              if (!execution) actionError = normalized.error;
+          const taint = await this.authorizeRpcTaintAction({
+            tool: "computer_use",
+            args: { action: rawAction, ...params },
+            cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+          });
+          if (!taint.ok) {
+            actionError = taint.error;
+          } else {
+            const normalized = normalizeComputerAction({ action: rawAction, params });
+            try {
+              if (normalized.ok) {
+                computerResult = await executeComputerAction({
+                  action: normalized.action,
+                  executeDesktopAction,
+                });
+                execution =
+                  computerResult.error === "desktop route returned no result"
+                    ? null
+                    : {
+                        success: computerResult.ok,
+                        output: computerResult.output ?? computerResult.error ?? "",
+                      };
+              } else {
+                const action: DesktopAction = { action: rawAction, params };
+                execution = executeDesktopAction(action);
+                if (!execution) actionError = normalized.error;
+              }
+            } catch (execErr) {
+              actionError =
+                execErr instanceof Error ? execErr.message : "executeDesktopAction threw";
             }
-          } catch (execErr) {
-            actionError = execErr instanceof Error ? execErr.message : "executeDesktopAction threw";
           }
 
           // V9 GA-01 — cursor stream emit bridge.
@@ -7109,7 +7094,7 @@ export class KairosRPCHandler {
         // action-repertoire is converted on-the-fly into the
         // ComputerAction shape that executeComputerAction consumes.
         const executor: ActionExecutor = {
-          async execute(atomic) {
+          execute: async (atomic) => {
             // Translate AtomicAction → {action: string, params} envelope so
             // normalizeComputerAction can produce the ComputerAction shape
             // the dispatch table expects. We mirror the same translation
@@ -7130,6 +7115,12 @@ export class KairosRPCHandler {
               return { outcome: "", error: normalized.error };
             }
             try {
+              const taint = await this.authorizeRpcTaintAction({
+                tool: "computer_use",
+                args: { action: normalized.action.type, ...normalized.action },
+                cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+              });
+              if (!taint.ok) return { outcome: "", error: taint.error };
               const result = await executeComputerAction({
                 action: normalized.action,
                 executeDesktopAction,
@@ -8558,9 +8549,13 @@ export class KairosRPCHandler {
       if (typeof content !== "string") {
         throw new Error("content (string) required");
       }
+      const { perFileMaxBytes } = this.creationsStore.getLimits();
       if (encoding === "base64") {
-        buffer = Buffer.from(content, "base64");
+        buffer = decodeBase64WithLimit(content, perFileMaxBytes, "creation content");
       } else if (encoding === undefined || encoding === "utf8" || encoding === "utf-8") {
+        if (Buffer.byteLength(content, "utf-8") > perFileMaxBytes) {
+          throw new Error(`creation content exceeds ${perFileMaxBytes} byte limit`);
+        }
         buffer = Buffer.from(content, "utf-8");
       } else {
         throw new Error(`unsupported encoding: ${String(encoding)}`);
@@ -8816,16 +8811,18 @@ export class KairosRPCHandler {
         throw new Error("Runtime not initialized");
       }
       const workDir = this.runtime.getWorkingDir();
-      const { resolve, isAbsolute, relative, dirname } = await import("node:path");
-      const absoluteTarget = isAbsolute(targetPath)
-        ? resolve(targetPath)
-        : resolve(workDir, targetPath);
-      const rel = relative(workDir, absoluteTarget);
-      if (rel.startsWith("..") || isAbsolute(rel)) {
-        throw new Error(`path escapes working dir: ${targetPath}`);
+      const { relative } = await import("node:path");
+      const absoluteTarget = resolveWritablePathWithinWorkspace(targetPath, workDir);
+      const rel = relative(canonicalizePathForCheck(workDir), absoluteTarget);
+      const taint = await this.runtime.authorizeTaintAction({
+        tool: "Write",
+        args: { filePath: absoluteTarget, content },
+        cwd: workDir,
+      });
+      if (!taint.ok) {
+        throw new Error(`file.write denied by taint policy: ${taint.reason}`);
       }
 
-      const { writeFile, mkdir } = await import("node:fs/promises");
       const { createHash } = await import("node:crypto");
       const { ShadowGit } = await import("../utils/shadow-git.js");
 
@@ -8840,8 +8837,7 @@ export class KairosRPCHandler {
       }
 
       try {
-        await mkdir(dirname(absoluteTarget), { recursive: true });
-        await writeFile(absoluteTarget, content, { encoding: "utf-8" });
+        safeWriteFileWithinWorkspace(absoluteTarget, workDir, content);
       } catch (err) {
         throw toRpcError(err);
       }
@@ -8891,17 +8887,19 @@ export class KairosRPCHandler {
       // to NOT appear in pending.
       this.approvalQueue.sweepExpired();
       const sessionId = params["sessionId"];
-      const callerDeviceId = getCompanionDeviceId(context);
       let list: readonly ApprovalRecord[];
       if (typeof sessionId === "string" && sessionId.length > 0) {
-        assertCompanionSessionIdParticipant(context, this.computerSessionStore, sessionId);
-        list = this.approvalQueue.pendingForSession(sessionId);
+        const computerSession = this.computerSessionStore.getOrNull(sessionId);
+        if (computerSession) {
+          assertCompanionSessionParticipant(context, computerSession);
+        }
+        list = this.approvalQueue
+          .pendingForSession(sessionId)
+          .filter((record) => canCompanionAccessApproval(context, this.computerSessionStore, record));
       } else {
-        list = this.approvalQueue.pending().filter((record) => {
-          if (!callerDeviceId) return true;
-          const session = this.computerSessionStore.getOrNull(record.sessionId);
-          return session ? isCompanionSessionParticipant(session, callerDeviceId) : false;
-        });
+        list = this.approvalQueue
+          .pending()
+          .filter((record) => canCompanionAccessApproval(context, this.computerSessionStore, record));
       }
       return { pending: list.map(serializeApprovalRecord) };
     });
@@ -8943,10 +8941,10 @@ export class KairosRPCHandler {
       const buffer: ApprovalEvent[] = [];
       const companionDeviceId = getCompanionDeviceId(context);
       const dispose = this.approvalQueue.subscribe((event) => {
-        if (companionDeviceId) {
-          const session = this.computerSessionStore.getOrNull(event.sessionId);
-          if (!session || !isCompanionSessionParticipant(session, companionDeviceId)) return;
-        }
+        if (
+          companionDeviceId &&
+          !canCompanionAccessApproval(context, this.computerSessionStore, event.record)
+        ) return;
         buffer.push(event);
         // Hard cap — protect memory when a subscriber forgets to poll.
         if (buffer.length > 10_000) buffer.splice(0, buffer.length - 10_000);
@@ -8982,11 +8980,7 @@ export class KairosRPCHandler {
       try {
         const existing = this.approvalQueue.getRecord(approvalId);
         if (existing) {
-          assertCompanionSessionIdParticipant(
-            context,
-            this.computerSessionStore,
-            existing.sessionId,
-          );
+          assertCompanionApprovalAccess(context, this.computerSessionStore, existing);
         }
         const record = this.approvalQueue.decide({
           approvalId,
@@ -10090,6 +10084,16 @@ export class KairosRPCHandler {
                 ? "linux"
                 : "unknown",
         });
+        let ocr: import("../computer-use/perception-engine.js").OCRResult | null = null;
+        let ocrError: string | null = null;
+        const perception = this.daemon?.getPerceptionEngine();
+        if (perception) {
+          try {
+            ocr = await perception.ocrFromBase64(image);
+          } catch (error) {
+            ocrError = error instanceof Error ? error.message : String(error);
+          }
+        }
         try {
           unlinkSync(img.path);
         } catch {
@@ -10102,6 +10106,8 @@ export class KairosRPCHandler {
           format: img.format ?? "png",
           timestamp: observation.timestamp,
           observation,
+          ...(ocr ? { ocr } : {}),
+          ...(ocrError ? { ocrError } : {}),
         };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
@@ -10116,6 +10122,12 @@ export class KairosRPCHandler {
         params: params["params"],
       });
       if (!normalized.ok) return { success: false, error: normalized.error };
+      const taint = await this.authorizeRpcTaintAction({
+        tool: "computer_use",
+        args: { action: normalized.action.type, ...normalized.action },
+        cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+      });
+      if (!taint.ok) return { success: false, error: taint.error };
       const result = await executeComputerAction({
         action: normalized.action,
         executeDesktopAction,
@@ -10144,6 +10156,12 @@ export class KairosRPCHandler {
           action = "click";
           routeParams["button"] = "right";
         }
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "computer_use",
+          args: { action, ...routeParams },
+          cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+        });
+        if (!taint.ok) return { success: false, error: taint.error };
 
         const result = executeDesktopAction({ action, params: routeParams });
         if (!result) return { success: false, error: `unknown kind: ${kind}` };
@@ -10160,6 +10178,13 @@ export class KairosRPCHandler {
       try {
         const text = typeof raw.text === "string" ? raw.text : "";
         if (text.length > 0) {
+          this.runtime?.registerInboundTaintSource?.(text);
+          const taint = await this.authorizeRpcTaintAction({
+            tool: "computer_use",
+            args: { action: "type", text },
+            cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+          });
+          if (!taint.ok) return { success: false, error: taint.error };
           const result = executeDesktopAction({ action: "type", params: { text } });
           return result?.success
             ? { success: true, ok: true, output: result.output }
@@ -10174,6 +10199,12 @@ export class KairosRPCHandler {
               : Array.isArray(raw.keys)
                 ? raw.keys.filter((key): key is string => typeof key === "string").join("+")
                 : "";
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "computer_use",
+          args: { action: "keypress", keys: combo },
+          cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+        });
+        if (!taint.ok) return { success: false, error: taint.error };
         const result = executeDesktopAction({ action: "key", params: { key: combo } });
         return result?.success
           ? { success: true, ok: true, output: result.output }
@@ -10217,6 +10248,7 @@ export class KairosRPCHandler {
         }
         if (!text) return { error: "transcript or meetingId required" };
         // Use runtime query for summarization
+        this.runtime.registerInboundTaintSource?.(text);
         let summary = "";
         for await (const chunk of this.runtime.query({
           prompt: `Summarize this meeting transcript with key decisions, action items, and open questions:\n\n${text}`,
@@ -10294,7 +10326,9 @@ export class KairosRPCHandler {
         // representation (65 bytes with 0x04 prefix). Buffer.from handles
         // CryptoKit may send raw X/Y bytes; Node ECDH expects X9.63 with
         // the 0x04 prefix.
-        const clientPubRaw = normalizeP256PublicKey(Buffer.from(publicKey, "base64"));
+        const clientPubRaw = normalizeP256PublicKey(
+          decodeBase64WithLimit(publicKey, 65, "ECDH public key"),
+        );
 
         const ecdh = createECDH("prime256v1");
         ecdh.generateKeys();
@@ -10331,6 +10365,7 @@ export class KairosRPCHandler {
       const { frame, timestamp } = params as { frame?: string; timestamp?: number };
       if (typeof frame !== "string") return { error: "frame (base64) required" };
       try {
+        assertBase64EncodedWithinLimit(frame, MAX_IMAGE_BYTES, "continuity frame");
         const sizeBytes = Math.floor(frame.length * 0.75); // approx base64 → binary
         this.frameBuffer.push({ timestamp: timestamp ?? Date.now(), sizeBytes });
         while (this.frameBuffer.length > MAX_FRAME_BUFFER) this.frameBuffer.shift();
@@ -10352,12 +10387,28 @@ export class KairosRPCHandler {
       };
       if (typeof photo !== "string") return { error: "photo (base64) required" };
       try {
-        const { writeFileSync, mkdirSync } = await import("node:fs");
         const photoDir = resolveWotannHomeSubdir("continuity");
-        mkdirSync(photoDir, { recursive: true });
         const id = `photo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const path = join(photoDir, `${id}.jpg`);
-        writeFileSync(path, Buffer.from(photo, "base64"));
+        const payload = decodeBase64WithLimit(photo, MAX_IMAGE_BYTES, "continuity photo");
+        const content = payload.toString("utf8");
+        const contentSha256 = createHash("sha256").update(payload).digest("hex");
+        const cwd = this.runtime?.getWorkingDir() ?? process.cwd();
+        this.runtime?.registerInboundTaintSource?.(content);
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "file.receive",
+          args: {
+            source: "continuity.photo",
+            sessionId: sessionId ?? "default",
+            metadata: metadata ?? {},
+            destination: path,
+            content,
+            contentSha256,
+          },
+          cwd,
+        });
+        if (!taint.ok) return { error: taint.error };
+        safeWriteFileWithinWorkspace(path, photoDir, payload);
         return {
           ok: true,
           photoId: id,
@@ -10438,7 +10489,7 @@ export class KairosRPCHandler {
         return { error: "path required" };
       }
       try {
-        const { mkdirSync, statSync, copyFileSync } = await import("node:fs");
+        const { mkdirSync, readFileSync, statSync, writeFileSync } = await import("node:fs");
         const { join, basename } = await import("node:path");
         const { randomUUID } = await import("node:crypto");
         const { atomicWriteJson } = await import("../utils/atomic-write.js");
@@ -10449,13 +10500,35 @@ export class KairosRPCHandler {
         if (size > FILE_XFER_MAX_BYTES) {
           return { error: `file too large (${size} > ${FILE_XFER_MAX_BYTES} bytes)` };
         }
+        const payload = readFileSync(filePath);
+        const content = payload.toString("utf8");
+        const contentSha256 = createHash("sha256").update(payload).digest("hex");
+        this.runtime?.registerTaintSource({
+          kind: "workspace-file",
+          content,
+          integrity: "untrusted",
+          metadata: { filePath },
+        });
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "file.send",
+          args: {
+            filePath,
+            ...(typeof name === "string" ? { name } : {}),
+            ...(typeof source === "string" ? { source } : {}),
+            ...(typeof contentType === "string" ? { contentType } : {}),
+            content,
+            contentSha256,
+          },
+          cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+        });
+        if (!taint.ok) return { error: taint.error };
         const home = resolveWotannHome();
         const xferDir = join(home, "file-transfers");
         mkdirSync(xferDir, { recursive: true, mode: 0o700 });
         const id = randomUUID().replace(/-/g, "").slice(0, 16);
         const fileName = typeof name === "string" && name.length > 0 ? name : basename(filePath);
         const targetPath = join(xferDir, `${id}.bin`);
-        copyFileSync(filePath, targetPath);
+        writeFileSync(targetPath, payload);
         const manifest = {
           id,
           name: fileName,
@@ -10519,9 +10592,8 @@ export class KairosRPCHandler {
       };
       if (typeof id !== "string") return { error: "id required" };
       try {
-        const { readFileSync, copyFileSync, existsSync, unlinkSync, mkdirSync } =
-          await import("node:fs");
-        const { join, dirname } = await import("node:path");
+        const { readFileSync, existsSync, unlinkSync } = await import("node:fs");
+        const { join } = await import("node:path");
         const xferDir = join(resolveWotannHome(), "file-transfers");
         const manifestPath = join(xferDir, `${id}.json`);
         const binaryPath = join(xferDir, `${id}.bin`);
@@ -10529,18 +10601,41 @@ export class KairosRPCHandler {
           return { error: `transfer not found: ${id}` };
         }
         const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+        const payload = readFileSync(binaryPath);
+        const content = payload.toString("utf8");
+        const contentSha256 = createHash("sha256").update(payload).digest("hex");
+        const cwd = this.runtime?.getWorkingDir() ?? process.cwd();
+        const resolvedDestination =
+          typeof destination === "string" && destination.length > 0
+            ? resolveWritablePathWithinWorkspace(destination, cwd)
+            : undefined;
+        this.runtime?.registerTaintSource({
+          kind: "inbound-message",
+          content,
+          integrity: "untrusted",
+        });
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "file.receive",
+          args: {
+            transferId: id,
+            ...(resolvedDestination ? { destination: resolvedDestination } : {}),
+            andDelete: andDelete !== false,
+            content,
+            contentSha256,
+          },
+          cwd,
+        });
+        if (!taint.ok) return { error: taint.error };
         let savedTo: string | null = null;
-        if (typeof destination === "string" && destination.length > 0) {
-          mkdirSync(dirname(destination), { recursive: true });
-          copyFileSync(binaryPath, destination);
-          savedTo = destination;
+        if (resolvedDestination) {
+          savedTo = safeWriteFileWithinWorkspace(resolvedDestination, cwd, payload);
         }
         // Inline base64 only when destination not given (so the
         // client can write it itself); otherwise just confirm the
         // copy happened.
         let base64: string | undefined;
         if (!savedTo) {
-          base64 = readFileSync(binaryPath, { encoding: "base64" });
+          base64 = payload.toString("base64");
         }
         if (andDelete !== false) {
           try {
@@ -10580,6 +10675,13 @@ export class KairosRPCHandler {
       if (typeof text !== "string" || text.length === 0) {
         return { error: "text required" };
       }
+      this.runtime?.registerInboundTaintSource?.(text);
+      const taint = await this.authorizeRpcTaintAction({
+        tool: "computer_use",
+        args: { action: "clipboard_set", text },
+        cwd: this.runtime?.getWorkingDir?.() ?? process.cwd(),
+      });
+      if (!taint.ok) return { error: taint.error };
       try {
         const { mkdirSync, appendFileSync } = await import("node:fs");
         const { join } = await import("node:path");
@@ -10712,6 +10814,13 @@ export class KairosRPCHandler {
     this.handlers.set("clipboard.inject", async (params) => {
       const { text } = params as { text?: string };
       if (typeof text !== "string") return { error: "text required" };
+      this.runtime?.registerInboundTaintSource?.(text);
+      const taint = await this.authorizeRpcTaintAction({
+        tool: "computer_use",
+        args: { action: "clipboard_set", text },
+        cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+      });
+      if (!taint.ok) return { error: taint.error };
       try {
         const bindings = ext()?.getComputerBindings?.();
         if (
@@ -10909,6 +11018,9 @@ export class KairosRPCHandler {
         // prompt to autopilot. The prompt path goes through the normal
         // middleware pipeline + hook guards (DestructiveGuard etc.) so
         // it's the safe default for arbitrary Siri input.
+        this.runtime.registerInboundTaintSource?.(
+          `${action}${args ? " " + JSON.stringify(args) : ""}`,
+        );
         let response = "";
         for await (const chunk of this.runtime.query({
           prompt: `[SIRI ACTION] ${action}${args ? " " + JSON.stringify(args) : ""}`,
@@ -11014,27 +11126,15 @@ export class KairosRPCHandler {
       }
     });
 
-    // ── Auto-update RPCs (resurrected from src/daemon/auto-update.ts) ──
-    // Surfaces the curated Ollama recommendations + new-model discovery
-    // to Settings/Onboarding so the UI doesn't ship a stale hardcoded
-    // model list. Single source of truth for "models we suggest installing".
+    // Local-model recommendation RPC names remain as compatibility stubs
+    // while the local-runtime subsystem is deleted. The trust layer must
+    // never guide users back into an executable local-model path.
     this.handlers.set("models.recommended", async () => {
-      try {
-        const { getRecommendedModels } = await import("./auto-update.js");
-        return { ok: true, models: getRecommendedModels() };
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
+      return { ok: false, models: [], error: "Local models are disabled in the WOTANN trust layer." };
     });
 
-    // LATENT (test-pinned via tests/daemon/kairos-rpc/auto-update-plugins-webhook.test.ts; model auto-update probe).
     this.handlers.set("models.checkForUpdates", async () => {
-      try {
-        const { checkForUpdates } = await import("./auto-update.js");
-        return await checkForUpdates();
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) };
-      }
+      return { ok: false, updates: [], error: "Local models are disabled in the WOTANN trust layer." };
     });
 
     // ── Plugin loader RPCs (resurrected from src/marketplace/plugin-loader.ts) ──
@@ -11463,6 +11563,13 @@ export class KairosRPCHandler {
       if (typeof probeUrl !== "string") {
         return { error: "probeUrl required (HTTP endpoint that returns metric JSON)" };
       }
+      if (!isSafeUrl(probeUrl)) return { error: "unsafe probeUrl" };
+      const taint = await this.authorizeRpcTaintAction({
+        tool: "canary.captureBaseline",
+        args: { probeUrl, samples },
+        cwd: this.runtime?.getWorkingDir() ?? process.cwd(),
+      });
+      if (!taint.ok) return { error: taint.error };
       try {
         const { captureBaseline } = await import("../orchestration/canary-monitor.js");
         const probe = async () => {
@@ -11639,6 +11746,7 @@ export class KairosRPCHandler {
           : undefined;
 
       const rt = this.runtime;
+      rt.registerUserTaintSource?.(prompt);
       let output = "";
       let tokensUsed = 0;
       try {
@@ -11898,6 +12006,13 @@ export class KairosRPCHandler {
       if (!isCloudOffloadProvider(provider)) {
         return { success: false, output: `unknown provider: ${provider}` };
       }
+      if (!this.runtime) {
+        return {
+          success: false,
+          provider,
+          output: "runtime taint substrate is unavailable",
+        };
+      }
       const reg = await this.ensureCloudOffloadRegistry();
       const adapter = reg.get(provider);
       if (!adapter) {
@@ -11907,6 +12022,7 @@ export class KairosRPCHandler {
         };
       }
       try {
+        const cwd = canonicalizePathForCheck(this.runtime.getWorkingDir());
         const { captureCloudSnapshot } = await import("../providers/cloud-offload/snapshot.js");
         const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
@@ -11915,7 +12031,7 @@ export class KairosRPCHandler {
           `wotann-cloud-snapshot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         );
         const snapshotResult = await captureCloudSnapshot({
-          cwd: process.cwd(),
+          cwd,
           outputDir,
         });
         if (!snapshotResult.ok) {
@@ -11924,6 +12040,25 @@ export class KairosRPCHandler {
             provider,
             output: `snapshot failed: ${snapshotResult.error ?? "unknown error"}`,
           };
+        }
+        const serializedSnapshot = JSON.stringify(snapshotResult.snapshot);
+        this.runtime.registerTaintSource({
+          kind: "tool-output",
+          content: serializedSnapshot,
+          integrity: "untrusted",
+        });
+        const taint = await this.authorizeRpcTaintAction({
+          tool: "offload.run",
+          args: {
+            provider,
+            task,
+            snapshot: snapshotResult.snapshot,
+            snapshotSha256: createHash("sha256").update(serializedSnapshot).digest("hex"),
+          },
+          cwd,
+        });
+        if (!taint.ok) {
+          return { success: false, provider, output: taint.error };
         }
         const collected: string[] = [];
         const session = await adapter.start({
@@ -12175,7 +12310,7 @@ export class KairosRPCHandler {
   /**
    * Build a runtime-backed AgentlessModel adapter. Routes the
    * orchestrator's model.query() through `runtime.query()` so the
-   * user's chosen provider (Anthropic, OpenAI, Gemini, Ollama, etc.)
+   * user's chosen authenticated remote provider
    * is honored. If no runtime is bound, returns a stub model that
    * yields empty text (orchestrator handles this gracefully — the
    * repair phase will skip).
@@ -12246,15 +12381,30 @@ export class KairosRPCHandler {
       read: async (p: string) => {
         try {
           const { readFile } = await import("node:fs/promises");
-          return { ok: true, content: await readFile(p, "utf-8") };
+          const content = await readFile(p, "utf-8");
+          runtime?.registerTaintSource({
+            kind: "workspace-file",
+            content,
+            integrity: "untrusted",
+            metadata: { filePath: p },
+          });
+          return { ok: true, content };
         } catch (e) {
           return { ok: false, error: e instanceof Error ? e.message : String(e) };
         }
       },
       write: async (p: string, c: string) => {
         try {
-          const { writeFile } = await import("node:fs/promises");
-          await writeFile(p, c, "utf-8");
+          if (!runtime) return { ok: false, error: "runtime taint substrate is unavailable" };
+          const workDir = runtime.getWorkingDir();
+          const target = resolveWritablePathWithinWorkspace(p, workDir);
+          const taint = await runtime.authorizeTaintAction({
+            tool: "Write",
+            args: { filePath: target, content: c },
+            cwd: workDir,
+          });
+          if (!taint.ok) return { ok: false, error: taint.reason };
+          safeWriteFileWithinWorkspace(target, workDir, c);
           return { ok: true };
         } catch (e) {
           return { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -12262,6 +12412,22 @@ export class KairosRPCHandler {
       },
       bash: async (cmd: string) => {
         try {
+          if (!runtime) {
+            return {
+              ok: false,
+              exitCode: 1,
+              stdout: "",
+              stderr: "runtime taint substrate is unavailable",
+            };
+          }
+          const taint = await runtime.authorizeTaintAction({
+            tool: "Bash",
+            args: { command: cmd },
+            cwd: runtime.getWorkingDir(),
+          });
+          if (!taint.ok) {
+            return { ok: false, exitCode: 1, stdout: "", stderr: taint.reason };
+          }
           const { exec } = await import("node:child_process");
           const { promisify } = await import("node:util");
           const execAsync = promisify(exec);

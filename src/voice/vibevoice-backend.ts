@@ -98,6 +98,7 @@ const DEFAULT_CONFIG: VibeVoiceConfig = {
   wakePhrase: "Hey WOTANN",
   personaVoices: new Map(),
 };
+const VIBEVOICE_LOCAL_INFERENCE_ENABLED = false;
 
 // ── VibeVoice Backend ───────────────────────────────────
 
@@ -119,6 +120,16 @@ export class VibeVoiceBackend {
    */
   async detect(): Promise<VibeVoiceStatus> {
     if (this.status) return this.status;
+    if (!VIBEVOICE_LOCAL_INFERENCE_ENABLED) {
+      this.status = {
+        available: false,
+        version: null,
+        capabilities: [],
+        modelLoaded: false,
+        backend: "fallback",
+      };
+      return this.status;
+    }
 
     const capabilities: VibeVoiceCapability[] = [];
 
@@ -179,6 +190,9 @@ export class VibeVoiceBackend {
    */
   async transcribeLong(audioPath: string): Promise<LongTranscriptionResult> {
     const status = await this.detect();
+    if (!status.available) {
+      return emptyTranscription("VibeVoice local inference is disabled in the WOTANN trust layer");
+    }
 
     if (!existsSync(audioPath)) {
       return emptyTranscription(`Audio file not found: ${audioPath}`);
@@ -199,6 +213,7 @@ export class VibeVoiceBackend {
   async speakWithPersona(text: string, personaId?: string): Promise<string | null> {
     const voice = personaId ? this.config.personaVoices.get(personaId) : undefined;
     const status = await this.detect();
+    if (!status.available) return null;
 
     const outputPath = join(tmpdir(), `wotann-tts-${randomUUID().slice(0, 8)}.wav`);
 
@@ -215,7 +230,7 @@ export class VibeVoiceBackend {
    * Calls the callback when the wake phrase is detected.
    */
   startWakeWordDetection(onDetected: (result: WakeWordResult) => void): void {
-    if (!this.config.enableWakeWord) return;
+    if (!VIBEVOICE_LOCAL_INFERENCE_ENABLED || !this.config.enableWakeWord) return;
 
     this.wakeWordActive = true;
     // Wake word detection would use a lightweight model running in background

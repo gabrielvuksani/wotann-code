@@ -214,6 +214,9 @@ function matchesPattern(relativePath: string, pattern: string): boolean {
   // Directory prefix: "src/core/" matches "src/core/foo.ts"
   if (pattern.endsWith("/") && relativePath.startsWith(pattern)) return true;
 
+  // Double-star directory suffix: ".wotann/**" matches every descendant.
+  if (pattern.endsWith("/**") && relativePath.startsWith(pattern.slice(0, -2))) return true;
+
   // Extension wildcard: "*.json" matches "tsconfig.json"
   if (pattern.startsWith("*.")) {
     const ext = pattern.slice(1);

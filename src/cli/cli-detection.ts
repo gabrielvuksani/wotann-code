@@ -85,14 +85,6 @@ export const CLI_REGISTRY: ReadonlyArray<CLIDefinition> = Object.freeze([
     url: "https://github.com/google-gemini/gemini-cli",
   },
   {
-    id: "ollama",
-    displayName: "Ollama",
-    binaryNames: ["ollama"],
-    versionArgs: ["--version"],
-    versionRegex: /version is (\d+\.\d+\.\d+)/,
-    url: "https://ollama.ai",
-  },
-  {
     id: "aider",
     displayName: "Aider",
     binaryNames: ["aider"],

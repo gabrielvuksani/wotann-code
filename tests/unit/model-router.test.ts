@@ -10,7 +10,7 @@ describe("ModelRouter", () => {
     });
 
   describe("route", () => {
-    it("routes utility tasks to Ollama when available", () => {
+    it("routes utility tasks to an authenticated remote provider", () => {
       const router = makeRouter();
       const decision = router.route({
         category: "utility",
@@ -20,8 +20,8 @@ describe("ModelRouter", () => {
         priority: "balanced",
       });
 
-      expect(decision.provider).toBe("ollama");
-      expect(decision.tier).toBe(1);
+      expect(decision.provider).toBe("anthropic");
+      expect(decision.tier).toBe(2);
       expect(decision.cost).toBe(0);
     });
 
@@ -66,18 +66,17 @@ describe("ModelRouter", () => {
       expect(decision.tier).toBeLessThanOrEqual(2);
     });
 
-    it("falls back when preferred provider not available", () => {
+    it("rejects a local-only provider snapshot", () => {
       const router = makeRouter(["ollama"]);
-      const decision = router.route({
-        category: "plan",
-        requiresComputerUse: false,
-        requiresVision: false,
-        estimatedTokens: 5000,
-        priority: "quality",
-      });
-
-      // Should still return something
-      expect(decision.provider).toBeDefined();
+      expect(() =>
+        router.route({
+          category: "plan",
+          requiresComputerUse: false,
+          requiresVision: false,
+          estimatedTokens: 5000,
+          priority: "quality",
+        }),
+      ).toThrow("configure an authenticated remote");
     });
   });
 
@@ -133,7 +132,7 @@ describe("ModelRouter", () => {
 
       const rec = router.recommendForGoal("latency");
       expect(rec).not.toBeNull();
-      expect(rec!.provider).toBe("ollama");
+      expect(rec!.provider).toBe("anthropic");
     });
 
     it("returns null when no healthy providers", () => {
@@ -236,7 +235,7 @@ describe("ModelRouter", () => {
     });
 
     it("routes to free providers when budget exceeded", () => {
-      const router = makeRouter(["anthropic", "ollama"]);
+      const router = makeRouter(["anthropic", "gemini"]);
       router.setCostBudget(0.01);
       router.recordCost(0.02);
 
@@ -248,7 +247,7 @@ describe("ModelRouter", () => {
         priority: "balanced",
       });
 
-      expect(decision.provider).toBe("ollama");
+      expect(decision.provider).toBe("gemini");
     });
 
     it("reports cost status correctly", () => {

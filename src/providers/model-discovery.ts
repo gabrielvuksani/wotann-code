@@ -38,7 +38,8 @@
  *   the function returns the bundled fallback list with
  *   `source: "bundled"` so the caller can disclose the degraded state.
  *   Never returns an empty list — the picker always has something to
- *   show. Errors are logged via `process.stderr.write`, not thrown.
+ *   show. Forbidden local or anonymous providers are rejected before
+ *   cache lookup or network access.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -46,6 +47,7 @@ import type { ProviderName } from "../core/types.js";
 import { resolveWotannHomeSubdir } from "../utils/wotann-home.js";
 import { atomicWriteJson } from "../utils/atomic-write.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
+import { isForbiddenTrustLayerProvider } from "./fallback-chain.js";
 
 // ── Public types ────────────────────────────────────────────
 
@@ -245,39 +247,12 @@ async function fetchGeminiModels(apiKey: string): Promise<readonly string[]> {
   }
 }
 
-interface OllamaTagsResponse {
-  readonly models?: readonly { readonly name?: string }[];
-}
-
-async function fetchOllamaModels(baseUrl: string): Promise<readonly string[]> {
-  const url = `${baseUrl.replace(/\/$/, "")}/api/tags`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`${url} returned ${response.status}`);
-    }
-    const body = (await response.json()) as OllamaTagsResponse;
-    if (!body.models || !Array.isArray(body.models)) {
-      throw new Error(`${url} did not return a {models: []} body`);
-    }
-    return body.models.filter((m) => m && typeof m.name === "string").map((m) => m.name as string);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 // ── Provider routing ────────────────────────────────────────
 
 /**
  * Map provider id → base URL for the OpenAI-compat `/models`
  * endpoint. Providers not listed here use a custom shape (Anthropic,
- * Gemini, Ollama, Vertex, Bedrock) and are handled in the switch
+ * Gemini, Vertex, Bedrock) and are handled in the switch
  * inside `discoverModelsForProvider`.
  */
 const OPENAI_COMPAT_BASE_URLS: Partial<Record<ProviderName, string>> = {
@@ -299,6 +274,9 @@ export async function discoverModelsForProvider(
   spec: ProviderDiscoverySpec,
 ): Promise<ModelDiscoveryResult> {
   const { provider, token, baseUrl, forceRefresh, fallback } = spec;
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`model-discovery: ${provider} is disabled in the WOTANN trust layer`);
+  }
 
   if (!forceRefresh) {
     const cached = readCache(provider, token);
@@ -328,9 +306,6 @@ export async function discoverModelsForProvider(
     } else if (provider === "gemini") {
       if (!token) return fallbackResult("no Gemini API key");
       models = await fetchGeminiModels(token);
-    } else if (provider === "ollama") {
-      const { resolveOllamaHost } = await import("./ollama-host.js");
-      models = await fetchOllamaModels(baseUrl ?? resolveOllamaHost());
     } else {
       const url = baseUrl ?? OPENAI_COMPAT_BASE_URLS[provider];
       if (!url) return fallbackResult("no base URL for provider");
@@ -366,6 +341,9 @@ export async function discoverModelsForProvider(
 export function discoverModelsForProviderSync(
   spec: Pick<ProviderDiscoverySpec, "provider" | "token" | "fallback">,
 ): readonly string[] {
+  if (isForbiddenTrustLayerProvider(spec.provider)) {
+    throw new Error(`model-discovery: ${spec.provider} is disabled in the WOTANN trust layer`);
+  }
   const cached = readCache(spec.provider, spec.token);
   return cached ? cached.models : spec.fallback;
 }

@@ -107,7 +107,7 @@ describe("Config System", () => {
     // alongside the 21→8 ProviderName narrowing. Users wanting
     // Groq/Bedrock/Vertex reach those backends via OpenRouter
     // (`<vendor>/<model>` slugs) instead of separate provider entries.
-    // The kept env-var coverage (anthropic/openai/codex/copilot/ollama/
+    // The kept env-var coverage (anthropic/openai/codex/copilot/
     // gemini/openrouter/huggingface) is exercised by the tests above.
 
     it("returns empty when no env vars set", () => {

@@ -25,7 +25,6 @@ import { writeFileAtomic } from "../utils/atomic-io.js";
 import { withRetries, defaultRetryPolicy, type RetryPolicy } from "./retry-strategies.js";
 import { CircuitBreaker, withBreaker } from "./circuit-breaker.js";
 import { secureStoreSet, secureStoreGet, secureStoreDelete } from "../auth/secure-store.js";
-import { resolveOllamaHost } from "./ollama-host.js";
 import { ANTHROPIC_API_VERSION_LISTING } from "./header-injection.js";
 
 // ── Types ──────────────────────────────────────────────────────
@@ -844,45 +843,6 @@ const geminiSpec: ProviderSpec = {
   },
 };
 
-const ollamaSpec: ProviderSpec = {
-  id: "ollama",
-  name: "Ollama (Local)",
-  tier: "local",
-  envKeys: ["OLLAMA_HOST", "OLLAMA_URL"],
-  supportedMethods: ["local"],
-  fallbackModels: [],
-  async detectCredential(ctx) {
-    // Round 9: route through resolveOllamaHost() so detection respects
-    // the same OLLAMA_HOST > OLLAMA_URL precedence + scheme normalization
-    // as every other site. ctx.env may shadow process.env in tests, so
-    // pass it through.
-    const host = resolveOllamaHost(ctx.env);
-    const res = await fetchWithTimeout(`${host}/api/tags`, {}, 2000);
-    if (res?.ok) return { method: "local", label: "Local daemon", source: "env" };
-    return null;
-  },
-  async listModels(_credential) {
-    const host = resolveOllamaHost();
-    const res = await fetchWithTimeout(`${host}/api/tags`, {}, 3000);
-    if (!res?.ok) return [];
-    try {
-      const data = (await res.json()) as {
-        models?: Array<{ name: string; details?: { parameter_size?: string } }>;
-      };
-      return (data.models ?? []).map((m) => ({
-        id: m.name,
-        name: m.name.replace(":latest", ""),
-        contextWindow: 128_000,
-        costPerMTokInput: 0,
-        costPerMTokOutput: 0,
-        supportsTools: true,
-      }));
-    } catch {
-      return [];
-    }
-  },
-};
-
 // groqSpec dropped alongside the 21→8 provider consolidation. Users
 // wanting Groq's fast Llama inference reach it through OpenRouter
 // (`openrouter/groq/llama-3.3-70b-versatile` slug).
@@ -1028,7 +988,6 @@ export const PROVIDER_SPECS: readonly ProviderSpec[] = [
   openaiSpec,
   codexSpec,
   geminiSpec,
-  ollamaSpec,
   copilotSpec,
   openAICompatSpec({
     id: "openrouter",

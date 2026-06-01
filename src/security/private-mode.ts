@@ -1,9 +1,8 @@
 /**
- * private-mode — Brave Leo-style zero-egress / local-only mode.
+ * private-mode — zero-egress mode.
  *
- * Brave Leo's flagship feature is "no data leaves the device" — all
- * inference runs locally and the harness asserts no outbound calls
- * occur. WOTANN's variant is a typed validation pass: callers supply
+ * WOTANN does not run local inference. Zero-egress therefore means no active
+ * inference providers at all. This typed validation pass lets callers supply
  * the active provider list and a private-mode config; the validator
  * returns ok / violations.
  *
@@ -38,6 +37,8 @@ export interface PrivateModeInputs {
   readonly cloudProviders: readonly string[];
 }
 
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
+
 // ── Curated cloud-provider bank (used as default) ──────────
 
 const KNOWN_CLOUD: readonly string[] = Object.freeze([
@@ -55,13 +56,7 @@ const KNOWN_CLOUD: readonly string[] = Object.freeze([
 
 export const KNOWN_CLOUD_PROVIDERS: readonly string[] = KNOWN_CLOUD;
 
-const KNOWN_LOCAL: readonly string[] = Object.freeze([
-  "ollama",
-  "lmstudio",
-  "llamacpp",
-  "openai-compatible-local",
-  "wotann-local",
-]);
+const KNOWN_LOCAL: readonly string[] = Object.freeze([]);
 
 export const KNOWN_LOCAL_PROVIDERS: readonly string[] = KNOWN_LOCAL;
 
@@ -89,6 +84,10 @@ export function validatePrivateMode(input: PrivateModeInputs): ValidationResult 
 
   for (const p of input.activeProviders) {
     const vendor = vendorOf(p);
+    if (isForbiddenTrustLayerProvider(vendor)) {
+      violations.push(`provider '${p}' is disabled in the WOTANN trust layer`);
+      continue;
+    }
     if (cloud.has(vendor)) {
       violations.push(`provider '${p}' is cloud — banned in private mode`);
       continue;
@@ -105,8 +104,8 @@ export function validatePrivateMode(input: PrivateModeInputs): ValidationResult 
 }
 
 /**
- * Construct the default private-mode config that allows the curated
- * KNOWN_LOCAL providers and asserts no-outbound. Pure factory.
+ * Construct the default private-mode config. WOTANN has no local inference
+ * providers, so zero-egress permits no active inference provider.
  */
 export function defaultPrivateMode(): PrivateMode {
   return Object.freeze({

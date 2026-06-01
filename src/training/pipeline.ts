@@ -10,7 +10,7 @@
  * 2. Score quality of each pair (0-1)
  * 3. Format for target training framework
  * 4. Generate training config (LoRA/QLoRA)
- * 5. Deploy to Ollama
+ * 5. Export adapters for separately managed remote deployment
  */
 
 import { randomUUID } from "node:crypto";
@@ -310,20 +310,12 @@ export class TrainingPipeline {
   }
 
   /**
-   * Generate the command to deploy a fine-tuned model to Ollama.
+   * Retained compatibility entrypoint. Local deployment is quarantined.
    */
   deployToOllama(modelPath: string, modelName: string): string {
-    return [
-      `# Deploy ${modelName} to Ollama`,
-      `# 1. Create Modelfile`,
-      `echo 'FROM ${modelPath}' > Modelfile`,
-      `echo 'PARAMETER temperature 0.7' >> Modelfile`,
-      `echo 'PARAMETER top_p 0.9' >> Modelfile`,
-      `# 2. Create Ollama model`,
-      `ollama create ${modelName} -f Modelfile`,
-      `# 3. Verify`,
-      `ollama list | grep ${modelName}`,
-    ].join("\n");
+    void modelPath;
+    void modelName;
+    throw new Error("Local model deployment is disabled in the WOTANN trust layer.");
   }
 
   /**

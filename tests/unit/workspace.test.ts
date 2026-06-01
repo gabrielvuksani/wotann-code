@@ -77,15 +77,15 @@ describe("Workspace", () => {
       expect(result.filesCreated).not.toContain("HEARTBEAT.md");
     });
 
-    it("configures Ollama-first with --free mode", () => {
+    it("does not configure a local model with legacy --free mode", () => {
       createWorkspace({ targetDir: tempDir, freeMode: true });
 
       const configContent = readFileSync(
         join(tempDir, ".wotann", "config.yaml"),
         "utf-8",
       );
-      expect(configContent).toContain("ollama");
-      expect(configContent).toContain("q8_0");
+      expect(configContent).not.toContain("ollama");
+      expect(configContent).not.toContain("q8_0");
     });
 
     it("writes valid SOUL.md content", () => {

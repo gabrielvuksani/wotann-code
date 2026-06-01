@@ -12,7 +12,7 @@ export interface ReproduceInput {
   readonly claimed: ClaimedChecks;
   /** Repo-relative POSIX paths the agent's diff touched. */
   readonly changedPaths: readonly string[];
-  /** The clean, applied-diff checkout in the verifier box (separate trust boundary). */
+  /** The clean, applied-diff verifier worktree. */
   readonly checkoutDir: string;
   readonly commands: ReplayCommands;
   /** The diff text (for the proof artifact's content identity). */

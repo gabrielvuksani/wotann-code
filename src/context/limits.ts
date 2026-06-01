@@ -17,6 +17,7 @@
  */
 
 import { PROVIDER_DEFAULTS, type ModelContextConfigData } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 
 export type ContextActivationMode =
   | "default"
@@ -158,16 +159,6 @@ const PROVIDER_FALLBACK_DEFAULTS: Readonly<
     cachedInputCostPer1K: 0,
     activationMode: "provider-managed",
   },
-  ollama: {
-    maxContextTokens: 131_072,
-    documentedMaxContextTokens: 131_072,
-    defaultMaxOutputTokens: 4_096,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "local-config",
-  },
   gemini: {
     maxContextTokens: 1_000_000,
     documentedMaxContextTokens: 1_000_000,
@@ -179,16 +170,6 @@ const PROVIDER_FALLBACK_DEFAULTS: Readonly<
     activationMode: "default",
   },
   huggingface: {
-    maxContextTokens: 128_000,
-    documentedMaxContextTokens: 128_000,
-    defaultMaxOutputTokens: 8_192,
-    supportsExtendedContext: false,
-    supportsPromptCaching: false,
-    inputCostPer1K: 0,
-    cachedInputCostPer1K: 0,
-    activationMode: "provider-managed",
-  },
-  free: {
     maxContextTokens: 128_000,
     documentedMaxContextTokens: 128_000,
     defaultMaxOutputTokens: 8_192,
@@ -225,6 +206,7 @@ function hydrate(
 }
 
 function findExactConfig(model: string, provider: string): ModelContextConfigData | undefined {
+  if (isForbiddenTrustLayerProvider(provider)) return undefined;
   return PROVIDER_DEFAULTS[provider]?.modelContextConfigs?.[model];
 }
 
@@ -232,6 +214,7 @@ function findCrossProviderConfig(
   model: string,
 ): { provider: string; data: ModelContextConfigData } | undefined {
   for (const providerKey of Object.keys(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(providerKey)) continue;
     const data = PROVIDER_DEFAULTS[providerKey]?.modelContextConfigs?.[model];
     if (data !== undefined) return { provider: providerKey, data };
   }
@@ -266,6 +249,7 @@ export function getModelContextConfig(
   provider: string,
   options: ContextResolutionOptions = {},
 ): ModelContextConfig {
+  assertRemoteProvider(provider);
   const normalizedModel = normalizeModelName(model);
   const wantsExtended = options.enableExtendedContext ?? isExtendedContextEnabled(provider, model);
 
@@ -300,6 +284,7 @@ function* iterateRegistryFor(
   providers: ReadonlySet<string>,
 ): Iterable<{ model: string; provider: string; data: ModelContextConfigData }> {
   for (const providerKey of Object.keys(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(providerKey)) continue;
     if (!providers.has(providerKey)) continue;
     const configs = PROVIDER_DEFAULTS[providerKey]?.modelContextConfigs;
     if (!configs) continue;
@@ -341,18 +326,15 @@ export function getMaxDocumentedContext(providers: ReadonlySet<string>): number 
 }
 
 /**
- * Ollama KV cache optimization.
+ * Retained compatibility entrypoint. Local-model configuration is quarantined.
  */
 export function getOllamaKVCacheConfig(modelContextLength: number): {
   readonly OLLAMA_KV_CACHE_TYPE: string;
   readonly numCtx: number;
   readonly description: string;
 } {
-  return {
-    OLLAMA_KV_CACHE_TYPE: "q8_0",
-    numCtx: modelContextLength,
-    description: `KV cache quantized to q8_0 (2x context for same VRAM). Context: ${(modelContextLength / 1000).toFixed(0)}K tokens.`,
-  };
+  void modelContextLength;
+  throw new Error("Local model KV-cache configuration is disabled in the WOTANN trust layer.");
 }
 
 /**
@@ -360,9 +342,7 @@ export function getOllamaKVCacheConfig(modelContextLength: number): {
  * currently-available providers. Registry-driven: scans every provider's
  * `modelContextConfigs` for entries with
  * `documentedMaxContextTokens >= 1_000_000` whose provider is in the
- * caller-supplied set. As of 2026-05, Anthropic (opus + sonnet) and Ollama
- * (llama4-maverick) are the only providers in the registry advertising 1M+
- * but the check is no longer vendor-locked: a future Gemini-1M, Codex-1M,
+ * caller-supplied set. The check is no longer vendor-locked: a future Gemini-1M, Codex-1M,
  * or any other 1M-class model will register in PROVIDER_DEFAULTS and
  * automatically qualify.
  *
@@ -425,3 +405,9 @@ export function is1MContextAvailable(
  * `is1MContextAvailable`.
  */
 export const isOpus1MAvailable = is1MContextAvailable;
+
+function assertRemoteProvider(provider: string): void {
+  if (isForbiddenTrustLayerProvider(provider)) {
+    throw new Error(`context-limits: ${provider} is disabled in the WOTANN trust layer`);
+  }
+}

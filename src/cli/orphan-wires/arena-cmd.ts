@@ -1,5 +1,5 @@
 /**
- * `wotann ow arena <verb>` — multi-model parallel arena CLI surface.
+ * `wotann ow arena <verb>` — quarantined legacy multi-model arena CLI surface.
  *
  * Verbs:
  *   run --query <q>            Run an arena across N free-tier models
@@ -12,8 +12,8 @@
  *     [--out <path>]           Also write to file
  *   list                       List built-in free-tier providers
  *
- * Default model set is the free public-tier so this works zero-config
- * on a fresh install. Power users can override via --providers.
+ * The historical anonymous endpoint catalog remains as subtraction debt.
+ * Arena execution is disabled until it routes through authenticated providers.
  *
  * Quality bars:
  *   - QB#3 honest: every contestant error is captured into the
@@ -112,12 +112,7 @@ function isVoting(s: string): s is VotingScheme {
 // ── Verb handlers ────────────────────────────────────────────────────
 
 function runList(): never {
-  process.stdout.write(
-    `Built-in free-tier providers (${Object.keys(BUILTIN_PROVIDERS).length}):\n`,
-  );
-  for (const p of Object.values(BUILTIN_PROVIDERS)) {
-    process.stdout.write(`  ${p.id.padEnd(14)} weight=${p.weight} model=${p.model}\n`);
-  }
+  process.stdout.write("Legacy anonymous arena providers are disabled in the WOTANN trust layer.\n");
   process.exit(0);
 }
 
@@ -131,7 +126,14 @@ interface RunOpts {
   readonly out?: string;
 }
 
+const ANONYMOUS_ARENA_INFERENCE_ENABLED = false;
+
 async function runArenaVerb(opts: RunOpts): Promise<void> {
+  if (!ANONYMOUS_ARENA_INFERENCE_ENABLED) {
+    throw new Error(
+      "Legacy anonymous arena inference is disabled in the WOTANN trust layer. Use configured authenticated providers.",
+    );
+  }
   if (!opts.query || opts.query.length === 0) {
     process.stderr.write("--query <text> is required\n");
     process.exit(2);
@@ -180,23 +182,25 @@ async function runArenaVerb(opts: RunOpts): Promise<void> {
   process.exit(result.winnerId ? 0 : 1);
 }
 
+export { runArenaVerb as _runArenaVerbForTesting };
+
 // ── Registration ─────────────────────────────────────────────────────
 
 export function registerArenaWire(parent: Command): void {
   const cmd = parent
     .command("arena")
-    .description("Multi-model parallel arena (run a query through N models, compare side-by-side)");
+    .description("Quarantined legacy arena compatibility surface");
 
   cmd
     .command("list")
-    .description("List built-in free-tier providers")
+    .description("Report that legacy anonymous arena providers are disabled")
     .action(() => runList());
 
   cmd
     .command("run")
     .description("Run a query across N parallel providers and produce a side-by-side report")
     .requiredOption("--query <text>", "The query to fan out")
-    .option("--providers <ids>", "Comma-separated provider list (default: pollinations,llm7,ovh)")
+    .option("--providers <ids>", "Legacy provider list (execution disabled)")
     .option("--voting <scheme>", "longest | most-agreeing | first-ok (default: most-agreeing)")
     .option("--timeout-ms <n>", "Per-contestant timeout (default 30000)")
     .option("--md", "Emit Markdown report (default)", true)

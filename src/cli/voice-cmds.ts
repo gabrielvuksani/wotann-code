@@ -1,49 +1,33 @@
 /**
  * voice-cmds.ts — H-J3 fix: implementations for `wotann voice ask/listen/speak`.
  *
- * Honest fallback model (QB#6, QB#10):
- *   - speak: prefer macOS `say`, fallback to espeak (Linux), error otherwise.
+ * Honest execution model (QB#6, QB#10):
+ *   - speak: use an authenticated remote TTS processor or fail closed.
  *   - listen: minimal scaffold that points the user at the iOS surface where
  *     full STT pipelines are wired (VibeVoice + Whisper). Desktop STT
  *     wiring is part of TIER 1 voice-pipeline work.
  *   - ask: chains speak(prompt) → runtime query → speak(response).
  *
- * Each function is async + isolated so the CLI can swap the implementation
- * for richer backends (whisper.cpp via execFileNoThrow, MLX-based TTS, etc.)
- * without touching the command-level glue in src/index.ts.
+ * Each function is async + isolated so the command-level glue in src/index.ts
+ * stays dependency-light.
  */
 
-import { execFileNoThrow } from "../utils/execFileNoThrow.js";
+import { TTSEngine } from "../voice/tts-engine.js";
 
 /**
- * TTS speak via the platform's native voice synthesizer. macOS uses `say`,
- * Linux falls back to `espeak`. Throws when no backend is on PATH.
+ * TTS speak via the user's configured remote processor.
  */
 export async function runTtsSpeak(text: string): Promise<void> {
-  const platform = process.platform;
-  if (platform === "darwin") {
-    const result = await execFileNoThrow("say", [text]);
-    if (result.exitCode !== 0) {
-      throw new Error(`say exited ${result.exitCode}: ${result.stderr.trim()}`);
-    }
-    return;
+  const result = await new TTSEngine().speak({ text });
+  if (!result.success) {
+    throw new Error(result.error ?? "Authenticated remote TTS failed");
   }
-  if (platform === "linux") {
-    const result = await execFileNoThrow("espeak", [text]);
-    if (result.exitCode !== 0) {
-      throw new Error(
-        `espeak exited ${result.exitCode}: ${result.stderr.trim()}. Install via apt-get install espeak.`,
-      );
-    }
-    return;
-  }
-  throw new Error(`platform ${platform} has no built-in TTS — install a third-party engine`);
 }
 
 /**
  * STT listen — minimal scaffold. Records audio for `seconds` and returns
  * the transcript. The full STT pipeline lives in src/voice/voice-pipeline.ts
- * and src/voice/vibevoice-backend.ts; this CLI surface routes through them
+ * and src/voice/stt-detector.ts; this CLI surface routes through them
  * once wired. Returns empty string when no transcript captured.
  *
  * Honest stub (QB#10): the CLI surfaces a clear "not yet wired" message

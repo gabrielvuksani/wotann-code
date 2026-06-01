@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import {
   HashAuditChain,
   type AuditEntry,
@@ -150,6 +150,16 @@ describe("HashAuditChain", () => {
       expect(success).toBe(true);
       expect(loadedChain.getLength()).toBe(2);
       expect(loadedChain.verify().valid).toBe(true);
+    });
+
+    it("atomically creates missing parent directories when saving", () => {
+      chain.append("action-1", "actor-1");
+
+      const filePath = join(tmpDir, "nested", "receipts", "chain.json");
+      chain.saveToFile(filePath);
+
+      expect(existsSync(filePath)).toBe(true);
+      expect(readdirSync(join(tmpDir, "nested", "receipts"))).toEqual(["chain.json"]);
     });
 
     it("returns false for non-existent file", () => {

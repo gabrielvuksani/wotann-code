@@ -10,6 +10,7 @@
  *   1. write contents to `<path>.tmp` with `wx` flag (fails if temp exists)
  *   2. fsync the temp file so the contents are durable
  *   3. rename temp → path (atomic on POSIX)
+ *   4. fsync the parent directory so the rename is durable when supported
  *
  * Lock acquisition:
  *   - open `<path>.lock` with `wx` flag (exclusive create)
@@ -43,6 +44,25 @@ export interface AtomicWriteOptions {
   readonly ensureDir?: boolean;
   /** Encoding for string contents (default "utf-8"). Ignored for Buffer input. */
   readonly encoding?: BufferEncoding;
+}
+
+function syncParentDirectoryBestEffort(path: string): void {
+  let fd: number | null = null;
+  try {
+    fd = openSync(dirname(path), "r");
+    fsyncSync(fd);
+  } catch {
+    // Some filesystems and Windows hosts cannot fsync directories. The
+    // rename still gives atomic visibility, but crash durability is weaker.
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best-effort cleanup after an unsupported directory sync.
+      }
+    }
+  }
 }
 
 /**
@@ -89,6 +109,7 @@ export function writeFileAtomic(
   // Rename is atomic on POSIX (same-filesystem). On Windows this is close-enough
   // for our use case since we're writing to the user's home directory.
   renameSync(tmpPath, path);
+  syncParentDirectoryBestEffort(path);
 }
 
 // ── File locks (advisory) ───────────────────────────────

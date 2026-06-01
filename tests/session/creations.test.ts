@@ -632,6 +632,19 @@ describe("creations RPC — KairosRPCHandler wiring", () => {
     expect(res.result).toBeUndefined();
   });
 
+  it("creations.save rejects oversized base64 before decoding", async () => {
+    (handler as unknown as { creationsStore: CreationsStore }).creationsStore =
+      new CreationsStore({ rootDir: root, perFileMaxBytes: 16 });
+    const res = await rpc(handler, "creations.save", {
+      sessionId: "s1",
+      filename: "big.bin",
+      content: Buffer.alloc(17).toString("base64"),
+      encoding: "base64",
+    });
+    expect(res.error?.message).toContain("creation content exceeds 16 byte limit");
+    expect(res.result).toBeUndefined();
+  });
+
   it("creations.save surfaces ErrorInvalidFilename as JSON-RPC error", async () => {
     const res = await rpc(handler, "creations.save", {
       sessionId: "s1",

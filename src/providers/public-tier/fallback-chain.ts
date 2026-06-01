@@ -162,17 +162,14 @@ export function createPublicTierFallbackChain(options: BuildOptions = {}): Publi
     }
 
     // All adapters fell through. Synthesise a final actionable error.
-    // Format preserves the legacy "Free public tier rate-limit" prefix
-    // and the ANTHROPIC_API_KEY/Ollama guidance the previous one-adapter
-    // implementation surfaced — that string is asserted by user-facing
-    // tests and `wotann doctor` parses it. Then appends the multi-
-    // adapter chain detail for ops debugging.
+    // This legacy adapter is quarantined from the executable registry.
+    // Keep any direct-call error honest about the supported path.
     yield {
       type: "error",
       content:
         `Free public tier rate-limit hit. All anonymous endpoints exhausted ` +
-        `(tried: ${triedIds.join(", ")}). Set ANTHROPIC_API_KEY, GROQ_API_KEY, ` +
-        `or install Ollama for higher limits — see \`wotann doctor\`. ` +
+        `(tried: ${triedIds.join(", ")}). Configure an authenticated remote ` +
+        `subscription or API key — see \`wotann doctor\`. ` +
         `Details: ${errors.join("; ")}`,
       code: "rate_limited",
       provider: "public",

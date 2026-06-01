@@ -2,9 +2,9 @@ import type { ObservedChecks } from "./verdict.js";
 
 /**
  * Structural runner (mirrors VmRunner in computer-use/vm-isolation.ts). Tests
- * inject an in-memory stub; production wires this to run argv INSIDE the
- * verifier box (container/sandbox = the separate trust boundary). Argv-only,
- * never a shell string — no interpolation.
+ * inject an in-memory stub; production wires this to run argv inside the
+ * verifier worktree. The current exec runner is a same-host baseline; a future
+ * runner can add a container boundary. Argv-only, never a shell string.
  */
 export interface ReplayRunner {
   readonly probe: () => Promise<{ ok: boolean; reason?: string }>;
@@ -21,7 +21,7 @@ export interface ReplayCommands {
 }
 
 export interface ReplayInput {
-  /** The clean, applied-diff checkout in the verifier box (separate trust boundary). */
+  /** The clean, applied-diff verifier worktree. */
   readonly checkoutDir: string;
   readonly commands: ReplayCommands;
 }

@@ -11,6 +11,7 @@ import type { RiskLevel } from "../core/types.js";
 import { runSandboxedCommandSync } from "../sandbox/executor.js";
 import { getMaxDocumentedContext } from "../context/limits.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import {
   createTrifectaGuard,
   type ApprovalHandler,
@@ -157,12 +158,13 @@ export const summarizationMiddleware: Middleware = {
  * enough; no second source of truth in this file. Anthropic enters
  * ONLY via its registry envKey (explicit ANTHROPIC_API_KEY); a bare
  * peer-tool CLAUDE_CODE_OAUTH_TOKEN no longer counts (user directive
- * 2026-05-18: no on-device subscription auto-recognition). Ollama
- * stays base-URL-driven. Returns a fresh Set each call (QB#7).
+ * 2026-05-18: no on-device subscription auto-recognition). Local-runtime
+ * URL hints are excluded. Returns a fresh Set each call (QB#7).
  */
 export function detectEnvProviderNamesForContext(): Set<string> {
   const providers = new Set<string>();
   for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(name)) continue;
     for (const key of defaults.envKeys) {
       if (process.env[key]) {
         providers.add(name);
@@ -170,7 +172,6 @@ export function detectEnvProviderNamesForContext(): Set<string> {
       }
     }
   }
-  if (process.env["OLLAMA_HOST"] || process.env["OLLAMA_URL"]) providers.add("ollama");
   return providers;
 }
 

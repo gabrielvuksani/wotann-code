@@ -23,12 +23,12 @@ describe("ProviderArbitrageEngine", () => {
       expect(route.reason).toBeTruthy();
     });
 
-    it("returns free/ollama for low capability tier", () => {
+    it("returns an authenticated or keyed remote route for low capability tier", () => {
       const engine = new ProviderArbitrageEngine();
       const route = engine.findCheapestRoute("classify text", "low");
 
-      // Free-tier or ollama should be cheapest
-      expect(route.estimatedCostPer1kTokens).toBe(0);
+      expect(["ollama", "public", "free"]).not.toContain(route.provider);
+      expect(route.estimatedCostPer1kTokens).toBeGreaterThanOrEqual(0);
     });
 
     it("returns a capable model for extreme tier", () => {
@@ -53,8 +53,8 @@ describe("ProviderArbitrageEngine", () => {
       const engine = new ProviderArbitrageEngine();
 
       // Record some outcomes
-      engine.recordOutcome("ollama", "llama-3.3-70b", 0, 0.95);
-      engine.recordOutcome("ollama", "llama-3.3-70b", 0, 0.90);
+      engine.recordOutcome("gemini", "gemini-2.5-flash", 0, 0.95);
+      engine.recordOutcome("gemini", "gemini-2.5-flash", 0, 0.90);
 
       const route = engine.findCheapestRoute("simple task", "low");
       // Historical quality should influence the result
@@ -63,6 +63,13 @@ describe("ProviderArbitrageEngine", () => {
   });
 
   describe("recordOutcome", () => {
+    it("refuses disabled local-provider outcomes", () => {
+      const engine = new ProviderArbitrageEngine();
+      expect(() => engine.recordOutcome("ollama", "llama-3.3-70b", 0, 0.95)).toThrow(
+        /disabled in the WOTANN trust layer/,
+      );
+    });
+
     it("records outcome and reflects in cost report", () => {
       const engine = new ProviderArbitrageEngine();
 

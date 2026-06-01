@@ -36,6 +36,7 @@ vi.mock("../../src/computer-use/platform-bindings.js", () => ({
 
 import { KairosRPCHandler, type RPCResponse } from "../../src/daemon/kairos-rpc.js";
 import { executeDesktopAction } from "../../src/computer-use/platform-bindings.js";
+import type { WotannRuntime } from "../../src/core/runtime.js";
 
 // ── Helpers ────────────────────────────────────────────────
 
@@ -85,6 +86,10 @@ describe("kairos-rpc cursor emit on computer.session.step (V9 GA-01)", () => {
 
   beforeEach(() => {
     handler = new KairosRPCHandler();
+    handler.setRuntime({
+      authorizeTaintAction: async () => ({ ok: true }),
+      getWorkingDir: () => process.cwd(),
+    } as unknown as WotannRuntime);
     nextId = 1;
     mockedExecute.mockReset();
     // Default: every action succeeds with a benign output. Individual
@@ -179,14 +184,14 @@ describe("kairos-rpc cursor emit on computer.session.step (V9 GA-01)", () => {
     expect(recordSpy.mock.calls[0]?.[0]?.action).toBe("move");
   });
 
-  // 4. non-cursor action (open-url) does NOT emit cursor
-  it("non-cursor route (open-url) does not invoke cursorStream.record", async () => {
+  // 4. low-risk non-cursor action (open-app) does NOT emit cursor
+  it("non-cursor route (open-app) does not invoke cursorStream.record", async () => {
     const { sessionId, deviceId } = await makeReadySession(handler);
 
     const stepped = await call(handler, "computer.session.step", {
       sessionId,
       deviceId,
-      step: { action: "open-url", params: { url: "https://example.com" } },
+      step: { action: "open-app", params: { app: "Calculator" } },
     });
 
     expect(stepped.error).toBeUndefined();

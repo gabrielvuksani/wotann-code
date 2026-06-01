@@ -1,4 +1,13 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -9,6 +18,7 @@ import {
 } from "../../src/daemon/kairos-rpc.js";
 import type { WotannRuntime, RuntimeStatus } from "../../src/core/runtime.js";
 import { SnippetStore } from "../../src/snippets/snippet-store.js";
+import { canonicalizePathForCheck } from "../../src/utils/path-realpath.js";
 
 // ── Mock Helpers ────────────────────────────────────────────
 
@@ -147,7 +157,7 @@ describe("KairosRPCHandler", () => {
       expect(status.sessionId).toBe("session-123");
     });
 
-    it("routes screen input through platform bindings without runtime extension hooks", async () => {
+    it("fails screen input closed when the taint runtime is unavailable", async () => {
       const result = await handler.handleMessage(
         makeRPCRequest("screen.input", { action: "move", x: "", y: "nope" }),
       );
@@ -156,7 +166,7 @@ describe("KairosRPCHandler", () => {
       expect(resp.error).toBeUndefined();
       expect(resp.result).toEqual({
         success: false,
-        error: "Valid x and y coordinates are required",
+        error: "runtime taint substrate is unavailable",
       });
     });
 
@@ -200,15 +210,464 @@ describe("KairosRPCHandler", () => {
       expect(providers.find((provider) => provider.id === "cloudflare-agents")?.available).toBe(false);
     });
 
-    it("accepts the iOS keyboard combo alias without requiring runtime bindings", async () => {
+    it("fails cloud offload closed before snapshot capture when taint runtime is unavailable", async () => {
+      const result = await handler.handleMessage(
+        makeRPCRequest("offload.run", {
+          provider: "anthropic-managed",
+          task: "inspect the repository",
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({
+        success: false,
+        provider: "anthropic-managed",
+        output: "runtime taint substrate is unavailable",
+      });
+    });
+
+    it("binds cloud offload authorization to the captured snapshot before adapter dispatch", async () => {
+      const start = vi.fn();
+      (
+        handler as unknown as {
+          cloudOffloadRegistry: {
+            has(provider: string): boolean;
+            get(provider: string): { start: typeof start } | undefined;
+          };
+        }
+      ).cloudOffloadRegistry = {
+        has: () => true,
+        get: () => ({ start }),
+      };
+      const registerTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-snapshot",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => testWotannHome,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("offload.run", {
+          provider: "anthropic-managed",
+          task: "inspect the repository",
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({
+        success: false,
+        provider: "anthropic-managed",
+        output: "denied by taint policy: blocked-snapshot",
+      });
+      expect(registerTaintSource).toHaveBeenCalledWith({
+        kind: "tool-output",
+        content: expect.stringContaining(`"cwd":"${canonicalizePathForCheck(testWotannHome)}"`),
+        integrity: "untrusted",
+      });
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "offload.run",
+        args: {
+          provider: "anthropic-managed",
+          task: "inspect the repository",
+          snapshot: expect.objectContaining({
+            cwd: canonicalizePathForCheck(testWotannHome),
+          }),
+          snapshotSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+        cwd: canonicalizePathForCheck(testWotannHome),
+      });
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("rejects private canary probe URLs before fetch", async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        const result = await handler.handleMessage(
+          makeRPCRequest("canary.captureBaseline", {
+            probeUrl: "http://127.0.0.1:8080/metrics",
+            samples: 1,
+          }),
+        );
+
+        const resp = result as RPCResponse;
+        expect(resp.error).toBeUndefined();
+        expect(resp.result).toEqual({ error: "unsafe probeUrl" });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("fails safe canary probes closed before fetch when taint runtime is unavailable", async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        const result = await handler.handleMessage(
+          makeRPCRequest("canary.captureBaseline", {
+            probeUrl: "https://example.com/metrics",
+            samples: 1,
+          }),
+        );
+
+        const resp = result as RPCResponse;
+        expect(resp.error).toBeUndefined();
+        expect(resp.result).toEqual({ error: "runtime taint substrate is unavailable" });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("denies composer.apply before workspace writes when taint policy blocks", async () => {
+      const filePath = join(testWotannHome, "composer-target.txt");
+      writeFileSync(filePath, "before", "utf8");
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        authorizeTaintAction,
+        getWorkingDir: () => testWotannHome,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("composer.apply", {
+          edits: [{ path: filePath, newContent: "after" }],
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toMatchObject({
+        ok: false,
+        applied: 0,
+        failures: [{ path: filePath, error: "denied by taint policy: blocked-test" }],
+      });
+      expect(readFileSync(filePath, "utf8")).toBe("before");
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "Write",
+        args: { filePath: canonicalizePathForCheck(filePath), content: "after" },
+        cwd: testWotannHome,
+      });
+    });
+
+    it("refuses composer.apply writes through an escaping leaf symlink", async () => {
+      const workspace = join(testWotannHome, "workspace");
+      const outside = join(testWotannHome, "outside.txt");
+      const linked = join(workspace, "linked.txt");
+      mkdirSync(workspace);
+      writeFileSync(outside, "before", "utf8");
+      symlinkSync(outside, linked);
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        authorizeTaintAction: vi.fn(async () => ({ ok: true as const, receipt: {} as never })),
+        getWorkingDir: () => workspace,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("composer.apply", {
+          edits: [{ path: linked, newContent: "escape" }],
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toMatchObject({
+        ok: false,
+        applied: 0,
+        failures: [{ path: linked, error: expect.stringMatching(/escapes workspace|symbolic link/i) }],
+      });
+      expect(readFileSync(outside, "utf8")).toBe("before");
+    });
+
+    it("refuses file.write writes through an escaping leaf symlink", async () => {
+      const workspace = join(testWotannHome, "workspace");
+      const outside = join(testWotannHome, "outside.txt");
+      const linked = join(workspace, "linked.txt");
+      mkdirSync(workspace);
+      writeFileSync(outside, "before", "utf8");
+      symlinkSync(outside, linked);
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        authorizeTaintAction: vi.fn(async () => ({ ok: true as const, receipt: {} as never })),
+        getWorkingDir: () => workspace,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("file.write", { path: linked, content: "escape" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error?.message).toMatch(/escapes workspace|symbolic link/i);
+      expect(readFileSync(outside, "utf8")).toBe("before");
+    });
+
+    it("denies cross-device clipboard sharing before persistence when taint policy blocks", async () => {
+      const registerInboundTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerInboundTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => process.cwd(),
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("clipboard.share", { text: "do-not-persist", source: "test" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: "denied by taint policy: blocked-test" });
+      expect(registerInboundTaintSource).toHaveBeenCalledWith("do-not-persist");
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "computer_use",
+        args: { action: "clipboard_set", text: "do-not-persist" },
+        cwd: process.cwd(),
+      });
+    });
+
+    it("denies continuity photos after registering inbound bytes but before writing", async () => {
+      const payload = Buffer.from("private camera bytes");
+      const content = payload.toString("utf8");
+      const contentSha256 = createHash("sha256").update(payload).digest("hex");
+      const registerInboundTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerInboundTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => testWotannHome,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("continuity.photo", {
+          photo: payload.toString("base64"),
+          sessionId: "camera-session",
+          metadata: { source: "camera" },
+        }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: "denied by taint policy: blocked-test" });
+      expect(existsSync(join(testWotannHome, "continuity"))).toBe(false);
+      expect(registerInboundTaintSource).toHaveBeenCalledWith(content);
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "file.receive",
+        args: {
+          source: "continuity.photo",
+          sessionId: "camera-session",
+          metadata: { source: "camera" },
+          destination: expect.stringMatching(/continuity\/photo-.*\.jpg$/),
+          content,
+          contentSha256,
+        },
+        cwd: testWotannHome,
+      });
+    });
+
+    it("fails cross-device file transfer closed before persistence when taint runtime is unavailable", async () => {
+      const filePath = join(testWotannHome, "transfer-source.txt");
+      writeFileSync(filePath, "sensitive transfer", "utf8");
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("file.send", { path: filePath, name: "transfer-source.txt" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: "runtime taint substrate is unavailable" });
+      expect(existsSync(join(testWotannHome, "file-transfers"))).toBe(false);
+    });
+
+    it("denies cross-device file transfer after registering source bytes but before persistence", async () => {
+      const filePath = join(testWotannHome, ".env");
+      const content = "OPENAI_API_KEY=sk-daemon-transfer-secret-1234567890";
+      const contentSha256 = createHash("sha256").update(content).digest("hex");
+      writeFileSync(filePath, content, "utf8");
+      const registerTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => testWotannHome,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("file.send", { path: filePath, name: ".env" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: "denied by taint policy: blocked-test" });
+      expect(existsSync(join(testWotannHome, "file-transfers"))).toBe(false);
+      expect(registerTaintSource).toHaveBeenCalledWith({
+        kind: "workspace-file",
+        content,
+        integrity: "untrusted",
+        metadata: { filePath },
+      });
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "file.send",
+        args: { filePath, name: ".env", content, contentSha256 },
+        cwd: testWotannHome,
+      });
+    });
+
+    it("denies cross-device file receipt before destination writes or transfer cleanup", async () => {
+      const transferId = "transfer-denied-1";
+      const transferDir = join(testWotannHome, "file-transfers");
+      const destination = join(testWotannHome, "received", "payload.txt");
+      const content = "incoming payload";
+      const contentSha256 = createHash("sha256").update(content).digest("hex");
+      mkdirSync(transferDir, { recursive: true });
+      writeFileSync(join(transferDir, `${transferId}.bin`), content, "utf8");
+      writeFileSync(join(transferDir, `${transferId}.json`), JSON.stringify({ id: transferId }), "utf8");
+      const registerTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => testWotannHome,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("file.receive", { id: transferId, destination }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: "denied by taint policy: blocked-test" });
+      expect(existsSync(destination)).toBe(false);
+      expect(existsSync(join(transferDir, `${transferId}.bin`))).toBe(true);
+      expect(existsSync(join(transferDir, `${transferId}.json`))).toBe(true);
+      expect(registerTaintSource).toHaveBeenCalledWith({
+        kind: "inbound-message",
+        content,
+        integrity: "untrusted",
+      });
+      expect(authorizeTaintAction).toHaveBeenCalledWith({
+        tool: "file.receive",
+        args: {
+          transferId,
+          destination: canonicalizePathForCheck(destination),
+          andDelete: true,
+          content,
+          contentSha256,
+        },
+        cwd: testWotannHome,
+      });
+    });
+
+    it("refuses cross-device file receipt destinations outside the runtime workspace", async () => {
+      const transferId = "transfer-escape-1";
+      const transferDir = join(testWotannHome, "file-transfers");
+      const workspace = join(testWotannHome, "workspace");
+      const destination = join(testWotannHome, "outside.txt");
+      mkdirSync(transferDir, { recursive: true });
+      mkdirSync(workspace);
+      writeFileSync(join(transferDir, `${transferId}.bin`), "incoming payload", "utf8");
+      writeFileSync(join(transferDir, `${transferId}.json`), JSON.stringify({ id: transferId }), "utf8");
+      const authorizeTaintAction = vi.fn(async () => ({ ok: true as const, receipt: {} as never }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerTaintSource: vi.fn(),
+        authorizeTaintAction,
+        getWorkingDir: () => workspace,
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("file.receive", { id: transferId, destination }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ error: expect.stringMatching(/escapes workspace/i) });
+      expect(existsSync(destination)).toBe(false);
+      expect(existsSync(join(transferDir, `${transferId}.bin`))).toBe(true);
+      expect(existsSync(join(transferDir, `${transferId}.json`))).toBe(true);
+      expect(authorizeTaintAction).not.toHaveBeenCalled();
+    });
+
+    it("refuses recipe writes outside the runtime workspace", async () => {
+      const workspace = join(testWotannHome, "workspace");
+      const destination = join(testWotannHome, "outside.txt");
+      mkdirSync(workspace);
+      const authorizeTaintAction = vi.fn(async () => ({ ok: true as const, receipt: {} as never }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        authorizeTaintAction,
+        getWorkingDir: () => workspace,
+      } as unknown as WotannRuntime);
+      const executor = (
+        handler as unknown as {
+          buildRuntimeRecipeExecutor(): { write(path: string, content: string): Promise<{ ok: boolean; error?: string }> };
+        }
+      ).buildRuntimeRecipeExecutor();
+
+      const result = await executor.write(destination, "escape");
+
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/escapes workspace/i) });
+      expect(existsSync(destination)).toBe(false);
+      expect(authorizeTaintAction).not.toHaveBeenCalled();
+    });
+
+    it("fails keyboard input closed when the taint runtime is unavailable", async () => {
       const result = await handler.handleMessage(makeRPCRequest("screen.keyboard", { combo: "" }));
 
       const resp = result as RPCResponse;
       expect(resp.error).toBeUndefined();
       expect(resp.result).toEqual({
         success: false,
-        error: "Key is required",
+        error: "runtime taint substrate is unavailable",
       });
+    });
+
+    it("registers remote keyboard text as inbound before taint denial", async () => {
+      const registerInboundTaintSource = vi.fn();
+      const authorizeTaintAction = vi.fn(async () => ({
+        ok: false as const,
+        reason: "blocked-test",
+      }));
+      handler.setRuntime({
+        ...makeMockRuntime(),
+        registerInboundTaintSource,
+        authorizeTaintAction,
+        getWorkingDir: () => process.cwd(),
+      } as unknown as WotannRuntime);
+
+      const result = await handler.handleMessage(
+        makeRPCRequest("screen.keyboard", { text: "remote keyboard text" }),
+      );
+
+      const resp = result as RPCResponse;
+      expect(resp.error).toBeUndefined();
+      expect(resp.result).toEqual({ success: false, error: "denied by taint policy: blocked-test" });
+      expect(registerInboundTaintSource).toHaveBeenCalledWith("remote keyboard text");
     });
 
     it("exposes provider-neutral computer driver validation errors", async () => {

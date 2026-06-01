@@ -9,7 +9,7 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { WotannConfig, HookProfile, ProviderName } from "./types.js";
 import { PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
-import { resolveOllamaHost } from "../providers/ollama-host.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { isWorkspaceTrusted } from "../utils/trusted-workspaces.js";
 
 // ── Zod Schemas ─────────────────────────────────────────────
@@ -145,11 +145,7 @@ function filterUntrustedProjectConfig(
 /**
  * Env-driven provider detection. Single iteration over PROVIDER_DEFAULTS
  * is the source of truth — adding a provider happens by extending the
- * registry's envKeys/baseUrl, not by editing this function. ONE surface
- * is NOT an envKey (it belongs to special-case detection):
- *
- *   - OLLAMA_HOST / OLLAMA_URL — base-URL pointers, not bearer tokens.
- *     Trigger ollama-enabled with resolved host but no apiKey.
+ * registry's envKeys/baseUrl, not by editing this function.
  *
  * (Removed 2026-05-18) The CLAUDE_CODE_OAUTH_TOKEN special case — a bare
  * peer-tool OAuth token used to enable anthropic with zero explicit
@@ -169,6 +165,7 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
   // hardcoded `?? ` fallback chain order (env keys are insertion-
   // ordered in PROVIDER_DEFAULTS).
   for (const [name, defaults] of Object.entries(PROVIDER_DEFAULTS)) {
+    if (isForbiddenTrustLayerProvider(name)) continue;
     for (const key of defaults.envKeys) {
       const value = process.env[key];
       if (value) {
@@ -193,17 +190,6 @@ export function loadConfigFromEnv(): Partial<WotannConfig> {
   // was absent. Anthropic now enables ONLY via its registry envKey
   // (explicit ANTHROPIC_API_KEY, handled by the loop above) or an
   // explicit `wotann login`.
-
-  // Special case: Ollama is base-URL-driven, not bearer-token-driven.
-  // PROVIDER_DEFAULTS.ollama.envKeys is intentionally empty (the loop
-  // above can't detect it). OLLAMA_HOST / OLLAMA_URL surface ollama
-  // with the resolved host and no apiKey.
-  if (process.env["OLLAMA_URL"] || process.env["OLLAMA_HOST"]) {
-    providers["ollama"] = {
-      enabled: true,
-      baseUrl: resolveOllamaHost(),
-    };
-  }
 
   return Object.keys(providers).length > 0 ? { providers } : {};
 }

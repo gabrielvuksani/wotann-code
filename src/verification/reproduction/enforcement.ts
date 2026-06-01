@@ -7,6 +7,11 @@ export interface EnforcementDecision {
   readonly reason: string;
 }
 
+/** Only a clean replay or an explicitly surfaced advisory may complete. */
+export function allowsAutonomousCompletion(decision: EnforcementDecision): boolean {
+  return decision.action === "allow" || decision.action === "surface";
+}
+
 /**
  * Asymmetric enforcement (spec §3.2). A false PASS is the moat-killer; a false
  * BLOCK is recoverable — so reproduction-sourced tamper/contradicted HARD-BLOCK,
@@ -34,6 +39,6 @@ export function enforceReproductionVerdict(verdict: ReproductionVerdict): Enforc
         reason: "could not reproduce — verify manually before trusting",
       };
     case "reproduced":
-      return { action: "allow", reason: "independently reproduced in a separate trust boundary" };
+      return { action: "allow", reason: "independently replayed in an isolated verifier worktree" };
   }
 }

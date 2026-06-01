@@ -506,6 +506,7 @@ function AppV3Inner({
     // at the next iteration boundary, so the user sees a system
     // "redirect queued" bubble within ~1 turn.
     if (key.ctrl && input === "r" && isStreaming && draftValue.trim().length > 0) {
+      runtime?.registerUserTaintSource(draftValue);
       redirectChannelRef.current.push(draftValue);
       setDraftValue("");
       return;
@@ -633,6 +634,7 @@ function AppV3Inner({
       streamBoundaryRef.current = messages.length;
       setIsStreaming(true);
       setMessages((prev) => [...prev, userMessage]);
+      runtime.registerUserTaintSource(trimmed);
 
       void (async () => {
         const assistantId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -978,6 +980,7 @@ function AppV3Inner({
       const abortController = new AbortController();
       sideActiveRunRef.current = abortController;
       setSidePaneStreaming(true);
+      runtime.registerUserTaintSource(trimmed);
       void (async () => {
         const assistantId = `side-assistant-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         try {

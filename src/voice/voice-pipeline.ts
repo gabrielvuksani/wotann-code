@@ -2,33 +2,28 @@
  * Voice Pipeline — full duplex voice interaction for WOTANN.
  *
  * Provides push-to-talk, continuous listening, and voice response.
- * Free-tier-first: Web Speech API is the primary backend (zero API keys).
- * Upgrades: Whisper (local/cloud), WhisperKit (Apple Silicon),
- * ElevenLabs TTS, OpenAI TTS, Piper TTS (offline).
+ * Voice inference uses explicit user credentials. Historical local and
+ * anonymous backend names remain for persisted-config compatibility only.
  *
  * Architecture:
  * 1. Audio capture → STT backend → text
  * 2. Text → WOTANN agent loop → response text
  * 3. Response text → TTS backend → audio playback
  *
- * Provider cascade (STT): Web Speech API → system → whisper-local → whisper-cloud → deepgram
- * Provider cascade (TTS): Web Speech API → system → piper → elevenlabs → openai-tts
+ * Provider cascade (STT): whisper-cloud → deepgram
+ * Provider cascade (TTS): elevenlabs → openai-tts
  */
 
-import { execFileSync } from "node:child_process";
 import { STTDetector } from "./stt-detector.js";
 import { TTSEngine } from "./tts-engine.js";
-import { VibeVoiceBackend } from "./vibevoice-backend.js";
 import type { STTTranscription } from "./stt-detector.js";
 import type { TTSResult } from "./tts-engine.js";
 import { createOpenAIAudioAdapter } from "../providers/openai-audio-adapter.js";
 
 // ── Types ───────────────────────────────────────────────
 
-// Wave 3G: "vibevoice" added as a first-class STT backend option so the
-// 60-minute ASR + speaker-diarization code-path becomes reachable
-// through the pipeline's normal provider cascade, not only via the
-// dedicated long-form path.
+// Compatibility names remain until the subtraction milestone. Selectors below
+// fail closed for local and anonymous processors.
 export type STTBackend =
   | "web-speech-api"
   | "whisper-local"
@@ -88,18 +83,6 @@ export interface VoicePipelineStats {
   readonly ttsBackend: TTSBackend;
 }
 
-// ── Utility ────────────────────────────────────────────
-
-function isCliAvailable(cmd: string): boolean {
-  try {
-    const which = process.platform === "win32" ? "where" : "which";
-    execFileSync(which, [cmd], { stdio: "pipe" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // ── STT Backend Abstraction ─────────────────────────────
 
 interface STTProvider {
@@ -110,118 +93,23 @@ interface STTProvider {
   cleanup(): Promise<void>;
 }
 
-function createWhisperLocalProvider(modelSize: string): STTProvider {
-  let available = false;
-  let detected = false;
-
+function createDisabledSTTProvider(name: STTBackend): STTProvider {
   return {
-    name: "whisper-local",
+    name,
     async initialize(): Promise<boolean> {
-      available = isCliAvailable("whisper") || isCliAvailable("faster-whisper");
-      detected = true;
-      return available;
+      return false;
     },
-    async transcribe(audioPath: string): Promise<TranscriptionResult> {
-      const cmd = isCliAvailable("faster-whisper") ? "faster-whisper" : "whisper";
-      const { execFileSync } = await import("node:child_process");
-      const { existsSync, readFileSync, mkdirSync } = await import("node:fs");
-      const { join } = await import("node:path");
-      const { tmpdir } = await import("node:os");
-      const outputDir = join(tmpdir(), "wotann-whisper");
-      if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
-
-      try {
-        execFileSync(
-          cmd,
-          [audioPath, "--model", modelSize, "--output_format", "txt", "--output_dir", outputDir],
-          { timeout: 120_000, stdio: "pipe" },
-        );
-
-        const baseName =
-          audioPath
-            .split("/")
-            .pop()
-            ?.replace(/\.\w+$/, "") ?? "audio";
-        const txtPath = join(outputDir, `${baseName}.txt`);
-        const text = existsSync(txtPath) ? readFileSync(txtPath, "utf-8").trim() : "";
-
-        return {
-          text: text || `[No transcription output from ${cmd}]`,
-          language: "en",
-          confidence: text.length > 0 ? 0.9 : 0,
-          durationMs: 0,
-          segments: [],
-        };
-      } catch {
-        return {
-          text: `[${cmd} failed for ${audioPath}]`,
-          language: "en",
-          confidence: 0,
-          durationMs: 0,
-          segments: [],
-        };
-      }
+    async transcribe(_audioPath: string): Promise<TranscriptionResult> {
+      return {
+        text: `[${name} is disabled in the WOTANN trust layer]`,
+        language: "en",
+        confidence: 0,
+        durationMs: 0,
+        segments: [],
+      };
     },
     isAvailable(): boolean {
-      if (!detected) {
-        available = isCliAvailable("whisper") || isCliAvailable("faster-whisper");
-        detected = true;
-      }
-      return available;
-    },
-    async cleanup(): Promise<void> {
-      /* no-op */
-    },
-  };
-}
-
-function createWhisperKitProvider(): STTProvider {
-  return {
-    name: "whisperkit",
-    async initialize(): Promise<boolean> {
-      return process.platform === "darwin" && isCliAvailable("whisperkit-cli");
-    },
-    async transcribe(audioPath: string): Promise<TranscriptionResult> {
-      if (process.platform !== "darwin") {
-        return {
-          text: "[WhisperKit requires macOS with Apple Silicon]",
-          language: "en",
-          confidence: 0,
-          durationMs: 0,
-          segments: [],
-        };
-      }
-      try {
-        const { execFileSync } = await import("node:child_process");
-        const output = execFileSync(
-          "whisperkit-cli",
-          ["transcribe", "--audio-path", audioPath, "--model", "openai_whisper-base"],
-          {
-            encoding: "utf-8",
-            timeout: 60_000,
-            stdio: "pipe",
-          },
-        ).trim();
-        return {
-          text: output || "[No output from WhisperKit]",
-          language: "en",
-          confidence: 0.95,
-          durationMs: 0,
-          segments: [],
-        };
-      } catch {
-        // Fallback: WhisperKit not installed, try system whisper
-        return {
-          text: `[WhisperKit unavailable — install via brew install whisperkit-cli]`,
-          language: "en",
-          confidence: 0,
-          durationMs: 0,
-          segments: [],
-        };
-      }
-    },
-    isAvailable(): boolean {
-      return process.platform === "darwin" && isCliAvailable("whisperkit-cli");
+      return false;
     },
     async cleanup(): Promise<void> {
       /* no-op */
@@ -284,77 +172,6 @@ function createWhisperCloudProvider(): STTProvider {
   };
 }
 
-/**
- * VibeVoice STT provider (Wave 3G registry wire-up).
- *
- * Bridges the existing VibeVoiceBackend module (60-minute ASR + speaker
- * diarization) into the pipeline's legacy STT cascade so
- * `sttBackend: "vibevoice"` becomes a selectable option alongside
- * whisper-local / whisper-cloud / whisperkit. Availability is detected
- * via `VibeVoiceBackend.detect()`; unavailable state yields an honest
- * "install VibeVoice…" transcription rather than a silent success.
- */
-function createVibeVoiceProvider(): STTProvider {
-  const backend = new VibeVoiceBackend();
-  let detected = false;
-  let available = false;
-
-  return {
-    name: "vibevoice" as STTBackend,
-    async initialize(): Promise<boolean> {
-      const status = await backend.detect();
-      available = status.available;
-      detected = true;
-      return available;
-    },
-    async transcribe(audioPath: string): Promise<TranscriptionResult> {
-      if (!detected) {
-        const status = await backend.detect();
-        available = status.available;
-        detected = true;
-      }
-      if (!available) {
-        return {
-          text: "[VibeVoice unavailable — install vibevoice-server or the vibevoice Python package]",
-          language: "en",
-          confidence: 0,
-          durationMs: 0,
-          segments: [],
-        };
-      }
-      try {
-        const long = await backend.transcribeLong(audioPath);
-        return {
-          text: long.text,
-          language: long.language,
-          confidence: long.confidence,
-          durationMs: long.durationMs,
-          segments: long.segments.map((s) => ({
-            text: s.text,
-            startMs: s.startMs,
-            endMs: s.endMs,
-            confidence: s.confidence,
-          })),
-        };
-      } catch (error) {
-        return {
-          text: `[VibeVoice error: ${error instanceof Error ? error.message : "unknown"}]`,
-          language: "en",
-          confidence: 0,
-          durationMs: 0,
-          segments: [],
-        };
-      }
-    },
-    isAvailable(): boolean {
-      return detected ? available : false;
-    },
-    async cleanup(): Promise<void> {
-      /* no-op — VibeVoiceBackend owns no persistent handles */
-    },
-  };
-}
-
 // ── TTS Backend Abstraction ─────────────────────────────
 
 interface TTSProvider {
@@ -365,37 +182,20 @@ interface TTSProvider {
   cleanup(): Promise<void>;
 }
 
-function createPiperTTSProvider(): TTSProvider {
+function createDisabledTTSProvider(name: TTSBackend): TTSProvider {
   return {
-    name: "piper",
+    name,
     async initialize(): Promise<boolean> {
-      return isCliAvailable("piper");
+      return false;
     },
     async speak(
-      text: string,
+      _text: string,
       _voiceId: string,
     ): Promise<{ audioPath: string; durationMs: number }> {
-      const { join } = await import("node:path");
-      const { tmpdir } = await import("node:os");
-      const { existsSync } = await import("node:fs");
-      const outputPath = join(tmpdir(), `wotann-piper-${Date.now()}.wav`);
-      try {
-        const { execFileSync } = await import("node:child_process");
-        execFileSync("piper", ["--output_file", outputPath], {
-          input: text,
-          timeout: 30_000,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        return {
-          audioPath: existsSync(outputPath) ? outputPath : "",
-          durationMs: text.length * 60,
-        };
-      } catch {
-        return { audioPath: "", durationMs: 0 };
-      }
+      return { audioPath: "", durationMs: 0 };
     },
     isAvailable(): boolean {
-      return isCliAvailable("piper");
+      return false;
     },
     async cleanup(): Promise<void> {
       /* no-op */
@@ -462,14 +262,14 @@ export class VoicePipeline {
   private totalSTTLatency = 0;
   private totalTTSLatency = 0;
 
-  // New unified STT/TTS modules (Web Speech API primary)
+  // Unified STT/TTS modules enforce configured remote credentials.
   private readonly sttDetector: STTDetector;
   private readonly ttsEngine: TTSEngine;
 
   constructor(config?: Partial<VoiceConfig>) {
     this.config = {
-      sttBackend: "web-speech-api",
-      ttsBackend: "web-speech-api",
+      sttBackend: "whisper-cloud",
+      ttsBackend: "openai-tts",
       language: "en",
       pushToTalk: true,
       continuous: false,
@@ -506,11 +306,10 @@ export class VoicePipeline {
 
   /**
    * Initialize voice backends.
-   * Tries the new unified modules first (Web Speech API primary),
-   * then falls back to legacy CLI-based providers.
+   * Tries the remote-only unified modules first, then compatibility providers.
    */
   async initialize(): Promise<{ stt: boolean; tts: boolean }> {
-    // Try new unified STT/TTS (Web Speech API first)
+    // Try the remote-only unified STT/TTS selectors first.
     const sttProvider = this.sttDetector.detectProvider();
     const ttsProvider = this.ttsEngine.detectProvider();
 
@@ -544,7 +343,7 @@ export class VoicePipeline {
 
   /**
    * Start real-time listening (push-to-talk activation).
-   * Uses Web Speech API when available for streaming interim results.
+   * Starts the selected authenticated remote STT provider.
    */
   startListening(): boolean {
     const started = this.sttDetector.startListening();
@@ -564,7 +363,7 @@ export class VoicePipeline {
 
   /**
    * Register a callback for real-time transcription events.
-   * Works with Web Speech API's streaming interim results.
+   * Receives interim or final results from the selected remote STT provider.
    */
   onTranscription(callback: (text: string, isFinal: boolean, confidence: number) => void): void {
     this.sttDetector.on("result", (event) => {
@@ -582,7 +381,7 @@ export class VoicePipeline {
 
   /**
    * Transcribe an audio file to text.
-   * Uses the unified STT detector (prefers Web Speech API fallback chain).
+   * Uses the unified remote-only STT detector.
    */
   async transcribe(audioPath: string): Promise<TranscriptionResult | null> {
     this.state = "processing";
@@ -610,6 +409,10 @@ export class VoicePipeline {
       // Fall back to legacy provider
       if (this.legacySttProvider) {
         const result = await this.legacySttProvider.transcribe(audioPath);
+        if (result.confidence <= 0) {
+          this.state = "idle";
+          return null;
+        }
         const latency = Date.now() - start;
         this.transcriptionCount++;
         this.totalSTTLatency += latency;
@@ -627,7 +430,7 @@ export class VoicePipeline {
 
   /**
    * Speak a text response.
-   * Uses the unified TTS engine (prefers Web Speech API).
+   * Uses the unified remote-only TTS engine.
    */
   async speak(text: string): Promise<boolean> {
     if (!this.config.speakResponses) return false;
@@ -649,7 +452,11 @@ export class VoicePipeline {
 
       // Fall back to legacy provider
       if (this.legacyTtsProvider) {
-        await this.legacyTtsProvider.speak(text, this.config.voiceId);
+        const result = await this.legacyTtsProvider.speak(text, this.config.voiceId);
+        if (!result.audioPath) {
+          this.state = "idle";
+          return false;
+        }
         const latency = Date.now() - start;
         this.spokenCount++;
         this.totalTTSLatency += latency;
@@ -708,7 +515,7 @@ export class VoicePipeline {
 
   /**
    * Detect which STT/TTS backends are available on this system.
-   * Includes Web Speech API as the primary free option.
+   * Returns only configured remote processors plus the explicit no-TTS option.
    */
   static detectAvailableBackends(): {
     stt: readonly STTBackend[];
@@ -717,7 +524,6 @@ export class VoicePipeline {
     const stt: STTBackend[] = [];
     const tts: TTSBackend[] = [];
 
-    // Web Speech API: free, built-in (primary for desktop app)
     const detector = new STTDetector();
     const engine = new TTSEngine();
 
@@ -736,24 +542,7 @@ export class VoicePipeline {
       }
     }
 
-    // Always include these as options
-    if (!stt.includes("system")) stt.push("system");
-    if (!tts.includes("system")) tts.push("system");
     tts.push("none");
-
-    // WhisperKit: macOS only
-    if (process.platform === "darwin" && !stt.includes("whisperkit" as STTBackend)) {
-      stt.push("whisperkit");
-    }
-
-    // VibeVoice: registered as a selectable STT backend. Live
-    // availability is gated by VibeVoiceBackend.detect() inside the
-    // provider factory so listing it here is honest — the transcribe
-    // path returns an "install VibeVoice…" message when the CLI or
-    // Python package isn't present.
-    if (!stt.includes("vibevoice" as STTBackend)) {
-      stt.push("vibevoice" as STTBackend);
-    }
 
     return { stt, tts };
   }
@@ -774,16 +563,15 @@ export class VoicePipeline {
   private createLegacySTTProvider(): STTProvider {
     switch (this.config.sttBackend) {
       case "whisperkit":
-        return createWhisperKitProvider();
+        return createDisabledSTTProvider("whisperkit");
       case "whisper-cloud":
         return createWhisperCloudProvider();
       case "whisper-local":
-        return createWhisperLocalProvider(this.config.sttModelSize);
+        return createDisabledSTTProvider("whisper-local");
       case "vibevoice":
-        // Wave 3G: VibeVoice registered as an STT backend option.
-        return createVibeVoiceProvider();
+        return createDisabledSTTProvider("vibevoice");
       default:
-        return createWhisperLocalProvider(this.config.sttModelSize);
+        return createDisabledSTTProvider(this.config.sttBackend);
     }
   }
 
@@ -792,9 +580,9 @@ export class VoicePipeline {
       case "elevenlabs":
         return createElevenLabsTTSProvider();
       case "piper":
-        return createPiperTTSProvider();
+        return createDisabledTTSProvider("piper");
       default:
-        return createPiperTTSProvider();
+        return createDisabledTTSProvider(this.config.ttsBackend);
     }
   }
 }

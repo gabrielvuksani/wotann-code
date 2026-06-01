@@ -11,7 +11,7 @@ describe("RateLimitManager", () => {
   });
 
   it("marks provider as rate limited", () => {
-    const mgr = new RateLimitManager(["anthropic", "openai", "ollama"]);
+    const mgr = new RateLimitManager(["anthropic", "openai", "openrouter"]);
     mgr.markRateLimited("anthropic", 60_000);
 
     expect(mgr.isRateLimited("anthropic")).toBe(true);
@@ -29,7 +29,7 @@ describe("RateLimitManager", () => {
   });
 
   it("finds fallback through full provider chain", () => {
-    const mgr = new RateLimitManager(["anthropic", "openai", "ollama"]);
+    const mgr = new RateLimitManager(["anthropic", "openai", "openrouter"]);
     mgr.markRateLimited("anthropic", 60_000);
 
     const fallback = mgr.findFallback("anthropic");
@@ -39,14 +39,14 @@ describe("RateLimitManager", () => {
   });
 
   it("skips rate-limited providers in the chain", () => {
-    const mgr = new RateLimitManager(["anthropic", "openai", "copilot", "ollama"]);
+    const mgr = new RateLimitManager(["anthropic", "openai", "copilot", "openrouter"]);
     mgr.markRateLimited("anthropic", 60_000);
     mgr.markRateLimited("openai", 60_000);
 
     const fallback = mgr.findFallback("anthropic");
-    // Should skip anthropic and openai, land on copilot or ollama
+    // Should skip anthropic and openai, land on a configured remote.
     expect(fallback).toBeDefined();
-    expect(["copilot", "ollama"]).toContain(fallback);
+    expect(["copilot", "openrouter"]).toContain(fallback);
   });
 
   it("emits all-exhausted when every provider is rate-limited", () => {
@@ -103,7 +103,7 @@ describe("RateLimitManager", () => {
   });
 
   it("tracks rate-limited count", () => {
-    const mgr = new RateLimitManager(["anthropic", "openai", "ollama"]);
+    const mgr = new RateLimitManager(["anthropic", "openai", "openrouter"]);
     expect(mgr.getRateLimitedCount()).toBe(0);
 
     mgr.markRateLimited("anthropic", 60_000);
@@ -124,15 +124,23 @@ describe("RateLimitManager", () => {
     expect(mgr.isAllExhausted()).toBe(true);
   });
 
-  it("free providers are the ultimate fallback", () => {
-    // Simulate: all paid providers rate-limited, free still available
-    const mgr = new RateLimitManager(["anthropic", "openai", "copilot", "ollama", "free"]);
+  it("keyed remote free-tier providers are the ultimate fallback", () => {
+    const mgr = new RateLimitManager(["anthropic", "openai", "copilot", "gemini"]);
     mgr.markRateLimited("anthropic", 60_000);
     mgr.markRateLimited("openai", 60_000);
     mgr.markRateLimited("copilot", 60_000);
 
     const fallback = mgr.findFallback("anthropic");
-    // Should fall to ollama or free (the free tier)
-    expect(["ollama", "free"]).toContain(fallback);
+    expect(fallback).toBe("gemini");
+  });
+
+  it("refuses disabled local providers", async () => {
+    const mgr = new RateLimitManager(["anthropic", "ollama"]);
+    expect(() => mgr.markRateLimited("ollama", 60_000)).toThrow(
+      /disabled in the WOTANN trust layer/,
+    );
+    await expect(mgr.waitOrFallback("ollama")).rejects.toThrow(
+      /disabled in the WOTANN trust layer/,
+    );
   });
 });

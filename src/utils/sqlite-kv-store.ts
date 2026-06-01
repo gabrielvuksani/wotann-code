@@ -60,7 +60,7 @@ export interface SQLiteKvStore {
   /** Idempotent - creates the kv table on first call, no-op afterward. */
   migrate(): void;
   /** Serializes value as JSON.stringify and upserts on (key). */
-  put(key: string, value: unknown): void;
+  put(key: string, value: unknown): boolean;
   /** Returns parsed JSON for `key` or `null` when absent / parse fails. */
   get(key: string): unknown | null;
   /** Removes `key`. No-op when absent. */
@@ -173,13 +173,14 @@ export function createSqliteKvStore(dbPath: string, tableName: string = "kv"): S
   // Auto-migrate on construction so callers don't have to remember.
   migrate();
 
-  function put(key: string, value: unknown): void {
-    if (typeof key !== "string" || key === "") return;
+  function put(key: string, value: unknown): boolean {
+    if (typeof key !== "string" || key === "") return false;
     try {
       const json = JSON.stringify(value);
       db.prepare(`INSERT OR REPLACE INTO ${tableName} (key, value) VALUES (?, ?)`).run(key, json);
+      return true;
     } catch {
-      // Best-effort; the in-memory cache stays authoritative.
+      return false;
     }
   }
 
@@ -279,7 +280,7 @@ function makeUnusable(dbPath: string, reason: string): SQLiteKvStore {
     dbPath,
     initError: reason,
     migrate: () => {},
-    put: () => {},
+    put: () => false,
     get: () => null,
     delete: () => {},
     loadAll: () => [],

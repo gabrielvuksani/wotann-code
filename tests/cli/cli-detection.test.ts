@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 import { CLI_REGISTRY, detectInstalledCLIs, detectOne } from "../../src/cli/cli-detection.js";
 
 describe("cli-detection (port: multica CLI scoreboard)", () => {
-  it("registry contains 9 known CLIs and is frozen", () => {
-    expect(CLI_REGISTRY.length).toBe(9);
+  it("registry contains 8 remote-capable CLIs and is frozen", () => {
+    expect(CLI_REGISTRY.length).toBe(8);
     expect(Object.isFrozen(CLI_REGISTRY)).toBe(true);
     const ids = CLI_REGISTRY.map((c) => c.id);
     expect(ids).toContain("claude-code");
     expect(ids).toContain("codex");
     expect(ids).toContain("hermes");
     expect(ids).toContain("openclaw");
-    expect(ids).toContain("ollama");
+    expect(ids).not.toContain("ollama");
     expect(ids).toContain("aider");
   });
 

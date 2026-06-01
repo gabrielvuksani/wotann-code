@@ -32,6 +32,7 @@ import type { ComputerSessionStore } from "../session/computer-session-store.js"
 // the canonical provider table instead of a hardcoded Anthropic+OpenAI
 // pair. Adding a provider in model-defaults.ts surfaces it here.
 import { PROVIDER_DEFAULTS, detectProviderFromEnv } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 // Round 12 — Anthropic Messages API gateway. Lets Claude Code/Cursor
 // hit our daemon instead of api.anthropic.com so they get free-tier
 // orchestration + harness middleware (memory, hooks, sandbox) on
@@ -431,9 +432,12 @@ export class WotannAPIServer {
     // Dedupe model ids across the (default/worker/oracle) tiers because
     // many providers point all three at the same model.
     const seen = new Set<string>();
+    const remoteProviderNames = Object.keys(PROVIDER_DEFAULTS).filter(
+      (name) => !isForbiddenTrustLayerProvider(name),
+    );
     const orderedNames = activeProvider
-      ? [activeProvider, ...Object.keys(PROVIDER_DEFAULTS).filter((n) => n !== activeProvider)]
-      : Object.keys(PROVIDER_DEFAULTS);
+      ? [activeProvider, ...remoteProviderNames.filter((n) => n !== activeProvider)]
+      : remoteProviderNames;
 
     for (const providerName of orderedNames) {
       const defaults = PROVIDER_DEFAULTS[providerName];

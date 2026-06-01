@@ -40,11 +40,15 @@ export interface AgentToolContextBase {
   readonly sandboxCommands?: boolean;
   readonly dockerSandboxSession?: AgentToolContext["dockerSandboxSession"];
   readonly sendMessage?: AgentToolContext["sendMessage"];
+  readonly taintCoordinator?: AgentToolContext["taintCoordinator"];
+  readonly taintSessionId?: string;
 }
 
 /** Only the surface buildAgentToolContext needs from a runtime. */
 interface ToolContextRuntime {
   query(options: WotannQueryOptions): AsyncGenerator<StreamChunk>;
+  getTaintApprovalCoordinator?(): NonNullable<AgentToolContext["taintCoordinator"]>;
+  getTaintSessionId?(): string;
   getHookEngine?(): {
     fire(payload: HookPayload): Promise<unknown>;
   };
@@ -62,11 +66,20 @@ export function buildAgentToolContext(
   rt: ToolContextRuntime,
   base: AgentToolContextBase,
 ): AgentToolContext {
+  const taintCoordinator = base.taintCoordinator ?? rt.getTaintApprovalCoordinator?.();
+  const taintSessionId = base.taintSessionId ?? rt.getTaintSessionId?.();
+  const resolvedBase: AgentToolContextBase = {
+    ...base,
+    ...(taintCoordinator ? { taintCoordinator } : {}),
+    ...(taintSessionId ? { taintSessionId } : {}),
+  };
   return {
     workingDir: base.workingDir,
     permissionMode: base.permissionMode,
     sandboxCommands: base.sandboxCommands,
     ...(base.dockerSandboxSession ? { dockerSandboxSession: base.dockerSandboxSession } : {}),
+    ...(taintCoordinator ? { taintCoordinator } : {}),
+    ...(taintSessionId ? { taintSessionId } : {}),
     webSearch: async (query: string): Promise<string> => {
       const provider = createDefaultWebSearchProvider();
       if (!provider) {
@@ -81,7 +94,7 @@ export function buildAgentToolContext(
       }
     },
     ...(base.sendMessage ? { sendMessage: base.sendMessage } : {}),
-    spawnTask: (request: AgentTaskRequest): Promise<string> => spawnTaskRequest(rt, base, request),
+    spawnTask: (request: AgentTaskRequest): Promise<string> => spawnTaskRequest(rt, resolvedBase, request),
   };
 }
 
@@ -111,6 +124,8 @@ async function spawnTaskRequest(
     permissionMode: base.permissionMode,
     sandboxCommands: base.sandboxCommands,
     ...(base.dockerSandboxSession ? { dockerSandboxSession: base.dockerSandboxSession } : {}),
+    ...(base.taintCoordinator ? { taintCoordinator: base.taintCoordinator } : {}),
+    ...(base.taintSessionId ? { taintSessionId: base.taintSessionId } : {}),
     webSearch: async (query: string): Promise<string> => {
       const provider_ = createDefaultWebSearchProvider();
       if (!provider_) {

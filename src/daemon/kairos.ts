@@ -368,7 +368,14 @@ export class KairosDaemon {
   // when the marketplace plugin loader gets wired in TIER 1.
   private reasoningEngine: ReasoningEngine | null = null;
   private userModel: UserModel | null = null;
-  private readonly perceptionEngine = new PerceptionEngine();
+  private readonly perceptionEngine = new PerceptionEngine(undefined, undefined, {}, {
+    registerSource: (input) => {
+      if (!this.runtime) {
+        throw new Error("runtime taint substrate is unavailable");
+      }
+      return this.runtime.registerTaintSource(input);
+    },
+  });
 
   // Phase C: Meeting runtime composes meeting-pipeline + meeting-store +
   // coaching-engine. Owns the SQLite connection for transcripts; exposed
@@ -888,6 +895,7 @@ export class KairosDaemon {
             ? {
                 ...baseOpts,
                 llmQuery: async (prompt: string): Promise<string> => {
+                  runtime.registerInboundTaintSource(prompt);
                   let out = "";
                   for await (const chunk of runtime.query({ prompt })) {
                     if (chunk.type === "text") out += chunk.content;
@@ -926,6 +934,7 @@ export class KairosDaemon {
       if (hasChannelCreds && this.runtime) {
         const rt = this.runtime;
         this.startChannelGateway(async (msg) => {
+          rt.registerInboundTaintSource(msg.content);
           let response = "";
           for await (const chunk of rt.query({ prompt: msg.content })) {
             if (chunk.type === "text") response += chunk.content;
@@ -1617,7 +1626,20 @@ export class KairosDaemon {
     ) => Promise<string>,
     options: ChannelGatewayStartOptions = {},
   ): Promise<ChannelGateway> {
-    this.gateway = new ChannelGateway({ requirePairing: options.requirePairing ?? true });
+    this.gateway = new ChannelGateway({
+      requirePairing: options.requirePairing ?? true,
+      requireOutboundAuthorization: true,
+    });
+    if (this.runtime) {
+      this.gateway.setOutboundAuthorizer(async (payload) => {
+        const result = await this.runtime!.authorizeTaintAction({
+          tool: "Message",
+          args: payload,
+          cwd: this.runtime!.getWorkingDir(),
+        });
+        return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+      });
+    }
     this.gateway.setMessageHandler(async (msg) => {
       // PWR cycle: auto-detect phase transitions from inbound messages
       const pwrResult = this.pwrEngine.processMessage(msg.content);
@@ -1918,7 +1940,18 @@ export class KairosDaemon {
   ): Promise<UnifiedDispatchPlane> {
     this.dispatchPlane = new UnifiedDispatchPlane({
       requirePairing: options.requirePairing ?? true,
+      requireOutboundAuthorization: true,
     });
+    if (this.runtime) {
+      this.dispatchPlane.setOutboundAuthorizer(async (payload) => {
+        const result = await this.runtime!.authorizeTaintAction({
+          tool: "Message",
+          args: payload,
+          cwd: this.runtime!.getWorkingDir(),
+        });
+        return result.ok ? { ok: true } : { ok: false, reason: result.reason };
+      });
+    }
     this.dispatchPlane.setMessageHandler(async (msg) => messageHandler(msg));
 
     const selections = resolveChannelSelections(options);
@@ -2219,7 +2252,6 @@ export class KairosDaemon {
         openaiKey: process.env["OPENAI_API_KEY"],
         geminiKey: process.env["GEMINI_API_KEY"],
         githubToken: process.env["GITHUB_TOKEN"],
-        ollamaHost: process.env["OLLAMA_HOST"],
         groqKey: process.env["GROQ_API_KEY"],
       };
       void discoverModels(creds)

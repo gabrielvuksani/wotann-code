@@ -15,6 +15,7 @@
 
 import type { ProviderName } from "../core/types.js";
 import { firstProviderKey, PROVIDER_DEFAULTS } from "../providers/model-defaults.js";
+import { isForbiddenTrustLayerProvider } from "../providers/fallback-chain.js";
 import { LLMFlow, type LLMFlowName } from "../intelligence/llm-flows.js";
 
 // ── Types ──────────────────────────────────────────────────
@@ -125,16 +126,6 @@ const MODEL_PAIRS: ReadonlyArray<{
     },
     label: "Canonical oracle→default (native)",
   },
-  {
-    // Subscription-Copilot architect → local Ollama editor. The Ollama
-    // entry is intentionally the *defaultModel* (whatever the user
-    // installed locally), not a hardcoded model — workshop policy is
-    // "user installs whatever model they want" (Ollama default ships
-    // as gemma4:e4b but the override is the right contract).
-    architect: { provider: "copilot", model: PROVIDER_DEFAULTS["copilot"]!.defaultModel },
-    editor: { provider: "ollama", model: PROVIDER_DEFAULTS["ollama"]!.defaultModel },
-    label: "Copilot→Ollama (hybrid, low cost)",
-  },
 ];
 
 // ── Pipeline ───────────────────────────────────────────────
@@ -150,6 +141,11 @@ export async function runArchitectEditor(
   task: string,
   config?: ArchitectEditorConfig,
 ): Promise<ArchitectEditorResult> {
+  for (const provider of [config?.architectProvider, config?.editorProvider]) {
+    if (provider && isForbiddenTrustLayerProvider(provider)) {
+      throw new Error(`architect-editor: provider "${provider}" is disabled in the trust layer`);
+    }
+  }
   const startTime = Date.now();
 
   // ── Phase 1: Architect ──

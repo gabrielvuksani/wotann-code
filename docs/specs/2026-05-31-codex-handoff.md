@@ -80,7 +80,7 @@ Research backing for all of this is in the repo (§6).
 | `proof-artifact.ts` | hash-chained, tamper-evident verdict artifact (`HashAuditChain` + `cidOf`) | `proof-artifact.test.ts` |
 | `enforcement.ts` | `enforceReproductionVerdict` — asymmetric: tamper/contradicted → **block**; weak-tests → surface; infra-error → escalate; reproduced → allow | `enforcement.test.ts` |
 | `reproduce.ts` | `reproduceRun` — composes diff-check → replay → mutation → verdict → proof | `reproduce.test.ts` |
-| `checkout-prep.ts` | **separate-trust-boundary checkout**: git worktree at base + apply diff + symlink node_modules (`linkFromRepo`) | `checkout-prep.test.ts` (real git) |
+| `checkout-prep.ts` | **isolated verifier worktree**: git worktree at base + apply diff + symlink node_modules (`linkFromRepo`); this is a same-host baseline, not a hardened process/container boundary | `checkout-prep.test.ts` (real git) |
 | `autonomous-gate.ts` | `reproduceAutonomousRun` (full composition + cleanup) + `runWorkspaceReproduction` (captures HEAD+diff from a workspace) | `autonomous-gate.test.ts` (real git + exec) |
 | `index.ts` | barrel | — |
 | (`adversarial.test.ts`) | QB#21 "test for real": plants conftest force-pass / .git leak / test-neuter / contradiction; asserts the loop defeats each | — |
@@ -89,7 +89,7 @@ Research backing for all of this is in the repo (§6).
 - `src/security/approval-binding.ts` (NEW) — `ApprovalBinder`: exact-bytes HMAC binding of the canonicalized action, re-pinned at execution; rejects drift/replay(single-use nonce)/expiry. Tested `tests/security/approval-binding.test.ts`.
 - `src/security/human-approval.ts` (MODIFIED) — write/edit `defaultOnTimeout` `approve`→`deny` (fail-closed); `getAuditLog()` now records the real `{tool,args,reason}` (was reconstructing empty strings); `ApprovalRequest` gained an optional `hash`.
 - `src/orchestration/proof-bundles.ts` (MODIFIED) — `finalChecks.source = "self-reported"` provenance marker (a claim is not proof).
-- `src/index.ts` (MODIFIED, ~line 6544, autonomous-mode completion) — **gated CLI trigger**: when `WOTANN_REPRODUCE=1`, captures workspace HEAD+diff, reproduces in an isolated worktree (node_modules symlinked), prints the verdict + enforcement. **Default-OFF.**
+- `src/index.ts` (MODIFIED, autonomous-mode completion) — **default-on CLI trigger**: captures workspace HEAD+diff, reproduces in an isolated same-host verifier worktree (node_modules symlinked), prints the verdict + enforcement, and fails closed unless enforcement is `allow` or the `weak-tests` advisory is surfaced. There is intentionally no global disable toggle.
 
 **Spec:** `docs/specs/2026-05-31-wotann-verification-enforcement-core-design.md`
 **Plan:** `docs/plans/2026-05-31-wotann-reproduction-loop.md`
@@ -98,14 +98,14 @@ Research backing for all of this is in the repo (§6).
 
 ## §5 — The HONEST gaps in sub-project #1 (read before trusting it)
 
-1. **The gated CLI trigger (`WOTANN_REPRODUCE=1`) has NOT been smoke-tested on a real ~8-min autonomous run.** The composition + all helpers are real-tested, the glue is typecheck-clean + gated-off + wrapped in try/catch, but nobody has actually run `WOTANN_REPRODUCE=1 wotann <autonomous task>` end-to-end. **Do this first if you're going to rely on the trigger** (§11). Assumptions it bakes in: the agent's changes are *uncommitted* (so HEAD = base); the test commands are hardcoded `npm test` / `npm run typecheck` (repo-specific).
+1. **The autonomous CLI trigger is default-on and smoke-tested, but still synchronous.** A June 1 disposable git-repo smoke reached the built CLI, created and removed the worktree, and printed the honest isolated-worktree verdict. It fails closed on `block`, `escalate`, or unexpected replay errors. Assumptions it bakes in: the agent's changes are *uncommitted* (so HEAD = base); the test commands are hardcoded `npm test` / `npm run typecheck` (repo-specific). Async receipt scheduling remains follow-up work.
 2. **Container isolation is NOT built.** `exec-runner.ts` runs on the host in the worktree dir — a *directory* boundary, not a *container*. The diff-clean checkout defeats workspace-state tampering, but a malicious test command still runs on the host. Spec §3.1 / TECHNOLOGY Part B7 want Apple `container`/Seatbelt. Deferred.
 3. **The mutation runner is a contract, not an implementation.** `mutation-gate.ts` decides `weak-tests` from a `MutationResult`, and `runMutationGate` takes an injected `MutationRunner`, but **no real Stryker/mutmut runner exists**. Until one is wired, `weak-tests` never fires in production.
 4. **Reproduction verdicts are NOT wired into `verifier-engine.ts`'s `decide()`** — the LLM-judge engine (`src/verification/verifier-engine.ts`) and the new reproduction loop are separate. The enforce-flip (spec §3.2 Phase C) lives in the reproduction loop, not in the existing verifier's `DEFAULT_VERIFIER_CONFIG` (`src/verification/types.ts:191`, still `enabled:false`/`actionOnReject:"surface"`). Unifying them is open.
 5. **The proof-bundle doesn't yet carry a reproduction block** — `proof-bundles.ts` was provenance-marked but the bundle's output has no `reproduction` field; the trigger prints to console, doesn't persist into the bundle.
 6. **`HumanApprovalManager` is still constructed nowhere in `src/`** (only re-exported via `src/lib.ts`). The approval primitives (fail-closed default, `ApprovalBinder`) are correct-by-default and tested, but **not yet wired into a live approval path**. They're a moat surface waiting to be wired, not an active gate.
 
-None of these are bugs in what shipped — they're the honest edge of "the library + composition are real and proven; full production wiring is incremental."
+The June 1 audit fixed real fail-open glue bugs: multi-model review unavailability now withholds approval, and reproduction `block` / `escalate` decisions now force a failing autonomous exit. The remaining items above are the honest production edge.
 
 ---
 
@@ -193,7 +193,7 @@ The spec marks these `[VERIFIED-IN-TREE]` as of PR #41. **Re-verify by Read/grep
 ## §11 — Exact next actions for Codex (pick one; each is its own spec → plan → build)
 
 **If validating what shipped:**
-- `WOTANN_REPRODUCE=1` smoke test: run an autonomous task in a throwaway git repo with an intentionally-broken change and confirm the trigger prints `contradicted → block` (the one untested path, §5.1). The CLI block is at `src/index.ts` ~line 6544.
+- Re-run the default-on reproduction smoke in a throwaway git repo after touching the autonomous CLI path. Confirm the CLI prints the isolated-worktree verdict and fails closed for `block`, `escalate`, or unexpected replay errors.
 
 **If continuing the moat (recommended order):**
 1. **Taint substrate (§7.2)** — the second uncontested pillar, ~600 LOC, in-tree primitives ready. Start: read TECHNOLOGY Part F, write `docs/specs/<date>-taint-substrate-design.md`, then `src/security/provenance-label.ts`.
