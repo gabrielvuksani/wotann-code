@@ -220,6 +220,13 @@ The trust gap remains material [CONFIRMED by inspected source]: Hermes' phone su
 
 Odysseus' enforcement is conventional: non-admin users are blocked from a fixed high-risk tool set, and external content is wrapped with a prompt-level "data, not instructions" notice. It also has an adjacent verifier [CONFIRMED]: after effectful tools, an optional **default-off** fresh-context model instance reads a truncated action snapshot and judges completion. That is explicitly not WOTANN's moat: it calls the same configured endpoint/model, silently returns pass on verifier error, and does not re-run the claimed effect in a separate trust boundary. **WOTANN implication:** describe the moat precisely as *verify-by-reproduction in a separate boundary*, not merely "independent verification"; preserve the fail-closed asymmetry already shipped.
 
+#### 7.1.1 Live-head refresh (2026-06-01)
+
+The inspected findings above stay pinned to the cited commits. Both repositories moved while this handoff was being prepared, so treat the following as freshness markers rather than as fully re-audited findings:
+
+- **Hermes WebUI** live head: `nesquena/hermes-webui@4591f53b0e584f37fef452143ec8b2db72f9a9eb` on `master` (**54 commits ahead** of the inspected pin). The compare includes a configured runner-client boundary with URL/redirect hardening, gateway SSE reconnect deduplication, workspace-preview lifecycle fixes, artifact-path canonicalization, remote-access docs, and additional secret-preview filtering. Re-audit those changed paths before borrowing M3 behavior.
+- **Odysseus** live head: `pewdiepie-archdaemon/odysseus@82184217335cbe659be8468cc735675ea9d2aac2` on `main` (**45 commits ahead** of the inspected pin). The compare is mostly provider, Windows, integration, and local-model-workspace churn; it does not by itself invalidate the trust-gap conclusion above. Re-audit before relying on any implementation detail.
+
 ---
 
 ## 8. THE CROSS-CUTTING GAP RESEARCH (the questions every cluster flagged but none answered)

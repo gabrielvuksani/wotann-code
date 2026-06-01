@@ -1,6 +1,6 @@
 # WOTANN — The Goal (north star)
 
-*The durable destination. The handoff (`docs/specs/2026-05-31-codex-handoff.md`) is the map — where we are and what to do next. This is where we're going and why. Re-read it at the start of every session; it does not change as work progresses.*
+*The durable destination. The current handoff (`docs/specs/2026-06-01-codex-handoff.md`) is the map — where we are and what to do next. This is where we're going and why. Re-read it at the start of every session; it does not change as work progresses.*
 
 ---
 
@@ -23,8 +23,8 @@ The **uncontested triple**: taint-aware (data-flow) approvals · verify-by-repro
 ## The milestones (six sub-projects → the goal)
 
 1. **✅ Verification & Enforcement Core** — SHIPPED (PR #41, v0.5.97). The reproduction loop + asymmetric enforcement + approval-binding.
-2. **⬜ Taint substrate** — the second uncontested pillar (deterministic, lattice-based data-flow provenance + value-axis sink gate + cross-modal visual taint). **← recommended next.**
-3. **⬜ Relay-blind cross-surface channel** + the canonical session/task object.
+2. **✅ Taint substrate** — SHIPPED (PR #42 + Windows lifecycle hotfix PR #44, npm `0.5.98`). Deterministic lattice-based data-flow provenance + value-axis sink gates + cross-modal visual taint.
+3. **⬜ Relay-blind cross-surface channel** + the canonical session/task object. **← recommended next.**
 4. **⬜ iOS trust surface** — Secure-Enclave approval ceremony, Live Activity lock-screen approve/deny, multi-model verdict viewer.
 5. **⬜ Desktop cockpit** — beat the Codex app: focused diffs, per-hunk control, standing permissions console, out-of-process kill switch, provably-local indicator.
 6. **⬜ The subtraction** — cut ~250K LOC of research-port sprawl + the local-models subsystem down to the one core loop. Ship by deleting.
@@ -49,4 +49,4 @@ If that number is real and reproducible, WOTANN has the only trust layer in the 
 
 ---
 
-*This is the destination. Read the map (`docs/specs/2026-05-31-codex-handoff.md`) for the route, the research corpus (`.research-cmdcenter/*.md`) for the terrain, and never confuse a green check for proof.*
+*This is the destination. Read the current map (`docs/specs/2026-06-01-codex-handoff.md`) for the route, the research corpus (`.research-cmdcenter/*.md`) for the terrain, and never confuse a green check for proof.*
