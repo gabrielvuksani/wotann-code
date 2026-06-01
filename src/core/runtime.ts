@@ -1155,6 +1155,7 @@ export class WotannRuntime {
    */
   private readonly messageIndex: Map<string, AgentMessage> = new Map();
   private config: RuntimeConfig;
+  private closed = false;
   private systemPrompt: string = "";
   private cacheStableSystemPrompt: string = "";
 
@@ -8294,6 +8295,8 @@ export class WotannRuntime {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     const summary = formatSessionStats(this.session);
     // Stop hook fires first. We HONOR a block result by logging it
     // prominently to stderr — close() can't refuse (the user already
@@ -8507,6 +8510,10 @@ export class WotannRuntime {
     if (this.planStore) {
       this.planStore.close();
       this.planStore = null;
+    }
+    if (this.snippetStore) {
+      this.snippetStore.close();
+      this.snippetStore = null;
     }
     this.memoryStore?.close();
     runWorkspaceDreamIfDue(this.config.workingDir, { quiet: true });

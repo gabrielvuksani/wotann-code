@@ -55,6 +55,16 @@ describe("KairosRPCHandler taint approval broker lifecycle", () => {
     expect((await pending).authorized).toBe(true);
   });
 
+  it("closes the runtime-owned snippet store handle on shutdown", () => {
+    const runtime = buildRuntime();
+    const snippetStore = runtime.getSnippetStore();
+    expect(snippetStore?.healthCheck()).toBe(true);
+
+    runtime.close();
+
+    expect(snippetStore?.healthCheck()).toBe(false);
+  });
+
   it("denies unresolved approvals when the handler is disposed", async () => {
     const runtime = buildRuntime();
     const handler = buildHandler();
