@@ -10,6 +10,9 @@ const NPX = process.platform === "win32" ? "npx.cmd" : "npx";
 // unless shell mode is enabled. Set the option globally for affordances
 // command shell-outs.
 const EXEC_OPTS_WIN = process.platform === "win32" ? { shell: true } : {};
+// Hosted Windows runners can take more than 20s to cold-start npx + tsx
+// during the curated parallel test job. Keep the tighter guard elsewhere.
+const CLI_TIMEOUT_MS = process.platform === "win32" ? 60_000 : 20_000;
 
 describe("wotann affordances list", () => {
   it("prints the registered CLI affordance table", () => {
@@ -17,7 +20,7 @@ describe("wotann affordances list", () => {
       ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: CLI_TIMEOUT_MS,
       env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
     });
 
@@ -33,7 +36,7 @@ describe("wotann affordances list", () => {
         ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: CLI_TIMEOUT_MS,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
       },
     );
@@ -48,7 +51,7 @@ describe("wotann affordances list", () => {
       ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: CLI_TIMEOUT_MS,
       env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
     });
     const parsed = JSON.parse(output) as Array<{ routes: Array<{ command?: string }> }>;
@@ -65,7 +68,7 @@ describe("wotann affordances list", () => {
         ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: CLI_TIMEOUT_MS,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
       },
     );
@@ -83,7 +86,7 @@ describe("wotann affordances list", () => {
         ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: CLI_TIMEOUT_MS,
         env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
       },
     );
@@ -98,7 +101,7 @@ describe("wotann affordances list", () => {
       ...EXEC_OPTS_WIN,
       cwd: process.cwd(),
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: CLI_TIMEOUT_MS,
       env: { ...process.env, WOTANN_NO_UPDATE_NOTIFIER: "1" },
     });
 
