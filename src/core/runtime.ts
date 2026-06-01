@@ -8504,6 +8504,10 @@ export class WotannRuntime {
       });
     }
 
+    if (this.planStore) {
+      this.planStore.close();
+      this.planStore = null;
+    }
     this.memoryStore?.close();
     runWorkspaceDreamIfDue(this.config.workingDir, { quiet: true });
   }

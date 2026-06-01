@@ -268,8 +268,15 @@ describe("KairosRPCHandler", () => {
       });
       expect(registerTaintSource).toHaveBeenCalledWith({
         kind: "tool-output",
-        content: expect.stringContaining(`"cwd":"${canonicalizePathForCheck(testWotannHome)}"`),
+        content: expect.any(String),
         integrity: "untrusted",
+      });
+      expect(
+        JSON.parse(
+          (registerTaintSource.mock.calls[0]?.[0] as { content: string }).content,
+        ),
+      ).toMatchObject({
+        cwd: canonicalizePathForCheck(testWotannHome),
       });
       expect(authorizeTaintAction).toHaveBeenCalledWith({
         tool: "offload.run",
@@ -474,7 +481,7 @@ describe("KairosRPCHandler", () => {
           source: "continuity.photo",
           sessionId: "camera-session",
           metadata: { source: "camera" },
-          destination: expect.stringMatching(/continuity\/photo-.*\.jpg$/),
+          destination: expect.stringMatching(/continuity[\\/]photo-.*\.jpg$/),
           content,
           contentSha256,
         },

@@ -1913,6 +1913,7 @@ export class KairosRPCHandler {
       map.clear();
     }
     this.detachTaintDecisionBroker();
+    this.approvalQueue.dispose();
   }
 
   private detachTaintDecisionBroker(): void {
