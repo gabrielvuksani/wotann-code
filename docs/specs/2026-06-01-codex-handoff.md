@@ -12,8 +12,10 @@ ChatGPT/Codex and Claude subscriptions or API keys. No local models. The moat
 is the uncontested triple: taint-aware approvals, verify-by-reproduction in a
 separate trust boundary, and multi-model judging. Milestone 1 shipped in PR
 #41 as npm `0.5.97`. Milestone 2 shipped in PR #42 plus the Windows SQLite
-lifecycle hotfix in PR #44 as npm `0.5.98`. Milestone 3 is next: a relay-blind
-E2E cross-surface channel and canonical immutable session/task contract.
+lifecycle hotfix in PR #44 as npm `0.5.98`. Milestone 3's first substrate slice
+shipped in PR #46 as npm `0.5.99`: canonical immutable session/task snapshots,
+a filtered companion projection, an opaque relay-envelope wire contract, and a
+bounded replay ring. Relay-blind E2E cryptography is not shipped or proven yet.
 Never claim a trust property merely because a wire exists or a test is green.
 Earn the claim with a real execution proof.
 
@@ -37,7 +39,7 @@ Earn the claim with a real execution proof.
 |---|---|---|---|
 | 1 | Verification & Enforcement Core | shipped | PR #41, npm `0.5.97`, reproduction loop + asymmetric enforcement + approval binding |
 | 2 | Deterministic taint substrate | shipped | PR #42 + PR #44, npm `0.5.98` |
-| 3 | Relay-blind cross-surface channel + canonical session/task object | next | Spec cycle starts after this handoff |
+| 3 | Relay-blind cross-surface channel + canonical session/task object | first slice shipped | PR #46, npm `0.5.99`: canonical snapshot/projection + opaque envelope + replay ring; endpoint cryptography deferred |
 | 4 | iOS trust surface | pending | Secure-Enclave biometric approval ceremony, Live Activity, verdict viewer |
 | 5 | Desktop cockpit | pending | focused diffs, per-hunk control, permissions console, kill switch, provably-local indicator |
 | 6 | The subtraction | pending | remove research-port sprawl and dormant local-model compatibility paths |
@@ -59,13 +61,17 @@ The M2 implementation and release work was performed in:
 /Users/gabrielvuksani/Desktop/agent-harness/wotann/.worktrees/feat-taint-substrate-impl
 ```
 
-Verified after the PR #44 release bump:
+Verified after the PR #46 release bump:
 
 ```text
-PR #44 merge = 480a4519888da4ed6503c6f3af8c44675095021a
-origin/main = 872d3617e368a3474cf6f78512387ef01abb4e7f
-npm view wotann version = 0.5.98
+PR #46 merge = 8bf5a3329afe431d6ed83b6e97e2b7d74f257d9c
+release bump = d54550033922f998b692614f35b6ae824c7d86be
+tag v0.5.99 -> d54550033922f998b692614f35b6ae824c7d86be
+npm view wotann version = 0.5.99
 ```
+
+`origin/main` advances when this handoff and verifier-hardening follow-up merges.
+Re-read it rather than treating an embedded main SHA as durable truth.
 
 The root worktree is intentionally preserved on `feat/taint-substrate` at
 `0c7b35cfd22b481d95e7124fc0dc137b6e3f57c5`. Other unrelated worktrees exist:
@@ -86,6 +92,8 @@ npm test
 npm run typecheck
 npm run build
 npm run prove:taint
+npm run prove:relay-envelope
+node scripts/release/postpublish-verify.mjs --dry-run
 npx eslint <changed-file.ts> ...
 git diff --check
 npm audit --omit=dev
@@ -328,6 +336,14 @@ depends on the release precheck. Inspect the `npm publish` job directly; a
 release run may fail elsewhere because DMG/notarization infrastructure is
 missing while npm succeeds.
 
+The live post-publish verifier must invoke `npx` from a scratch package outside
+the WOTANN source tree. When the local project name and version match the
+published package, repo-local `npx wotann@<version> --version` can incorrectly
+treat the source tree as satisfying the request without linking its binary.
+That is a verifier false negative, not a broken registry artifact. The follow-up
+containing this handoff fixes `scripts/release/postpublish-verify.mjs` by
+isolating both live and dry-run checks in seeded scratch packages.
+
 ## 11. Research Context
 
 Read these first:
@@ -454,7 +470,7 @@ src/daemon/rpc-protocol.json
 scripts/generate-rpc-protocol.mjs
 ```
 
-Current in-tree reality:
+Pre-M3 wires that still exist:
 
 - `src/session/dispatch/companion-bridge.ts` translates in-process dispatch
   events into remote JSON-RPC notifications and closes an actual dead-letter
@@ -467,10 +483,29 @@ Current in-tree reality:
 - `src/daemon/rpc-protocol.json` already generates TypeScript, Swift, Kotlin,
   and OpenAPI protocol artifacts.
 
-Do not confuse those wires with the M3 trust claim. The current companion path
-is not yet a relay-blind Double-Ratchet channel, does not expose a canonical
-immutable cross-surface projection, and does not prove that a WOTANN-operated
-relay sees only opaque frames.
+PR #46 added the first M3 substrate slice:
+
+```text
+src/session/canonical-session-task.ts
+src/session/relay-envelope.ts
+src/session/relay-replay-ring.ts
+scripts/prove-relay-envelope.mjs
+```
+
+The shared manifest and generated TypeScript, Swift, Kotlin, and OpenAPI
+artifacts now carry the canonical session/task snapshot, filtered companion
+projection, and opaque relay-envelope contract. The projection excludes raw
+file contents and bounds previews, collection sizes, metadata strings, costs,
+and numeric ranges. The envelope parser caps serialized JSON before parsing,
+enforces strict unpadded base64url ciphertext, and caps decoded bytes. The
+directional replay ring rejects duplicate, stale, future-gap, and replay-window
+gap sequences with typed resync behavior.
+
+Do not confuse those contracts with the M3 trust claim. The current companion
+path is not yet a relay-blind Double-Ratchet channel. PR #46 proves projection
+filtering, opaque serialization, and replay semantics only; it does not prove
+cryptographic endpoint-only decryption or a deployed relay that sees only
+opaque frames.
 
 M3 design constraints from `TECHNOLOGY.md` G5-G7:
 
@@ -511,23 +546,97 @@ Primary-source refresh recorded in the M3 design:
   Swift, and TypeScript, but the live repository reports `AGPL-3.0`. Treat it
   as a reference candidate only until licensing is resolved.
 
-Build the frame format and local cryptographic proof before deploying a relay.
-Do not invent cryptography. Select reviewed libraries and document their trust
-boundaries.
+The frame format is now built. Build a local cryptographic proof before
+deploying a relay. Do not invent cryptography. Select reviewed libraries and
+document their trust boundaries.
 
-## 14. M3 Suggested First Slice
+## 14. M3 First Slice: Shipped Evidence And Next Boundary
 
-Use its own `spec -> plan -> TDD` cycle. The first narrow slice should be:
+The first narrow slice shipped in PR #46:
 
-1. Define the immutable canonical Session/Task schema and phone projection.
-2. Extend the existing generator so TypeScript, Swift, Kotlin, and OpenAPI
-   artifacts remain lockstep.
-3. Add a transport-agnostic opaque `RelayEnvelope` contract with monotonic
-   sequence and explicit replay semantics.
-4. Prove schema round-trips and that relay envelope serialization contains no
-   session plaintext.
-5. Only then choose and wire reviewed Noise, PQXDH, and Double-Ratchet
-   libraries behind the envelope boundary.
+1. Immutable canonical Session/Task snapshots and a low-bandwidth filtered
+   phone projection.
+2. Lockstep TypeScript, Swift, Kotlin, and OpenAPI protocol artifacts.
+3. A transport-agnostic opaque `RelayEnvelope` with monotonic sequences.
+4. A bounded directional replay ring with explicit full-resync failures.
+5. A local proof covering projection filtering, opaque serialization, and
+   replay semantics.
+
+Run:
+
+```bash
+npm run prove:relay-envelope
+```
+
+Expected proof limitations remain explicit:
+
+```json
+{
+  "cryptographicEndpointOnlyDecryptionProven": false,
+  "note": "Cryptographic endpoint-only decryption is not yet proven. This local proof covers projection filtering, opaque serialization, and replay semantics only."
+}
+```
+
+Final PR #46 verification:
+
+```text
+npm run rpc:check
+  passed
+npx vitest run <focused relay and RPC suites>
+  5 files, 37 passed
+npm run prove:relay-envelope
+  passed with the explicit crypto limitation above
+npm run prove:taint
+  passed
+npm run typecheck
+  passed
+npm run build
+  passed
+npx eslint <changed files>
+  passed
+git diff --check
+  passed
+npm audit --omit=dev
+  0 vulnerabilities
+npm audit
+  0 vulnerabilities
+npm test
+  1219 files passed
+  17120 tests passed
+  17 tests skipped
+```
+
+Hosted PR checks passed on final head
+`4136d96c87699d5976fd504660534becb8e91b9f`. The release bot landed
+`d54550033922f998b692614f35b6ae824c7d86be` as
+`chore(release): v0.5.99 [skip release]`, tagged `v0.5.99`, published npm
+`0.5.99`, and completed the full release workflow successfully.
+
+The local M3 diff security scan ended with zero surviving reportable findings:
+
+```text
+/tmp/codex-security-scans/wotann/709b91b4becf_20260601T052415Z_m3-local-patch/report.html
+```
+
+It closed four pre-merge hardening candidates:
+
+1. serialized envelope JSON cap before `JSON.parse`
+2. companion collection and preview bounds
+3. companion metadata string bounds
+4. numeric safe-number bounds and projected-cost cap
+
+Next M3 slice:
+
+1. Select reviewed endpoint-crypto libraries after licensing and platform
+   evaluation.
+2. Wire endpoint encryption, pairing lifecycle, and relay transport behind the
+   existing opaque envelope.
+3. Enforce raw WebSocket frame caps before allocation and define relay TTL,
+   channel rotation, and summary/redaction policy.
+4. Make Swift and Kotlin mobile validators executable, not merely generated
+   artifacts.
+5. Add a real execution proof that cryptographic endpoint-only decryption is
+   earned before claiming relay blindness.
 
 ## 15. CI Debt
 
@@ -543,6 +652,9 @@ Track separately from milestone work:
 - Serena onboarding currently errors because
   `.serena/memories/memory_maintenance.md` is absent. Serena symbol reads still
   work; do not commit generated `.serena/` cache files.
+- Hosted Windows PR #46 exposed a cold-start timeout in the existing CLI
+  affordance test. `tests/cli/affordances-command.test.ts` now uses a
+  Windows-only 60-second timeout; the hosted replacement run passed.
 
 ## 16. Exact Resume Procedure
 
@@ -552,10 +664,13 @@ Track separately from milestone work:
    `git fetch origin main`, `git log --oneline -8 origin/main`, and
    `npm view wotann version`.
 4. Verify main protection includes one required approving review.
-5. Re-read `.research-cmdcenter/TECHNOLOGY.md` G5-G7.
-6. Re-verify the M3 in-tree paths listed above.
-7. Continue the M3 spec and plan. Do not write M3 production code before the
-   spec and plan are reviewed against the corpus.
+5. Run `npm run prove:relay-envelope` and preserve its explicit crypto
+   limitation.
+6. Re-read `.research-cmdcenter/TECHNOLOGY.md` G5-G7 and the M3 design and plan.
+7. Re-verify the M3 in-tree paths listed above.
+8. Continue the M3 endpoint-crypto library evaluation and second-slice
+   `spec -> plan -> TDD` work. Do not deploy a relay or claim relay blindness
+   before a real endpoint-only decryption proof exists.
 
 Reality wins over this handoff if the repository has moved. Re-verify cheap,
 drift-prone facts before acting.
