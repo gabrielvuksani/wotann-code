@@ -24,6 +24,10 @@ import {
   validateRpcDaemonParams,
 } from "../../src/daemon/rpc-protocol.js";
 import { KairosRPCHandler } from "../../src/daemon/kairos-rpc.js";
+import {
+  MAX_RELAY_CHANNEL_ID_CHARS,
+  MAX_RELAY_CIPHERTEXT_BASE64URL_CHARS,
+} from "../../src/session/relay-envelope.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -50,6 +54,64 @@ describe("cross-surface RPC protocol manifest", () => {
     expect(openApi["x-wotann-daemon-method-set-hash"]).toBe(RPC_DAEMON_METHOD_SET_HASH);
     expect(openApi.paths["/rpc/daemon/chat.send"]).toBeDefined();
     expect(openApi.paths["/rpc/companion/pair.local"]).toBeDefined();
+  });
+
+  it("generates strict cross-surface companion projection and relay envelope schemas", () => {
+    const openApi = JSON.parse(
+      readFileSync(resolve(ROOT, "src/daemon/rpc-openapi.json"), "utf8"),
+    ) as {
+      components?: {
+        schemas?: Record<
+          string,
+          {
+            additionalProperties?: boolean;
+            required?: string[];
+            properties?: Record<string, unknown>;
+          }
+        >;
+      };
+    };
+    const schemas = openApi.components?.schemas;
+    const projection = schemas?.CompanionSessionProjection;
+    const relayEnvelope = schemas?.RelayEnvelope;
+
+    expect(projection).toBeDefined();
+    expect(projection?.additionalProperties).toBe(false);
+    expect(projection?.properties).not.toHaveProperty("rawFileContent");
+    expect(relayEnvelope).toBeDefined();
+    expect(relayEnvelope?.additionalProperties).toBe(false);
+    expect(relayEnvelope?.required).toEqual([
+      "protocolVersion",
+      "channelId",
+      "direction",
+      "sequence",
+      "keyEpoch",
+      "ciphertext",
+    ]);
+    expect(relayEnvelope?.properties).not.toHaveProperty("payloadType");
+    expect(relayEnvelope?.properties?.channelId).toMatchObject({
+      maxLength: MAX_RELAY_CHANNEL_ID_CHARS,
+    });
+    expect(relayEnvelope?.properties?.ciphertext).toMatchObject({
+      maxLength: MAX_RELAY_CIPHERTEXT_BASE64URL_CHARS,
+    });
+    for (const [schemaName, schema] of Object.entries(schemas ?? {})) {
+      assertSchemaScalarsBounded(schema, schemaName);
+    }
+
+    const tsGenerated = readFileSync(resolve(ROOT, "src/daemon/rpc-protocol.ts"), "utf8");
+    const swiftGenerated = readFileSync(
+      resolve(ROOT, "ios/WOTANN/Networking/RPCProtocol.swift"),
+      "utf8",
+    );
+    const kotlinGenerated = readFileSync(
+      resolve(ROOT, "android/app/src/main/kotlin/com/wotann/android/generated/RpcProtocol.kt"),
+      "utf8",
+    );
+    for (const generated of [tsGenerated, swiftGenerated, kotlinGenerated]) {
+      expect(generated).toContain("CompanionSessionProjection");
+      expect(generated).toContain("RelayEnvelope");
+    }
   });
 
   it("uses the companion-server bootstrap exemption set as the security source of truth", () => {
@@ -209,3 +271,24 @@ describe("cross-surface RPC protocol manifest", () => {
     expect(androidGenerated).toContain("data class AuthHandshakeResult(");
   });
 });
+
+function assertSchemaScalarsBounded(value: unknown, path: string): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const schema = value as Record<string, unknown>;
+  if (
+    schema.type === "string" &&
+    schema.enum === undefined &&
+    typeof schema.maxLength !== "number"
+  ) {
+    throw new Error(`shared schema string is unbounded: ${path}`);
+  }
+  if (
+    (schema.type === "integer" || schema.type === "number") &&
+    typeof schema.maximum !== "number"
+  ) {
+    throw new Error(`shared schema number is unbounded: ${path}`);
+  }
+  for (const [key, child] of Object.entries(schema)) {
+    assertSchemaScalarsBounded(child, `${path}.${key}`);
+  }
+}
