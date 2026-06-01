@@ -316,6 +316,7 @@ export class ApprovalQueue {
   // through to in-memory only per QB #6).
   private readonly persistence: SQLiteKvStore | null;
   private readonly requireDurableTaintApprovals: boolean;
+  private disposed = false;
 
   constructor(options: ApprovalQueueOptions = {}) {
     this.config = {
@@ -591,6 +592,15 @@ export class ApprovalQueue {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /** Release the durable store and subscriber references during daemon shutdown. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.listeners.clear();
+    this.broadcast = null;
+    this.persistence?.close();
   }
 
   // ── Internal ──────────────────────────────────────────
