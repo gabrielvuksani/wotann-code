@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global console, process */
 /**
  * Post-publish verification. Confirms the package actually works
  * end-to-end after `npm publish`. Supports two modes:
@@ -27,7 +28,7 @@
  *   2 — verifier itself crashed
  */
 
-import { readFile, mkdtemp, rm, readdir } from "node:fs/promises";
+import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve, join } from "node:path";
@@ -47,7 +48,7 @@ async function main() {
   const pkgName = pkg.name;
 
   if (dryRun) {
-    return runDryRun({ pkg, pkgName, version });
+    return runDryRun({ pkgName, version });
   }
   return runLive({ pkgName, version });
 }
@@ -56,13 +57,18 @@ async function main() {
 async function runLive({ pkgName, version }) {
   const errors = [];
   const info = { mode: "live" };
+  let scratch;
 
   // 1. npx invocation — install latest from registry and run --version.
   try {
+    // Run outside the source tree. When the local package has already been
+    // bumped to the published version, npm can treat it as satisfying the npx
+    // request without linking its bin, producing a false "command not found".
+    scratch = await createScratchPackage("wotann-postpub-live-");
     const { stdout } = await execFileAsync(
       "npx",
       [`${pkgName}@${version}`, "--version"],
-      { timeout: 120_000 },
+      { cwd: scratch, timeout: 120_000 },
     );
     info.npxVersionOutput = stdout.trim();
     if (!stdout.includes(version)) {
@@ -72,6 +78,14 @@ async function runLive({ pkgName, version }) {
     }
   } catch (e) {
     errors.push(`npx ${pkgName}@${version} --version failed: ${e.message}`);
+  } finally {
+    if (scratch) {
+      try {
+        await rm(scratch, { recursive: true, force: true });
+      } catch {
+        // Non-fatal.
+      }
+    }
   }
 
   // 2. npm view — confirm registry has the expected package metadata.
@@ -101,7 +115,7 @@ async function runLive({ pkgName, version }) {
 }
 
 // ─── Dry-run mode — local pack+install+exec round-trip ─────────────
-async function runDryRun({ pkg, pkgName, version }) {
+async function runDryRun({ pkgName, version }) {
   const errors = [];
   const info = { mode: "dry-run" };
   let scratch;
@@ -135,20 +149,7 @@ async function runDryRun({ pkg, pkgName, version }) {
     // touching package.json; `--ignore-scripts` skips post-install hooks
     // to keep the verification deterministic.
     info.step = "scratch install";
-    scratch = await mkdtemp(join(tmpdir(), "wotann-postpub-"));
-    // Seed a minimal package.json in scratch so npm install works without
-    // climbing upward to a random parent dir's workspace config.
-    const scratchPkg = {
-      name: "wotann-postpub-scratch",
-      version: "0.0.0",
-      private: true,
-      type: "module",
-    };
-    const { writeFile } = await import("node:fs/promises");
-    await writeFile(
-      join(scratch, "package.json"),
-      JSON.stringify(scratchPkg, null, 2),
-    );
+    scratch = await createScratchPackage("wotann-postpub-");
     await execFileAsync(
       "npm",
       ["install", "--no-save", "--ignore-scripts", tarballAbs],
@@ -192,6 +193,26 @@ async function runDryRun({ pkg, pkgName, version }) {
   }
 
   report({ pkgName, version, errors, info });
+}
+
+async function createScratchPackage(prefix) {
+  const scratch = await mkdtemp(join(tmpdir(), prefix));
+  // Seed a minimal package.json so npm never climbs into the source tree or a
+  // random parent workspace while verifying an installed registry artifact.
+  await writeFile(
+    join(scratch, "package.json"),
+    JSON.stringify(
+      {
+        name: "wotann-postpub-scratch",
+        version: "0.0.0",
+        private: true,
+        type: "module",
+      },
+      null,
+      2,
+    ),
+  );
+  return scratch;
 }
 
 function report({ pkgName, version, errors, info }) {
