@@ -115,6 +115,19 @@ object RpcProtocol {
         "stream.error"
     )
 
+    val SHARED_SCHEMA_NAMES: Set<String> = setOf(
+        "BoundedTextPreview",
+        "CompanionEventProjection",
+        "CompanionSessionProjection",
+        "RelayEnvelope",
+        "SessionApprovalProjection",
+        "SessionCostProjection",
+        "SessionProgressProjection",
+        "SessionProviderRef",
+        "SessionSurfacePresence",
+        "SessionVerificationProjection"
+    )
+
     val COMPANION_METHODS: Set<String> = setOf(
         "auth.handshake",
         "auth.rotate",

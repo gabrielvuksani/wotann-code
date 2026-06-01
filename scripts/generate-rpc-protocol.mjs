@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global console, process */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -52,6 +53,18 @@ if (bootstrap.includes("auth.handshake")) {
   throw new Error("auth.handshake must not be a companion bootstrap-exempt method");
 }
 const events = assertArray("transports.companionWebSocket.events", companion.events);
+const sharedSchemas = protocol.sharedSchemas;
+if (!sharedSchemas || typeof sharedSchemas !== "object" || Array.isArray(sharedSchemas)) {
+  throw new Error("sharedSchemas must be an object");
+}
+const sharedSchemaNames = Object.keys(sharedSchemas).sort((a, b) => a.localeCompare(b));
+for (const schemaName of sharedSchemaNames) {
+  assertString("sharedSchemas schema name", schemaName);
+  const schema = sharedSchemas[schemaName];
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    throw new Error(`sharedSchemas.${schemaName} must be an object`);
+  }
+}
 const methodEntries = Object.entries(companion.methods ?? {}).sort(([a], [b]) => a.localeCompare(b));
 for (const [method, spec] of methodEntries) {
   assertString(`transports.companionWebSocket.methods.${method}`, method);
@@ -309,6 +322,12 @@ ${quotedList(events)}
 ] as const;
 
 export type RpcCompanionStreamEvent = (typeof RPC_COMPANION_STREAM_EVENTS)[number];
+
+export const RPC_SHARED_SCHEMA_NAMES = [
+${quotedList(sharedSchemaNames)}
+] as const;
+
+export type RpcSharedSchemaName = (typeof RPC_SHARED_SCHEMA_NAMES)[number];
 
 export const RPC_COMPANION_METHODS = [
 ${quotedList(methodEntries.map(([method]) => method))}
@@ -604,6 +623,9 @@ ${swiftQuotedList(bootstrap)}
     static let companionStreamEvents: Set<String> = [
 ${swiftQuotedList(events)}
     ]
+    static let sharedSchemaNames: Set<String> = [
+${swiftQuotedList(sharedSchemaNames)}
+    ]
     static let companionMethods: Set<String> = [
 ${swiftQuotedList(methodEntries.map(([method]) => method))}
     ]
@@ -668,6 +690,10 @@ ${kotlinQuotedList(bootstrap)}
 ${kotlinQuotedList(events)}
     )
 
+    val SHARED_SCHEMA_NAMES: Set<String> = setOf(
+${kotlinQuotedList(sharedSchemaNames)}
+    )
+
     val COMPANION_METHODS: Set<String> = setOf(
 ${kotlinQuotedList(methodEntries.map(([method]) => method))}
     )
@@ -708,6 +734,9 @@ const openApi = `${JSON.stringify(
     },
     "x-wotann-protocol-version": version,
     "x-wotann-daemon-method-set-hash": daemonMethodSetHash,
+    components: {
+      schemas: sharedSchemas,
+    },
     paths: openApiPaths,
   },
   null,

@@ -98,6 +98,18 @@ enum RPCProtocol {
         "stream.done",
         "stream.error"
     ]
+    static let sharedSchemaNames: Set<String> = [
+        "BoundedTextPreview",
+        "CompanionEventProjection",
+        "CompanionSessionProjection",
+        "RelayEnvelope",
+        "SessionApprovalProjection",
+        "SessionCostProjection",
+        "SessionProgressProjection",
+        "SessionProviderRef",
+        "SessionSurfacePresence",
+        "SessionVerificationProjection"
+    ]
     static let companionMethods: Set<String> = [
         "auth.handshake",
         "auth.rotate",
