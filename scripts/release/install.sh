@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-REPO="${WOTANN_REPO:-gabrielvuksani/wotann}"
+REPO="${WOTANN_REPO:-gabrielvuksani/wotann-code}"
 VERSION="${WOTANN_VERSION:-latest}"
 INSTALL_DIR="${WOTANN_INSTALL_DIR:-$HOME/.wotann/bin}"
 FORCE="${WOTANN_FORCE:-0}"

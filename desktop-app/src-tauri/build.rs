@@ -20,7 +20,7 @@
 //      the GitHub release alongside the binary so the configured
 //      endpoint returns a usable feed.
 //
-// Endpoint: https://api.github.com/repos/gabrielvuksani/wotann/releases/latest
+// Endpoint: https://api.github.com/repos/gabrielvuksani/wotann-code/releases/latest
 // Dialog mode: enabled (user is prompted before each download). Set
 // `dialog: false` only after a UX review — silent updates still need an
 // explicit user opt-in surface.

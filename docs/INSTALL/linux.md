@@ -72,7 +72,7 @@ registry install fails and `git` is present, it clones the repo to a
 temp dir and builds from source.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.sh | bash
 ```
 
 From a local checkout:
@@ -86,7 +86,7 @@ script also install Ollama (off by default so a curl-pipe install does
 not silently pull ~700 MB — see `install.sh` lines 224-253):
 
 ```bash
-WOTANN_INSTALL_OLLAMA=1 curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
+WOTANN_INSTALL_OLLAMA=1 curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.sh | bash
 ```
 
 ## Option 3 — Homebrew on Linux (x64 only)
@@ -106,8 +106,8 @@ It downloads `wotann-<ver>-linux-x64.tar.gz` and installs the single
 For a no-Node, no-npm install on x64:
 
 ```bash
-curl -fsSL -O https://github.com/gabrielvuksani/wotann/releases/download/v<ver>/wotann-<ver>-linux-x64.tar.gz
-curl -fsSL -O https://github.com/gabrielvuksani/wotann/releases/download/v<ver>/wotann-<ver>-linux-x64.tar.gz.sha256
+curl -fsSL -O https://github.com/gabrielvuksani/wotann-code/releases/download/v<ver>/wotann-<ver>-linux-x64.tar.gz
+curl -fsSL -O https://github.com/gabrielvuksani/wotann-code/releases/download/v<ver>/wotann-<ver>-linux-x64.tar.gz.sha256
 sha256sum -c wotann-<ver>-linux-x64.tar.gz.sha256
 tar -xzf wotann-<ver>-linux-x64.tar.gz
 sudo install -m 0755 wotann /usr/local/bin/wotann

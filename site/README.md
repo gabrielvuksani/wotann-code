@@ -42,7 +42,7 @@ The domain `wotann.com` is already registered on Cloudflare, so DNS is zero-conf
 1. Go to **https://dash.cloudflare.com** and sign in.
 2. Left sidebar: **Workers & Pages**.
 3. Click **Create** -> **Pages** tab -> **Connect to Git**.
-4. Authorize Cloudflare for GitHub if prompted, then pick **`gabrielvuksani/wotann`**.
+4. Authorize Cloudflare for GitHub if prompted, then pick **`gabrielvuksani/wotann-code`**.
 5. Click **Begin setup**.
 6. **Project name**: `wotann` (this sets the preview URL to `wotann.pages.dev`).
 7. **Production branch**: `main`.

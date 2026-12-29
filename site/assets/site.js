@@ -104,7 +104,7 @@
   // Detects OS + preferred asset for any [data-download] link.
   // Progressive enhancement: no-JS or offline users still get the
   // Releases page via the button's default href.
-  var REPO = "gabrielvuksani/wotann";
+  var REPO = "gabrielvuksani/wotann-code";
 
   function detectPlatform() {
     var ua = navigator.userAgent;
