@@ -21,7 +21,7 @@ Currently `main` has **no protection rule** — anyone with push access can
 land directly to `main`, force-push, or delete the branch (audit
 finding SB-15 followup, 2026-04-25). Configure as follows:
 
-1. Open `https://github.com/gabrielvuksani/wotann/settings/branches`
+1. Open `https://github.com/gabrielvuksani/wotann-code/settings/branches`
 2. Click **Add branch protection rule**
 3. **Branch name pattern**: `main`
 4. Enable the following:
@@ -63,7 +63,7 @@ Without these, the macOS GUI DMG ships with an ad-hoc signature, so users
 see a Gatekeeper "cannot verify developer" warning on first open. With
 them, the DMG is Developer-ID signed and notarized — no warning.
 
-Set at `https://github.com/gabrielvuksani/wotann/settings/secrets/actions`.
+Set at `https://github.com/gabrielvuksani/wotann-code/settings/secrets/actions`.
 Names match the env block at `.github/workflows/release.yml` lines
 161-169 exactly:
 
@@ -108,7 +108,7 @@ the secret must be set before the first stable release.
    - **Organizations**: leave default
    - **IP allowlist**: leave empty (GitHub Actions IPs aren't fixed)
 4. Copy the token (you only see it once).
-5. At `https://github.com/gabrielvuksani/wotann/settings/secrets/actions`,
+5. At `https://github.com/gabrielvuksani/wotann-code/settings/secrets/actions`,
    click **New repository secret**:
    - **Name**: `NPM_TOKEN`
    - **Value**: the token from step 4

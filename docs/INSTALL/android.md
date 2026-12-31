@@ -51,7 +51,7 @@ Functional caveats grounded in the source comments:
 1. Clone the repo and enter the Android project:
 
    ```bash
-   git clone https://github.com/gabrielvuksani/wotann.git
+   git clone https://github.com/gabrielvuksani/wotann-code.git
    cd wotann/android
    ```
 

@@ -6,7 +6,7 @@ Thanks for your interest in WOTANN. This document covers everything you need to 
 
 ```bash
 # Clone
-git clone https://github.com/gabrielvuksani/wotann.git
+git clone https://github.com/gabrielvuksani/wotann-code.git
 cd wotann
 
 # Install (Node 20+, ideally 22)

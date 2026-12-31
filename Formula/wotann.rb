@@ -37,7 +37,7 @@ class Wotann < Formula
   # Intel build is added in a future release.
   on_macos do
     on_arm do
-      url "https://github.com/gabrielvuksani/wotann/releases/download/v#{version}/wotann-#{version}-macos-arm64.tar.gz"
+      url "https://github.com/gabrielvuksani/wotann-code/releases/download/v#{version}/wotann-#{version}-macos-arm64.tar.gz"
       sha256 "SHA-CALCULATED-AT-RELEASE-TIME-macos-arm64"
     end
     # macos-x64 / Intel Mac: not built. The release workflow does not
@@ -47,7 +47,7 @@ class Wotann < Formula
 
   on_linux do
     on_intel do
-      url "https://github.com/gabrielvuksani/wotann/releases/download/v#{version}/wotann-#{version}-linux-x64.tar.gz"
+      url "https://github.com/gabrielvuksani/wotann-code/releases/download/v#{version}/wotann-#{version}-linux-x64.tar.gz"
       sha256 "SHA-CALCULATED-AT-RELEASE-TIME-linux-x64"
     end
     # linux-arm64: not built. See macos-x64 note above.

@@ -344,7 +344,7 @@ Initial public release.
 - Anti-distillation (fake tool injection + zero-width Unicode watermarks)
 - 3,723 unit tests via Vitest
 
-[Unreleased]: https://github.com/gabrielvuksani/wotann/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.5.0
-[0.4.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.4.0
-[0.1.0]: https://github.com/gabrielvuksani/wotann/releases/tag/v0.1.0
+[Unreleased]: https://github.com/gabrielvuksani/wotann-code/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/gabrielvuksani/wotann-code/releases/tag/v0.5.0
+[0.4.0]: https://github.com/gabrielvuksani/wotann-code/releases/tag/v0.4.0
+[0.1.0]: https://github.com/gabrielvuksani/wotann-code/releases/tag/v0.1.0

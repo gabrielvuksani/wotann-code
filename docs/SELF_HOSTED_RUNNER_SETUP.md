@@ -8,7 +8,7 @@ Moving the test job to a self-hosted runner on Gabriel's laptop eliminates this 
 
 ## One-time setup (Gabriel's laptop, ~4 min)
 
-Paste these four commands into your terminal. The token and download URL come from `https://github.com/gabrielvuksani/wotann/settings/actions/runners/new`.
+Paste these four commands into your terminal. The token and download URL come from `https://github.com/gabrielvuksani/wotann-code/settings/actions/runners/new`.
 
 ```bash
 # 1. Create a runner work directory (anywhere outside ~/Desktop/agent-harness/)
@@ -22,7 +22,7 @@ curl -o actions-runner-osx-arm64-2.321.0.tar.gz -L \
 tar xzf ./actions-runner-osx-arm64-2.321.0.tar.gz
 
 # 3. Register with the repo (replace TOKEN with the one from the GitHub settings page).
-./config.sh --url https://github.com/gabrielvuksani/wotann --token <REGISTRATION_TOKEN> \
+./config.sh --url https://github.com/gabrielvuksani/wotann-code --token <REGISTRATION_TOKEN> \
   --labels self-hosted,linux --unattended --replace
 
 # 4. Start the runner in the foreground (use `./svc.sh install && ./svc.sh start`

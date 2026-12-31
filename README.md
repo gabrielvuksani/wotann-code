@@ -1,3 +1,5 @@
+> **No longer developed.** WOTANN is retired: no new features and no fixes. The last version is still on npm (`npm install -g wotann`) and on the [releases page](https://github.com/gabrielvuksani/wotann-code/releases/latest). The Homebrew steps in the docs do not work.
+
 <div align="center">
 
 # WOTANN
@@ -7,8 +9,8 @@
 One install. Your providers. Every channel. Full autonomy.
 
 <p>
-  <a href="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml"><img src="https://github.com/gabrielvuksani/wotann/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/gabrielvuksani/wotann/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <a href="https://github.com/gabrielvuksani/wotann-code/actions/workflows/ci.yml"><img src="https://github.com/gabrielvuksani/wotann-code/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/gabrielvuksani/wotann-code/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/node-%E2%89%A522.13-43853d.svg?logo=node.js&logoColor=white" alt="Node 22.13+"></a>
   <a href="#platforms"><img src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows%20%C2%B7%20iOS-supported-555.svg" alt="Platforms"></a>
   <a href="#headline-capabilities"><img src="https://img.shields.io/badge/providers-25-0A84FF.svg" alt="25 providers"></a>
@@ -59,7 +61,7 @@ Most agent frameworks lock you to a vendor, degrade quietly when a model can't t
 npx wotann@latest
 
 # One-line install (macOS or Linux)
-curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.sh | bash
 
 # Windows (PowerShell — see install.ps1)
 irm https://wotann.com/install.ps1 | iex
@@ -83,7 +85,7 @@ WOTANN runs on Windows 10/11 with Node.js 22.13+. The bash installer above is PO
 
 ```powershell
 # PowerShell one-liner (downloads and runs install.ps1)
-irm https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.ps1 | iex
 
 # Or from npm (when published) — works on every Node-supported OS
 npm install -g wotann

@@ -60,19 +60,19 @@ export function detectTargetTriple(): string {
 export const SIDECAR_REGISTRY: Readonly<Record<string, SidecarSpec>> = Object.freeze({
   "whisper-aarch64-apple-darwin": {
     name: "whisper",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/whisper-aarch64-apple-darwin",
+    url: "https://github.com/gabrielvuksani/wotann-code/releases/download/sidecars-v0.1.0/whisper-aarch64-apple-darwin",
     sha256: "0000000000000000000000000000000000000000000000000000000000000000",
     minSize: 500_000,
   },
   "whisper-x86_64-apple-darwin": {
     name: "whisper",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/whisper-x86_64-apple-darwin",
+    url: "https://github.com/gabrielvuksani/wotann-code/releases/download/sidecars-v0.1.0/whisper-x86_64-apple-darwin",
     sha256: "0000000000000000000000000000000000000000000000000000000000000000",
     minSize: 500_000,
   },
   "whisper-x86_64-unknown-linux-gnu": {
     name: "whisper",
-    url: "https://github.com/gabrielvuksani/wotann/releases/download/sidecars-v0.1.0/whisper-x86_64-unknown-linux-gnu",
+    url: "https://github.com/gabrielvuksani/wotann-code/releases/download/sidecars-v0.1.0/whisper-x86_64-unknown-linux-gnu",
     sha256: "0000000000000000000000000000000000000000000000000000000000000000",
     minSize: 500_000,
   },

@@ -71,7 +71,7 @@ irm https://wotann.com/install.ps1 | iex
 Or via the raw GitHub URL (equivalent — used in the README):
 
 ```powershell
-irm https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.ps1 | iex
 ```
 
 From a local checkout, with options the script actually supports:
@@ -89,12 +89,12 @@ changing anything (verified in `install.ps1` lines 131-135).
 ## Option 3 — raw SEA executable (no Node required)
 
 Download `wotann-<ver>-windows-x64.exe` from the
-[Releases page](https://github.com/gabrielvuksani/wotann/releases),
+[Releases page](https://github.com/gabrielvuksani/wotann-code/releases),
 verify it, rename to `wotann.exe`, and put it on your PATH.
 
 ```powershell
 $ver = "<ver>"
-Invoke-WebRequest "https://github.com/gabrielvuksani/wotann/releases/download/v$ver/wotann-$ver-windows-x64.exe" -OutFile wotann.exe
+Invoke-WebRequest "https://github.com/gabrielvuksani/wotann-code/releases/download/v$ver/wotann-$ver-windows-x64.exe" -OutFile wotann.exe
 # Compare against the published .sha256:
 Get-FileHash wotann.exe -Algorithm SHA256
 ```

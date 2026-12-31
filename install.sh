@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # WOTANN — one-command install
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.sh | bash
 #   ./install.sh              # install from npm (when published)
 #   ./install.sh --local      # install from current working directory
 #
@@ -170,7 +170,7 @@ else
       if ! command -v git >/dev/null 2>&1; then
         echo -e "${RED}wotann not on npm yet AND git not found on PATH.${NC}"
         echo -e "${DIM}  Install git first, OR clone the repo manually and re-run with --local:${NC}"
-        echo -e "${DIM}    git clone https://github.com/gabrielvuksani/wotann.git${NC}"
+        echo -e "${DIM}    git clone https://github.com/gabrielvuksani/wotann-code.git${NC}"
         echo -e "${DIM}    cd wotann && ./install.sh --local${NC}"
         exit 1
       fi
@@ -178,7 +178,7 @@ else
       WOTANN_TMP="$(mktemp -d -t wotann-install.XXXXXX)"
       cleanup() { rm -rf "$WOTANN_TMP"; }
       trap cleanup EXIT
-      git clone --depth=1 https://github.com/gabrielvuksani/wotann.git "$WOTANN_TMP/repo" \
+      git clone --depth=1 https://github.com/gabrielvuksani/wotann-code.git "$WOTANN_TMP/repo" \
         || { echo -e "${RED}git clone failed.${NC}"; exit 1; }
       (cd "$WOTANN_TMP/repo" && npm install && npm run build && npm install -g .) \
         || { echo -e "${RED}Build from cloned repo failed.${NC}"; exit 1; }

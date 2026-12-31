@@ -69,7 +69,7 @@ nvm if missing, then runs `npm install -g wotann`. If the npm registry
 install fails it falls back to cloning + building from source.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/gabrielvuksani/wotann-code/main/install.sh | bash
 ```
 
 From a local checkout (developers):
@@ -95,7 +95,7 @@ single `wotann` binary.
 ## Option 4 — desktop GUI (DMG)
 
 Download `wotann-<ver>-macos-arm64.dmg` from the
-[GitHub Releases page](https://github.com/gabrielvuksani/wotann/releases),
+[GitHub Releases page](https://github.com/gabrielvuksani/wotann-code/releases),
 verify it, mount it, and drag **WOTANN.app** to `/Applications`.
 
 ```bash

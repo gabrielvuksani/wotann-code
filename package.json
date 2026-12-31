@@ -30,10 +30,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/gabrielvuksani/wotann.git"
+    "url": "git+https://github.com/gabrielvuksani/wotann-code.git"
   },
   "bugs": {
-    "url": "https://github.com/gabrielvuksani/wotann/issues"
+    "url": "https://github.com/gabrielvuksani/wotann-code/issues"
   },
   "homepage": "https://wotann.com",
   "scripts": {

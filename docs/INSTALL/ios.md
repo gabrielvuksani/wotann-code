@@ -49,7 +49,7 @@ WOTANN desktop/CLI daemon to run agents (the pairing UI error text in
 1. Clone the repo and enter the iOS project:
 
    ```bash
-   git clone https://github.com/gabrielvuksani/wotann.git
+   git clone https://github.com/gabrielvuksani/wotann-code.git
    cd wotann/ios
    ```
 
